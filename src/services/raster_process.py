@@ -10,14 +10,26 @@ holding the GIL, and the loop keeps running.
 A function run here must be defined at module level (it is pickled by name), take and return
 picklable values (numbers, strings, numpy arrays, rasterio Affine), and do no logging of its own:
 it returns what happened and the caller logs it.
+
+The workers must never outlive the process that started them (found 2026-12-01 on the server: a dozen
+leftover workers, ~170 MB each, filled the Dagster container's 2 GB and every job was killed at start):
+- A Dagster run is itself a multiprocessing child. When its work is done, multiprocessing joins the
+  child's own children before Python's pool shutdown has run, so the run waited for ever on workers
+  that were waiting for work. The pool is therefore shut down by a multiprocessing finalizer, which
+  runs before that join.
+- A run killed by the kernel (out of memory) leaves its workers behind. Each worker therefore watches
+  its parent and exits when it is gone.
 """
 
 from __future__ import annotations
 
 import multiprocessing
+import os
 import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from multiprocessing import util as mp_util
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
@@ -27,9 +39,31 @@ WORKERS = 3
 # A read is bounded by its own GDAL limits (gdal_http.GDAL_HTTP_TIMEOUTS); this only stops a caller
 # waiting for ever on a worker that is wedged.
 WAIT_LIMIT_S = 180.0
+# How often a worker checks that the process that started it is still there.
+PARENT_CHECK_S = 2.0
 
 _pool: ProcessPoolExecutor | None = None
 _pool_lock = threading.Lock()
+
+
+def _watch_parent(parent_pid: int) -> None:
+    while True:
+        time.sleep(PARENT_CHECK_S)
+        if os.getppid() != parent_pid:  # the parent died and this worker was handed to another process
+            os._exit(0)
+
+
+def _worker_start(parent_pid: int) -> None:
+    threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True, name="raster-parent-watch").start()
+
+
+def _shutdown() -> None:
+    """Stop the workers; run before multiprocessing joins this process's children at exit."""
+    global _pool
+    with _pool_lock:
+        pool, _pool = _pool, None
+    if pool is not None:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _executor() -> ProcessPoolExecutor:
@@ -37,7 +71,16 @@ def _executor() -> ProcessPoolExecutor:
     with _pool_lock:
         if _pool is None:
             # spawn, not fork: forking a process that runs threads (uvicorn, GDAL) can deadlock the child.
-            _pool = ProcessPoolExecutor(max_workers=WORKERS, mp_context=multiprocessing.get_context("spawn"))
+            _pool = ProcessPoolExecutor(
+                max_workers=WORKERS, mp_context=multiprocessing.get_context("spawn"),
+                initializer=_worker_start, initargs=(os.getpid(),),
+            )
+            # Registered here, not at import: a spawned child clears its finalizers after loading its code,
+            # so one registered at import would be gone. exitpriority >= 0 runs it in multiprocessing's exit
+            # function before that function joins the children (see the module docstring), and above 10 so
+            # it runs before the pool's own call queue is closed (priority 10): after that, the stop
+            # messages never reach the workers and shutting down waits for ever.
+            mp_util.Finalize(None, _shutdown, exitpriority=100)
         return _pool
 
 
