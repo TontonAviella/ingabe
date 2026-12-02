@@ -60,6 +60,11 @@ STEP_OF = {"server": "1 Server", "containers": "2 Containers", "database": "3 Da
 def step_of(area: str) -> str:
     return STEP_OF.get(area, "9 Monitoring")
 
+# Caches past the DataPipelineStale limits in monitoring/alerts.yml (one missed run plus slack): keep the two equal.
+STALE_CACHES = ('count((pipeline_cache_age_seconds{cadence="daily"} > 2 * 86400)'
+                ' or (pipeline_cache_age_seconds{cadence="weekly"} > 9 * 86400)'
+                ' or (pipeline_cache_age_seconds{cadence="monthly"} > 35 * 86400)) or vector(0)')
+
 # (area, check, PromQL, unit, warn at, bad at, higher is worse, where to look)
 CHECKS = [
     ("app", "Live app from outside", 'min(probe_success{job="public-app"})', "updown", None, None, False,
@@ -92,8 +97,11 @@ CHECKS = [
      "Grafana Dagster"),
     ("dagster", "Runs stuck over 3 hours", "max(dagster_runs_stuck) or vector(0)", "count", None, 1, True,
      "container mundi-dagster-daemon"),
-    ("data", "Stalest data cache", "max(pipeline_cache_age_seconds / 86400)", "days", 7, 9, True,
-     "Grafana Dagster (cache age)"),
+    # The same limits as the DataPipelineStale alarm, each cache against its own schedule: a single "stalest cache in
+    # days" row turned red every month on the monthly land-cover cache (30.6 days on 2026-12-01, inside its 35)
+    # while pointing away from the daily cache that really was late.
+    ("data", "Data caches late (past their own schedule)", STALE_CACHES, "count", None, 1, True,
+     "Grafana Dagster (cache age); the Dagster job that fills it"),
     ("backup", "Last backup run", "max(backup_last_run_success)", "okfail", None, None, False,
      "container mundi-backup"),
     ("backup", "Hours since the last good backup", "(time() - max(backup_last_success_timestamp_seconds)) / 3600", "h",
