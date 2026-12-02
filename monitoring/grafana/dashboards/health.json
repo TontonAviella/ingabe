@@ -1711,8 +1711,8 @@
   {
    "id": 33,
    "type": "stat",
-   "title": "Stalest data (days)",
-   "description": "",
+   "title": "Data caches late",
+   "description": "Caches past their own schedule, with the same limits as the DataPipelineStale alarm: daily over 2 days, weekly over 9, monthly over 35. Ages per cache: Dagster dashboard.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -1730,13 +1730,13 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(pipeline_cache_age_seconds / 86400)",
+     "expr": "count((pipeline_cache_age_seconds{cadence=\"daily\"} > 2 * 86400) or (pipeline_cache_age_seconds{cadence=\"weekly\"} > 9 * 86400) or (pipeline_cache_age_seconds{cadence=\"monthly\"} > 35 * 86400)) or vector(0)",
      "instant": true
     }
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "d",
+     "unit": "none",
      "thresholds": {
       "mode": "absolute",
       "steps": [
@@ -1745,17 +1745,13 @@
         "value": null
        },
        {
-        "color": "orange",
-        "value": 7
-       },
-       {
         "color": "red",
-        "value": 9
+        "value": 1
        }
       ]
      },
      "mappings": [],
-     "decimals": 1
+     "decimals": 0
     },
     "overrides": []
    },
