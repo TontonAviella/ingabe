@@ -3,11 +3,18 @@
 
 Alertmanager posts every alarm (monitoring/alerts.yml) here as it fires and when it is fixed; each becomes one
 push in plain words: what broke, what it means for people, where to look, and that Claude Code can fix it. Tapping
-it opens the Ingabe Health page. Every morning at DAILY_HOUR_UTC (06:00 UTC = 08:00 Kigali) a summary is sent
+it opens the Ingabe Health page.
+
+Fewer, louder pushes (2026-12-14, Roger: too many alarms). Alertmanager posts the whole group again each time one
+alarm in it changes, so the notifier remembers what it already pushed (`Gate`): an alarm still firing is pushed again
+only after REPEAT_S, three or more new alarms in one post become one push, a warning's "Fixed" is a silent entry
+(ntfy priority 1) and a red one's stays a quiet push, and a warning that starts in QUIET_HOURS (Kigali time) is not
+pushed: the morning check lists every alarm still firing. Red alarms are never held. Every morning at DAILY_HOUR_UTC (06:00 UTC = 08:00 Kigali) a summary is sent
 even when all is fine, so a silent alert system shows up as a missing morning message.
 
 Standard library only. Configured by environment: NTFY_TOPIC (the private channel; nothing is sent without it),
-NTFY_URL (default https://ntfy.sh), PROMETHEUS_URL, HEALTH_PAGE_URL, GRAFANA_URL, DAILY_HOUR_UTC.
+NTFY_URL (default https://ntfy.sh), PROMETHEUS_URL, HEALTH_PAGE_URL, GRAFANA_URL, DAILY_HOUR_UTC, QUIET_HOURS
+(default "22-7": warnings from 22:00 to 07:00 Kigali wait for the morning check; empty pushes them at any hour).
 Listens on :8080 inside the Docker network only (no published port): POST /alertmanager, POST /test, GET /healthz.
 """
 
@@ -33,6 +40,11 @@ HEALTH_PAGE_URL = os.environ.get("HEALTH_PAGE_URL", "https://claude.ai/artifact/
 GRAFANA_URL = os.environ.get("GRAFANA_URL", "https://grafana.nozalabs.rw").rstrip("/")
 DAILY_HOUR_UTC = int(os.environ.get("DAILY_HOUR_UTC", "6"))
 KIGALI = timezone(timedelta(hours=2))
+QUIET_HOURS = os.environ.get("QUIET_HOURS", "22-7").strip()
+# A firing alarm already pushed is pushed again after this long (a little under Alertmanager's repeat_interval in
+# monitoring/alertmanager.yml, so its repeats still get through).
+REPEAT_S = {"critical": 3.5 * 3600, "warning": 23.5 * 3600}
+BUNDLE_AT = 3  # this many new alarms in one post become one push
 
 # The order problems are traced in, bottom up: the morning check reports every step, ✓ or what is wrong.
 STEPS = [
@@ -77,37 +89,102 @@ def _kigali(ts: str) -> str:
 
 def format_group(payload: dict) -> list[dict]:
     """One ntfy message per alert in an Alertmanager webhook payload."""
-    messages = []
-    for alert in payload.get("alerts", []):
-        labels, notes = alert.get("labels", {}), alert.get("annotations", {})
-        area, sev, name = labels.get("area", "monitoring"), labels.get("severity", "warning"), labels.get("alertname", "")
-        area_name, meaning = AREA.get(area, (area.title(), ""))
-        if area == "components" and labels.get("component"):
-            meaning = f"{labels['component']} is not doing its job; features that use it may fail."
-        summary = notes.get("summary", name)
-        if alert.get("status") == "resolved":
-            messages.append({
-                "title": f"Fixed: {area_name}", "priority": 2, "tags": ["white_check_mark"],
-                "message": f"{summary}\nBack to normal since {_kigali(alert.get('endsAt', ''))}.",
-            })
-            continue
-        lines = [summary]
-        if meaning:
-            lines.append(f"What it means: {meaning}")
-        if notes.get("where"):
-            lines.append(f"Where to look: {notes['where']}")
-        since = _kigali(alert.get("startsAt", ""))
-        if since:
-            lines.append(f"Since: {since}")
-        lines.append(f'To fix: open Claude Code and say "fix the {name} alarm".')
-        critical = sev == "critical"
-        messages.append({
-            "title": f"{'RED' if critical else 'Needs a look'}: {area_name}",
-            "priority": 4 if critical else 3,
-            "tags": ["rotating_light"] if critical else ["warning"],
-            "message": "\n".join(lines),
-        })
-    return messages
+    return [format_alert(alert) for alert in payload.get("alerts", [])]
+
+
+def format_alert(alert: dict) -> dict:
+    """The ntfy message for one alert, firing or fixed."""
+    labels, notes = alert.get("labels", {}), alert.get("annotations", {})
+    area, sev, name = labels.get("area", "monitoring"), labels.get("severity", "warning"), labels.get("alertname", "")
+    area_name, meaning = AREA.get(area, (area.title(), ""))
+    if area == "components" and labels.get("component"):
+        meaning = f"{labels['component']} is not doing its job; features that use it may fail."
+    summary = notes.get("summary", name)
+    if alert.get("status") == "resolved":
+        return {
+            "title": f"Fixed: {area_name}", "priority": 2 if sev == "critical" else 1, "tags": ["white_check_mark"],
+            "message": f"{summary}\nBack to normal since {_kigali(alert.get('endsAt', ''))}.",
+        }
+    lines = [summary]
+    if meaning:
+        lines.append(f"What it means: {meaning}")
+    if notes.get("where"):
+        lines.append(f"Where to look: {notes['where']}")
+    since = _kigali(alert.get("startsAt", ""))
+    if since:
+        lines.append(f"Since: {since}")
+    lines.append(f'To fix: open Claude Code and say "fix the {name} alarm".')
+    critical = sev == "critical"
+    return {
+        "title": f"{'RED' if critical else 'Needs a look'}: {area_name}",
+        "priority": 4 if critical else 3,
+        "tags": ["rotating_light"] if critical else ["warning"],
+        "message": "\n".join(lines),
+    }
+
+
+def _in_quiet_hours(now: datetime, spec: str = "") -> bool:
+    """True when `now` falls in QUIET_HOURS ("22-7": from 22:00 up to 07:00 Kigali time)."""
+    spec = spec or QUIET_HOURS
+    try:
+        start, end = (int(x) for x in spec.split("-"))
+    except ValueError:
+        return False
+    hour = now.astimezone(KIGALI).hour
+    return start <= hour < end if start < end else hour >= start or hour < end
+
+
+def _key(alert: dict) -> str:
+    return alert.get("fingerprint") or json.dumps(alert.get("labels", {}), sort_keys=True)
+
+
+class Gate:
+    """Decides which alerts in an Alertmanager post become pushes; remembers what was pushed (in memory)."""
+
+    def __init__(self, quiet_hours: str | None = None) -> None:
+        self.pushed: dict[str, float] = {}  # alert key -> when its firing push went out
+        self.quiet_hours = QUIET_HOURS if quiet_hours is None else quiet_hours
+        self.lock = threading.Lock()
+
+    def select(self, payload: dict, now: datetime | None = None) -> list[dict]:
+        now = now or datetime.now(timezone.utc)
+        t = now.timestamp()
+        quiet = bool(self.quiet_hours) and _in_quiet_hours(now, self.quiet_hours)
+        fired, fixed = [], []
+        with self.lock:
+            for alert in payload.get("alerts", []):
+                key, sev = _key(alert), alert.get("labels", {}).get("severity", "warning")
+                if alert.get("status") == "resolved":
+                    # Fixed: for an alarm that was pushed, and for any red one (the notifier may have restarted).
+                    was_pushed = self.pushed.pop(key, None) is not None
+                    if was_pushed or sev == "critical":
+                        fixed.append(alert)
+                    continue
+                last = self.pushed.get(key)
+                if last is not None and t - last < REPEAT_S.get(sev, REPEAT_S["warning"]):
+                    continue  # already told; Alertmanager re-sent the group because another alarm in it changed
+                if quiet and sev != "critical":
+                    continue  # the morning check lists it
+                self.pushed[key] = t
+                fired.append(alert)
+        return _bundle(fired) + _bundle(fixed)
+
+
+def _bundle(alerts: list[dict]) -> list[dict]:
+    """One push per alert, or one push for the lot when there are BUNDLE_AT or more."""
+    if len(alerts) < BUNDLE_AT:
+        return [format_alert(a) for a in alerts]
+    messages = [format_alert(a) for a in alerts]
+    top = max(messages, key=lambda m: m["priority"])
+    resolved = alerts[0].get("status") == "resolved"
+    head = top["title"].split(":", 1)[0]
+    areas = sorted({m["title"].split(": ", 1)[-1] for m in messages})
+    summaries = [a.get("annotations", {}).get("summary") or a.get("labels", {}).get("alertname", "") for a in alerts]
+    lines = [f"- {x}" for x in summaries[:8]] + ([f"- and {len(summaries) - 8} more"] if len(summaries) > 8 else [])
+    if not resolved:
+        lines.append("See the Health page for where to look; Claude Code can fix them.")
+    return [{"title": f"{head}: {len(alerts)} alarms ({', '.join(areas)})", "priority": top["priority"],
+             "tags": top["tags"], "message": "\n".join(lines)}]
 
 
 def send(msg: dict) -> bool:
@@ -198,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.loads(raw)
             except ValueError:
                 return self._reply(400, "bad json")
-            sent = [send(m) for m in format_group(payload)]
+            sent = [send(m) for m in GATE.select(payload)]
             return self._reply(200 if all(sent) else 502, f"{sum(sent)}/{len(sent)} sent")
         if self.path == "/test":
             ok = send({"title": "Ingabe alerts are connected", "priority": 3, "tags": ["tada"],
@@ -214,11 +291,15 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+GATE = Gate()
+
+
 def main() -> None:
     if not NTFY_TOPIC:
         log.error("NTFY_TOPIC is not set: alarms will be logged here but not pushed")
     threading.Thread(target=_daily_loop, daemon=True).start()
-    log.info("listening on :8080; daily check at %02d:00 UTC", DAILY_HOUR_UTC)
+    log.info("listening on :8080; daily check at %02d:00 UTC; warnings held in quiet hours %s Kigali",
+             DAILY_HOUR_UTC, QUIET_HOURS or "(none)")
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
 
 
