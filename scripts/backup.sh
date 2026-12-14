@@ -54,6 +54,33 @@ write_metrics() {  # $1 = 1 (worked) or 0 (failed); $2 = size in bytes of the ne
 }
 trap 'write_metrics 0' ERR
 
+# Wait for the database and MinIO before starting. The container runs one backup as soon as it starts, and after a
+# server restart Docker starts every container at once (depends_on only orders `docker compose up`): on 2026-12-14
+# the backup ran before Postgres accepted connections, failed, and left no backup until the next night.
+WAIT_S="${BACKUP_WAIT_S:-600}"
+wait_for() {  # $1 = what, then the command that succeeds once it is ready
+  local what="$1" deadline=$(( $(date -u +%s) + WAIT_S ))
+  shift
+  until "$@" > /dev/null 2>&1; do
+    if [ "$(date -u +%s)" -ge "${deadline}" ]; then
+      echo "[backup] ${what} still not ready after ${WAIT_S} s"
+      return 1
+    fi
+    sleep 5
+  done
+}
+mc_ready() {
+  mc alias set mundi \
+    "${S3_ENDPOINT_URL:-http://minio:9000}" \
+    "${S3_ACCESS_KEY_ID:-s3user}" \
+    "${S3_SECRET_ACCESS_KEY:-changeme}" \
+    --api S3v4 &&
+    mc ls "mundi/${S3_BUCKET:-test-bucket}/"
+}
+wait_for "Postgres" pg_isready -q -h "${POSTGRES_HOST:-postgresdb}" -p "${POSTGRES_PORT:-5432}" \
+  -U "${POSTGRES_USER:-mundiuser}" -d "${DB_NAME}"
+wait_for "MinIO" mc_ready
+
 echo "[backup] Starting pg_dump of ${DB_NAME} at ${TIMESTAMP}"
 
 # 1. Dump + compress
@@ -78,25 +105,17 @@ DUMP_SIZE=$(du -h "${DUMP_FILE}" | cut -f1)
 DUMP_BYTES=$(wc -c < "${DUMP_FILE}" | tr -d ' ')
 echo "[backup] Dump complete: ${DUMP_FILE} (${DUMP_SIZE})"
 
-# 2. Configure mc alias
-mc alias set mundi \
-  "${S3_ENDPOINT_URL:-http://minio:9000}" \
-  "${S3_ACCESS_KEY_ID:-s3user}" \
-  "${S3_SECRET_ACCESS_KEY:-changeme}" \
-  --api S3v4 \
-  > /dev/null 2>&1
-
-# 3. Upload to S3
+# 2. Upload to S3 (the mc alias was set while waiting for MinIO above)
 echo "[backup] Uploading to ${S3_PATH}"
 mc cp "${DUMP_FILE}" "mundi/${S3_PATH#s3://}"
 # The backup is stored: record it, so a failed prune below does not read as a failed backup.
 write_metrics 1 "${DUMP_BYTES}"
 trap - ERR
 
-# 4. Clean up local dump
+# 3. Clean up local dump
 rm -f "${DUMP_FILE}"
 
-# 5. Prune old backups
+# 4. Prune old backups
 echo "[backup] Pruning backups older than ${RETENTION_DAYS} days"
 # Epoch arithmetic: busybox date (alpine) cannot parse "-7 days".
 CUTOFF=$(date -u -d "@$(( $(date -u +%s) - RETENTION_DAYS * 86400 ))" +"%Y-%m-%dT" 2>/dev/null || echo "")
