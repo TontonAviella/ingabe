@@ -30,6 +30,9 @@ inhibit_rules:
   # The site does not answer at all: "slow" adds nothing.
   - source_matchers: ['alertname="AppUnreachable"']
     target_matchers: ['alertname="AppSlow"']
+  # The AI credit ends within 2 days (red): the 7-day warning about the same date adds nothing.
+  - source_matchers: ['alertname="AICreditEndsVerySoon"']
+    target_matchers: ['alertname="AICreditEndsSoon"']
   # The Dagster scheduler is down: its jobs not running and data going stale follow from it.
   - source_matchers: ['alertname=~"DagsterDaemonDown|ContainerMissing_dagster_daemon"']
     target_matchers: ['alertname=~"DataPipelineStale|DagsterRunStuck|DagsterJobFailed"']
