@@ -192,6 +192,7 @@ async def get_district_ndvi_map(
                 SELECT ndvi_mean, week_start, computed_at
                 FROM agri_indices_cache a
                 WHERE a.admin_level = 'district' AND lower(a.admin_name) = lower(b.district)
+                  AND a.ndvi_mean IS NOT NULL  -- a week too cloudy to tell keeps the last clear one, with its date
                 ORDER BY a.week_start DESC, a.computed_at DESC
                 LIMIT 1
             ) n ON true

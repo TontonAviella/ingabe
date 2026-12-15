@@ -86,6 +86,54 @@ _INDEX_BANDS: Dict[str, Tuple[str, ...]] = {
 # vegetation mean that keeps it reads a lakeside cell as bare ground.
 SCL_WATER = 6
 
+# Below this share of an area seen clearly in the period (a month's anomaly, a week's district mean), the
+# area's NDVI is unknown: the clear part need not look like the rest (missing is not zero).
+NDVI_MIN_CLEAR = 0.3
+
+# get_agri_stats measures the share seen clearly on this many points a side over the area's bounding box.
+_CLEAR_SHARE_POINTS = 200
+
+
+def _points_inside(geometry: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
+    """Longitudes and latitudes of an even grid of points inside the polygon (at least one point)."""
+    from shapely import contains_xy  # lazy: as _bbox_from_geojson
+    from shapely.geometry import shape  # lazy: as _bbox_from_geojson
+
+    area = shape(geometry)
+    west, south, east, north = area.bounds
+    steps = (np.arange(_CLEAR_SHARE_POINTS) + 0.5) / _CLEAR_SHARE_POINTS
+    lons, lats = (a.ravel() for a in np.meshgrid(west + steps * (east - west), south + steps * (north - south)))
+    inside = contains_xy(area, lons, lats)
+    if not inside.any():
+        point = area.representative_point()
+        return np.array([point.x]), np.array([point.y])
+    return lons[inside], lats[inside]
+
+
+def _points_seen(
+    points: Tuple[np.ndarray, np.ndarray], s3_href: str, clear: np.ndarray, transform: Any,
+) -> np.ndarray:
+    """True for the points (longitudes, latitudes) that fall on a clear pixel of one scene's window.
+
+    Points, not pixels, so that scenes on different grids add up: Rwanda lies in two UTM zones. A scene whose
+    header cannot be read adds nothing, which can only make the share smaller.
+    """
+    import rasterio  # lazy: rasterio/GDAL stack
+    from rasterio.warp import transform as project  # lazy: rasterio/GDAL stack
+
+    seen = np.zeros(points[0].size, dtype=bool)
+    try:
+        with rasterio.open(s3_href) as src:
+            xs, ys = project("EPSG:4326", src.crs, points[0], points[1])
+    except Exception as e:
+        logger.warning("Could not place the clear view of %s: %s", s3_href, e)
+        return seen
+    cols, rows = ~transform * (np.asarray(xs), np.asarray(ys))
+    cols, rows = np.floor(cols).astype(int), np.floor(rows).astype(int)
+    within = (rows >= 0) & (rows < clear.shape[0]) & (cols >= 0) & (cols < clear.shape[1])
+    seen[within] = clear[rows[within], cols[within]]
+    return seen
+
 
 def _inside_geometry(
     geometry: Dict[str, Any], s3_href: str, shape: Tuple[int, int], transform: Any,
@@ -367,9 +415,6 @@ def _cached_cropland(bbox: Tuple[float, float, float, float]) -> Optional[Tuple[
 # 1984-2020 Landsat NDVI climatology (`ndvi_climatology_ls`). A month is published a few days after it
 # ends (September 2026 on 2026-10-05). Bands: ndvi_mean, ndvi_std_anomaly, clear_count.
 NDVI_ANOMALY_SOURCE = "Digital Earth Africa NDVI anomaly (Landsat + Sentinel-2 vs 1984-2020)"
-# Below this share of an area's pixels with a clear view in the month, the area's anomaly is unknown:
-# the clear part need not look like the rest (missing is not zero).
-NDVI_ANOMALY_MIN_CLEAR = 0.3
 # How far back to look for the latest published month: two months and the publication delay.
 _NDVI_ANOMALY_LOOKBACK_DAYS = 70
 
@@ -378,7 +423,7 @@ def area_ndvi_anomaly(geometry: Dict[str, Any], not_after: date) -> Optional[Dic
     """NDVI anomaly of an area (GeoJSON, WGS84) for the latest published month ended by `not_after`.
 
     Returns {"month": "YYYY-MM", "z": mean standardised anomaly of the area's clear pixels (None
-    below NDVI_ANOMALY_MIN_CLEAR), "ndvi": their mean NDVI (None likewise), "clear_fraction",
+    below NDVI_MIN_CLEAR), "ndvi": their mean NDVI (None likewise), "clear_fraction",
     "source"}, or None when no month ended in the last ~two is published for the area.
     """
     start = not_after - timedelta(days=_NDVI_ANOMALY_LOOKBACK_DAYS)
@@ -437,7 +482,7 @@ def _read_area_month_anomaly(geometry_json: str, hrefs: Tuple[Tuple[str, str, st
             tile_z, tile_ndvi, tile_clear, area_pixels = got
             z_sum, ndvi_sum, clear_pixels = z_sum + tile_z, ndvi_sum + tile_ndvi, clear_pixels + tile_clear
     clear_fraction = min(1.0, clear_pixels / area_pixels) if area_pixels else 0.0
-    known = clear_fraction >= NDVI_ANOMALY_MIN_CLEAR and clear_pixels > 0
+    known = clear_fraction >= NDVI_MIN_CLEAR and clear_pixels > 0
     return {
         "z": round(z_sum / clear_pixels, 2) if known else None,
         "ndvi": round(ndvi_sum / clear_pixels, 3) if known else None,
@@ -686,7 +731,10 @@ class DEAfricaSTACService:
         Reads each Sentinel-2 scene once, loading all needed bands, then
         computes ndvi, evi, ndwi, savi, ndre, ndbi with SCL cloud masking.
         Output shape matches SentinelHubService.get_agri_stats so callers
-        can swap implementations.
+        can swap implementations, plus `clear_share`: the share of the polygon
+        seen clearly in at least one scene (None when no scene was read). The
+        pixel counts cannot say this: they cover the bounding box and count a
+        place again for every scene that saw it.
         """
         now = datetime.utcnow()
         if date_to is None:
@@ -713,6 +761,7 @@ class DEAfricaSTACService:
                 "date_to": date_to,
                 "intervals": [],
                 "interval_count": 0,
+                "clear_share": None,
                 "note": "No Sentinel-2 scenes matched bbox/date/cloud filter",
             }
 
@@ -723,6 +772,8 @@ class DEAfricaSTACService:
         all_bands.add("SCL")
 
         intervals: List[Dict[str, Any]] = []
+        points = _points_inside(geometry)
+        seen = np.zeros(points[0].size, dtype=bool)
 
         for item in items:
             assets = item.get("assets", {})
@@ -732,6 +783,7 @@ class DEAfricaSTACService:
             # Read all bands for this scene
             band_arrays: Dict[str, np.ndarray] = {}
             max_shape: Optional[Tuple[int, int]] = None
+            grid_href, grid_transform = "", None
             failed = False
             for b in all_bands:
                 if b == "SCL":
@@ -740,10 +792,11 @@ class DEAfricaSTACService:
                 if res is None:
                     failed = True
                     break
-                arr, _ = res
+                arr, transform = res
                 band_arrays[b] = arr.astype("float32")
                 if max_shape is None or (arr.shape[0] * arr.shape[1]) > (max_shape[0] * max_shape[1]):
                     max_shape = arr.shape
+                    grid_href, grid_transform = assets[b]["href"], transform
             if failed or max_shape is None:
                 continue
 
@@ -768,6 +821,7 @@ class DEAfricaSTACService:
                 scl = scl[yy[:, None], xx[None, :]]
 
             valid = ~np.isin(scl, list(SCL_UNUSABLE)) & (band_arrays.get("B04", np.zeros(max_shape)) > 0)
+            seen |= _points_seen(points, grid_href, valid, grid_transform)
 
             dt = item["properties"].get("datetime", "")
             parsed: Dict[str, Any] = {
@@ -797,6 +851,7 @@ class DEAfricaSTACService:
             "date_to": date_to,
             "intervals": intervals,
             "interval_count": len(intervals),
+            "clear_share": round(float(seen.mean()), 4) if intervals else None,
         }
 
     def get_field_timeseries(

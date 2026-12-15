@@ -391,6 +391,30 @@ def rwanda_cell_boundaries(
 
 
 
+AGRI_INDEX_NAMES = ["ndvi", "evi", "ndwi", "savi", "ndre", "ndbi"]
+
+
+def _district_index_stats(stats: dict[str, Any]) -> dict[str, float | None]:
+    """Mean and std of each index over a district's scenes of the week, from get_agri_stats.
+
+    All None when less than NDVI_MIN_CLEAR of the district was seen clearly: a few gaps in the cloud do not
+    describe a district.
+    """
+    from src.services.deafrica_stac import NDVI_MIN_CLEAR
+
+    known = stats["clear_share"] >= NDVI_MIN_CLEAR
+    result: dict[str, float | None] = {}
+    for name in AGRI_INDEX_NAMES:
+        means = [
+            iv[name]["mean"]
+            for iv in stats["intervals"]
+            if name in iv and iv[name].get("valid_pixels", 0) > 0
+        ] if known else []
+        result[f"{name}_mean"] = round(float(np.mean(means)), 4) if means else None
+        result[f"{name}_std"] = round(float(np.std(means)), 4) if means else None
+    return result
+
+
 @asset(
     group_name="rwanda_precompute",
     description="Nightly: pre-warm district agri indices cache (30 districts = 30 PU)",
@@ -418,12 +442,15 @@ def nightly_field_ndvi(
       - ndvi_field_cache: backward compat for weekly analytics jobs
         (anomaly scan, yield risk, drought, phenology)
 
+    A district seen clearly on less than NDVI_MIN_CLEAR of its area that week
+    has no value: agri_indices_cache gets a row with empty indices (the job ran
+    and could not see it; readers use the last clear week) and ndvi_field_cache
+    gets none.
+
     Sectors and cells are NOT pre-warmed here — they use cache-on-first-
     request in the get_agri_indices handler to stay within API limits.
     """
     from src.services.deafrica_stac import get_deafrica_service
-
-    AGRI_INDEX_NAMES = ["ndvi", "evi", "ndwi", "savi", "ndre", "ndbi"]
 
     dea = get_deafrica_service()
 
@@ -449,6 +476,7 @@ def nightly_field_ndvi(
     week_start = date_from
 
     rows_written = 0
+    too_cloudy = []
     errors = []
 
     for district, geom_geojson in district_rows:
@@ -473,22 +501,8 @@ def nightly_field_ndvi(
             if not intervals:
                 continue
 
-            # Aggregate each index across daily intervals
-            index_stats: dict = {}
+            index_stats = _district_index_stats(stats)
             total_pixels = 0
-            for idx_name in AGRI_INDEX_NAMES:
-                means = [
-                    iv[idx_name]["mean"]
-                    for iv in intervals
-                    if idx_name in iv and iv[idx_name].get("valid_pixels", 0) > 0
-                ]
-                if means:
-                    index_stats[f"{idx_name}_mean"] = round(float(np.mean(means)), 4)
-                    index_stats[f"{idx_name}_std"] = round(float(np.std(means)), 4)
-                else:
-                    index_stats[f"{idx_name}_mean"] = None
-                    index_stats[f"{idx_name}_std"] = None
-
             for iv in intervals:
                 if "ndvi" in iv:
                     total_pixels += iv["ndvi"].get("valid_pixels", 0)
@@ -533,13 +547,11 @@ def nightly_field_ndvi(
                 pg_conn.commit()
 
             rows_written += 1
+            if ndvi_mean is None:
+                too_cloudy.append(district)
             context.log.info(
-                "Pre-warm: %s NDVI=%.4f EVI=%.4f NDWI=%.4f (%d px)",
-                district,
-                index_stats.get("ndvi_mean", 0),
-                index_stats.get("evi_mean", 0),
-                index_stats.get("ndwi_mean", 0),
-                total_pixels,
+                "Pre-warm: %s NDVI=%s, %.0f%% of the district seen clearly",
+                district, "unknown" if ndvi_mean is None else ndvi_mean, 100 * stats["clear_share"],
             )
 
         except Exception as e:
@@ -550,6 +562,7 @@ def nightly_field_ndvi(
         "status": "ok",
         "backend": "deafrica",
         "districts_processed": rows_written,
+        "too_cloudy": too_cloudy,
         "indices": list(AGRI_INDEX_NAMES),
         "errors": errors,
         "date_range": f"{date_from}/{date_to}",
