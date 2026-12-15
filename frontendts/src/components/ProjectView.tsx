@@ -12,6 +12,8 @@ import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
 import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
+import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
+import { createTurns, sendPiece, stoppedWaiting, waitForOutcome } from '@/lib/uploadTransfer';
 import { fileAnalytics, track, trackDuration, trackError } from '../lib/analytics';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
 import { decodeGeoJsonLayerData, geoJsonFeatureCount } from '../lib/geojsonTransport';
@@ -259,6 +261,19 @@ export default function ProjectView() {
   // Add state for tracking uploading files
   const [uploadingFiles, setUploadingFiles] = useState<UploadingFile[]>([]);
   const uploadStartedAtRef = useRef<Map<string, number>>(new Map());
+  // Files upload one after the other, each adding its layer to the map version the one before it made.
+  const uploadTurnsRef = useRef(createTurns());
+  const newestVersionRef = useRef(versionId);
+  useEffect(() => {
+    newestVersionRef.current = versionId;
+  }, [versionId]);
+  const isUploading = uploadingFiles.some((f) => f.status === 'uploading');
+  useEffect(() => {
+    if (!isUploading) return;
+    const askFirst = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', askFirst);
+    return () => window.removeEventListener('beforeunload', askFirst);
+  }, [isUploading]);
 
   const updateUploadFile = useCallback((fileId: string, patch: Partial<UploadingFile>) => {
     setUploadingFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, ...patch } : f)));
@@ -698,434 +713,359 @@ export default function ProjectView() {
     }
   };
 
-  const uploadFile = useMutation({
-    retry: false,
-    mutationFn: async ({ file, fileId }: { file: File; fileId: string }): Promise<UploadResponse> => {
-      if (!versionId) throw new Error('No version ID available');
-      const uploadStartedAt = uploadStartedAtRef.current.get(fileId) ?? Date.now();
+  // One file to one layer. The backend passes 10 MB pieces to storage, so the browser never reaches MinIO itself.
+  // `next` lets the following file start, once this one's layer is on the map.
+  const sendFile = async (file: File, fileId: string, next: () => void): Promise<UploadResponse> => {
+    const fromVersion = newestVersionRef.current;
+    if (!fromVersion) throw new Error('No version ID available');
+    const uploadStartedAt = uploadStartedAtRef.current.get(fileId) ?? Date.now();
 
-      // Use one reliable path for all files. The backend proxies 10 MB chunks
-      // to storage, so Chrome never has to reach MinIO directly.
-      const useMultipart = true;
-      track('file_upload_started', {
-        project_id: projectId,
-        map_id: versionId,
-        file_id: fileId,
-        upload_path: useMultipart ? 'multipart_proxy' : 'single_put',
-        ...fileAnalytics(file),
-      });
+    track('file_upload_started', {
+      project_id: projectId,
+      map_id: fromVersion,
+      file_id: fileId,
+      upload_path: 'multipart_proxy',
+      ...fileAnalytics(file),
+    });
 
-      if (useMultipart) {
-        // --- Multipart upload: parallel chunks for large files ---
-        // Send the file as-is. No client-side compression, no client-side
-        // transformation. Browser only reads the file off disk and sends bytes.
-        // All compute (decompression, COG generation, processing) is on the
-        // server where it belongs.
-        const uploadFilename = file.name;
-        const payload: Blob = file;
-        const payloadSize = payload.size;
+    // --- Multipart upload: parallel chunks for large files ---
+    // Send the file as-is. No client-side compression, no client-side
+    // transformation. Browser only reads the file off disk and sends bytes.
+    // All compute (decompression, COG generation, processing) is on the
+    // server where it belongs.
+    const uploadFilename = file.name;
+    const payload: Blob = file;
+    const payloadSize = payload.size;
 
-        // Step 1: try to resume an interrupted prior upload of this same file.
-        const fingerprint = await computeFileFingerprint(file);
-        const saved = loadResumeState(projectId, fingerprint);
-        type InitShape = {
-          upload_id: string;
-          s3_key: string;
-          layer_id: string;
-          part_size: number;
-          total_parts: number;
-          dag_child_map_id: string;
-          dag_parent_map_id: string;
+    // Step 1: try to resume an interrupted prior upload of this same file.
+    const fingerprint = await computeFileFingerprint(file);
+    const saved = loadResumeState(projectId, fingerprint);
+    type InitShape = {
+      upload_id: string;
+      s3_key: string;
+      layer_id: string;
+      part_size: number;
+      total_parts: number;
+      dag_child_map_id: string;
+      dag_parent_map_id: string;
+    };
+    let init: InitShape | null = null;
+    const completedParts: { part_number: number; etag: string }[] = [];
+
+    if (saved) {
+      // Cross-reference localStorage with S3 (S3 is the source of truth).
+      // Saved upload_id may be expired / aborted; in that case start fresh.
+      const statusRes = await fetchMaybeAuth(
+        `/api/maps/${saved.dag_child_map_id}/upload-multipart-status?upload_id=${encodeURIComponent(saved.upload_id)}&s3_key=${encodeURIComponent(saved.s3_key)}`,
+      );
+      if (statusRes.ok) {
+        const status = (await statusRes.json()) as {
+          exists: boolean;
+          parts: { part_number: number; etag: string }[];
         };
-        let init: InitShape | null = null;
-        const completedParts: { part_number: number; etag: string }[] = [];
-
-        if (saved) {
-          // Cross-reference localStorage with S3 (S3 is the source of truth).
-          // Saved upload_id may be expired / aborted; in that case start fresh.
-          const statusRes = await fetchMaybeAuth(
-            `/api/maps/${saved.dag_child_map_id}/upload-multipart-status?upload_id=${encodeURIComponent(saved.upload_id)}&s3_key=${encodeURIComponent(saved.s3_key)}`,
-          );
-          if (statusRes.ok) {
-            const status = (await statusRes.json()) as {
-              exists: boolean;
-              parts: { part_number: number; etag: string }[];
-            };
-            if (status.exists && status.parts.length > 0) {
-              const s3Set = new Set(status.parts.map((p) => p.part_number));
-              const confirmed = saved.completed_parts.filter((p) => s3Set.has(p.part_number));
-              const pct = Math.round((confirmed.length / saved.total_parts) * 100);
-              track('file_upload_resume_available', {
-                project_id: projectId,
-                map_id: versionId,
-                file_id: fileId,
-                confirmed_parts: confirmed.length,
-                total_parts: saved.total_parts,
-                percent_complete: pct,
-                ...fileAnalytics(file),
-              });
-              const ok = window.confirm(
-                `Resume previous upload of "${saved.filename}"?\n\n` +
-                  `${confirmed.length} of ${saved.total_parts} chunks already on the server (~${pct}%).\n\n` +
-                  `OK = resume from where it left off.\n` +
-                  `Cancel = start over from 0%.`,
-              );
-              if (ok) {
-                track('file_upload_resume_selected', {
-                  project_id: projectId,
-                  map_id: versionId,
-                  file_id: fileId,
-                  confirmed_parts: confirmed.length,
-                  total_parts: saved.total_parts,
-                });
-                completedParts.push(...confirmed);
-                init = {
-                  upload_id: saved.upload_id,
-                  s3_key: saved.s3_key,
-                  layer_id: saved.layer_id,
-                  part_size: saved.part_size,
-                  total_parts: saved.total_parts,
-                  dag_child_map_id: saved.dag_child_map_id,
-                  dag_parent_map_id: saved.dag_parent_map_id,
-                };
-              }
-            }
-          }
-          if (!init) {
-            track('file_upload_resume_declined_or_expired', {
-              project_id: projectId,
-              map_id: versionId,
-              file_id: fileId,
-            });
-            clearResumeState(projectId, fingerprint);
-          }
-        }
-
-        if (!init) {
-          // Fresh init (no saved state, expired, or resume declined).
-          const initRes = await fetchMaybeAuth(
-            `/api/maps/${versionId}/upload-multipart-init?filename=${encodeURIComponent(uploadFilename)}&file_size=${payloadSize}`,
-            { method: 'POST', headers: { 'Content-Type': 'application/json' } },
-          );
-          if (!initRes.ok) {
-            const err = await initRes.json().catch(() => ({ detail: initRes.statusText }));
-            const error = new Error(typeof err.detail === 'string' ? err.detail : 'Failed to init multipart upload');
-            trackError('file_upload_init_failed', error, {
-              project_id: projectId,
-              map_id: versionId,
-              file_id: fileId,
-              http_status: initRes.status,
-              ...fileAnalytics(file),
-            });
-            throw error;
-          }
-          init = (await initRes.json()) as InitShape;
-          track('file_upload_multipart_initialized', {
+        if (status.exists && status.parts.length > 0) {
+          const s3Set = new Set(status.parts.map((p) => p.part_number));
+          const confirmed = saved.completed_parts.filter((p) => s3Set.has(p.part_number));
+          const pct = Math.round((confirmed.length / saved.total_parts) * 100);
+          track('file_upload_resume_available', {
             project_id: projectId,
-            map_id: versionId,
+            map_id: fromVersion,
             file_id: fileId,
-            layer_id: init.layer_id,
-            total_parts: init.total_parts,
-            part_size_bytes: init.part_size,
+            confirmed_parts: confirmed.length,
+            total_parts: saved.total_parts,
+            percent_complete: pct,
             ...fileAnalytics(file),
           });
-        }
-
-        const partSize = init.part_size;
-        const totalParts = init.total_parts;
-        // Persist initial resume state so a crash mid-upload is recoverable.
-        const persistResume = () => {
-          saveResumeState(projectId, fingerprint, {
-            upload_id: init.upload_id,
-            s3_key: init.s3_key,
-            layer_id: init.layer_id,
-            dag_child_map_id: init.dag_child_map_id,
-            dag_parent_map_id: init.dag_parent_map_id,
-            total_parts: init.total_parts,
-            part_size: init.part_size,
-            completed_parts: [...completedParts],
-            filename: file.name,
-            file_size: file.size,
-            created_at: Date.now(),
-          });
-        };
-        persistResume();
-
-        // Track bytes-in-flight per part so the bar reflects ALL streams,
-        // not just completed parts. High-water mark prevents the bar from
-        // ever moving backward when a part fails and resets to 0.
-        const inFlightBytes = new Map<number, number>();
-        // Resumed parts count as already-completed bytes. Last part may be smaller.
-        let completedBytes = Math.min(payloadSize, completedParts.length * partSize);
-        let highWaterPercent = 0;
-
-        // XHR progress events fire 30-60 times/sec across 6 streams. Re-rendering
-        // React on every event burns the laptop's CPU for no visual benefit.
-        // Only update state when the displayed percentage actually changes.
-        let lastDisplayedPercent = -1;
-        const updateProgress = () => {
-          let inFlight = 0;
-          for (const v of inFlightBytes.values()) inFlight += v;
-          const totalUploaded = completedBytes + inFlight;
-          const raw = Math.min(90, Math.round((totalUploaded / payloadSize) * 90));
-          if (raw > highWaterPercent) highWaterPercent = raw;
-          if (highWaterPercent === lastDisplayedPercent) return;
-          lastDisplayedPercent = highWaterPercent;
-          updateUploadFile(fileId, { progress: highWaterPercent, phase: 'Uploading bytes' });
-        };
-
-        const putPartOnce = (partUrl: string, blob: Blob, partNum: number): Promise<XMLHttpRequest> => {
-          return new Promise<XMLHttpRequest>((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            // 15 min per 10 MB chunk tolerates slow rural connections while
-            // still failing dead network requests eventually.
-            xhr.timeout = 15 * 60 * 1000;
-            xhr.upload.addEventListener('progress', (ev) => {
-              if (ev.lengthComputable) {
-                inFlightBytes.set(partNum, ev.loaded);
-                updateProgress();
-              }
+          const ok = window.confirm(
+            `Resume previous upload of "${saved.filename}"?\n\n` +
+              `${confirmed.length} of ${saved.total_parts} chunks already on the server (~${pct}%).\n\n` +
+              `OK = resume from where it left off.\n` +
+              `Cancel = start over from 0%.`,
+          );
+          if (ok) {
+            track('file_upload_resume_selected', {
+              project_id: projectId,
+              map_id: fromVersion,
+              file_id: fileId,
+              confirmed_parts: confirmed.length,
+              total_parts: saved.total_parts,
             });
-            xhr.addEventListener('load', () => {
-              if (xhr.status >= 200 && xhr.status < 300) resolve(xhr);
-              else reject(new Error(refusedWithoutWords(xhr.status)));
-            });
-            xhr.addEventListener('error', () => reject(new Error('The connection dropped during the upload. Try again.')));
-            xhr.addEventListener('timeout', () => reject(new Error('timeout')));
-            xhr.addEventListener('abort', () => reject(new Error('aborted')));
-            xhr.open('PUT', partUrl);
-            xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-            xhr.send(blob);
-          });
-        };
-
-        const uploadPart = async (partNum: number): Promise<void> => {
-          const start = (partNum - 1) * partSize;
-          const end = Math.min(start + partSize, payloadSize);
-          const blob = payload.slice(start, end);
-
-          // Up to 4 attempts per part with exponential backoff (1s, 2s, 4s).
-          let lastErr: unknown = null;
-          for (let attempt = 0; attempt < 4; attempt++) {
-            try {
-              inFlightBytes.set(partNum, 0);
-              const partUrl =
-                `/api/maps/${init.dag_child_map_id}/upload-multipart-part` +
-                `?upload_id=${encodeURIComponent(init.upload_id)}` +
-                `&s3_key=${encodeURIComponent(init.s3_key)}` +
-                `&part_number=${partNum}`;
-              const resp = await putPartOnce(partUrl, blob, partNum);
-              const parsed = JSON.parse(resp.responseText || '{}') as { etag?: string };
-              const etag = parsed.etag || '';
-              if (!etag) throw new Error('missing ETag from upload part');
-              completedParts.push({ part_number: partNum, etag });
-              inFlightBytes.delete(partNum);
-              completedBytes += end - start;
-              updateProgress();
-              // Persist after each successful part so a crash leaves us
-              // recoverable from this exact point.
-              persistResume();
-              return;
-            } catch (e) {
-              lastErr = e;
-              inFlightBytes.delete(partNum);
-              if (attempt < 3) {
-                await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
-              }
-            }
+            completedParts.push(...confirmed);
+            init = {
+              upload_id: saved.upload_id,
+              s3_key: saved.s3_key,
+              layer_id: saved.layer_id,
+              part_size: saved.part_size,
+              total_parts: saved.total_parts,
+              dag_child_map_id: saved.dag_child_map_id,
+              dag_parent_map_id: saved.dag_parent_map_id,
+            };
           }
-          throw new Error(`Part ${partNum} failed after 4 attempts: ${(lastErr as Error)?.message ?? 'unknown'}`);
-        };
-
-        // Workers pull from a shared queue → true bounded concurrency.
-        // Skip parts already confirmed by S3 (resumed uploads).
-        const completedSet = new Set(completedParts.map((p) => p.part_number));
-        const queue = Array.from({ length: totalParts }, (_, i) => i + 1).filter((pn) => !completedSet.has(pn));
-        // Initial paint: show resumed % immediately so user sees "Resumed at 67%"
-        // not "0% then jumps".
-        updateProgress();
-        const worker = async (): Promise<void> => {
-          while (queue.length > 0) {
-            const pn = queue.shift();
-            if (pn === undefined) return;
-            await uploadPart(pn);
-          }
-        };
-        const workerCount = Math.min(MULTIPART_CONCURRENCY, queue.length || 1);
-        const byteUploadStartedAt = Date.now();
-        await Promise.all(Array.from({ length: workerCount }, () => worker()));
-        trackDuration('file_upload_bytes_sent', byteUploadStartedAt, {
-          project_id: projectId,
-          map_id: versionId,
-          file_id: fileId,
-          layer_id: init.layer_id,
-          worker_count: workerCount,
-          total_parts: totalParts,
-          skipped_parts: completedSet.size,
-          ...fileAnalytics(file),
-        });
-
-        updateUploadFile(fileId, { progress: 92, phase: 'Assembling uploaded parts' });
-
-        // Complete multipart upload (assembles parts in S3). Send the upload
-        // filename — backend strips .gz and decompresses if needed.
-        // Long timeout: S3 has to assemble all parts. For 60+ parts on a
-        // 3 GB file this can take a couple of minutes. Default 30s aborts.
-        const assembleStartedAt = Date.now();
-        const assembleRes = await fetchMaybeAuth(`/api/maps/${init.dag_child_map_id}/upload-multipart-complete`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(10 * 60 * 1000),
-          body: JSON.stringify({
-            s3_key: init.s3_key,
-            upload_id: init.upload_id,
-            parts: completedParts,
-            layer_id: init.layer_id,
-            filename: uploadFilename,
-            add_layer_to_map: true,
-          }),
-        });
-        if (!assembleRes.ok) {
-          const err = await assembleRes.json().catch(() => ({ detail: assembleRes.statusText }));
-          const error = new Error(typeof err.detail === 'string' ? err.detail : 'Failed to assemble multipart upload');
-          trackError('file_upload_assemble_failed', error, {
-            project_id: projectId,
-            map_id: versionId,
-            file_id: fileId,
-            layer_id: init.layer_id,
-            http_status: assembleRes.status,
-          });
-          throw error;
         }
-        trackDuration('file_upload_assembled', assembleStartedAt, {
+      }
+      if (!init) {
+        track('file_upload_resume_declined_or_expired', {
           project_id: projectId,
-          map_id: versionId,
+          map_id: fromVersion,
           file_id: fileId,
-          layer_id: init.layer_id,
-          total_parts: completedParts.length,
         });
-
-        updateUploadFile(fileId, { progress: 95, phase: 'Preparing map layer' });
-
-        // Process the uploaded file (same as single-PUT flow). Backend
-        // strips .gz from filename and decompresses before processing.
-        // Long timeout: backend downloads from S3, runs preprocessing
-        // (gunzip if compressed, COG generation, raster reprojection, etc).
-        // For a 3 GB file this is 5-15 minutes. Default 30s aborts.
-        const processStartedAt = Date.now();
-        const completeRes = await fetchMaybeAuth(`/api/maps/${init.dag_child_map_id}/upload-complete`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(60 * 60 * 1000),
-          body: JSON.stringify({
-            s3_key: init.s3_key,
-            layer_id: init.layer_id,
-            filename: uploadFilename,
-            add_layer_to_map: true,
-            conversation_id: conversationId,
-          }),
-        });
-        if (!completeRes.ok) {
-          const err = await completeRes.json().catch(() => ({ detail: completeRes.statusText }));
-          const error = new Error(typeof err.detail === 'string' ? err.detail : 'Processing failed after upload');
-          trackError('file_upload_processing_failed', error, {
-            project_id: projectId,
-            map_id: versionId,
-            file_id: fileId,
-            layer_id: init.layer_id,
-            http_status: completeRes.status,
-          });
-          throw error;
-        }
-        const completePayload = (await completeRes.json()) as UploadResponse;
-        trackDuration('file_upload_processed', processStartedAt, {
-          project_id: projectId,
-          map_id: versionId,
-          file_id: fileId,
-          layer_id: completePayload.id ?? init.layer_id,
-          layer_type: completePayload.type,
-          ...fileAnalytics(file),
-        });
-        updateUploadFile(fileId, { progress: 98, phase: 'Opening raster tiles' });
-
-        if (completePayload?.type === 'raster' && completePayload?.id) {
-          await waitForRasterRenderReady(completePayload.id, fileId);
-        }
-
-        // Successful round trip: resume state is no longer needed.
         clearResumeState(projectId, fingerprint);
-        trackDuration('file_upload_ready', uploadStartedAt, {
+      }
+    }
+
+    if (!init) {
+      // Fresh init (no saved state, expired, or resume declined).
+      const initRes = await fetchMaybeAuth(
+        `/api/maps/${fromVersion}/upload-multipart-init?filename=${encodeURIComponent(uploadFilename)}&file_size=${payloadSize}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+      );
+      if (!initRes.ok) {
+        const err = await initRes.json().catch(() => ({ detail: initRes.statusText }));
+        const error = new Error(typeof err.detail === 'string' ? err.detail : 'Failed to init multipart upload');
+        trackError('file_upload_init_failed', error, {
           project_id: projectId,
-          map_id: versionId,
+          map_id: fromVersion,
           file_id: fileId,
-          layer_id: completePayload.id ?? init.layer_id,
-          layer_type: completePayload.type,
-          path: 'multipart_proxy',
+          http_status: initRes.status,
           ...fileAnalytics(file),
         });
-        return completePayload;
+        throw error;
       }
-
-      // --- Single PUT for small files (< 50 MB) ---
-      const presignRes = await fetchMaybeAuth(`/api/maps/${versionId}/upload-presign?filename=${encodeURIComponent(file.name)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      init = (await initRes.json()) as InitShape;
+      track('file_upload_multipart_initialized', {
+        project_id: projectId,
+        map_id: fromVersion,
+        file_id: fileId,
+        layer_id: init.layer_id,
+        total_parts: init.total_parts,
+        part_size_bytes: init.part_size,
+        ...fileAnalytics(file),
       });
-      if (!presignRes.ok) {
-        const err = await presignRes.json().catch(() => ({ detail: presignRes.statusText }));
-        const d = err.detail;
-        throw new Error(typeof d === 'string' ? d : d ? JSON.stringify(d) : 'Failed to get upload URL');
-      }
-      const presign = (await presignRes.json()) as {
-        upload_url: string;
-        s3_key: string;
-        layer_id: string;
-        dag_child_map_id: string;
-        dag_parent_map_id: string;
-      };
+    }
 
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.upload.addEventListener('progress', (event) => {
-          if (event.lengthComputable) {
-            const progress = Math.round((event.loaded / event.total) * 95);
-            updateUploadFile(fileId, { progress, phase: 'Uploading bytes' });
-          }
+    const partSize = init.part_size;
+    const totalParts = init.total_parts;
+    // Persist initial resume state so a crash mid-upload is recoverable.
+    const persistResume = () => {
+      saveResumeState(projectId, fingerprint, {
+        upload_id: init.upload_id,
+        s3_key: init.s3_key,
+        layer_id: init.layer_id,
+        dag_child_map_id: init.dag_child_map_id,
+        dag_parent_map_id: init.dag_parent_map_id,
+        total_parts: init.total_parts,
+        part_size: init.part_size,
+        completed_parts: [...completedParts],
+        filename: file.name,
+        file_size: file.size,
+        created_at: Date.now(),
+      });
+    };
+    persistResume();
+
+    // Track bytes-in-flight per part so the bar reflects ALL streams,
+    // not just completed parts. High-water mark prevents the bar from
+    // ever moving backward when a part fails and resets to 0.
+    const inFlightBytes = new Map<number, number>();
+    // Resumed parts count as already-completed bytes. Last part may be smaller.
+    let completedBytes = Math.min(payloadSize, completedParts.length * partSize);
+    let highWaterPercent = 0;
+
+    // XHR progress events fire 30-60 times/sec across 6 streams. Re-rendering
+    // React on every event burns the laptop's CPU for no visual benefit.
+    // Only update state when the displayed percentage actually changes.
+    let lastDisplayedPercent = -1;
+    const updateProgress = () => {
+      let inFlight = 0;
+      for (const v of inFlightBytes.values()) inFlight += v;
+      const totalUploaded = completedBytes + inFlight;
+      const raw = Math.min(90, Math.round((totalUploaded / payloadSize) * 90));
+      if (raw > highWaterPercent) highWaterPercent = raw;
+      if (highWaterPercent === lastDisplayedPercent) return;
+      lastDisplayedPercent = highWaterPercent;
+      updateUploadFile(fileId, { progress: highWaterPercent, phase: 'Uploading bytes' });
+    };
+
+    const uploadPart = async (partNum: number): Promise<void> => {
+      const start = (partNum - 1) * partSize;
+      const end = Math.min(start + partSize, payloadSize);
+      const partUrl =
+        `/api/maps/${init.dag_child_map_id}/upload-multipart-part` +
+        `?upload_id=${encodeURIComponent(init.upload_id)}` +
+        `&s3_key=${encodeURIComponent(init.s3_key)}` +
+        `&part_number=${partNum}`;
+      const answer = await sendPiece(partUrl, payload.slice(start, end), (bytes) => {
+        inFlightBytes.set(partNum, bytes);
+        updateProgress();
+      });
+      const { etag } = JSON.parse(answer || '{}') as { etag?: string };
+      if (!etag) throw new Error('The server did not confirm a part of the file. Add it again to carry on.');
+      completedParts.push({ part_number: partNum, etag });
+      inFlightBytes.delete(partNum);
+      completedBytes += end - start;
+      updateProgress();
+      // Persist after each successful part so a crash leaves us
+      // recoverable from this exact point.
+      persistResume();
+    };
+
+    // Workers pull from a shared queue → true bounded concurrency.
+    // Skip parts already confirmed by S3 (resumed uploads).
+    const completedSet = new Set(completedParts.map((p) => p.part_number));
+    const queue = Array.from({ length: totalParts }, (_, i) => i + 1).filter((pn) => !completedSet.has(pn));
+    // Initial paint: show resumed % immediately so user sees "Resumed at 67%"
+    // not "0% then jumps".
+    updateProgress();
+    const worker = async (): Promise<void> => {
+      while (queue.length > 0) {
+        const pn = queue.shift();
+        if (pn === undefined) return;
+        await uploadPart(pn);
+      }
+    };
+    const workerCount = Math.min(MULTIPART_CONCURRENCY, queue.length || 1);
+    const byteUploadStartedAt = Date.now();
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    trackDuration('file_upload_bytes_sent', byteUploadStartedAt, {
+      project_id: projectId,
+      map_id: fromVersion,
+      file_id: fileId,
+      layer_id: init.layer_id,
+      worker_count: workerCount,
+      total_parts: totalParts,
+      skipped_parts: completedSet.size,
+      ...fileAnalytics(file),
+    });
+
+    updateUploadFile(fileId, { progress: 92, phase: 'Assembling uploaded parts' });
+
+    // Complete multipart upload (assembles parts in S3). Send the upload
+    // filename — backend strips .gz and decompresses if needed.
+    // Long timeout: S3 has to assemble all parts. For 60+ parts on a
+    // 3 GB file this can take a couple of minutes. Default 30s aborts.
+    const assembleStartedAt = Date.now();
+    const assembleRes = await fetchMaybeAuth(`/api/maps/${init.dag_child_map_id}/upload-multipart-complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(10 * 60 * 1000),
+      body: JSON.stringify({
+        s3_key: init.s3_key,
+        upload_id: init.upload_id,
+        parts: completedParts,
+        layer_id: init.layer_id,
+        filename: uploadFilename,
+        add_layer_to_map: true,
+      }),
+    });
+    if (!assembleRes.ok) {
+      const err = await assembleRes.json().catch(() => ({ detail: assembleRes.statusText }));
+      const error = new Error(typeof err.detail === 'string' ? err.detail : 'Failed to assemble multipart upload');
+      trackError('file_upload_assemble_failed', error, {
+        project_id: projectId,
+        map_id: fromVersion,
+        file_id: fileId,
+        layer_id: init.layer_id,
+        http_status: assembleRes.status,
+      });
+      throw error;
+    }
+    trackDuration('file_upload_assembled', assembleStartedAt, {
+      project_id: projectId,
+      map_id: fromVersion,
+      file_id: fileId,
+      layer_id: init.layer_id,
+      total_parts: completedParts.length,
+    });
+
+    updateUploadFile(fileId, { progress: 95, phase: 'Preparing map layer' });
+
+    // Process the uploaded file (same as single-PUT flow). Backend
+    // strips .gz from filename and decompresses before processing.
+    // Long timeout: backend downloads from S3, runs preprocessing
+    // (gunzip if compressed, COG generation, raster reprojection, etc).
+    // For a 3 GB file this is 5-15 minutes. Default 30s aborts.
+    const processStartedAt = Date.now();
+    const completeRes = await fetchMaybeAuth(`/api/maps/${init.dag_child_map_id}/upload-complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(60 * 60 * 1000),
+      body: JSON.stringify({
+        s3_key: init.s3_key,
+        layer_id: init.layer_id,
+        filename: uploadFilename,
+        add_layer_to_map: true,
+        conversation_id: conversationId,
+      }),
+    }).catch(() => null);
+    let completePayload: UploadResponse;
+    if (!completeRes || stoppedWaiting(completeRes.status)) {
+      // The request was cut off, not the work: ask until it is done.
+      const { dag_child_map_id, s3_key, layer_id } = init;
+      completePayload = await waitForOutcome<UploadResponse>(() =>
+        fetchMaybeAuth(
+          `/api/maps/${dag_child_map_id}/upload-outcome?s3_key=${encodeURIComponent(s3_key)}&layer_id=${encodeURIComponent(layer_id)}`,
+        ),
+      );
+    } else if (completeRes.ok) {
+      completePayload = (await completeRes.json()) as UploadResponse;
+    } else {
+      const err = await completeRes.json().catch(() => ({}));
+      const error = new Error(typeof err.detail === 'string' ? err.detail : refusedWithoutWords(completeRes.status));
+      trackError('file_upload_processing_failed', error, {
+        project_id: projectId,
+        map_id: fromVersion,
+        file_id: fileId,
+        layer_id: init.layer_id,
+        http_status: completeRes.status,
+      });
+      throw error;
+    }
+    newestVersionRef.current = completePayload.dag_child_map_id ?? newestVersionRef.current;
+    next();
+    trackDuration('file_upload_processed', processStartedAt, {
+      project_id: projectId,
+      map_id: fromVersion,
+      file_id: fileId,
+      layer_id: completePayload.id ?? init.layer_id,
+      layer_type: completePayload.type,
+      ...fileAnalytics(file),
+    });
+    updateUploadFile(fileId, { progress: 98, phase: 'Opening raster tiles' });
+
+    if (completePayload?.type === 'raster' && completePayload?.id) {
+      await waitForRasterRenderReady(completePayload.id, fileId);
+    }
+
+    // Successful round trip: resume state is no longer needed.
+    clearResumeState(projectId, fingerprint);
+    trackDuration('file_upload_ready', uploadStartedAt, {
+      project_id: projectId,
+      map_id: fromVersion,
+      file_id: fileId,
+      layer_id: completePayload.id ?? init.layer_id,
+      layer_type: completePayload.type,
+      path: 'multipart_proxy',
+      ...fileAnalytics(file),
+    });
+    return completePayload;
+  };
+
+  const uploadFile = useMutation({
+    retry: false,
+    // Wait for the files before this one; `photos` are packed into one set first.
+    mutationFn: async ({ file, fileId, photos }: { file: File; fileId: string; photos?: File[] }): Promise<UploadResponse> => {
+      const leave = await uploadTurnsRef.current.take();
+      try {
+        if (!photos) return await sendFile(file, fileId, leave);
+        const set = await photoSetZip(photos, (share) =>
+          updateUploadFile(fileId, { phase: `Reading photos, ${Math.round(share * 100)}%` }),
+        ).catch(() => {
+          throw new Error("A photo couldn't be read. Check that the card or drive is still connected, then add them again.");
         });
-        xhr.addEventListener('load', () => {
-          if (xhr.status >= 200 && xhr.status < 300) resolve();
-          else reject(new Error(`The upload was refused (error ${xhr.status}). Try again.`));
-        });
-        xhr.addEventListener('error', () => reject(new Error('The connection dropped during the upload. Try again.')));
-        xhr.open('PUT', presign.upload_url);
-        xhr.send(file);
-      });
-
-      updateUploadFile(fileId, { progress: 97, phase: 'Preparing map layer' });
-
-      const completeRes = await fetchMaybeAuth(`/api/maps/${presign.dag_child_map_id}/upload-complete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          s3_key: presign.s3_key,
-          layer_id: presign.layer_id,
-          filename: file.name,
-          add_layer_to_map: true,
-          conversation_id: conversationId,
-        }),
-      });
-      if (!completeRes.ok) {
-        const err = await completeRes.json().catch(() => ({ detail: completeRes.statusText }));
-        const d2 = err.detail;
-        throw new Error(typeof d2 === 'string' ? d2 : d2 ? JSON.stringify(d2) : 'Processing failed after upload');
+        return await sendFile(set, fileId, leave);
+      } finally {
+        leave();
       }
-
-      const completePayload = await completeRes.json();
-      updateUploadFile(fileId, { progress: 98, phase: 'Opening raster tiles' });
-      if (completePayload?.type === 'raster' && completePayload?.id) {
-        await waitForRasterRenderReady(completePayload.id, fileId);
-      }
-      return completePayload;
     },
     onSuccess: (response, { fileId }) => {
       toast.success(`${response.name} added`);
@@ -1159,10 +1099,10 @@ export default function ProjectView() {
         queryClient.invalidateQueries({ queryKey: ['project', projectId, 'conversations'] });
       }
 
-      // Navigate to the new child map if dag_child_map_id is present
+      // Navigate to the new child map if dag_child_map_id is present (to the next file's, if that is done already)
       if (response.dag_child_map_id) {
         setTimeout(() => {
-          navigate(`/project/${projectId}/${response.dag_child_map_id}`);
+          navigate(`/project/${projectId}/${newestVersionRef.current}`);
         }, 1000);
       } else {
         // Fallback: refresh the current map data
@@ -1198,9 +1138,12 @@ export default function ProjectView() {
       if (!versionId || acceptedFiles.length === 0) return;
 
       const maxFileSize = 5 * 1024 * 1024 * 1024; // 5GB in bytes
+      const { photos, others } = splitPhotoSet(acceptedFiles);
+      const photoProblem = photoSetProblem(photos);
+      if (photoProblem) toast.error(photoProblem);
 
       // Filter out files that are too large
-      const validFiles = acceptedFiles.filter((file) => {
+      const validFiles = others.filter((file) => {
         if (file.size > maxFileSize) {
           toast.error(`File "${file.name}" is too large. Files over 5GB aren't supported yet.`);
           track('file_upload_rejected', {
@@ -1214,6 +1157,13 @@ export default function ProjectView() {
         return true;
       });
 
+      const photoSet = photos.length > 0 && !photoProblem ? new File([], photoSetName(photos)) : null;
+      if (photoSet) {
+        toast.info(
+          `${photos.length} photos will be added as one set, each shown where it was taken. For a field map, add the joined image (GeoTIFF).`,
+        );
+        validFiles.push(photoSet);
+      }
       if (validFiles.length === 0) return;
 
       // Create uploading file entries
@@ -1237,9 +1187,9 @@ export default function ProjectView() {
         });
       }
 
-      // Start uploading each file
-      newUploadingFiles.forEach((uploadingFile) => {
-        uploadFile.mutate({ file: uploadingFile.file, fileId: uploadingFile.id });
+      // Each waits for its turn
+      newUploadingFiles.forEach(({ file, id }) => {
+        uploadFile.mutate({ file, fileId: id, photos: file === photoSet ? photos : undefined });
       });
     },
     [projectId, versionId, uploadFile],
