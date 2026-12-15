@@ -324,3 +324,38 @@ async def test_insurance_report_tells_sage_which_sources_did_not_arrive_in_time(
     assert "say plainly which are missing" in result["instruction"]
     assert "data" not in result
     json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_agri_indices_layer_leaves_out_a_district_too_cloudy_to_tell(monkeypatch):
+    """An unknown NDVI was written into the layer as 0, which the map colours as bare ground."""
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+
+    from src.routes import message_routes, websocket
+
+    @asynccontextmanager
+    async def nothing(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr(message_routes, "_ensure_rwanda_postgis_connection", AsyncMock(return_value="C1"))
+    monkeypatch.setattr(websocket, "kue_ephemeral_action", nothing)
+
+    indices = ("ndvi", "evi", "ndwi", "savi", "ndre", "ndbi")
+
+    def cached(name, value):
+        values = {f"{i}_{stat}": value for i in indices for stat in ("mean", "std")}
+        return {"admin_name": name, "parent_name": None, "week_start": date(2026, 12, 8), "valid_pixels": 10,
+                "computed_at": datetime(2026, 12, 15), **values}
+
+    ctx = _make_ctx({"admin_level": "district"})
+    ctx.conn.transaction = nothing
+    ctx.conn.fetch = AsyncMock(side_effect=[
+        [{"name": "Bugesera", "geom": "{}"}, {"name": "Nyabihu", "geom": "{}"}],
+        [cached("Bugesera", 0.5), cached("Nyabihu", None)],
+    ])
+    result = await execute_legacy_tool("get_agri_indices", ctx)
+
+    assert {r["name"]: r["ndvi_mean"] for r in result["agri_indices"]} == {"Bugesera": 0.5, "Nyabihu": None}
+    insert = next(c.args for c in ctx.conn.execute.await_args_list if "INSERT INTO map_layers" in c.args[0])
+    assert any("Bugesera" in str(a) for a in insert) and not any("Nyabihu" in str(a) for a in insert)
