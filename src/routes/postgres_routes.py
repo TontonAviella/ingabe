@@ -29,6 +29,7 @@ import logging
 from fastapi import File, UploadFile, Form
 from src.dependencies.redis_client import get_redis_client
 import tempfile
+from starlette.requests import ClientDisconnect
 from starlette.responses import (
     JSONResponse as StarletteJSONResponse,
 )
@@ -78,6 +79,7 @@ redis = get_redis_client()
 
 
 # Upload models — imported from src.upload.models (canonical location)
+from src.upload import outcomes as upload_outcomes  # noqa: E402
 from src.upload.keys import NotYourUpload, check_upload_key, upload_key  # noqa: E402
 from src.upload.models import (  # noqa: E402
     VectorProcessingResult,
@@ -915,6 +917,7 @@ class MultipartStatusResponse(BaseModel):
 
 
 MULTIPART_CHUNK_SIZE = 10 * 1024 * 1024  # 10 MB
+_CLIENT_CLOSED_REQUEST = 499  # nginx's status for it; nobody receives it, it keeps the request out of the 5xx counts
 
 
 def _use_r2_transit() -> bool:
@@ -1077,7 +1080,11 @@ async def upload_multipart_part(
         raise HTTPException(status_code=400, detail="part_number must be >= 1")
     _own_upload(s3_key, session)
 
-    body = await request.body()
+    try:
+        body = await request.body()
+    except ClientDisconnect:
+        # The person's connection dropped or the page closed; the browser sends the part again. Not a server fault.
+        return Response(status_code=_CLIENT_CLOSED_REQUEST)
     if not body:
         raise HTTPException(status_code=400, detail="Empty upload part")
 
@@ -1688,6 +1695,43 @@ async def complete_layer_upload(
     mundi_map: MundiMap = Depends(edit_map),
     session: UserContext = Depends(verify_session_required),
 ):
+    """Finalise a layer that was uploaded directly to S3 via presigned URL (see _finish_upload).
+
+    How it ended is also kept for GET upload-outcome: a browser whose request was cut off asks there.
+    """
+    _own_upload(body.s3_key, session, project_id=mundi_map.project_id, layer_id=body.layer_id)
+    await upload_outcomes.start(body.layer_id)
+    try:
+        response = await _finish_upload(map_id, body, background_tasks, mundi_map, session)
+    except HTTPException as e:
+        await upload_outcomes.failed(body.layer_id, str(e.detail))
+        raise
+    await upload_outcomes.done(body.layer_id, response.model_dump(mode="json"))
+    return response
+
+
+@router.get(
+    "/{map_id}/upload-outcome",
+    operation_id="get_upload_outcome",
+    summary="How preparing an upload ended: working, done (with the layer) or failed (with the reason)",
+)
+async def get_upload_outcome(
+    map_id: str,
+    s3_key: str,
+    layer_id: str,
+    session: UserContext = Depends(verify_session_required),
+) -> dict[str, Any]:
+    _own_upload(s3_key, session, layer_id=layer_id)
+    return await upload_outcomes.read(layer_id)
+
+
+async def _finish_upload(
+    map_id: str,
+    body: CompleteUploadRequest,
+    background_tasks: BackgroundTasks,
+    mundi_map: MundiMap,
+    session: UserContext,
+) -> LayerUploadResponse:
     """Finalise a layer that was uploaded directly to S3 via presigned URL.
 
     Downloads the file from S3 to a temp path, runs format-specific
@@ -1701,7 +1745,6 @@ async def complete_layer_upload(
 
     started_at = time.monotonic()
     user_id = session.get_user_id()
-    _own_upload(body.s3_key, session, project_id=mundi_map.project_id, layer_id=body.layer_id)
     bucket_name = get_bucket_name()
     s3_client = await get_async_s3_client()
 

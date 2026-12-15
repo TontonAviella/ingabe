@@ -27,7 +27,11 @@ in `src/routes/layer_router.py`. Switch: `PHOTO_INSPECTIONS` (off by default; re
   GPS position, is accepted as before; model files in it are ignored. Nothing about what is accepted changed, and the
   message gives no flight or data-collection instructions. With the switch off, a model ZIP gets the shapefile
   message as before.
-- Out of scope for now: a dropped folder of photos (each photo becomes its own 1-photo inspection).
+- Two or more JPGs added together in the browser (chosen, dropped, or a dropped folder) are one inspection: the
+  browser sends them as one ZIP named "N photos" (`frontendts/src/lib/photoSet.ts`), whose limits are the ones below.
+  The photos are stored, not compressed again, and never read into memory whole. Two photos with the same name (two
+  card folders) are both kept. The same photos always make the same ZIP, so an interrupted upload resumes when they
+  are added again. Other files added with them upload as themselves.
 
 ## Limits (constants in the owner module)
 

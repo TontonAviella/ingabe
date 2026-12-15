@@ -132,8 +132,10 @@ jobs:
 
       - name: Start services for E2E
         # FIELD_TAPS=1: the field panel the browser test opens (e2e/field-flights.spec.ts) is behind this switch.
+        # PHOTO_INSPECTIONS=1: photos added together become one set (e2e/many-photos.spec.ts), as on the server.
         env:
           FIELD_TAPS: "1"
+          PHOTO_INSPECTIONS: "1"
         run: |
           docker compose up -d app
           # Wait for the app to be healthy

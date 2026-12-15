@@ -451,3 +451,28 @@ async def test_dispatch_looks_inside_the_file_only_with_the_switch_on(tmp_path, 
     assert isinstance(await handler_for(".jpg", str(jpg)), RasterUploadHandler)
     assert not isinstance(await handler_for(".zip", str(zipped)), PhotoSetUploadHandler)
     assert isinstance(await handler_for(".zip", str(model)), VectorUploadHandler)
+
+
+@pytest.mark.anyio
+async def test_how_an_upload_ended_is_kept_for_a_browser_that_was_cut_off(auth_client, switch_on):
+    created = await _new_map(auth_client, "Cut off")
+
+    async def outcome(init: dict) -> dict:
+        response = await auth_client.get(f"/api/maps/{init['dag_child_map_id']}/upload-outcome",
+                                         params={"s3_key": init["s3_key"], "layer_id": init["layer_id"]})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    init, done = await _browser_upload(auth_client, created["id"], "tower.zip", photo_zip(_three_tower_photos()))
+    assert done.status_code == 200, done.text
+    assert await outcome(init) == {"state": "done", "layer": done.json()}
+
+    no_gps = photo_zip([("a.JPG", drone_jpg(None, None)), ("b.JPG", drone_jpg(None, None))])
+    init, done = await _browser_upload(auth_client, created["id"], "no-gps.zip", no_gps)
+    assert done.status_code == 400
+    assert await outcome(init) == {"state": "failed", "detail": done.json()["detail"]}
+
+    init["layer_id"] = "Lnotpreparedy"
+    response = await auth_client.get(f"/api/maps/{init['dag_child_map_id']}/upload-outcome",
+                                     params={"s3_key": init["s3_key"], "layer_id": init["layer_id"]})
+    assert response.status_code == 403, "only the caller's own upload of that layer"
