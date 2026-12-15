@@ -150,6 +150,36 @@ tests:
         alertname: AICreditEndsVerySoon
         exp_alerts: []
 
+  # The credit date on file is in the past (10 minutes after the epoch): say so once, never "ends within 2 days".
+  - interval: 5m
+    input_series:
+      - series: 'sage_llm_credit_expires_timestamp_seconds{job="mundi-app"}'
+        values: '600x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AICreditEndsVerySoon
+        exp_alerts:
+          - exp_labels: {area: ai-model, severity: critical, job: mundi-app}
+            exp_annotations:
+              where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
+              summary: The AI model's paid credit ends within 2 days
+      - eval_time: 5m
+        alertname: AICreditDatePassed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AICreditEndsVerySoon
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AICreditEndsSoon
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AICreditDatePassed
+        exp_alerts:
+          - exp_labels: {area: ai-model, severity: warning, job: mundi-app}
+            exp_annotations:
+              where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
+              summary: The credit end date in our settings has passed; check the provider's billing page and set the new date
+
   # Dagster: the drought scan's latest run failed and the scheduler stopped reporting in.
   - interval: 1m
     input_series:

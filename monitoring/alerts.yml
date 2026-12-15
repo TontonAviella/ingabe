@@ -172,7 +172,8 @@ groups:
           where: "AI provider status, error kinds in Grafana: AI model"
           summary: The AI model failed 3 or more Sage turns in the last hour
       - alert: AICreditEndsSoon
-        expr: (sage_llm_credit_expires_timestamp_seconds - time()) < 7 * 86400
+        # Only while the date is ahead: a date already past is AICreditDatePassed, not "ends soon".
+        expr: ((sage_llm_credit_expires_timestamp_seconds - time()) < 7 * 86400) >= 0
         labels:
           severity: warning
           area: ai-model
@@ -180,13 +181,23 @@ groups:
           where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
           summary: The AI model's paid credit ends within 7 days; then Sage stops answering
       - alert: AICreditEndsVerySoon
-        expr: (sage_llm_credit_expires_timestamp_seconds - time()) < 2 * 86400
+        expr: ((sage_llm_credit_expires_timestamp_seconds - time()) < 2 * 86400) >= 0
         labels:
           severity: critical
           area: ai-model
         annotations:
           where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
           summary: The AI model's paid credit ends within 2 days
+      # The date is typed by hand, so it goes stale after a top-up (2026-12-05 passed and "ends within 2 days" kept
+      # coming while the model answered). A real refusal is AIModelCreditOrKeyRefused.
+      - alert: AICreditDatePassed
+        expr: (sage_llm_credit_expires_timestamp_seconds - time()) < 0
+        labels:
+          severity: warning
+          area: ai-model
+        annotations:
+          where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
+          summary: The credit end date in our settings has passed; check the provider's billing page and set the new date
 
   - name: dagster
     rules:

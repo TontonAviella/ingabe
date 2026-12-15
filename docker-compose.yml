@@ -409,6 +409,9 @@ services:
         condition: service_completed_successfully
     environment:
       - DAGSTER_HOME=/app/dagster_home
+      # How long the daemon waits for the code server to start a run. At Dagster's default of 60 s a slow start
+      # was marked failed 10 s before its process came up (field NDVI, 2026-12-15).
+      - DAGSTER_GRPC_TIMEOUT_SECONDS=${DAGSTER_GRPC_TIMEOUT_SECONDS:-300}
       - DAGSTER_PG_URL=postgresql://${POSTGRES_USER:-mundiuser}:${POSTGRES_PASSWORD:-changeme}@${POSTGRES_HOST:-postgresdb}:${POSTGRES_PORT:-5432}/dagster
       - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:-s3user}
       - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:-changeme}
