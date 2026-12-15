@@ -139,3 +139,27 @@ async def test_district_ndvi_map_says_which_levels_have_values(auth_client):
     levels = {x["level"]: x for x in r.json()["levels"]}
     assert levels["district"]["has_values"] is True
     assert levels["village"] == {"level": "village", "has_values": False, "values_from": "district"}
+
+
+@pytest.mark.anyio
+async def test_district_ndvi_map_keeps_the_last_clear_week(auth_client):
+    """A newer week too cloudy to tell (a row with no NDVI) does not blank the district."""
+    from datetime import date
+
+    from src.structures import get_async_db_connection
+
+    async with get_async_db_connection() as conn:
+        district = await conn.fetchval("SELECT district FROM rwanda_district_boundaries ORDER BY district LIMIT 1")
+        ids = [
+            await conn.fetchval(
+                "INSERT INTO agri_indices_cache (admin_level, admin_name, week_start, ndvi_mean, valid_pixels)"
+                " VALUES ('district', $1, $2, $3, 1000) RETURNING id", district, week, ndvi)
+            for week, ndvi in ((date(2099, 1, 1), 0.456), (date(2099, 1, 8), None))
+        ]
+    try:
+        features = (await auth_client.get("/api/rwanda/ndvi/districts")).json()["features"]
+        shown = next(f["properties"] for f in features if f["properties"]["district"] == district)
+        assert (shown["mean_ndvi"], shown["week_start"]) == (0.456, "2099-01-01")
+    finally:
+        async with get_async_db_connection() as conn:
+            await conn.execute("DELETE FROM agri_indices_cache WHERE id = ANY($1::int[])", ids)

@@ -1912,11 +1912,12 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
             "WHERE admin_level = $1 "
             "AND admin_name = ANY($2::text[]) "
             "AND computed_at >= $3 "
-            "ORDER BY computed_at DESC",
+            "ORDER BY (ndvi_mean IS NULL), computed_at DESC",
             level, admin_names, cutoff,
         )
 
-        # Dedup cache rows: keep most-recent per admin_name.
+        # Dedup cache rows: keep most-recent per admin_name, one with values before a
+        # week that was too cloudy to tell (empty indices).
         cached_by_name: Dict[str, Dict[str, Any]] = {}
         for cr in cached_rows:
             cname = cr["admin_name"]
@@ -2040,7 +2041,8 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
                 "EVI less sensitive to atmosphere. "
                 "NDWI <0=vegetation, >0=water. "
                 "SAVI adjusts for soil. NDRE=nitrogen/chlorophyll. "
-                "NDBI >0=built-up, <0=vegetation."
+                "NDBI >0=built-up, <0=vegetation. "
+                "A null index means too little clear view that week: say it is unknown, never 0."
             ),
             "agri_indices": results,
         }
@@ -2051,7 +2053,8 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
         pgc_id = await _ensure_rwanda_postgis_connection(
             ctx.conn, ctx.project_id, ctx.user_id,
         )
-        if not (pgc_id and results):
+        drawn = [r for r in results if r.get("ndvi_mean") is not None]  # unknown is not drawn as bare ground
+        if not (pgc_id and drawn):
             return tool_result
 
         tool_result["postgis_connection_id"] = pgc_id
@@ -2066,9 +2069,9 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
         # Build VALUES clause embedding the computed indices. Single-quote
         # escaping handled at row-build time (replace ' with '').
         val_rows: list[str] = []
-        for r in results:
+        for r in drawn:
             sn = r["name"].replace("'", "''")
-            nv = r.get("ndvi_mean") or 0
+            nv = r["ndvi_mean"]
             ev = r.get("evi_mean") or 0
             wv = r.get("ndwi_mean") or 0
             sv = r.get("savi_mean") or 0
@@ -2092,9 +2095,9 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
         # up by calling the shared helper; for now byte-for-byte parity.
         layer_id = generate_id(prefix="L")
         layer_name = f"{level.title()} Agri Indices"
-        nvals = [r.get("ndvi_mean", 0) for r in results if r.get("ndvi_mean") is not None]
-        nmin = round(min(nvals), 2) if nvals else 0.0
-        nmax = round(max(nvals), 2) if nvals else 0.8
+        nvals = [r["ndvi_mean"] for r in drawn]
+        nmin = round(min(nvals), 2)
+        nmax = round(max(nvals), 2)
         nmid1 = round(nmin + (nmax - nmin) * 0.33, 2)
         nmid2 = round(nmin + (nmax - nmin) * 0.66, 2)
         meta = {"deckgl_3d": True}
@@ -2119,7 +2122,7 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
                 """,
                 layer_id, ctx.user_id, layer_name, "postgis",
                 pgc_id, postgis_query, _json.dumps(meta),
-                len(results), bounds, "multipolygon",
+                len(drawn), bounds, "multipolygon",
                 ctx.map_id, attr_cols,
             )
 
