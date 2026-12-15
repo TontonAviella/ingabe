@@ -83,7 +83,7 @@ dependency is allowed when the line carries `# lazy: <reason>`.)
 | Administrative boundaries | `src/services/admin_boundaries.py` | |
 | Rwanda crop calendar (planting date, days to harvest, current season) | `src/services/crop_calendar.py` | |
 | Rain impact | `src/services/rain_impact.py` | |
-| Sage and AI-model health counters (turn outcomes, tool calls, model errors by kind, credit end date) for `/metrics` | `src/dependencies/health_metrics.py` | Alert rules in `monitoring/alerts.yml` |
+| Sage and AI-model health counters (turn outcomes, tool calls, model errors by kind, API key end date) for `/metrics` | `src/dependencies/health_metrics.py` | Alert rules in `monitoring/alerts.yml` |
 | Component self-tests (each part of the stack asked to do its job with a known answer; one runner, results in Redis and /metrics) | `src/dependencies/component_checks.py` | Alert rules in `monitoring/alerts.yml` (components group) |
 | Map health from people's browsers (MapLibre, deck.gl events counted) | `src/routes/client_health_routes.py` | Browser side `frontendts/src/lib/mapHealth.ts` |
 | Ground temperature per district and its heat condition (month mean of clear composites, normal = same month since 2003, harvest note only where the link was measured; context, never a trigger) | `src/services/land_surface_temperature.py` | |

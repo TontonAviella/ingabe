@@ -95,7 +95,7 @@ tests:
               summary: The app container does not answer inside the server
 
   # Sage: 10 turns in an hour, 1 crashed and 1 ended by an AI-model credit error (20% fail); one tool timed out
-  # twice; one turn left hanging. The credit runs out in 5 days.
+  # twice; one turn left hanging. The API key expires in 5 days.
   - interval: 5m
     input_series:
       - series: 'sage_turns_total{job="mundi-app",outcome="completed"}'
@@ -108,7 +108,7 @@ tests:
         values: '0 0 0 0 1 2x8'
       - series: 'sage_turns_closed_unfinished_total{job="mundi-app",source="turn_end"}'
         values: '0 0 0 0 0 0 0 0 1x5'
-      - series: 'sage_llm_credit_expires_timestamp_seconds{job="mundi-app"}'
+      - series: 'sage_llm_key_expires_timestamp_seconds{job="mundi-app"}'
         values: '432000x12'
     alert_rule_test:
       - eval_time: 60m
@@ -140,45 +140,58 @@ tests:
               where: "AI provider account (credit balance or API key in .env)"
               summary: The AI model refused Sage for credit or the API key; Sage cannot answer
       - eval_time: 5m
-        alertname: AICreditEndsSoon
+        alertname: AIModelKeyExpiresSoon
         exp_alerts:
           - exp_labels: {area: ai-model, severity: warning, job: mundi-app}
             exp_annotations:
-              where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
-              summary: The AI model's paid credit ends within 7 days; then Sage stops answering
+              where: "SAGE_LLM_KEY_EXPIRES in .env; make a new key in the Claude Console, then set the new date"
+              summary: The AI model's API key expires within 14 days; then Sage stops answering
       - eval_time: 5m
-        alertname: AICreditEndsVerySoon
+        alertname: AIModelKeyExpiresVerySoon
         exp_alerts: []
 
-  # The credit date on file is in the past (10 minutes after the epoch): say so once, never "ends within 2 days".
+  # The key date on file passes (10 minutes after the epoch): first "expires within 3 days", then only "date passed".
   - interval: 5m
     input_series:
-      - series: 'sage_llm_credit_expires_timestamp_seconds{job="mundi-app"}'
+      - series: 'sage_llm_key_expires_timestamp_seconds{job="mundi-app"}'
         values: '600x12'
     alert_rule_test:
       - eval_time: 5m
-        alertname: AICreditEndsVerySoon
+        alertname: AIModelKeyExpiresVerySoon
         exp_alerts:
           - exp_labels: {area: ai-model, severity: critical, job: mundi-app}
             exp_annotations:
-              where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
-              summary: The AI model's paid credit ends within 2 days
+              where: "SAGE_LLM_KEY_EXPIRES in .env; make a new key in the Claude Console, then set the new date"
+              summary: The AI model's API key expires within 3 days; then Sage stops answering
       - eval_time: 5m
-        alertname: AICreditDatePassed
+        alertname: AIModelKeyDatePassed
         exp_alerts: []
       - eval_time: 30m
-        alertname: AICreditEndsVerySoon
+        alertname: AIModelKeyExpiresVerySoon
         exp_alerts: []
       - eval_time: 30m
-        alertname: AICreditEndsSoon
+        alertname: AIModelKeyExpiresSoon
         exp_alerts: []
       - eval_time: 30m
-        alertname: AICreditDatePassed
+        alertname: AIModelKeyDatePassed
         exp_alerts:
           - exp_labels: {area: ai-model, severity: warning, job: mundi-app}
             exp_annotations:
-              where: "SAGE_LLM_CREDIT_EXPIRES in .env; the provider's billing page"
-              summary: The credit end date in our settings has passed; check the provider's billing page and set the new date
+              where: "SAGE_LLM_KEY_EXPIRES in .env; make a new key in the Claude Console, then set the new date"
+              summary: The API key end date in our settings has passed; set the date of the key now in use
+
+  # The key has months left: nothing about it.
+  - interval: 5m
+    input_series:
+      - series: 'sage_llm_key_expires_timestamp_seconds{job="mundi-app"}'
+        values: '6480000x12'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AIModelKeyExpiresSoon
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AIModelKeyDatePassed
+        exp_alerts: []
 
   # Dagster: the drought scan's latest run failed and the scheduler stopped reporting in.
   - interval: 1m
