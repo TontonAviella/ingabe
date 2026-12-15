@@ -5,8 +5,8 @@ tool call and whether it finished, and every error from the AI model by kind. Re
 all app workers and survive restarts (Prometheus counters must only go up). Counting never raises: a Redis outage
 loses counts, not turns.
 
-Also exported: the date the AI model's paid credit ends (SAGE_LLM_CREDIT_EXPIRES, YYYY-MM-DD in .env), so an alert
-can warn before Sage stops answering.
+Also exported: the date the AI model's API key expires (SAGE_LLM_KEY_EXPIRES, YYYY-MM-DD in .env), so an alert can
+warn before Sage stops answering. The provider does not extend a key: a new one has to be made before that date.
 
 Alerts on these live in monitoring/alerts.yml; the Sage dashboard in monitoring/grafana/dashboards/sage.json.
 """
@@ -111,19 +111,19 @@ async def observe(name: str, seconds: float, labels: Optional[dict[str, str]] = 
         logger.debug("health metric %s not observed", name, exc_info=True)
 
 
-def _credit_expiry_line() -> list[str]:
-    raw = os.environ.get("SAGE_LLM_CREDIT_EXPIRES", "").strip()
+def _key_expiry_line() -> list[str]:
+    raw = os.environ.get("SAGE_LLM_KEY_EXPIRES", "").strip()
     if not raw:
         return []
     try:
         ends = datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     except ValueError:
-        logger.warning("SAGE_LLM_CREDIT_EXPIRES=%r is not YYYY-MM-DD; credit end not exported", raw)
+        logger.warning("SAGE_LLM_KEY_EXPIRES=%r is not YYYY-MM-DD; key end date not exported", raw)
         return []
     return [
-        "# HELP sage_llm_credit_expires_timestamp_seconds When the AI model's paid credit ends (from .env)",
-        "# TYPE sage_llm_credit_expires_timestamp_seconds gauge",
-        f"sage_llm_credit_expires_timestamp_seconds {int(ends.timestamp())}",
+        "# HELP sage_llm_key_expires_timestamp_seconds When the AI model's API key expires (from .env)",
+        "# TYPE sage_llm_key_expires_timestamp_seconds gauge",
+        f"sage_llm_key_expires_timestamp_seconds {int(ends.timestamp())}",
     ]
 
 
@@ -144,7 +144,7 @@ def render(fields: dict[str, str]) -> list[str]:
 
 
 async def metric_lines() -> list[str]:
-    """All lines for /metrics: the stored counters and the credit end date."""
+    """All lines for /metrics: the stored counters and the API key's end date."""
     lines: list[str] = []
     try:
         r = _redis()
@@ -156,4 +156,4 @@ async def metric_lines() -> list[str]:
         logger.warning("health metrics could not be read from Redis", exc_info=True)
         lines = ["# HELP sage_metrics_unavailable 1 when the Sage counters could not be read",
                  "# TYPE sage_metrics_unavailable gauge", "sage_metrics_unavailable 1"]
-    return lines + _credit_expiry_line()
+    return lines + _key_expiry_line()

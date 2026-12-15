@@ -45,13 +45,13 @@ def test_counters_render_as_prometheus_text():
     assert 'sage_tool_calls_total{outcome="timeout",tool="get_insurance_intelligence"} 1' in text
 
 
-def test_credit_end_is_exported_only_when_set(monkeypatch):
-    monkeypatch.setenv("SAGE_LLM_CREDIT_EXPIRES", "2026-11-05")
-    assert hm._credit_expiry_line()[-1] == "sage_llm_credit_expires_timestamp_seconds 1793836800"
-    monkeypatch.setenv("SAGE_LLM_CREDIT_EXPIRES", "5 Nov")
-    assert hm._credit_expiry_line() == []
-    monkeypatch.delenv("SAGE_LLM_CREDIT_EXPIRES")
-    assert hm._credit_expiry_line() == []
+def test_key_end_is_exported_only_when_set(monkeypatch):
+    monkeypatch.setenv("SAGE_LLM_KEY_EXPIRES", "2026-11-05")
+    assert hm._key_expiry_line()[-1] == "sage_llm_key_expires_timestamp_seconds 1793836800"
+    monkeypatch.setenv("SAGE_LLM_KEY_EXPIRES", "5 Nov")
+    assert hm._key_expiry_line() == []
+    monkeypatch.delenv("SAGE_LLM_KEY_EXPIRES")
+    assert hm._key_expiry_line() == []
 
 
 class _FakeRedis:

@@ -1396,7 +1396,7 @@
   {
    "id": 27,
    "type": "stat",
-   "title": "AI credit days left",
+   "title": "AI model key days left",
    "description": "",
    "datasource": {
     "type": "prometheus",
@@ -1415,7 +1415,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "(sage_llm_credit_expires_timestamp_seconds - time()) / 86400",
+     "expr": "(sage_llm_key_expires_timestamp_seconds - time()) / 86400",
      "instant": true
     }
    ],
@@ -1431,11 +1431,11 @@
        },
        {
         "color": "orange",
-        "value": 14
+        "value": 3
        },
        {
         "color": "green",
-        "value": 7
+        "value": 14
        }
       ]
      },
