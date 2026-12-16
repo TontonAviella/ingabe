@@ -583,7 +583,7 @@ def _route_template(scope) -> str | None:
 
 
 def _url_without_query(span, url) -> None:
-    """Outside calls are traced without their query string: some carry keys there (Roboflow's api_key)."""
+    """Outside calls are traced without their query string: some carry keys there."""
     if span is not None and span.is_recording():
         clean = str(url).split("?", 1)[0]
         span.set_attribute("http.url", clean)

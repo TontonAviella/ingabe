@@ -36,9 +36,6 @@ otherwise. Two kinds:
   0.807, radio units 0.545). The Power Grid parts (pylons, insulators, bird nests) were removed with that industry on
   2026-10-27. ONNX on CPU
   matched the trained PyTorch model within 0.02 AP50 on every class.
-- **Roboflow-hosted** (`roboflow:...`, `src/services/hosted_detector.py`): only maize plants, SAM 3 with the typed prompt
-  "seedling" (0.741 on 36 INRAe squares). Used only while `HOSTED_FINDER` is on (default off) and `ROBOFLOW_API_KEY` is
-  set: **those photos are sent to Roboflow**. Off, maize uses the example finder as measured.
 
 ## The protocol (reproduced exactly)
 

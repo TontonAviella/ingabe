@@ -576,8 +576,8 @@ def test_each_detector_shows_boxes_from_its_measured_score_up():
                       "tower_bolt_loose": 0.4}
 
 
-def test_only_tower_and_maize_parts_have_a_detector():
-    assert {t.name for t in al.targets() if al.detector(t.name)} == set(DETECTED) | set(DEFECT_PARTS) | {"maize_seedling"}
+def test_only_tower_parts_have_a_detector():
+    assert {t.name for t in al.targets() if al.detector(t.name)} == set(DETECTED) | set(DEFECT_PARTS)
 
 
 @pytest.mark.parametrize("name,cls,value", [("tower_bolt_missing", "missing bolt", 0.599),
@@ -594,15 +594,6 @@ def test_bolt_defects_are_found_by_our_bolt_model_as_measured(name, cls, value):
                                                                                d.finder_input_px)
     assert d.max_level is Level.FULL_REVIEW and d.size_floor_px is not None and d.size_floor_px > 0
     assert cls in own_detector.MODELS[d.finder_model].classes
-
-
-def test_maize_is_found_by_sam3_with_its_measured_prompt():
-    d = al.detector("maize_seedling")
-    (row,) = _rows(d.measured["evidence"])
-    assert (d.finder_model, d.detector_class) == ("roboflow:sam3/sam3_final", "seedling") == (row["model"], row["class"])
-    assert (row["ap50"], row["n_img"], row["imgsz"]) == (d.measured["value"], 36, 640) and d.measured["value"] == 0.741
-    assert d.measured["view"] == al.NADIR and d.max_level is Level.FULL_REVIEW
-    assert len(EVIDENCE["marks"]["rf_maize_seedling"]["pictures"]) == 36
 
 
 def test_bolt_defects_cannot_be_answered_by_the_example_finder():

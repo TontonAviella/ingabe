@@ -31,7 +31,7 @@ def test_outside_calls_lose_their_query_string():
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     with provider.get_tracer("t").start_as_current_span("GET") as span:
-        wsgi._url_without_query(span, "https://detect.roboflow.com/model/1?api_key=SECRET&confidence=40")
+        wsgi._url_without_query(span, "https://api.example.com/model/1?api_key=SECRET&confidence=40")
     (s,) = exporter.get_finished_spans()
-    assert s.attributes["http.url"] == "https://detect.roboflow.com/model/1"
+    assert s.attributes["http.url"] == "https://api.example.com/model/1"
     assert "SECRET" not in str(dict(s.attributes))

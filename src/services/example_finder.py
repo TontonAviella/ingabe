@@ -47,7 +47,7 @@ import numpy as np
 from PIL import Image
 from redis.exceptions import LockError
 
-from src.services import answer_levels, boxes, example_finder_model, hosted_detector, own_detector, stored_files
+from src.services import answer_levels, boxes, example_finder_model, own_detector, stored_files
 from src.services.example_finder_model import MODEL_NAME, MODEL_SHA256, Row, Runner
 from src.services.example_finder_pictures import (
     LONLAT,
@@ -135,7 +135,7 @@ class Settings:
     look_alike_marks: bool  # the target's measured settings use look-alike marks
     view: str  # answer_levels.OBLIQUE or NADIR: the way the measured pictures looked
     suggestion_filter: bool  # the finds are filtered (filter_suggestions): measured not to lower AP50 for the target
-    model: str = MODEL_NAME  # the example finder, or a trained detector (own_detector, hosted_detector)
+    model: str = MODEL_NAME  # the example finder, or a trained detector (own_detector)
     detector_class: Optional[str] = None  # the class the trained detector boxes for this target
     tile_px: Optional[int] = None  # the detector reads a larger picture in squares of this size (answer_levels)
     min_score: Optional[float] = None  # the detector's boxes are shown only from this score up (answer_levels)
@@ -154,24 +154,19 @@ class Settings:
 
     @property
     def uses_detector(self) -> bool:
-        return own_detector.is_detector(self.model) or hosted_detector.is_detector(self.model)
-
-
-def _detector_on(model: str) -> bool:
-    return own_detector.enabled() if own_detector.is_detector(model) else hosted_detector.enabled()
+        return own_detector.is_detector(self.model)
 
 
 def settings(target_name: str) -> Settings:
     """The finder's settings for a target, from the measured table; FinderInputError when there are none. A target
-    with a trained detector uses it while it is switched on: our own models unless OWN_DETECTORS=0 (they run here), a
-    Roboflow-hosted one only while HOSTED_FINDER is on (its photos then go to Roboflow); otherwise the example finder
-    as measured."""
+    with a trained detector (our own models, run on this server) uses it unless OWN_DETECTORS=0; otherwise the example
+    finder as measured."""
     try:
         t = answer_levels.target(target_name)
     except ValueError as e:
         raise FinderInputError(str(e)) from None
     d = answer_levels.detector(target_name)
-    if d is not None and _detector_on(d.finder_model):
+    if d is not None and own_detector.enabled():
         m = d.measured
         return Settings(target=target_name,
                         image_px=TILED_IMAGE_PX if d.tile_px is not None else int(m["image_px"]),
@@ -381,19 +376,12 @@ def _runner_for(s: Settings) -> Runner:
             return own_detector.runner(s.model, s.detector_class or "", get_s3_client(), get_bucket_name())
         except RuntimeError as e:  # the weights in storage are missing or do not match
             raise FinderInputError(f"the trained model could not be loaded on this server: {e}") from None
-    if s.uses_detector:
-        try:
-            return hosted_detector.runner(s.model, s.detector_class or "")
-        except hosted_detector.DetectorUnavailable as e:
-            raise FinderInputError(str(e)) from None
     return _stored_model()
 
 
 def _model_sha256(s: Settings) -> Optional[str]:
-    """The sha256 of the weights that ran: ours are known; a hosted model's are Roboflow's (None)."""
-    if own_detector.is_detector(s.model):
-        return own_detector.MODELS[s.model].sha256
-    return None if s.uses_detector else MODEL_SHA256
+    """The sha256 of the weights that ran."""
+    return own_detector.MODELS[s.model].sha256 if s.uses_detector else MODEL_SHA256
 
 
 def _stored_model() -> Runner:
