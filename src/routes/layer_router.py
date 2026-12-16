@@ -147,20 +147,6 @@ def _raw_raster_tiles_available(s3_key: str | None, metadata: dict, bounds) -> b
     )
 
 
-def _raster_engine_bands(metadata: dict) -> str:
-    band_count = (metadata or {}).get("band_count")
-    try:
-        band_count = int(band_count) if band_count is not None else None
-    except (TypeError, ValueError):
-        band_count = None
-    if isinstance(band_count, int):
-        if band_count <= 1:
-            return "1"
-        if band_count == 2:
-            return "1,2"
-    return "1,2,3"
-
-
 def _get_raster_engine_client():
     """Return a pooled HTTP client for the optional Rust raster sidecar."""
     global _raster_engine_client
@@ -182,6 +168,7 @@ async def _try_raster_engine_tile(
     *,
     layer_id: str,
     asset_url: str,
+    optimized: bool,
     metadata: dict,
     z: int,
     x: int,
@@ -193,7 +180,7 @@ async def _try_raster_engine_tile(
         return None
     if not _raster_engine_can_render_plain_png(metadata):
         return None
-    bands = _raster_engine_bands(metadata)
+    bands = raster_display.engine_bands(metadata, optimized=optimized)
 
     try:
         client = _get_raster_engine_client()
@@ -1109,6 +1096,7 @@ async def get_raster_xyz_tile(
                 engine_tile = await _try_raster_engine_tile(
                     layer_id=layer.layer_id,
                     asset_url=engine_asset_url,
+                    optimized=bool(cog_key),
                     metadata=metadata,
                     z=z,
                     x=x,

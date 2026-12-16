@@ -70,7 +70,15 @@ from src.services.posthog_analytics import (
     elapsed_ms,
 )
 from src.services.raster_zoom import default_raster_maxzoom, raster_source_minzoom
-from src.services import drone_first_look, industry, photo_content, photo_inspections, project_partner, stored_files
+from src.services import (
+    drone_first_look,
+    industry,
+    photo_content,
+    photo_inspections,
+    project_partner,
+    raster_display,
+    stored_files,
+)
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -1345,8 +1353,7 @@ async def _prewarm_raster_tiles_after_cog(
     center_lon = (west + east) / 2.0
     center_lat = (south + north) / 2.0
     cx, cy = _tile_xy_from_lonlat(center_lon, center_lat, prewarm_zoom)
-    band_count = metadata.get("band_count")
-    bands = "1" if band_count == 1 else "1,2" if band_count == 2 else "1,2,3"
+    bands = raster_display.engine_bands(metadata, optimized=True)
     asset_url = f"/vsis3/{get_bucket_name()}/{cog_key}"
 
     try:
@@ -1884,7 +1891,8 @@ async def _finish_upload(
                 if result.updated_temp_file_path or result.updated_s3_key:
                     ctx.s3_key = stored_key
                     await s3_op(
-                        s3_client.upload_file(upload_path, bucket_name, stored_key, Config=one_shot),
+                        # In parts: one request would hold the whole file in memory and stop the app meanwhile.
+                        s3_client.upload_file(upload_path, bucket_name, stored_key),
                         "re-upload", f"layer {body.layer_id}",
                     )
 

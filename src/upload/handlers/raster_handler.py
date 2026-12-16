@@ -151,6 +151,10 @@ class RasterUploadHandler(BaseUploadHandler):
         # Store band count and dimensions
         size = info.get("size", [0, 0])
         ctx.metadata_dict["band_count"] = len(bands)
+        # A fourth band can also be near infrared, so only one the file itself calls alpha counts as see-through.
+        alpha = next((b.get("band") for b in bands if b.get("colorInterpretation") == "Alpha"), None)
+        if alpha:
+            ctx.metadata_dict["alpha_band"] = alpha
         ctx.metadata_dict["width"] = size[0] if size else 0
         ctx.metadata_dict["height"] = size[1] if len(size) > 1 else 0
 
