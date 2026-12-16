@@ -490,10 +490,11 @@ def scan_parts(parts: Sequence[str]) -> tuple[str, ...]:
     """The parts this server finds with a trained detector: they are scanned without marks. The others (the example
     finder) still need a person's marks first. Bolts are never scanned: on a wide photo a bolt is a few pixels and the
     bolt models boxed cars and bare steel (2026-10-14, a Louisville photo 64 m up); they run on a close-up a person
-    marked bolts on."""
+    marked bolts on. Farm plants are never scanned either: nothing says which crop a farm's photos show, and a
+    field without maize was scanned for it (2026-12-16); a person asks for them by marking one."""
     out = []
     for part in parts:
-        if part in DEFECT_PARTS:
+        if part in DEFECT_PARTS + FARM_PARTS:
             continue
         try:
             if example_finder.settings(part).uses_detector:

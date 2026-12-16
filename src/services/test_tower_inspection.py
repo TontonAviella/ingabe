@@ -470,6 +470,13 @@ def test_bolts_are_never_scanned_and_scanned_bolt_boxes_are_not_shown(monkeypatc
         tower_inspection.DEFECT_PARTS)
 
 
+def test_a_farms_photos_are_never_scanned_for_a_crop_nobody_named(monkeypatch):
+    monkeypatch.setenv("OWN_DETECTORS", "1")
+    monkeypatch.setenv("HOSTED_FINDER", "1")
+    monkeypatch.setenv("ROBOFLOW_API_KEY", "test")
+    assert tower_inspection.scan_parts(tower_inspection.PARTS_BY_INDUSTRY["agriculture"]) == ()
+
+
 def test_suggestions_below_the_measured_floor_are_not_shown_and_ids_keep_their_place():
     job = example_finder.Job(job_id="a" * 32, status=example_finder.DONE,
                              finds=[{"box_px": [0, 0, 10, 10], "score": 0.9}, {"box_px": [0, 0, 5, 5], "score": 0.1},
