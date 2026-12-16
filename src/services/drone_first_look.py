@@ -292,8 +292,8 @@ def compose(look: FirstLook, audience: str) -> str:
             f"**{pct_low}%** of the photographed area is low-green (possible damage, bare ground or non-crop){where}.",
             *([health_said(look.health), "_Not a loss assessment. Confirm on the ground before a claim decision._"]
               if look.health else
-              ["_Not a loss assessment: colour only (RGB, no infrared). Confirm on the ground or with a "
-               "multispectral flight before a claim decision._"]),
+              ["_Not a loss assessment: colour only (RGB, no infrared). Confirm on the ground "
+               "before a claim decision._"]),
             'You can ask me: "Show the low-green area on the map" · "Compare with the previous flight" · '
             '"Rain in this area since planting"',
         ])
@@ -309,7 +309,7 @@ def compose(look: FirstLook, audience: str) -> str:
         f"- Uniformity: {'fairly uniform' if g.uniform else 'patchy (some areas clearly greener than others)'}.",
         *([f"- {health_said(look.health, technical=True)}", "_Roads, paths and roofs read as low-green._"]
           if look.health else
-          ["_GRVI is about 70% as informative as NDVI for canopy stress; a multispectral (NIR) flight gives a "
+          ["_GRVI is about 70% as informative as NDVI for canopy stress; a near-infrared band would give a "
            "firmer answer. Roads, paths and roofs read as low-green._"]),
     ]
     if audience == "scientist":

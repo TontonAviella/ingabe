@@ -983,7 +983,7 @@ def test_stand_count_is_offered_only_where_a_count_can_be_given(photo):
     assert drone_cards.statuses(coarse, small)["plant_count"] == drone_cards.CANT_TELL
     refused = drone_cards.answer_card("plant_count", coarse, "farmer", small)
     assert "50.0 cm" in refused["what"] and "2.9 to 3.6 cm" in refused["what"] and refused["ask_sage"] == []
-    assert "will not become countable" in refused["todo"]
+    assert "once the plant finder is tested" in refused["todo"] and "photo of this place" not in refused["todo"]
     for edge in (2.9, 3.25, 3.6):  # the finder's own range, its ends included
         fine = dataclasses.replace(coarse, look=dataclasses.replace(coarse.look, resolution_cm=edge))
         assert drone_cards.statuses(fine, small)["plant_count"] == drone_cards.PARTLY

@@ -604,8 +604,8 @@ _SURVEY_CARDS = ("crop_types", "plot_problems", "plot_stage", "weeds")
 # they say so plainly, with what was needed and what to do instead.
 _LOOK_ONLY_CARDS = {
     "plot_stage": ("judging each plot's stage needs a look at its plants",
-                   "Ask when each plot was planted, or fly again in a few weeks: plots that grow less between flights "
-                   "are behind. Meanwhile the least-green question shows where to look first."),
+                   "Ask when each plot was planted: a plot planted with its neighbours and smaller than them is behind. "
+                   "Meanwhile the least-green question shows where to look first."),
     "weeds": ("telling weeds from young crop needs a close look at each plot",
               "Walk the plots you know are weedy first. The least-green and bare-ground questions show where the crop "
               "is thin."),
@@ -664,7 +664,7 @@ def _survey_status(here: Here) -> str:
     return WORKING if any(_running(job) for job in jobs) else PARTLY
 
 
-def _countable(analysis: PhotoAnalysis) -> bool:
+def countable(analysis: PhotoAnalysis) -> bool:
     """Whether the plant finder may be used on this photo: it was taught and tested at one pixel size only."""
     size = analysis.look.resolution_cm
     low, high = plant_finder.PIXEL_M
@@ -735,7 +735,7 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
     if card_id == "growth":
         return NEEDS_FLIGHT if here.photos < 2 else TO_BUILD
     if card_id == "plant_count":
-        if not _countable(analysis):
+        if not countable(analysis):
             return CANT_TELL
         if here.plots is None:  # a count is of one plot: none yet
             return WORKING if _running(here.plot_job) else CANT_TELL
@@ -816,11 +816,11 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
             return f"{plots.count} plots from your map {plots.source}, measured, {_ha(plots.total_ha)} in all."
         return f"{plots.count} plots, numbered and measured, {_ha(plots.total_ha)} in all."
     if card_id == "growth":
-        return ("This is the only photo of this place. Fly again to compare."
+        return ("This is the only photo of this place, so there is nothing to compare it with yet."
                 if here.photos < 2 else "Height and greenness against the last flight.")
     if card_id == "plant_count":
-        if not _countable(analysis):
-            return "Plants cannot be counted on this photo; it takes one with smaller or larger pixels."
+        if not countable(analysis):
+            return "Plants cannot be counted on this photo yet."
         if here.plots is None:
             return "Plants are counted plot by plot, once the plots are found."
         if not _countable_plots(here):
@@ -1027,8 +1027,7 @@ def _weak_spots(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
         greenest = green.greenest
         what = (f"No part of the photo stands out: low green is spread across it ({_pct(green.low_share)} of the photo)."
                 + (f" The {greenest.name} is the greenest part." if greenest else ""))
-        todo = ("Nothing to chase first. Use the bare-ground question to find empty fields, and fly again "
-                "in a few weeks to see what changes.")
+        todo = ("Nothing to chase first. Use the bare-ground question to find empty fields.")
         shown = [f for f in zone_features if greenest and f["properties"]["name"] == greenest.name]
         overlay = ({"kind": "good", "legend": "Greenest part of the photo",
                     "geojson": {"type": "FeatureCollection", "features": shown}} if shown else None)
@@ -1050,8 +1049,7 @@ def _warm_light(card_id: str, analysis: PhotoAnalysis, audience: str, here: Here
         card_id, analysis, here, what=f"{CANT_TELL_WORDS} {drone_first_look.WARM_LIGHT_SAID}",
         why="A standing crop would be called bare ground, and a healthy field pale.",
         todo="Outline your fields on the photo to get their sizes, or ask about the satellite's greenness for this place.",
-        how_sure=_how_sure("low", ["Not answered: the light of this photo is too warm to judge by colour"],
-                           "A photo taken nearer to midday."),
+        how_sure=_how_sure("low", ["Not answered: the light of this photo is too warm to judge by colour"], None),
         terms=["colour_camera"], audience=audience)
 
 
@@ -1339,7 +1337,7 @@ def _plots_green(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
             "plots_green", analysis, here,
             what=f"{_count(plots.count, 'plot')} found, but too few have a crop to compare them.",
             why="Comparing needs at least 5 plots with a crop that lie fully on the photo.",
-            todo="Fly a wider area, or ask about the whole photo instead.",
+            todo="Ask about the whole photo instead.",
             how_sure=_how_sure("low", ["Too few plots measured"], None),
             terms=["greenness"], audience=audience, overlay=overlay, choices=_plot_choices(analysis, here))
     first = least[:3]
@@ -1774,7 +1772,7 @@ def _plot_problems(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[s
                 "air needs a check on the ground. A phone close-up of a leaf can name a pest or disease.")
     else:
         what = f"The AI vision model saw no problems from the air in the {len(pairs)} plots it looked at."
-        todo = "Nothing to chase from this photo. Fly again in a few weeks to see what changes."
+        todo = "Nothing to chase from this photo."
     items = [_plot_item(analysis, _named(p, here.plots), flagged[p["number"]] + (f" · {look.note}" if look.note else "")) for p, look in seen[:5]]
     overlay = _flag_overlay(analysis, plots, flagged, "Possible problems seen from the air",
                             {p["number"]: PROBLEM_BADGES[look.problems[0]] for p, look in seen})
@@ -1860,7 +1858,7 @@ def _plot_stage(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
                 "look for a cause: water, soil, seed or pests.")
     else:
         what = f"The {compared} plots compared look at a similar stage to the rest of their crop."
-        todo = "Nothing behind from this photo. Fly again in a few weeks to see who keeps up."
+        todo = "Nothing behind from this photo."
     items = [_plot_item(analysis, _named(p, here.plots), flagged[p["number"]]) for p, _, _ in behind[:5]]
     return _answer(
         "plot_stage", analysis, here, what=what, why=why, todo=todo,
@@ -1874,7 +1872,7 @@ def _history(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, An
         "history", analysis, here,
         what=f"Ingabe keeps {here.photos} photo{'s' if here.photos != 1 else ''} of this place in this project.",
         why="Comparing seasons shows which fields keep doing well or badly, and why.",
-        todo="Add each new flight to this project. A timeline for each field, with findings and harvests, is coming.",
+        todo="Photos of this place added to this project are kept side by side. A timeline for each field, with findings and harvests, is coming.",
         how_sure=_how_sure("high", ["Counted from the photos in this project"], None),
         terms=[], audience=audience)
 
@@ -1909,7 +1907,7 @@ def _learn_camera(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[st
         what=("Your photo comes from a normal colour camera. It sees green, but a leaf can be stressed and still look "
               "green." if colour else "Your photo comes from a multispectral camera, which also sees near-infrared light."),
         why="Healthy leaves send back a light our eyes cannot see. It drops before the leaves change colour.",
-        todo=("To see stress early, fly a multispectral camera. Ingabe will always say when it would tell you more."
+        todo=("Read greenness here as colour, not as health. The satellite question gives an index of living leaf for this place."
               if colour else "This file does not name a near-infrared band Ingabe can read, so only its colours "
                              "are used. Health and fertilizer zones from the extra bands are not built yet."),
         how_sure=_how_sure("high", ["How leaves reflect light is well established"], None),
@@ -1995,7 +1993,7 @@ def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
     """Stand count as it exists today: an estimate for one field at a time, on request, that the reader can check."""
     size = analysis.look.resolution_cm
     low, high = (round(v * 100, 1) for v in plant_finder.PIXEL_M)
-    if not _countable(analysis):
+    if not countable(analysis):
         pixels = f"{size:.1f} cm" if size is not None else "an unknown size"
         why_not = ("it is not a normal colour photo" if analysis.camera != "colour"
                    else f"its pixels are {pixels}, and plants are counted only at {low} to {high} cm")
@@ -2004,7 +2002,8 @@ def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
             what=f"Plants cannot be counted on this photo yet: {why_not}.",
             why="The plant finder was taught and tested at one pixel size. At another it has not been measured, so "
                 "it gives no number instead of an untested one.",
-            todo=f"This photo will not become countable. One of this place with pixels of {low} to {high} cm can be.",
+            todo="Outline a field on the photo to get its size. The count opens here once the plant finder is tested on "
+                 "pixels like these.",
             how_sure=_how_sure("low", ["Not counted on this photo"], None), terms=[], audience=audience)
     if here.plots is None or not _countable_plots(here):
         what = ("Plants are counted one plot at a time, and the plots of this photo are not found yet."
@@ -2348,7 +2347,7 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
                             f"{low.season or 'the last season'}. Using rain, satellite greenness and soil for this place, "
                             "what most likely held it back?")] + asks["history"]
     if card_id == "plant_count":  # asked of Sage only where a count can be given, and for a plot that can be counted
-        smallest = min(_countable_plots(here), key=lambda p: p["number"], default=None) if _countable(analysis) else None
+        smallest = min(_countable_plots(here), key=lambda p: p["number"], default=None) if countable(analysis) else None
         if smallest is None:
             return []
         named = field_facts.name(smallest["number"], field_facts.outlined(here.plots), field_facts.own_name(smallest))

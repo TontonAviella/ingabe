@@ -140,7 +140,7 @@ def test_a_square_the_picture_check_refuses_is_not_counted_and_the_answer_says_h
 
 def test_a_photo_or_plot_outside_what_was_measured_is_refused(tmp_path, stand_ins):
     coarse = _photo(tmp_path, pixel_m=0.05)
-    with pytest.raises(plant_finder.CannotCount, match="5.0 cm per pixel"):
+    with pytest.raises(plant_finder.CannotCount, match="5.0 cm a pixel"):
         plant_finder.find_plants(coarse, _plot(0, 0, N, N, pixel_m=0.05), models=None)
     path = _photo(tmp_path)
     big = _plot(0, 0, 2 * N, N)
