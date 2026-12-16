@@ -3,10 +3,11 @@ import os
 from typing import Any, Sequence
 
 WEB_MERCATOR_CIRCUMFERENCE_M = 40075016.68557849
+DEEPEST_ZOOM = 26  # about 2.3 mm per pixel near the equator: the detail of a drone photo taken from 30 m
 
 
 def _clamp_zoom(value: int) -> int:
-    return max(0, min(22, value))
+    return max(0, min(DEEPEST_ZOOM, value))
 
 
 def _env_int(name: str) -> int | None:
@@ -96,7 +97,8 @@ def default_raster_maxzoom() -> int:
 
 
 def raster_source_maxzoom(metadata: dict[str, Any] | None, bounds: Sequence[Any] | None) -> int:
-    """The deepest zoom MapLibre asks a raster's tiles for: deep enough to show its own pixels, never past 22.
+    """The deepest zoom MapLibre asks a raster's tiles for: deep enough to show its own pixels, never past
+    DEEPEST_ZOOM.
 
     A 3 cm drone photo needs zoom 22 (about 3.7 cm per screen pixel near the equator); at the default 20 (about
     15 cm) the map stretches coarse tiles and the photo looks blurred (Roger, 2026-10-26, Cyampirita at 3.2 cm).
@@ -115,5 +117,6 @@ def raster_source_maxzoom(metadata: dict[str, Any] | None, bounds: Sequence[Any]
     metres_per_pixel = lon_span * 111_320.0 * cos_lat / width_px
     if metres_per_pixel <= 0.0:
         return default
-    native = math.ceil(math.log2(WEB_MERCATOR_CIRCUMFERENCE_M * cos_lat / (256.0 * metres_per_pixel)))
+    exact = math.log2(WEB_MERCATOR_CIRCUMFERENCE_M * cos_lat / (256.0 * metres_per_pixel))
+    native = max(min(22, math.ceil(exact)), round(exact))  # past 22 each step is four times the tiles: the nearest
     return max(default, _clamp_zoom(native))
