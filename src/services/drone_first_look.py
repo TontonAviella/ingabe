@@ -27,7 +27,7 @@ import numpy as np
 import rasterio
 from rasterio.enums import Resampling
 
-from src.services.grvi import LOW_GREEN, grvi, grvi_verdict
+from src.services.grvi import LOW_GREEN, grvi, grvi_verdict, warm_light
 from src.services import industry, photo_bands
 from src.services.h3_admin_index import admin_units_for_hexagon
 from src.services.insurance_engine import resolve_audience
@@ -115,6 +115,7 @@ class FirstLook:
     verdict_message: str = field(init=False)
     bands: photo_bands.Bands = photo_bands.Bands()  # which band is which, as the file says
     health: Optional[Health] = None  # only from a photo with a near-infrared band
+    warm_light: bool = False  # taken in golden sun: its colours do not tell crop from soil (grvi.warm_light)
 
     def __post_init__(self) -> None:
         level, message = grvi_verdict(self.green.mean)
@@ -240,8 +241,17 @@ def health_said(health: Health, technical: bool = False) -> str:
             f"{where} {AS_THE_FILE_GIVES_IT}")
 
 
+WARM_LIGHT_SAID = ("The photo was taken in warm, low sun, which reddens leaves until they look like soil, so its colours do "
+                   "not tell green from bare ground.")
+
+
 def compose(look: FirstLook, audience: str) -> str:
     """The chat message for one reader. Pure: everything comes from `look`."""
+    if look.warm_light:
+        return "\n\n".join([
+            f"**Your drone photo is ready**: {_where(look)}.", WARM_LIGHT_SAID,
+            *([health_said(look.health, technical=audience in ("agronomist", "scientist"))] if look.health else []),
+            'You can ask me: "How many plots are on this photo, and how big are they?" · "Has it rained enough here?"'])
     g = look.green
     hot = g.hotspots
     pct_low = round(100 * g.low_share)
@@ -345,11 +355,11 @@ async def look_at_layer(conn: Any, layer: dict[str, Any], cog_url: str) -> Optio
     bounds = layer["bounds"]
     lat = (bounds[1] + bounds[3]) / 2 if bounds else 0.0
 
-    def read() -> tuple[Optional[Greenness], Optional[float], photo_bands.Bands, Optional[Health]]:
+    def read() -> tuple[Optional[Greenness], Optional[float], photo_bands.Bands, Optional[Health], bool]:
         with rasterio.open(cog_url) as ds:
             bands = photo_bands.of(ds)
             if bands.red is None or bands.green is None:
-                return None, None, bands, None
+                return None, None, bands, None, False
             factor = max(1, max(ds.width, ds.height) // SAMPLE_LONG_SIDE)
             shape = (max(1, ds.height // factor), max(1, ds.width // factor))
 
@@ -363,9 +373,11 @@ async def look_at_layer(conn: Any, layer: dict[str, Any], cog_url: str) -> Optio
                 health = measure_health(band(bands.nir), red, band(bands.red_edge) if bands.red_edge else None,
                                         trusted_scale=photo_bands.scale_is_trusted(ds, bands.nir)
                                         and photo_bands.scale_is_trusted(ds, bands.red))
-            return measure_greenness(red, band(bands.green)), _resolution_cm(ds, lat), bands, health
+            green = band(bands.green)
+            warm = bands.blue is not None and warm_light(red, green, band(bands.blue))
+            return measure_greenness(red, green), _resolution_cm(ds, lat), bands, health, warm
 
-    greenness, resolution_cm, bands, health = await asyncio.wait_for(asyncio.to_thread(read), timeout=120)
+    greenness, resolution_cm, bands, health, warm = await asyncio.wait_for(asyncio.to_thread(read), timeout=120)
     if greenness is None:
         if bands.kind == photo_bands.UNKNOWN:
             logger.info("first look: layer %s does not say which band is which; nothing measured", layer["layer_id"])
@@ -379,7 +391,7 @@ async def look_at_layer(conn: Any, layer: dict[str, Any], cog_url: str) -> Optio
             logger.info("first look: no admin names for layer %s", layer["layer_id"], exc_info=True)
     area_ha = round(_bbox_area_ha(bounds) * greenness.valid_pct / 100, 1) if bounds else None
     return FirstLook(layer_name=layer["name"], place=place, area_ha=area_ha,
-                     resolution_cm=resolution_cm, green=greenness, bands=bands, health=health)
+                     resolution_cm=resolution_cm, green=greenness, bands=bands, health=health, warm_light=warm)
 
 
 async def conversation_for_upload(conn: Any, project_id: str, user_id: str, requested: Optional[int],

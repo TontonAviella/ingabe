@@ -1227,3 +1227,13 @@ def test_the_satellite_card_counts_the_fields_with_a_figure_of_their_own_and_is_
     health = next(s for s in deck["services"] if s["service"] == 1)
     card = next(c for c in health["cards"] if c["id"] == "satellite")
     assert card["status"] == drone_cards.READY and card["question"] == "How are my plants and the soil doing, seen from the satellite?"
+
+
+@pytest.mark.parametrize("card", ["bare_ground", "weak_spots", "plots_green"])
+def test_colour_answers_are_withheld_in_golden_sun(photo, card):
+    """The bare-ground rule painted a farm full of crops as soil (Murambi, 2026-12-16), and Sage repeated it."""
+    analysis = _analysis(photo)
+    warm = dataclasses.replace(analysis, look=dataclasses.replace(analysis.look, warm_light=True))
+    answer = drone_cards.answer_card(card, warm, "farmer", drone_cards.Here())
+    assert "warm, low sun" in answer["what"] and answer["status"] == drone_cards.CANT_TELL and answer["overlay"] is None
+    assert "warm, low sun" not in drone_cards.answer_card(card, analysis, "farmer", drone_cards.Here())["what"]

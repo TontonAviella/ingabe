@@ -701,7 +701,13 @@ def _satellite_preview(analysis: PhotoAnalysis, here: Here) -> str:
     return "From the satellite: " + "; ".join(parts) + "."
 
 
+# Answers read off the photo's red and green: none is given for a photo taken in golden sun (grvi.warm_light).
+_COLOUR_CARDS = ("weak_spots", "bare_ground", "plots_green")
+
+
 def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
+    if card_id in _COLOUR_CARDS and analysis.look.warm_light:
+        return CANT_TELL
     if card_id in ("weak_spots", "bare_ground"):
         return READY
     if card_id == "satellite":
@@ -764,6 +770,8 @@ def _survey_job_words(here: Here) -> str:
 
 def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
     look, bare, plots = analysis.look, analysis.bare, here.plots
+    if card_id in _COLOUR_CARDS and look.warm_light:
+        return CANT_TELL_WORDS
     if card_id in _PLOT_CARDS and plots is None:
         return _plot_job_words(here.plot_job)
     if card_id in _LOOK_ONLY_CARDS and not here.vision_looks:
@@ -892,7 +900,7 @@ def _score(card: dict[str, Any], analysis: PhotoAnalysis, role: str, here: Here)
     if here.seed:
         score += random.Random(f"{here.seed}:{card['id']}").uniform(0, SHUFFLE_POINTS)
     look_area = analysis.look.area_ha
-    bare_share = analysis.bare.area_ha / look_area if look_area else 0.0
+    bare_share = analysis.bare.area_ha / look_area if look_area and not analysis.look.warm_light else 0.0
     if card["id"] == "bare_ground" and bare_share >= BARE_SHARE_WORTH_ASKING:
         score += _SITUATION_BOOST
     if card["id"] == "weak_spots" and analysis.look.green.hotspots:
@@ -1035,6 +1043,16 @@ def _weak_spots(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
     ], "Check one weak part on foot and mark what you see.")
     return _answer("weak_spots", analysis, here, what=what, why=why, todo=todo, how_sure=how_sure,
                    terms=["greenness", "colour_camera"], audience=audience, overlay=overlay)
+
+
+def _warm_light(card_id: str, analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
+    return _answer(
+        card_id, analysis, here, what=f"{CANT_TELL_WORDS} {drone_first_look.WARM_LIGHT_SAID}",
+        why="A standing crop would be called bare ground, and a healthy field pale.",
+        todo="Outline your fields on the photo to get their sizes, or ask about the satellite's greenness for this place.",
+        how_sure=_how_sure("low", ["Not answered: the light of this photo is too warm to judge by colour"],
+                           "A photo taken nearer to midday."),
+        terms=["colour_camera"], audience=audience)
 
 
 def _bare_ground(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -2384,7 +2402,8 @@ def answer_card(card_id: str, analysis: PhotoAnalysis, audience: Optional[str], 
         raise KeyError(card_id)
     reader = normalize_audience(audience)  # the voice the answer is written in (a role reads in its voice)
     here = dataclasses.replace(here, role=reader_roles.for_industry("agriculture", audience))
-    answer = (_ANSWERS[card_id](analysis, reader, here) if card_id in _ANSWERS
+    answer = (_warm_light(card_id, analysis, reader, here) if card_id in _COLOUR_CARDS and analysis.look.warm_light
+              else _ANSWERS[card_id](analysis, reader, here) if card_id in _ANSWERS
               else _coming(card_id, analysis, reader, here))
     answer["ask_sage"] = _asks(card_id, analysis, here, answer["items"])
     return answer

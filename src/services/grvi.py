@@ -34,6 +34,25 @@ LOW_GREEN = 0.03
 # the outlines against that photo by eye; not yet checked on the ground.
 BARE_PIXEL = -0.01
 
+# In low, golden sun everything is redder, leaves too, and GRVI reads a standing crop as soil: on Murambi (2026-12-16)
+# it called 76% of a farm full of crops bare. The light's colour is read off the brightest 5% of the photo, the surfaces
+# nearest to white; pixels at the camera's limit, and white filling round a map, say nothing of the light and are left
+# out. Red over blue was 1.67 and 1.70 on two files of that flight and 1.03 to 1.45 on the six other farm photos on the
+# server. The cut lies between; only one warm flight has been seen.
+WARM_LIGHT = 1.55
+_AT_THE_LIMIT = 250
+
+
+def warm_light(red: Any, green: Any, blue: Any) -> bool:
+    """Whether the photo was taken in light too warm to tell crop from soil by colour. 8-bit bands, may be masked."""
+    r, g, b = (np.ma.filled(np.ma.asarray(v, dtype="float32"), np.nan) for v in (red, green, blue))
+    light = r + g + b
+    seen = (light > 0) & (np.maximum(np.maximum(r, g), b) < _AT_THE_LIMIT)  # False where a band is masked
+    if not seen.any():
+        return False
+    brightest = seen & (light >= np.percentile(light[seen], 95))
+    return bool(np.median(r[brightest] / np.maximum(b[brightest], 1.0)) > WARM_LIGHT)
+
 
 def grvi_verdict(mean: float) -> tuple[str, str]:
     """(level, sentence) for a GRVI mean."""
