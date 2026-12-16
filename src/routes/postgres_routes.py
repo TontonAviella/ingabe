@@ -74,6 +74,7 @@ from src.services import (
     drone_first_look,
     industry,
     photo_content,
+    photo_context,
     photo_inspections,
     project_partner,
     raster_display,
@@ -1977,6 +1978,7 @@ async def _finish_upload(
                     )
             except Exception:  # noqa: BLE001 - the upload succeeded; only the automatic summary is skipped
                 logger.exception("first look not scheduled for %s", primary_id)
+            background_tasks.add_task(photo_context.start_after_upload, primary_id)
 
         logger.info("upload-complete response ready for %s in %.2fs", body.layer_id, time.monotonic() - started_at)
         response = LayerUploadResponse(

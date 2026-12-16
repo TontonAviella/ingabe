@@ -4,6 +4,7 @@ import type { GeoJSONSource, MapMouseEvent, MapTouchEvent, Map as MLMap } from '
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Corner,
+  type FieldPreparing,
   type KeptOutline,
   measureMovedLine,
   outlinesFor,
@@ -212,6 +213,34 @@ function useDrawn(map: MLMap | null, data: GeoJSON.FeatureCollection) {
       map.off('idle', apply);
     };
   }, [map, data]);
+}
+
+/** The photo is being made ready for outlines: the server does it by itself, so the reader only needs to know how far. */
+function Preparing({ state, parts_done, parts, minutes_left }: FieldPreparing) {
+  if (state === 'failed')
+    return (
+      <p role="status" className="m-0 px-1 text-[14px] leading-snug text-fg-soft">
+        Preparing the fields on this map did not work. Ingabe tries again by itself.
+      </p>
+    );
+  const share = Math.round((100 * parts_done) / Math.max(parts, 1));
+  return (
+    <div role="status" className="flex flex-col gap-2 px-1 text-[14px] leading-snug text-fg-soft">
+      <p className="m-0">
+        {state === 'waiting'
+          ? 'Waiting to prepare your fields: another map is being prepared first.'
+          : 'Preparing your fields. You can tap a field as soon as this is done.'}
+      </p>
+      {state === 'running' && (
+        <>
+          <progress className="h-1.5 w-full accent-caramel" value={parts_done} max={parts} aria-label="Fields prepared" />
+          <p className="m-0 tabular-nums">
+            {share}% done{minutes_left !== null && `, about ${minutes_left} min left`}
+          </p>
+        </>
+      )}
+    </div>
+  );
 }
 
 export function FieldTaps({
@@ -533,6 +562,7 @@ export function FieldTaps({
     if (inUse) onBusy?.(true);
   }, [inUse, onBusy]);
 
+  if (layerId && state.data?.preparing) return <Preparing {...state.data.preparing} />;
   if (!layerId || !prepared) return null;
 
   /** Leave the field being outlined without keeping it. */

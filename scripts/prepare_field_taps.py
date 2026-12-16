@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Prepare a drone photo for field outlines from taps (src/services/field_taps.py).
 
-Runs on our own machine, never in the app: the heavy half of Segment Anything ViT-H over the photo's grid of
+The server prepares every farm photo by itself (src/services/field_prepare.py); this does the same on another machine,
+for a very large photo: the heavy half of Segment Anything ViT-H over the photo's grid of
 windows, one stored array per window plus the manifest. About 15 s a window on an M1 (6 threads), 2 MB a window.
 
     python scripts/prepare_field_taps.py --cog photo.cog.tif --photo-key <the layer's cog_key> \

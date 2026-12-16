@@ -3,7 +3,7 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FieldTaps } from '@/components/FieldTaps';
 import { timing } from '@/components/MyCrop';
-import type { KeptOutline, Tap } from '@/hooks/useFieldTaps';
+import type { FieldPreparing, KeptOutline, Tap } from '@/hooks/useFieldTaps';
 import type { MapLayer } from '@/lib/types';
 import { byButton, byText, click, mount, unmountAll } from '@/test/dom';
 
@@ -28,7 +28,7 @@ const square = (size: number): GeoJSON.Polygon => ({
   ],
 });
 
-function fakeServer(prepared: boolean) {
+function fakeServer(prepared: boolean, preparing?: FieldPreparing) {
   const kept: KeptOutline[] = [];
   const asked: { taps: Tap[]; pick: number | null }[] = [];
   const turnedDown: { taps: Tap[]; pick: number | null; reason: string }[] = [];
@@ -53,6 +53,7 @@ function fakeServer(prepared: boolean) {
     if (url === `/api/layer/${LAYER}/field-taps`)
       return json({
         prepared,
+        preparing,
         windows: prepared ? 4 : 0,
         max_corrections: 2,
         measured: MEASURED,
@@ -241,6 +242,23 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
     expect(byButton('Outline a field')).toBeNull();
+  });
+
+  it('says how far the server is while it prepares the photo, and what happens when that fails', async () => {
+    fakeServer(false, { state: 'running', parts_done: 4, parts: 16, minutes_left: 6 });
+    const { map } = fakeMap();
+    mount(<FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />);
+    await vi.waitFor(() => expect(document.body.textContent).toContain('25% done, about 6 min left'));
+    expect(document.querySelector('progress')?.value).toBe(4);
+    expect(byButton('Outline a field')).toBeNull();
+    unmountAll();
+    fakeServer(false, { state: 'waiting', parts_done: 0, parts: 1, minutes_left: null });
+    mount(<FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />);
+    await vi.waitFor(() => expect(document.body.textContent).toContain('another map is being prepared first'));
+    unmountAll();
+    fakeServer(false, { state: 'failed', parts_done: 2, parts: 16, minutes_left: null });
+    mount(<FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />);
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Ingabe tries again by itself'));
   });
 
   it('offers three outlines, corrects the picked one, goes back, and keeps what the server computed', async () => {
