@@ -964,8 +964,9 @@ function PhotoWorkspace({
           {hasQuestions && back}
           <h2 className="m-0 text-[21px] font-bold leading-tight">This photo was not scanned</h2>
           <p className="m-0 text-[14px] leading-snug text-fg-muted">
-            This photo was not scanned for {notScanned.map((p) => p.plural).join(' or ')} (it has no camera angle, was taken from another angle than the model knows, is too large, or could not be read).
-            Draw a box around one you see, then let the model find the rest.
+            This photo was not scanned for {notScanned.map((p) => p.plural).join(' or ')} (it has no camera angle, was taken from another
+            angle than the model knows, is too large, or could not be read). Draw a box around one you see, then let the model find the
+            rest.
           </p>
           <div className="flex flex-wrap gap-2">
             {notScanned.map(({ id, label: name }) => (
