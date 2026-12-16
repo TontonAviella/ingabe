@@ -472,8 +472,6 @@ def test_bolts_are_never_scanned_and_scanned_bolt_boxes_are_not_shown(monkeypatc
 
 def test_a_farms_photos_are_never_scanned_for_a_crop_nobody_named(monkeypatch):
     monkeypatch.setenv("OWN_DETECTORS", "1")
-    monkeypatch.setenv("HOSTED_FINDER", "1")
-    monkeypatch.setenv("ROBOFLOW_API_KEY", "test")
     assert tower_inspection.scan_parts(tower_inspection.PARTS_BY_INDUSTRY["agriculture"]) == ()
 
 

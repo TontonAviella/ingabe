@@ -120,7 +120,6 @@
       "also_measured": []
     },
     "maize_seedling": {
-      "detector": {"model": "roboflow:sam3/sam3_final", "class": "seedling", "max_level": "FULL_REVIEW", "size_evidence": ["rf_maize_seedling"], "measured": {"dataset": "INRAe UAVmulticrop, Nerac, Blois and Selommes (640 px tiles, 12 per field)", "view": "nadir", "protocol": "SAM 3 (sam3/sam3_final) with the typed prompt 'seedling', no marks, through Roboflow's hosted workflow (confidence 0.05)", "n_images": 36, "image_px": 640, "finder_input_px": 640, "date": "2026-10-12", "metric": "AP50 against people's boxes", "value": 0.741, "evidence": {"source": "roboflow/sam3_run.py", "task": "rf_maize_seedling"}, "where": "answer_levels_evidence.json (the scripts and pictures are not in this repository)", "note": "By field: Nerac 0.874, Blois 0.747, Selommes 0.638 (smallest plants). The prompt was chosen among 4 on 6 other squares of the same fields: 'maize seedling' scored 0.28 there, so the words matter."}, "note": "SAM 3 with a typed prompt (the class is the prompt); a person still checks every box it suggests. Used only while HOSTED_FINDER is on: the photos then go to Roboflow."},
       "noun": "maize plants",
       "kind": "annual_crop",
       "object_size_m": null,

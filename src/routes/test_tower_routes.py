@@ -129,7 +129,7 @@ async def test_agriculture_marks_maize_plants_and_has_no_tower_cards(client, see
     _as(ids["owner"])
     photos = (await client.get(f"{_base(ids['layer'])}/photos")).json()
     assert photos["parts"] == [{"id": "maize_seedling", "label": "Maize plant", "plural": "maize plants",
-                               "scanned": False}]  # HOSTED_FINDER off: the example finder, marks first
+                               "scanned": False}]  # the example finder: marks first
     assert await _every_route(client, ids["layer"]) == [200, 200, 422, 422, 422, 404, 404]
     work = (await client.get(f"{_base(ids['layer'])}/photos/{SHA}/work")).json()
     assert list(work["parts"]) == ["maize_seedling"]

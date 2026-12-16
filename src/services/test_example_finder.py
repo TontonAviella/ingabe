@@ -16,6 +16,7 @@ import random
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -777,11 +778,10 @@ def test_the_switch_is_off_by_default(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Trained detectors: our own (own_detector) always; Roboflow-hosted only while HOSTED_FINDER is on
+# Trained detectors: our own (own_detector), run on this server
 # --------------------------------------------------------------------------- #
 
 def test_tower_parts_use_our_own_detectors_by_default(monkeypatch):
-    monkeypatch.delenv("HOSTED_FINDER", raising=False)
     monkeypatch.delenv("OWN_DETECTORS", raising=False)
     for part in ("tower_dish", "tower_antenna", "tower_radio_unit"):
         s = example_finder.settings(part)
@@ -799,13 +799,16 @@ def test_switched_off_our_detectors_give_way_to_the_example_finder_and_bolt_defe
         example_finder.settings("tower_bolt_missing")
 
 
-def test_without_the_switch_maize_uses_the_example_finder(monkeypatch):
-    monkeypatch.delenv("HOSTED_FINDER", raising=False)
+def test_maize_plants_are_found_by_the_example_finder_on_this_server():
     assert example_finder.settings("maize_seedling").model == example_finder.MODEL_NAME
     assert "model" not in example_finder.settings("weed").as_dict()  # the example finder's requests keep their identity
-    monkeypatch.setenv("HOSTED_FINDER", "1")
-    assert example_finder.settings("maize_seedling").model == "roboflow:sam3/sam3_final"
-    assert example_finder.settings("weed").model == example_finder.MODEL_NAME  # no detector: the example finder
+
+
+def test_no_photo_is_sent_to_an_outside_detector():
+    """A switch let a background scan send photos of client land to Roboflow; all of it was removed on 2026-12-16."""
+    sources = [p for p in Path(example_finder.__file__).parents[1].rglob("*.py") if not p.name.startswith("test_")]
+    assert len(sources) > 100
+    assert [p.name for p in sources if re.search(r"roboflow\.com|ROBOFLOW_API_KEY", p.read_text())] == []
 
 
 class _Session:
@@ -857,76 +860,6 @@ def test_our_detector_without_its_weights_is_a_plain_refusal(monkeypatch):
     monkeypatch.delitem(own_detector._sessions, example_finder.settings("tower_bolt_missing").model, raising=False)
     with pytest.raises(example_finder.FinderInputError, match="could not be loaded"):
         example_finder._runner_for(example_finder.settings("tower_bolt_missing"))
-
-
-def test_the_hosted_runner_keeps_its_class_and_never_puts_the_key_in_an_error(monkeypatch):
-    from src.services import hosted_detector
-    monkeypatch.setenv("HOSTED_FINDER", "1")
-    monkeypatch.setenv("ROBOFLOW_API_KEY", "secret-key")
-    sent = {}
-
-    class Answer:
-        status_code = 200
-
-        @staticmethod
-        def json():
-            return {"predictions": [
-                {"class": "insulator", "confidence": 0.9, "x": 50, "y": 40, "width": 20, "height": 10},
-                {"class": "pylon", "confidence": 0.95, "x": 300, "y": 300, "width": 200, "height": 400},
-                {"class": "insulator", "confidence": 0.3, "x": 100, "y": 90, "width": 10, "height": 30}]}
-
-    def post(url, params, data, headers, timeout):
-        sent.update(url=url, params=params)
-        return Answer()
-
-    monkeypatch.setattr(hosted_detector.requests, "post", post)
-    s = example_finder.Settings(target="tower_antenna", image_px=640, finder_input_px=640, look_alike_marks=False,
-                                view=answer_levels.OBLIQUE, suggestion_filter=False, detector_class="insulator",
-                                model="roboflow:roger-ntabukiraniro-s-workspace/nests-towers-insulators-7d9vg-2-rfdetr-small-t1")
-    rows = example_finder._runner_for(s)(np.zeros((64, 64, 3), np.uint8), [], [], 640, example_finder.CONF, example_finder.MAX_DET)
-    assert rows == [(40.0, 35.0, 60.0, 45.0, 0.9, 0), (95.0, 75.0, 105.0, 105.0, 0.3, 0)]
-    assert sent["url"].endswith("nests-towers-insulators-7d9vg-2-rfdetr-small-t1") and sent["params"]["confidence"] == 5
-
-    Answer.status_code = 401
-    with pytest.raises(hosted_detector.DetectorUnavailable) as refused:
-        example_finder._runner_for(s)(np.zeros((64, 64, 3), np.uint8), [], [], 640, example_finder.CONF, example_finder.MAX_DET)
-    assert "secret-key" not in str(refused.value) and "401" in str(refused.value)
-
-
-def test_a_detector_without_a_key_is_a_plain_refusal(monkeypatch):
-    monkeypatch.setenv("HOSTED_FINDER", "1")
-    monkeypatch.delenv("ROBOFLOW_API_KEY", raising=False)
-    with pytest.raises(example_finder.FinderInputError, match="no key"):
-        example_finder._runner_for(example_finder.settings("maize_seedling"))
-
-
-def test_sam3_is_asked_for_the_prompt_and_every_box_is_the_target(monkeypatch):
-    from src.services import hosted_detector
-    monkeypatch.setenv("HOSTED_FINDER", "1")
-    monkeypatch.setenv("ROBOFLOW_API_KEY", "secret-key")
-    sent = {}
-
-    class Answer:
-        status_code = 200
-
-        @staticmethod
-        def json():
-            return {"outputs": [{"out": {"predictions": [
-                {"class_id": 0, "confidence": 0.8, "x": 30, "y": 30, "width": 10, "height": 20},
-                {"class_id": 0, "confidence": 0.004, "x": 60, "y": 60, "width": 10, "height": 10}]}}]}
-
-    def post(url, json, timeout):
-        sent.update(url=url, body=json)
-        return Answer()
-
-    monkeypatch.setattr(hosted_detector.requests, "post", post)
-    s = example_finder.settings("maize_seedling")
-    assert s.model == "roboflow:sam3/sam3_final" and s.detector_class == "seedling" and s.view == answer_levels.NADIR
-    rows = example_finder._runner_for(s)(np.zeros((64, 64, 3), np.uint8), [], [], 640, example_finder.CONF,
-                                         example_finder.MAX_DET)
-    assert rows == [(25.0, 20.0, 35.0, 40.0, 0.8, 0)]  # a box under the finder's CONF is dropped
-    step = sent["body"]["specification"]["steps"][0]
-    assert sent["url"].endswith("workflows/run") and step["class_names"] == ["seedling"] and step["confidence"] == 0.05
 
 
 # --------------------------------------------------------------------------- #

@@ -596,15 +596,6 @@ def test_bolt_defects_are_found_by_our_bolt_model_as_measured(name, cls, value):
     assert cls in own_detector.MODELS[d.finder_model].classes
 
 
-def test_maize_is_found_by_sam3_with_its_measured_prompt():
-    d = al.detector("maize_seedling")
-    (row,) = _rows(d.measured["evidence"])
-    assert (d.finder_model, d.detector_class) == ("roboflow:sam3/sam3_final", "seedling") == (row["model"], row["class"])
-    assert (row["ap50"], row["n_img"], row["imgsz"]) == (d.measured["value"], 36, 640) and d.measured["value"] == 0.741
-    assert d.measured["view"] == al.NADIR and d.max_level is Level.FULL_REVIEW
-    assert len(EVIDENCE["marks"]["rf_maize_seedling"]["pictures"]) == 36
-
-
 def test_bolt_defects_cannot_be_answered_by_the_example_finder():
     for name in ONLY_DETECTED:
         assert al.target(name).max_level is Level.CANT_TELL and al.target(name).finder_model == FINDER

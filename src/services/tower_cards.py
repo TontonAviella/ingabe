@@ -31,7 +31,6 @@ from src.services import (
     example_finder,
     photo_inspections,
     reader_roles,
-    site_surroundings,
     tower_inspection,
 )
 from src.services.example_finder_pictures import FinderInputError
@@ -154,6 +153,12 @@ ASSETS = {
                 why="Damage lets water in and takes sectors off air.",
                 needs=("Close-up photos of the antennas, radio units and cable runs, and examples of each kind of "
                        "damage to measure against.")),
+            "surroundings": Upcoming(
+                TO_BUILD, "Coming soon", "Trees, erosion and new buildings near the site: not measured yet.",
+                what="Trees and bush growing towards the site, erosion, and new buildings or works close to it.",
+                why=("Trees and bush block access for crews and raise the fire risk around the shelter and generator; "
+                     "roots and erosion can undermine foundations."),
+                needs="Photos looking straight down over the site, and a way to measure them on Ingabe's own server."),
             "hot_spots": Upcoming(
                 NEEDS_CAMERA, "Needs thermal images", "Overheating shows only on thermal images.",
                 what="Radio units, connectors, batteries or a shelter running hotter than the others.",
@@ -254,7 +259,6 @@ class Here:
     inspection: Inspection
     earlier: Earlier
     asset: Asset = DEFAULT_ASSET
-    surroundings: Optional[dict[str, dict[str, Any]]] = None  # site_surroundings results by photo (None: not loaded)
     role: Optional[str] = None  # the reader's role: its questions are worded for it
     seed: int = 0  # picks each question's wording and shuffles the deck (card_memory.daily_seed); 0 keeps both fixed
     seen: frozenset[str] = frozenset()  # cards the reader opened in the last day
@@ -287,17 +291,6 @@ def _names(names: list[str]) -> str:
 
 def _photo_url(inspection: Inspection, photo: PhotoFacts) -> str:
     return f"/api/layer/{inspection.layer_id}/photos/{photo.sha256}"
-
-
-def _analysed(photos: Sequence[PhotoFacts], done: Optional[dict[str, dict[str, Any]]], can_run: bool) -> str:
-    """The status of a card answered by one analysis of each photo (photo_analyses)."""
-    if not photos:
-        return CANT_TELL
-    if len(done or {}) >= len(photos):
-        return READY
-    if done:
-        return PARTLY
-    return WORKING if can_run else CANT_TELL
 
 
 def _item(inspection: Inspection, photo: PhotoFacts, detail: str) -> dict[str, Any]:
@@ -423,9 +416,6 @@ def _status(card_id: str, here: Here) -> str:
             # An earlier inspection of the site with nothing counted on it: counting there answers it, no new one.
             return CANT_TELL if here.earlier.same_site else NEEDS_FLIGHT
         return READY if _anything_counted(inventory) else CANT_TELL
-    if card_id == "surroundings":
-        return _analysed(site_surroundings.straight_down(here.inspection.photos), here.surroundings,
-                         site_surroundings.enabled())
     if card_id == "defects":
         defects = here.defects
         if _anything_counted(defects):
@@ -481,16 +471,6 @@ def _preview(card_id: str, here: Here) -> str:
         if not _anything_counted(inventory):
             return f"{here.earlier.inspection.name} has counts; nothing is counted on this inspection yet."
         return f"Compared with {here.earlier.inspection.name}."
-    if card_id == "surroundings":
-        down = site_surroundings.straight_down(here.inspection.photos)
-        mean = site_surroundings.summary(here.surroundings or {})
-        if not down:
-            return "No photo looks straight down: the ground around the site is not in view."
-        if mean is None:
-            return (f"Looking at {_n(len(down), 'photo')} looking straight down…" if site_surroundings.enabled()
-                    else "Trees are found by SAM 3, which is switched off on this server.")
-        return (f"Trees cover {mean['trees']:.0%} of the ground in view, other vegetation {mean['other_vegetation']:.0%}"
-                f" ({_n(len(here.surroundings or {}), 'photo')}).")
     if card_id == "defects":
         counted = [i for i in here.defects.values() if i.at_least]
         if counted:
@@ -858,53 +838,6 @@ def _on_your_photos(here: Here, part: str) -> Optional[str]:
     return f"on your photos, {kept} of {reviewed} suggestions checked were right (kept or fixed); {added} it missed"
 
 
-def _surroundings(here: Here, audience: str) -> dict[str, Any]:
-    inspection = here.inspection
-    down = site_surroundings.straight_down(inspection.photos)
-    done = here.surroundings or {}
-    m = site_surroundings.MEASURED
-    measured = (f"Measured on {m['dataset']}: trees, pixel overlap {m['trees_iou']:.2f} (found {m['trees_found']:.0%}, "
-                f"right {m['trees_right']:.0%}); other vegetation {m['vegetation_iou']:.2f} (found "
-                f"{m['vegetation_found']:.0%}, right {m['vegetation_right']:.0%}), {m['date']}")
-    why = ("Trees and bush growing towards the site block access for crews, raise the fire risk around the shelter and "
-           "generator, and roots and erosion can undermine foundations.")
-    gaps = "Buildings, erosion and the access road are not measured yet."
-    if not down:
-        what = ("No photo of this inspection looks straight down, so the ground around the site is not in view: trees "
-                "and vegetation are read only from photos taken looking straight down. " + gaps)
-        return _answer("surroundings", here, what=what, why=why, todo="Photos looking straight down over the site "
-                       "would answer it.", sure=how_sure("low", [measured], None), audience=audience, terms=[])
-    rows = sorted(((p, done[p.sha256]) for p in down if p.sha256 in done), key=lambda pr: -pr[1]["trees"])
-    mean = site_surroundings.summary(done)
-    facts = [{"label": "Photos looking straight down", "value": f"{len(rows)} analysed of {len(down)}"}]
-    if mean is not None:
-        facts += [{"label": "Trees (mean share of the ground in view)", "value": f"{mean['trees']:.0%}"},
-                  {"label": "Other vegetation (mean share)", "value": f"{mean['other_vegetation']:.0%}"}]
-    items = [_item(inspection, p, f"trees {r['trees']:.0%}, other vegetation {r['other_vegetation']:.0%} "
-                                  f"({_n(r['trees_found'], 'tree outline')})") for p, r in rows[:LISTED_PHOTOS]]
-    if mean is None:
-        what = ((f"Looking at the {_n(len(down), 'photo')} taken straight down; the answer appears as each one is done."
-                 if site_surroundings.enabled() else
-                 "Trees are found by SAM 3 on Roboflow, which is switched off on this server, so nothing is measured.")
-                + " " + gaps)
-        todo = "Come back in a few minutes." if site_surroundings.enabled() else "Ask for SAM 3 to be switched on."
-    else:
-        top, top_r = rows[0]
-        what = (f"On {_n(len(rows), 'photo')} looking straight down, trees cover {mean['trees']:.0%} of the ground in "
-                f"view and other vegetation (grass, bush, crops) {mean['other_vegetation']:.0%}. Most trees: "
-                f"{top.filename}, {top_r['trees']:.0%}. These are shares of each photo, not of a fixed distance around "
-                f"the tower: a photo from higher up sees more around it. " + gaps)
-        todo = ("Look at the photos listed first: they show the most trees near the site." if audience == OWNER else
-                "Open the photos listed first and check whether trees reach the fence, shelter or cable runs.")
-    sure = how_sure("low" if len(rows) < len(down) else "medium", [
-        measured,
-        "Some trees in the measurement's photos were not marked by people, so the scores are a little low",
-        "SAM 3 runs on Roboflow: the photos looking straight down are sent there",
-    ], "A comparison with a later inspection of the same site shows what grew.")
-    return _answer("surroundings", here, what=what, why=why, todo=todo, sure=sure, audience=audience, terms=[],
-                   facts=facts, items=items)
-
-
 def _finder_of(part: str) -> tuple[Optional[str], Optional[answer_levels.Target]]:
     """How this server finds a part (its words) and the measurement behind it; (None, None) when nothing can."""
     try:
@@ -913,7 +846,6 @@ def _finder_of(part: str) -> tuple[Optional[str], Optional[answer_levels.Target]
         return None, None
     words = ("a model trained on this part (RF-DETR, trained by Ingabe on public photos, run on Ingabe's server)"
              if settings.model.startswith("own:") else
-             "SAM 3, asked in words" if "sam3" in settings.model else
              "the example finder (YOLOE), shown your marks")
     return words, answer_levels.target_for(part, settings.model)
 
@@ -1030,7 +962,6 @@ _ANSWERS = {
     "changes": _changes,
     "learn_review": _learn_review,
     "defects": _defects,
-    "surroundings": _surroundings,
 }
 
 
@@ -1112,16 +1043,6 @@ def _photo_line(card_id: str, here: Here, photo: PhotoFacts) -> tuple[Optional[s
         tilt = f", {abs(photo.gimbal_pitch):.0f}° down" if photo.gimbal_pitch is not None else ""
         return None, (f"The camera pointed {tower_inspection.compass(photo.gimbal_yaw)} "
                       f"({photo.gimbal_yaw % 360:.0f}°){tilt}; the antennas' own directions are not measured yet.")
-    if card_id == "surroundings":
-        if photo_inspections.view_of(photo) != answer_levels.NADIR:
-            tilt = f" {abs(photo.gimbal_pitch):.0f}°" if photo.gimbal_pitch is not None else ""
-            return None, (f"Tilted{tilt} down: the ground is seen at a slant. Trees and vegetation are measured on "
-                          "photos looking straight down.")
-        result = (here.surroundings or {}).get(photo.sha256)
-        if result is None:
-            return None, "Looks straight down: trees and vegetation are being measured."
-        return READY, (f"Trees cover {result['trees']:.0%} of this photo, other vegetation "
-                       f"{result['other_vegetation']:.0%}.")
     if card_id == "hot_spots":
         return None, "An ordinary photo does not show heat."
     if upcoming is not None:
@@ -1217,11 +1138,9 @@ async def load_here(conn: Any, redis: Any, s3: Any, bucket: str, project_id: str
     """What the cards and Sage answer from: the inspection with the work kept on it in this project, and the same
     site inspected before in this project. `conn` sees what the reader may see."""
     asset = ASSETS[industry]
-    surroundings = (await site_surroundings.load(s3, bucket, project_id, layer_id, photos)
-                    if "surroundings" in asset.cards else None)
     inspection = await tower_inspection.load_inspection(redis, s3, bucket, project_id, layer_id, name, photos,
                                                         tower_inspection.parts_for(industry))
     return Here(inspection=inspection,
                 earlier=await tower_inspection.earlier_inspection(conn, redis, s3, bucket, inspection,
                                                                   asset.equipment),
-                asset=asset, surroundings=surroundings)
+                asset=asset)

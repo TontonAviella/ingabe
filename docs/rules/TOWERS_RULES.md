@@ -155,7 +155,7 @@ for the layer (data, or a 409): never while asking, on a 404 or on a failed requ
 
 ## The scan (2026-10-13)
 
-A part found by a trained detector (`tower_inspection.scan_parts`: our own models, or SAM 3 while HOSTED_FINDER is on)
+A part found by a trained detector (`tower_inspection.scan_parts`: our own models, run on this server)
 needs no marks: `POST /towers/layer/{id}/scan` (edit rights) starts, in the background, the detector on every photo
 for every such part (`ensure_scan`, one run per inspection across workers, a Redis lock renewed while it runs; one
 finder job at a time, waiting while the line is full; photos without a camera angle or unreadable are left for a
@@ -170,7 +170,7 @@ marks), and a count exists only once every suggestion on the photo is checked. T
 The questions live in `ASSETS`: "What equipment is on this tower?" (dishes, antennas, radio units) and "Are bolts
 missing or loose on the steel?" (`DEFECT_PARTS`), plus the photos to check, the camera positions, the changes (over
 the equipment parts) and the learning card, which names the finder that runs for each part (our trained
-model, SAM 3 or YOLOE) and reads its measurement from `answer_levels` (`target_for`). The deck carries the panel's
+model or YOLOE) and reads its measurement from `answer_levels` (`target_for`). The deck carries the panel's
 `heading` ("Tower checks").
 
 The `defects` card lists every photo with a defect a person counted, with the counts there, and the owner's next step.
