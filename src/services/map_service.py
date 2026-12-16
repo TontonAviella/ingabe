@@ -14,7 +14,6 @@ from typing import NamedTuple, Optional
 
 from fastapi import HTTPException, status
 from fastapi.responses import Response
-from boto3.s3.transfer import TransferConfig
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -41,7 +40,6 @@ from src.upload.pmtiles import postgis_layer_pmtiles_key
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
-one_shot_config = TransferConfig(multipart_threshold=5 * 1024**3)  # 5 GiB
 LEGACY_MVT_SOURCE_LAYER_NAMES = ("reprojected",)
 VISIBLE_H3_RISK_COLOR = maplibre_color_expression()
 VISIBLE_H3_RISK_OPACITY = [
@@ -369,6 +367,7 @@ async def internal_upload_layer(
             # Phase 1: Format-specific preprocessing (conversion, metadata)
             handler = await handler_for(file_ext, temp_file_path)
             layer_created = False
+            result = None
             try:
                 result = await handler.preprocess(ctx)
 
@@ -378,7 +377,8 @@ async def internal_upload_layer(
                 ctx.s3_key = stored_key
 
                 # Phase 2: Upload to S3
-                await s3_op(s3_client.upload_file(upload_path, bucket_name, stored_key, Config=one_shot_config),
+                # In parts: one request would hold the whole file in memory and stop the app meanwhile.
+                await s3_op(s3_client.upload_file(upload_path, bucket_name, stored_key),
                             "upload", f"layer {ctx.layer_id}")
 
                 # Phase 3 + 4: Create layer rows and update map in a single transaction
@@ -409,12 +409,10 @@ async def internal_upload_layer(
                         )
                 layer_created = bool(result.created_layer_ids)
             finally:
+                if result is not None and result.temp_dir_to_cleanup:
+                    shutil.rmtree(result.temp_dir_to_cleanup, ignore_errors=True)  # also when a later step failed
                 if not layer_created:
                     await handler.discard(ctx)  # e.g. the photos a photo inspection stored before it failed
-
-        # Cleanup temp directories from preprocessing
-        if result.temp_dir_to_cleanup:
-            shutil.rmtree(result.temp_dir_to_cleanup, ignore_errors=True)
 
         if not result.created_layer_ids:
             raise HTTPException(

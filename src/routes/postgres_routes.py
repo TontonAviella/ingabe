@@ -1884,7 +1884,8 @@ async def _finish_upload(
                 if result.updated_temp_file_path or result.updated_s3_key:
                     ctx.s3_key = stored_key
                     await s3_op(
-                        s3_client.upload_file(upload_path, bucket_name, stored_key, Config=one_shot),
+                        # In parts: one request would hold the whole file in memory and stop the app meanwhile.
+                        s3_client.upload_file(upload_path, bucket_name, stored_key),
                         "re-upload", f"layer {body.layer_id}",
                     )
 
