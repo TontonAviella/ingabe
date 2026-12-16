@@ -477,3 +477,87 @@ def test_suggestions_below_the_measured_floor_are_not_shown_and_ids_keep_their_p
     shown = tower_inspection.suggestions_of(job, 0.4)
     assert [(s.id[-2:], s.score) for s in shown] == [("-1", 0.9), ("-3", 0.45)]
     assert len(tower_inspection.suggestions_of(job)) == 3
+
+
+class _Keys:
+    """The few Redis commands a scan uses, without a server."""
+
+    def __init__(self):
+        self.kept, self.held = {}, False
+
+    async def exists(self, key):
+        return int(key in self.kept)
+
+    async def set(self, key, value, ex=None):
+        self.kept[key] = ex
+
+    def lock(self, *_args, **_options):
+        keys = self
+
+        class Lock:
+            async def acquire(self, blocking=True):
+                free, keys.held = not keys.held, True
+                return free
+
+            async def release(self):
+                keys.held = False
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+        return Lock()
+
+
+def test_photos_too_large_to_scan_are_not_fetched_and_the_scan_does_not_start_again(monkeypatch):
+    """A project with 172 photos of 85 megapixels was scanned without end: each round fetched all of them, refused
+    all of them, and the page's next question started the next round (2026-12-16)."""
+    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("maize_seedling",))
+    monkeypatch.setattr(tower_inspection, "_needs_scan", lambda record, part: True)
+
+    async def record(*_):
+        return None
+
+    async def fetched(*_args, **_options):
+        raise AssertionError("a photo that cannot be scanned was fetched")
+
+    monkeypatch.setattr(tower_inspection, "load_record", record)
+    monkeypatch.setattr(example_finder, "start", fetched)
+    large = facts(pitch=-90.0, width=12_288, height=6_912)
+    rounds, scan = [], tower_inspection.scan
+
+    async def counted(*args):
+        rounds.append(1)
+        return await scan(*args)
+
+    monkeypatch.setattr(tower_inspection, "scan", counted)
+
+    async def visits():
+        redis = _Keys()
+        ask = lambda: tower_inspection.ensure_scan(redis, None, "b", "P1", "u1", "L1", {}, [large], ["maize_seedling"])  # noqa: E731
+        assert await ask() is True
+        await asyncio.gather(*tower_inspection._scans)
+        assert [await ask() for _ in range(3)] == [False, False, False]  # the page stops asking
+        assert list(redis.kept.values()) == [tower_inspection.SCAN_REST_S]
+
+    asyncio.run(visits())
+    assert len(rounds) == 1
+
+
+def test_a_scan_that_stopped_halfway_starts_again_at_the_next_visit(monkeypatch):
+    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("maize_seedling",))
+
+    async def broken(*_):
+        raise ConnectionError("storage is away")
+
+    monkeypatch.setattr(tower_inspection, "scan", broken)
+
+    async def visits():
+        redis = _Keys()
+        for _ in range(2):
+            assert await tower_inspection.ensure_scan(redis, None, "b", "P1", "u1", "L1", {}, [], ["x"]) is True
+            await asyncio.gather(*tower_inspection._scans)
+
+    asyncio.run(visits())

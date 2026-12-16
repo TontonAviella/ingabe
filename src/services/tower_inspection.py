@@ -38,7 +38,13 @@ from typing import Any, Optional, Sequence
 from redis.exceptions import LockError
 
 from src.services import answer_levels, example_finder, part_outlines, photo_inspections, stored_files
-from src.services.example_finder_pictures import Box, FinderInputError, InspectionPhoto, PictureReadError
+from src.services.example_finder_pictures import (
+    Box,
+    FinderInputError,
+    InspectionPhoto,
+    PictureReadError,
+    check_photo_size,
+)
 from src.services.photo_inspections import PhotoFacts
 from src.services.shown_maps import SHOWN_MAPS_SQL
 
@@ -475,6 +481,8 @@ async def start_find(redis: Any, s3: Any, bucket: str, project_id: str, user_id:
 
 SCAN_LOCK_TTL_S = 120  # the scan's lock, renewed while it runs: another worker takes over if this one stops
 SCAN_WAIT_S = 3.0  # how often the scan checks a job it started, or the finder's line when it was full
+SCAN_REST_S = 6 * 3600  # after a whole scan, how long until a visit scans again what it left (the page asks every few
+# seconds while a scan runs: without a rest, photos that can never be scanned were read again without end)
 SCAN_JOB_LIMIT_S = 900.0  # a job still not done after this is left: the next scan starts it again
 
 
@@ -511,6 +519,7 @@ async def start_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id:
         record = await load_record(s3, bucket, project_id, layer_id, photo.sha256)
         if not _needs_scan(record, part):
             return None
+        check_photo_size(photo.width, photo.height)
         source = InspectionPhoto(s3=s3, bucket=bucket, layer_id=layer_id, layer_metadata=layer_metadata,
                                  sha256=photo.sha256, view=view)
         job = await example_finder.start(redis, s3, bucket, project_id, user_id, source, [], [], part)
@@ -556,15 +565,20 @@ async def scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id: str, 
 _scans: set[asyncio.Task] = set()
 
 
+def _scan_rest_key(project_id: str, layer_id: str) -> str:
+    return f"{REDIS_PREFIX}:{project_id}:{layer_id}:scan-rest"
+
+
 def _scan_lock(redis: Any, project_id: str, layer_id: str) -> Any:
     return redis.lock(f"{REDIS_PREFIX}:{project_id}:{layer_id}:scan", timeout=SCAN_LOCK_TTL_S, thread_local=False)
 
 
 async def ensure_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id: str, layer_id: str,
                       layer_metadata: dict[str, Any], photos: Sequence[PhotoFacts], parts: Sequence[str]) -> bool:
-    """Start scanning the inspection in the background unless a scan of it already runs (any worker). Returns
-    whether a scan runs now. Safe to call on every visit: finished photos are skipped, so a stopped scan resumes."""
-    if not scan_parts(parts):
+    """Start scanning the inspection in the background unless a scan of it already runs (any worker) or went through
+    every photo in the last SCAN_REST_S. Returns whether a scan runs now. Safe to call on every visit: finished photos
+    are skipped, and a scan that stopped halfway resumes."""
+    if not scan_parts(parts) or await redis.exists(_scan_rest_key(project_id, layer_id)):
         return False
     lock = _scan_lock(redis, project_id, layer_id)
     if not await lock.acquire(blocking=False):
@@ -583,6 +597,7 @@ async def ensure_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id
         keeper = asyncio.create_task(keep())
         try:
             started = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
+            await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_REST_S)
             logger.info("scan of %s finished: %d finder jobs started", layer_id, started)
         except Exception:
             logger.exception("scan of %s stopped", layer_id)

@@ -139,14 +139,19 @@ def check_pixels(pixels: Any) -> np.ndarray:
     return pixels
 
 
+def check_photo_size(width: int, height: int) -> None:
+    """FinderInputError for a photo with more pixels than are read. A photo's recorded size is enough to ask, so a
+    photo that cannot be read is not fetched first."""
+    if width * height > MAX_PHOTO_PIXELS:
+        raise FinderInputError(f"the photo is {width} x {height} px; at most {MAX_PHOTO_PIXELS:,} pixels are read")
+
+
 def decode_photo(data: bytes) -> np.ndarray:
     """A photo file (JPEG, PNG, ...) as RGB pixels, turned upright as its EXIF orientation says (as the finder's
     measurement read its pictures, and as a browser shows them)."""
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if image.width * image.height > MAX_PHOTO_PIXELS:
-                raise FinderInputError(f"the photo is {image.width} x {image.height} px; at most "
-                                       f"{MAX_PHOTO_PIXELS:,} pixels are read")
+            check_photo_size(image.width, image.height)
             return np.asarray(ImageOps.exif_transpose(image).convert("RGB"))
     except FinderInputError:
         raise
