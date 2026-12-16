@@ -940,6 +940,7 @@ export default function MapLibreMap({
         attributionControl: {
           compact: false,
         },
+        maxZoom: 24, // MapLibre stops at 22; a 3 mm drone map shows single seedlings two steps further in
       };
 
       const newMap = new MLMap(mapOptions);

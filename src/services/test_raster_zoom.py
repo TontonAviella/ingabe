@@ -36,3 +36,8 @@ def test_the_default_still_comes_from_the_environment(monkeypatch):
     assert raster_zoom.default_raster_maxzoom() == 18
     assert raster_zoom.raster_source_maxzoom({}, None) == 18
     assert raster_zoom.raster_source_maxzoom(CYAMPIRITA, CYAMPIRITA_BOUNDS) == 22  # its own pixels still win
+
+
+def test_a_three_millimetre_drone_map_is_asked_for_down_to_its_own_pixels():
+    karongi = {"width": 76032, "height": 76543}
+    assert raster_zoom.raster_source_maxzoom(karongi, [29.5237052, -2.2152203, 29.5258106, -2.2131023]) == 26

@@ -223,7 +223,7 @@ from src.tile_cache import tile_cache
 from src.structures import get_async_db_connection, async_conn
 from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
-from src.services.raster_zoom import raster_source_minzoom
+from src.services.raster_zoom import DEEPEST_ZOOM, raster_source_minzoom
 from src.services import photo_inspections, raster_display
 from opentelemetry import trace
 from src.dependencies.base_map import get_base_map_provider
@@ -1024,7 +1024,7 @@ async def get_raster_xyz_tile(
             detail="Layer is not a raster type",
         )
 
-    if z < 0 or z > 22 or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
+    if z < 0 or z > DEEPEST_ZOOM or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
         raise HTTPException(status_code=400, detail="Invalid tile coordinates")
 
     # ETag from layer last_edited timestamp — enables browser 304 responses
