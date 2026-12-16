@@ -177,6 +177,13 @@ async def test_a_geotiff_cut_short_by_a_full_disk_is_not_accepted(metashape_like
         kmz_map.write_geotiff(metashape_like[0], kmz_map.map_tiles(metashape_like[0]), str(tmp_path / "cut.tif"))
 
 
+async def test_only_blocks_that_show_something_are_expected_in_the_file():
+    alpha = np.zeros((300, 300), dtype=np.uint8)  # a tile from pixel (300, 600), over blocks of 512
+    alpha[0, 211] = alpha[0, 212] = 255  # the last pixel of block column 0, the first of column 1
+    assert kmz_map._visible_blocks(alpha, 300, 600, 512, 512) == [(0, 1), (1, 1)]
+    assert kmz_map._visible_blocks(np.zeros((32, 32), dtype=np.uint8), 0, 0, 32, 32) == []
+
+
 async def test_a_kml_that_declares_entities_is_not_expanded(tmp_path):
     entities = '<!DOCTYPE kml [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
     kml = _kml(_overlay("a.png", 0, 0), "<name>&b;</name>").replace("<kml", entities + "<kml", 1)

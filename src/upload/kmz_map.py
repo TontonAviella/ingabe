@@ -128,13 +128,11 @@ def write_geotiff(kmz_path: str, tiles: list[Tile], target: str) -> None:
             with rasterio.open(target, "w", **profile) as out:
                 cells = sorted(grid.cells.items(), key=_by_row)
                 for (column, row), pixels in _in_order(pool, lambda tile: read(tile, size), cells, ahead):
-                    seen_rows, seen_columns = np.nonzero(pixels[3])
-                    if not len(seen_rows):
-                        continue
                     x, y = column * grid.tile_width, row * grid.tile_height
-                    out.write(pixels, window=Window(x, y, grid.tile_width, grid.tile_height))
-                    blocks.update(zip(((x + seen_columns) // block_width).tolist(),
-                                      ((y + seen_rows) // block_height).tolist()))
+                    visible = _visible_blocks(pixels[3], x, y, block_width, block_height)
+                    if visible:
+                        out.write(pixels, window=Window(x, y, grid.tile_width, grid.tile_height))
+                        blocks.update(visible)
         finally:
             pool.shutdown(cancel_futures=True)  # after a failure the rest is not read
         _check_whole(target, blocks)
@@ -307,6 +305,16 @@ def _in_order(pool: ThreadPoolExecutor, read: Callable[[Tile], np.ndarray], cell
 def _by_row(item: tuple[tuple[int, int], Tile]) -> tuple[int, int]:
     (column, row), _ = item
     return row, column
+
+
+def _visible_blocks(alpha: np.ndarray, x: int, y: int, block_width: int, block_height: int) -> list[tuple[int, int]]:
+    """The GeoTIFF blocks in which a tile with its corner at pixel (x, y) shows anything."""
+    height, width = alpha.shape
+    return [(column, row)
+            for row in range(y // block_height, (y + height - 1) // block_height + 1)
+            for column in range(x // block_width, (x + width - 1) // block_width + 1)
+            if alpha[max(0, row * block_height - y):(row + 1) * block_height - y,
+                     max(0, column * block_width - x):(column + 1) * block_width - x].any()]
 
 
 def _check_whole(target: str, blocks: set[tuple[int, int]]) -> None:
