@@ -448,6 +448,8 @@ async def set_marks(redis: Any, s3: Any, bucket: str, project_id: str, layer_id:
         if (current.marks, current.own_lookalikes) != (marks_px, own):
             record = record.with_part(part, PartRecord(marks=marks_px, own_lookalikes=own))
             await _save_record(s3, bucket, project_id, layer_id, record)
+            if not marks_px:  # nobody marks it any more: the next visit scans it again
+                await redis.delete(_scan_rest_key(project_id, layer_id))
         return await part_work(redis, s3, bucket, project_id, record, part, photo)
 
 
@@ -483,6 +485,7 @@ SCAN_LOCK_TTL_S = 120  # the scan's lock, renewed while it runs: another worker 
 SCAN_WAIT_S = 3.0  # how often the scan checks a job it started, or the finder's line when it was full
 SCAN_REST_S = 6 * 3600  # after a whole scan, how long until a visit scans again what it left (the page asks every few
 # seconds while a scan runs: without a rest, photos that can never be scanned were read again without end)
+SCAN_RETRY_S = 300  # the rest after a scan that could not read some photos, or found them in use: it may work now
 SCAN_JOB_LIMIT_S = 900.0  # a job still not done after this is left: the next scan starts it again
 
 
@@ -504,6 +507,23 @@ def scan_parts(parts: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _check_scannable(photo: PhotoFacts, part: str) -> None:
+    """FinderInputError when what the photo says of itself rules a scan for the part out: it is not fetched then."""
+    check_photo_size(photo.width, photo.height)
+    view = photo_inspections.view_of(photo)
+    if view is None:
+        raise FinderInputError("this photo does not say which way the camera looked")
+    example_finder.check_view_matches(example_finder.settings(part), view)
+
+
+def _scannable(photo: PhotoFacts, part: str) -> bool:
+    try:
+        _check_scannable(photo, part)
+    except FinderInputError:
+        return False
+    return True
+
+
 def _needs_scan(record: PhotoRecord, part: str) -> bool:
     own = record.parts[part]
     return not own.marks and own.job_id is None
@@ -520,7 +540,7 @@ async def start_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id:
         record = await load_record(s3, bucket, project_id, layer_id, photo.sha256)
         if not _needs_scan(record, part):
             return None
-        check_photo_size(photo.width, photo.height)
+        _check_scannable(photo, part)
         source = InspectionPhoto(s3=s3, bucket=bucket, layer_id=layer_id, layer_metadata=layer_metadata,
                                  sha256=photo.sha256, view=view)
         job = await example_finder.start(redis, s3, bucket, project_id, user_id, source, [], [], part)
@@ -539,11 +559,12 @@ async def _until_done(redis: Any, s3: Any, bucket: str, project_id: str, job: ex
 
 
 async def scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id: str, layer_id: str,
-               layer_metadata: dict[str, Any], photos: Sequence[PhotoFacts], parts: Sequence[str]) -> int:
+               layer_metadata: dict[str, Any], photos: Sequence[PhotoFacts], parts: Sequence[str]) -> tuple[int, int]:
     """Scan every photo, in flight order, for every part a trained detector finds; one job at a time, so the
-    finder's line stays open to people. Returns how many jobs it started. A photo that cannot be scanned (no camera
-    angle, unreadable, unlike the measured photos) is left for a person, with the reason in the log."""
-    started = 0
+    finder's line stays open to people. Returns how many jobs it started, and how many photos it left for a reason that
+    may pass (storage did not answer, someone was working on the photo). A photo that cannot be scanned (no camera
+    angle, too large, unlike the measured photos) is left for a person, with the reason in the log."""
+    started = again = 0
     for photo in sorted(photos, key=_flight_order):
         for part in scan_parts(parts):
             while True:
@@ -555,12 +576,13 @@ async def scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id: str, 
                     await asyncio.sleep(SCAN_WAIT_S)
                 except (FinderInputError, PictureReadError, TowerConflict) as e:
                     logger.info("scan of %s left %s on %s for a person: %s", layer_id, part, photo.filename, e)
+                    again += not isinstance(e, FinderInputError)
                     job = None
                     break
             if job is not None:
                 started += 1
                 await _until_done(redis, s3, bucket, project_id, job)
-    return started
+    return started, again
 
 
 _scans: set[asyncio.Task] = set()
@@ -597,8 +619,8 @@ async def ensure_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id
 
         keeper = asyncio.create_task(keep())
         try:
-            started = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
-            await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_REST_S)
+            started, again = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
+            await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_RETRY_S if again else SCAN_REST_S)
             logger.info("scan of %s finished: %d finder jobs started", layer_id, started)
         except Exception:
             logger.exception("scan of %s stopped", layer_id)
@@ -623,10 +645,10 @@ async def scan_running(redis: Any, project_id: str, layer_id: str) -> bool:
 def scan_progress(inspection: "Inspection", parts: Sequence[str]) -> dict[str, int]:
     """How far the scan is: photos where every scanned part has a finished job, of the photos it can scan."""
     scanned = scan_parts(parts)
-    can = [p for p in inspection.photos if photo_inspections.view_of(p) is not None]
+    can = [p for p in inspection.photos if any(_scannable(p, part) for part in scanned)]
     done = sum(1 for p in can if scanned and all(
         (w := (inspection.work.get(p.sha256) or {}).get(part)) is not None and w.job is not None
-        and w.job.status in (example_finder.DONE, example_finder.FAILED) for part in scanned))
+        and w.job.status in (example_finder.DONE, example_finder.FAILED) for part in scanned if _scannable(p, part)))
     return {"photos": len(can), "scanned": done if scanned else 0}
 
 

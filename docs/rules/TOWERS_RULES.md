@@ -159,8 +159,10 @@ A part found by a trained detector (`tower_inspection.scan_parts`: our own model
 needs no marks: `POST /towers/layer/{id}/scan` (edit rights) starts, in the background, the detector on every photo
 for every such part (`ensure_scan`, one run per inspection across workers, a Redis lock renewed while it runs; one
 finder job at a time, waiting while the line is full; photos without a camera angle or unreadable are left for a
-person, with the reason in the log). A finished photo is never scanned again, so calling it on every visit resumes a
-stopped scan; `GET /scan` says how far it is. A scanned part's job is its job, exactly as a find from marks: the
+person, with the reason in the log). A photo whose recorded size or angle rules a scan out is not fetched.
+A finished photo is never scanned again. After a whole scan the inspection rests six hours (`scan-rest`; five minutes when some photos
+could not be read), and a visit meanwhile starts nothing; taking the last mark off a part ends the rest. A scan that stopped halfway resumes
+at the next visit. Farm plants are never scanned: nothing says which crop the photos show; `GET /scan` says how far it is. A scanned part's job is its job, exactly as a find from marks: the
 suggestions wait for a person, the size gate and the answer level read the boxes found, kept, fixed and added (no
 marks), and a count exists only once every suggestion on the photo is checked. The photos route lists each part with
 `scanned` (found by a detector, no marks needed). The example finder (YOLOE) still needs marks first.

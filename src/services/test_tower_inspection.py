@@ -13,11 +13,12 @@ import hashlib
 import time
 import uuid
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from src.services import answer_levels, example_finder, photo_inspections, tower_inspection
-from src.services.example_finder_pictures import FinderInputError, InspectionPhoto
+from src.services.example_finder_pictures import FinderInputError, InspectionPhoto, PictureReadError
 from src.services.photo_inspections import PhotoFacts
 from src.services.test_example_finder import ANTENNA_MARKS, MARKS, PHOTO, RecordedModel, _redis
 from src.services.tower_inspection import Review, TowerConflict, TowerInputError
@@ -488,7 +489,7 @@ class _Keys:
     """The few Redis commands a scan uses, without a server."""
 
     def __init__(self):
-        self.kept, self.held = {}, False
+        self.kept, self.held = {}, set()
 
     async def exists(self, key):
         return int(key in self.kept)
@@ -496,16 +497,17 @@ class _Keys:
     async def set(self, key, value, ex=None):
         self.kept[key] = ex
 
-    def lock(self, *_args, **_options):
-        keys = self
+    def lock(self, name, **_options):
+        held = self.held
 
         class Lock:
             async def acquire(self, blocking=True):
-                free, keys.held = not keys.held, True
+                free = name not in held
+                held.add(name)
                 return free
 
             async def release(self):
-                keys.held = False
+                held.discard(name)
 
             async def __aenter__(self):
                 return self
@@ -549,6 +551,31 @@ def test_photos_too_large_to_scan_are_not_fetched_and_the_scan_does_not_start_ag
 
     asyncio.run(visits())
     assert len(rounds) == 1
+
+
+def test_photos_that_could_not_be_read_are_tried_again_soon(monkeypatch):
+    """Storage was away for a moment: the scan rests minutes, not the six hours of a scan that saw every photo."""
+    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("tower_dish",))
+
+    async def unread(*_):
+        raise PictureReadError("the photo could not be read from storage")
+
+    monkeypatch.setattr(tower_inspection, "start_scan", unread)
+
+    async def visit():
+        redis = _Keys()
+        await tower_inspection.ensure_scan(redis, None, "b", "P1", "u1", "L1", {}, [facts()], ["tower_dish"])
+        await asyncio.gather(*tower_inspection._scans)
+        assert list(redis.kept.values()) == [tower_inspection.SCAN_RETRY_S]
+
+    asyncio.run(visit())
+
+
+def test_progress_counts_only_the_photos_that_can_be_scanned(monkeypatch):
+    monkeypatch.setenv("OWN_DETECTORS", "1")
+    photos = [facts(), facts("b" * 64, width=12_288, height=6_912), facts("c" * 64, pitch=-90.0)]
+    seen = tower_inspection.scan_progress(SimpleNamespace(photos=photos, work={}), [DISH])
+    assert seen == {"photos": 1, "scanned": 0}  # the second is too large, the third looks straight down
 
 
 def test_a_scan_that_stopped_halfway_starts_again_at_the_next_visit(monkeypatch):
