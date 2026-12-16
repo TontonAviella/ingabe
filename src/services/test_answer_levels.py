@@ -576,8 +576,8 @@ def test_each_detector_shows_boxes_from_its_measured_score_up():
                       "tower_bolt_loose": 0.4}
 
 
-def test_only_tower_and_maize_parts_have_a_detector():
-    assert {t.name for t in al.targets() if al.detector(t.name)} == set(DETECTED) | set(DEFECT_PARTS) | {"maize_seedling"}
+def test_only_tower_parts_have_a_detector():
+    assert {t.name for t in al.targets() if al.detector(t.name)} == set(DETECTED) | set(DEFECT_PARTS) | {}
 
 
 @pytest.mark.parametrize("name,cls,value", [("tower_bolt_missing", "missing bolt", 0.599),
