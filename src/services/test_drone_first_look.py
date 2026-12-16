@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import numpy as np
 import pytest
 
 from src.services import drone_first_look as fl
+from src.services.grvi import warm_light
 
 
 def _field(weak_rows=slice(0, 30), weak_cols=slice(60, 90), size=90):
@@ -109,3 +111,30 @@ def test_a_big_patchy_photo_is_an_area_with_mixed_patches_and_a_greenest_part():
     text = fl.compose(look, "farmer")
     assert "Most of the area" in text and "mixed all over the area" in text and "**east** part is the greenest" in text
     assert "greenest: east" in fl.compose(look, "agronomist")
+
+
+def test_in_golden_sun_the_first_look_says_so_and_judges_no_green():
+    """Murambi, 2026-12-16: a farm full of crops was called mostly bare, because warm light reddens leaves."""
+    look = dataclasses.replace(_look(), warm_light=True)
+    for reader in ("farmer", "insurance", "agronomist", "scientist"):
+        text = fl.compose(look, reader)
+        assert "warm, low sun" in text and "Kabarama cell" in text
+        assert not any(word in text for word in ("bare or dry", "less green", "GRVI", "%"))
+
+
+def test_warm_light_is_read_off_the_brightest_surfaces_not_off_the_soil():
+    rng = np.random.default_rng(0)
+    ground = np.stack([rng.uniform(90, 130, (100, 100)), rng.uniform(80, 120, (100, 100)), rng.uniform(40, 60, (100, 100))])
+    ground[:, :5] = np.array([235, 233, 228])[:, None, None]  # pale roofs and paths: 5% of the photo
+    assert not warm_light(*ground)  # red soil in white light
+    sunset = ground * np.array([1.0, 0.85, 0.6])[:, None, None]
+    assert warm_light(*sunset)
+    filled = sunset.copy()
+    filled[:, 60:] = 255  # white filling round the same map hides nothing
+    assert warm_light(*filled)
+    hidden = np.ma.masked_all((10, 10))
+    assert not warm_light(hidden, hidden, hidden)
+    edge = np.ma.array(sunset[0], mask=np.zeros((100, 100), bool))
+    edge[:50] = np.ma.masked  # the empty part of a photo counts for nothing
+    assert warm_light(edge, np.ma.array(sunset[1], mask=edge.mask), np.ma.array(sunset[2], mask=edge.mask)) == \
+        warm_light(*sunset[:, 50:])
