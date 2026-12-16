@@ -1687,6 +1687,7 @@ async def generate_cog_for_layer(
             pass  # COG not in S3 yet, generate it
 
     background_tasks.add_task(_background_generate_cog, layer_id, row["s3_key"])
+    background_tasks.add_task(photo_context.start_after_upload, layer_id)
     return {"status": "regenerating" if force else "generating", "layer_id": layer_id}
 
 
@@ -1961,6 +1962,7 @@ async def _finish_upload(
                 background_seed_path,
                 background_seed_dir,
             )
+            background_tasks.add_task(photo_context.start_after_upload, primary_id)  # before Sage's first look: that one waits long
             try:
                 async with get_async_db_connection() as conn:
                     # The first look is a farm capability: other industries get no empty "Drone image" chat (R1-29).
@@ -1978,7 +1980,6 @@ async def _finish_upload(
                     )
             except Exception:  # noqa: BLE001 - the upload succeeded; only the automatic summary is skipped
                 logger.exception("first look not scheduled for %s", primary_id)
-            background_tasks.add_task(photo_context.start_after_upload, primary_id)
 
         logger.info("upload-complete response ready for %s in %.2fs", body.layer_id, time.monotonic() - started_at)
         response = LayerUploadResponse(

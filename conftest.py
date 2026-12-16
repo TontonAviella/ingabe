@@ -69,6 +69,16 @@ def _disk_memo_per_test(tmp_path, monkeypatch):
     monkeypatch.setenv("DISK_MEMO_PATH", str(tmp_path / "memo.sqlite3"))
 
 
+@pytest.fixture(autouse=True)
+def _no_heavy_work_after_upload(monkeypatch):
+    """A test's upload does not start the plot finder or the field encoder (minutes of work, their models from
+    storage). What an upload starts is tested in src/services/test_field_prepare.py."""
+    async def nothing(layer_id):
+        return None
+
+    monkeypatch.setattr("src.services.photo_context.start_after_upload", nothing)
+
+
 @pytest.fixture
 def run_alembic_operation():
     async def _run_alembic_operation(operation, target=None):

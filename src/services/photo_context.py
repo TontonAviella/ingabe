@@ -125,6 +125,11 @@ def is_photo_ready(metadata: dict[str, Any]) -> bool:
     return metadata.get("cog_status") == "ready" and bool(metadata.get("cog_key"))
 
 
+def can_outline(metadata: dict[str, Any]) -> bool:
+    """Whether fields can be outlined on the photo once it is prepared: its optimised file is ready and has colours."""
+    return is_photo_ready(metadata) and int(metadata.get("band_count") or 0) >= 3
+
+
 def is_georeferenced(metadata: dict[str, Any], bounds: Any) -> bool:
     """Whether the photo has a place on the map. The upload marks a file with no coordinate system (`crs_missing`:
     a phone picture of a mast); its outline is then its pixel corners, so the outline must also be an ordered
@@ -258,7 +263,7 @@ async def _start_after_upload(layer_id: str) -> None:
         project_industry = await industry.industry_of_layer(conn, layer_id)
     metadata = (row["metadata"] if row else None) or {}
     metadata = json.loads(metadata) if isinstance(metadata, str) else dict(metadata)
-    if row is None or row["type"] != "raster" or not is_photo_ready(metadata) or (metadata.get("band_count") or 0) < 3:
+    if row is None or row["type"] != "raster" or not can_outline(metadata):
         return
     s3, bucket = await get_async_s3_client(), get_bucket_name()
     key = photo_plots.photo_key(metadata)

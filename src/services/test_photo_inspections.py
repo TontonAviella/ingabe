@@ -396,3 +396,15 @@ async def test_every_photos_facts_are_kept_beside_the_originals(tmp_path):
     assert list(store.objects) == [f"{prefix}facts.json"] == [pi.facts_key(prefix)]
     assert await pi.load_facts(store, "b", prefix) == [placed, unplaced]
     assert pi.photo_key_in(prefix, "facts", list(store.objects)) is None  # never taken for a photo
+
+
+def test_camera_points_are_small_while_the_whole_farm_is_in_view_unless_someone_chose_their_size():
+    """172 points at one size covered the map they were taken for (2026-12-16)."""
+    assert pi.is_inspection('{"original_format": "photo_zip"}')
+    assert not pi.is_inspection({"original_format": "geojson"}) and not pi.is_inspection(None)
+    layers = [{"type": "circle", "source": source, "paint": {"circle-radius": radius, "circle-color": "#e11"}}
+              for source, radius in (("photos", 6), ("photos", 9), ("wells", 6))]
+    pi.shrink_points(layers, {"photos"})
+    sizes = [layer["paint"]["circle-radius"] for layer in layers]
+    assert sizes[0][:3] == ["interpolate", ["linear"], ["zoom"]] and sizes[0][4] < 2 and sizes[1:] == [9, 6]
+    assert layers[0]["paint"]["circle-color"] == "#e11"

@@ -24,23 +24,10 @@ import time
 
 import numpy as np
 import rasterio
-from rasterio.enums import Resampling
-from rasterio.windows import from_bounds
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.services import field_taps, stored_files  # noqa: E402
-
-MIN_READABLE = 0.05  # a window with less of the photo than this is left out
-
-
-def read_window(ds: rasterio.DatasetReader, grid: field_taps.Grid, window: tuple[int, int]) -> np.ndarray:
-    """The window's picture as the tests read it: RGB, WINDOW_PX square, averaged, empty outside the photo."""
-    cx, cy = grid.centre(window)
-    half = field_taps.WINDOW_M / 2
-    size = field_taps.WINDOW_PX
-    pixels = ds.read([1, 2, 3], window=from_bounds(cx - half, cy - half, cx + half, cy + half, ds.transform),
-                     out_shape=(3, size, size), resampling=Resampling.average, boundless=True, fill_value=0)
-    return np.ascontiguousarray(pixels.transpose(1, 2, 0))
+from src.services.field_prepare import MIN_READABLE, read_window  # noqa: E402
 
 
 def main() -> int:

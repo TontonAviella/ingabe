@@ -206,7 +206,7 @@ const LayerList: React.FC<LayerListProps> = ({
 
               const getNameClassName = () => {
                 if (hiddenLayerIDs.includes(layerDetails.id)) {
-                  return 'line-through text-fg-subtle';
+                  return 'line-through text-fg-muted';
                 }
                 if (hasErrors) {
                   return 'text-bad';
@@ -214,8 +214,7 @@ const LayerList: React.FC<LayerListProps> = ({
                 return '';
               };
 
-              // Create title text from error messages if any
-              const errorTitle = hasErrors ? layerErrors.map((error) => error.message).join(' | ') : undefined;
+              const errorTitle = hasErrors ? 'This layer could not be drawn on the map.' : undefined;
 
               return (
                 <li key={layerDetails.id}>
@@ -223,7 +222,7 @@ const LayerList: React.FC<LayerListProps> = ({
                     name={layerDetails.name}
                     nameClassName={getNameClassName()}
                     isActive={hasActiveAction}
-                    normalText={normalText}
+                    normalText={hasErrors ? 'not drawn' : normalText}
                     legendSymbol={
                       <LayerLegendSymbol layerDetails={layerDetails} isLoading={!!loadingLayerIDs?.includes(layerDetails.id)} />
                     }

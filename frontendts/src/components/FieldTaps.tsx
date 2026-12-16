@@ -217,25 +217,28 @@ function useDrawn(map: MLMap | null, data: GeoJSON.FeatureCollection) {
 
 /** The photo is being made ready for outlines: the server does it by itself, so the reader only needs to know how far. */
 function Preparing({ state, parts_done, parts, minutes_left }: FieldPreparing) {
-  if (state === 'failed')
-    return (
-      <p role="status" className="m-0 px-1 text-[14px] leading-snug text-fg-soft">
-        Preparing the fields on this map did not work. Ingabe tries again by itself.
-      </p>
-    );
-  const share = Math.round((100 * parts_done) / Math.max(parts, 1));
+  const said = {
+    waiting: 'Waiting to prepare your fields: another map is being prepared first.',
+    running: 'Preparing your fields. You can tap a field as soon as this is done.',
+    failed: 'Preparing the fields on this map did not work. Ingabe tries again by itself.',
+    gave_up: 'Fields cannot be outlined on this map: preparing it did not work.',
+  }[state];
   return (
-    <div role="status" className="flex flex-col gap-2 px-1 text-[14px] leading-snug text-fg-soft">
-      <p className="m-0">
-        {state === 'waiting'
-          ? 'Waiting to prepare your fields: another map is being prepared first.'
-          : 'Preparing your fields. You can tap a field as soon as this is done.'}
+    <div className="flex flex-col gap-2 px-1 text-[14px] leading-snug text-fg-soft">
+      {/* Only the sentence is announced: the numbers change every few seconds. */}
+      <p role="status" className="m-0">
+        {said}
       </p>
       {state === 'running' && (
         <>
-          <progress className="h-1.5 w-full accent-caramel" value={parts_done} max={parts} aria-label="Fields prepared" />
+          <progress
+            className="h-1.5 w-full appearance-none overflow-hidden rounded-full border-0 bg-raised [&::-moz-progress-bar]:bg-caramel [&::-webkit-progress-bar]:bg-raised [&::-webkit-progress-value]:bg-caramel"
+            value={parts_done}
+            max={parts}
+            aria-label="Fields prepared"
+          />
           <p className="m-0 tabular-nums">
-            {share}% done{minutes_left !== null && `, about ${minutes_left} min left`}
+            {Math.round((100 * parts_done) / Math.max(parts, 1))}% done{minutes_left !== null && `, about ${minutes_left} min left`}
           </p>
         </>
       )}

@@ -250,6 +250,8 @@ describe('outlining a field by tapping it', () => {
     mount(<FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(document.body.textContent).toContain('25% done, about 6 min left'));
     expect(document.querySelector('progress')?.value).toBe(4);
+    // the numbers change every few seconds: a screen reader is told the sentence only
+    expect(document.querySelector('[role=status]')?.textContent).not.toContain('%');
     expect(byButton('Outline a field')).toBeNull();
     unmountAll();
     fakeServer(false, { state: 'waiting', parts_done: 0, parts: 1, minutes_left: null });
@@ -259,6 +261,11 @@ describe('outlining a field by tapping it', () => {
     fakeServer(false, { state: 'failed', parts_done: 2, parts: 16, minutes_left: null });
     mount(<FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(document.body.textContent).toContain('Ingabe tries again by itself'));
+    unmountAll();
+    fakeServer(false, { state: 'gave_up', parts_done: 0, parts: 1, minutes_left: null });
+    mount(<FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />);
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Fields cannot be outlined on this map'));
+    expect(document.body.textContent).not.toContain('tries again');
   });
 
   it('offers three outlines, corrects the picked one, goes back, and keeps what the server computed', async () => {

@@ -131,6 +131,27 @@ class PhotoFacts:
         return os.path.splitext(self.filename)[1].lower()
 
 
+# Where photos were taken, drawn small while the whole farm is in view: at one size (6 px) 172 photos covered the map
+# they were taken for (2026-12-16). Close in, where a person picks one photo, they are large enough to tap.
+_POINT_RADIUS = ["interpolate", ["linear"], ["zoom"], 15, 1.5, 18, 3, 21, 7]
+_DEFAULT_RADIUS = 6  # src/symbology/llm.py; another size was chosen by someone and stays
+
+
+def is_inspection(metadata: Any) -> bool:
+    """Whether a vector layer holds the camera points of uploaded photos (photo_set_handler names the format)."""
+    data = json.loads(metadata) if isinstance(metadata, str) else (metadata or {})
+    return data.get("original_format") in ("photo_zip", "photo")
+
+
+def shrink_points(style_layers: list[dict[str, Any]], layer_ids: set[str]) -> None:
+    """Draw these layers' camera points by zoom, in place, unless their size was chosen."""
+    for layer in style_layers:
+        if layer.get("type") == "circle" and layer.get("source") in layer_ids:
+            paint = layer.setdefault("paint", {})
+            if paint.get("circle-radius", _DEFAULT_RADIUS) == _DEFAULT_RADIUS:
+                paint["circle-radius"] = _POINT_RADIUS
+
+
 def enabled() -> bool:
     """True when photo inspections are switched on (PHOTO_INSPECTIONS=1/true/yes/on). Off by default."""
     return os.environ.get(_SWITCH, "0").strip().lower() in {"1", "true", "yes", "on"}

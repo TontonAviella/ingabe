@@ -93,7 +93,8 @@ export type Corner = [number, number];
 
 /** How far the server is with making outlines possible on a photo; it does this by itself, one photo at a time. */
 export interface FieldPreparing {
-  state: 'waiting' | 'running' | 'failed';
+  /** failed: the server tries again later by itself; gave_up: it does not. */
+  state: 'waiting' | 'running' | 'failed' | 'gave_up';
   parts_done: number;
   parts: number;
   minutes_left: number | null;
@@ -144,9 +145,7 @@ export function useFieldTapState(layerId: string | null) {
     // flight that cannot be read stays "being measured"
     refetchInterval: (query) =>
       query.state.data?.preparing
-        ? query.state.data.preparing.state === 'failed'
-          ? 60_000
-          : 5_000
+        ? { waiting: 10_000, running: 5_000, failed: 60_000, gave_up: false as const }[query.state.data.preparing.state]
         : query.state.data?.cover_filling
           ? 3_000
           : query.state.data?.flights_measuring && query.state.dataUpdateCount < 40

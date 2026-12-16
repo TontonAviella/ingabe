@@ -1,5 +1,5 @@
 import { CircleHelp, Layers3, MessageCircle, Pentagon, X } from 'lucide-react';
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 // One drawer for the map's tools, so nothing lies on the photo.
@@ -142,12 +142,14 @@ const tab = 'flex size-11 cursor-pointer flex-col items-center justify-center ga
  * the same tools along the bottom and the drawer as a sheet above it, at most half the screen. */
 export function MapDrawer({ drawer }: { drawer: Drawer }) {
   const shown = TOOLS.find((t) => t.id === drawer.active) ?? null;
+  const rail = useRef<HTMLElement>(null);
   return (
     <div
       className="z-40 flex max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:flex-col-reverse lg:h-screen lg:shrink-0 lg:flex-row"
       data-testid="map-drawer"
     >
       <nav
+        ref={rail}
         aria-label="Map tools"
         className="flex shrink-0 items-center gap-1 border-line bg-panel p-1.5 max-lg:justify-around max-lg:border-t lg:flex-col lg:border-r"
       >
@@ -157,6 +159,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
             type="button"
             className={`${tab} ${drawer.active === id ? 'bg-caramel/20 text-caramel' : 'text-fg-soft hover:bg-white/[0.06] hover:text-fg'}`}
             aria-pressed={drawer.active === id}
+            data-tab={id}
             title={drawer.active === id ? `Close ${label}` : label}
             onClick={() => drawer.toggle(id)}
           >
@@ -176,7 +179,11 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
             className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg"
             aria-label="Close the drawer"
             title="Close, to see the whole map"
-            onClick={drawer.close}
+            onClick={() => {
+              // the button goes away with the drawer: a keyboard goes on from the tool it was in, not from the page's top
+              rail.current?.querySelector<HTMLElement>(`[data-tab=${drawer.active}]`)?.focus();
+              drawer.close();
+            }}
           >
             <X className="size-4" aria-hidden="true" />
           </button>

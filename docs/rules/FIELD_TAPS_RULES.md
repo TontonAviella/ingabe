@@ -1,6 +1,6 @@
 # Field outlines from taps: rules
 
-Owner: `src/services/field_taps.py`. Switch: `FIELD_TAPS` (off by default). Prepare: `scripts/prepare_field_taps.py`.
+Owner: `src/services/field_taps.py`. Switch: `FIELD_TAPS` (off by default). Prepare: `src/services/field_prepare.py`, by itself.
 
 ## What it does
 
@@ -9,9 +9,11 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
 
 ## Rules
 
-1. The heavy half of the model (Segment Anything ViT-H) never runs in the app. It runs once per photo on our own
-   machine over a fixed grid: windows 120 m wide read at 1024 px, centres every 60 m from the photo's top-left
-   corner. A photo that was not prepared answers "not prepared"; nothing is guessed.
+1. The heavy half of the model (Segment Anything ViT-H) never runs inside a request. It runs once per photo, by itself
+   after the upload or when Fields is first opened, in a low-priority process of its own, one photo at a time
+   (`scripts/prepare_field_taps.py` does the same on another machine). It reads a fixed grid: windows 120 m wide read at 1024 px, centres every 60 m from the photo's top-left
+   corner. Until then the panel says how far it is, and a tap answers "not prepared"; nothing is guessed. Photos of more than
+   `MAX_WINDOWS` windows (about 2 km2) are not prepared on the server.
 2. A manifest prepared with another grid or model is refused. Outlines from other settings were never measured.
 3. The first tap picks the nearest window centre. Later taps must fall inside that window.
 4. One tap gives three outlines; each keeps only the connected part under the first tap (read at the nearest
