@@ -50,7 +50,8 @@ def test_raster_engine_tile_allows_raw_non_webmercator(monkeypatch):
         layer_router._try_raster_engine_tile(
             layer_id="LrawRaster01",
             asset_url="/vsis3/mundi-uploads/uploads/user/project/LrawRaster01.tif",
-            metadata={"band_count": 4, "original_srid": 32735},
+            optimized=False,
+            metadata={"band_count": 4, "alpha_band": 4, "original_srid": 32735},
             z=20,
             x=608976,
             y=535146,

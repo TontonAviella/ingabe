@@ -1,6 +1,7 @@
 """A map saved as picture tiles in a KMZ (src/upload/kmz_map.py) becomes one GeoTIFF with the same pixels."""
 
 import io
+import json
 import os
 import struct
 import tempfile
@@ -222,7 +223,8 @@ async def test_the_upload_becomes_a_raster_layer_stored_as_a_geotiff(metashape_l
 
     async def info(path, *, stats=False):
         assert path.endswith("L1.tif")
-        return {"size": [64, 64], "bands": [{}] * 4, "cornerCoordinates": {"upperLeft": [29, -2], "lowerRight": [30, -3]}}
+        return {"size": [64, 64], "bands": [{"band": 1}, {"band": 2}, {"band": 3}, {"band": 4, "colorInterpretation": "Alpha"}],
+                 "cornerCoordinates": {"upperLeft": [29, -2], "lowerRight": [30, -3]}}
 
     monkeypatch.setattr("src.upload.handlers.raster_handler.gdalinfo_json", info)
     ctx = _context(metashape_like[0], SimpleNamespace(execute=execute))
@@ -237,7 +239,8 @@ async def test_the_upload_becomes_a_raster_layer_stored_as_a_geotiff(metashape_l
     _, _, name, kind, metadata, _, _, _, key, size, _ = saved[0]
     assert (name, kind, key) == ("NOZA_2D", "raster", "uploads/u1/P1/L1.tif")
     assert size == os.path.getsize(result.updated_temp_file_path)  # of the stored GeoTIFF, not the KMZ
-    assert '"band_count": 4' in metadata and "kmz_map_tiles" in metadata
+    assert json.loads(metadata) | {"band_count": 4, "alpha_band": 4, "original_format": "kmz_map_tiles"} == \
+        json.loads(metadata)
 
 
 async def test_a_refused_map_answers_400_and_leaves_no_files(tmp_path):

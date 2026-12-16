@@ -32,6 +32,22 @@ def display_indexes(metadata: Optional[dict]) -> Optional[tuple[int, ...]]:
     return None
 
 
+def engine_bands(metadata: Optional[dict], *, optimized: bool) -> str:
+    """The bands to ask the tile engine (rasterd) for. Unlike rio-tiler it applies no mask of its own: without the
+    alpha band, places with no picture are drawn black. It takes that band from the optimised file only; a raw
+    upload is warped first, as red, green and blue."""
+    metadata = metadata or {}
+    try:
+        band_count = int(metadata["band_count"])
+    except (KeyError, TypeError, ValueError):
+        band_count = 3
+    if band_count <= 1:
+        return "1"
+    if band_count == 2:
+        return "1,2"
+    return "1,2,3,4" if optimized and metadata.get("alpha_band") == 4 else "1,2,3"
+
+
 def render_png(img: Any, metadata: Optional[dict]) -> bytes:
     """Encode a rio-tiler ImageData read with `display_indexes` as the PNG the map shows."""
     metadata = metadata or {}

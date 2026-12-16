@@ -58,3 +58,17 @@ def test_single_band_with_stats_is_coloured(tmp_path):
     low, high = png.getpixel((0, 0)), png.getpixel((127, 63))
     assert low != high
     assert len(set(low)) > 1, "a coloured ramp, not greyscale"
+
+
+@pytest.mark.parametrize("metadata, optimized, bands", [
+    ({"band_count": 4, "alpha_band": 4}, True, "1,2,3,4"),  # or the gaps of a drone map are drawn black
+    ({"band_count": 4, "alpha_band": 4}, False, "1,2,3"),  # the engine warps a raw upload as three bands only
+    ({"band_count": 4}, True, "1,2,3"),  # the fourth band may be near infrared
+    ({"band_count": 5, "alpha_band": 5}, True, "1,2,3"),
+    ({"band_count": 2}, True, "1,2"),
+    ({"band_count": 1}, True, "1"),
+    ({}, True, "1,2,3"),
+    (None, True, "1,2,3"),
+])
+def test_the_tile_engine_is_asked_for_the_transparency_only_where_it_is(metadata, optimized, bands):
+    assert raster_display.engine_bands(metadata, optimized=optimized) == bands
