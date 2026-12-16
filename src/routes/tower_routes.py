@@ -493,7 +493,7 @@ async def get_tower_close_looks(inspection: _Inspection = Depends(_viewed)) -> d
 @router.post("/towers/layer/{layer_id}/close-look", operation_id="start_tower_close_looks")
 async def start_tower_close_looks(inspection: _Inspection = Depends(_edited)) -> dict[str, Any]:
     """Look at every photo of a small inspection (at most close_look.AUTO_PHOTOS), one after another in the
-    background; a larger one is looked at photo by photo as people open them."""
+    background; a larger one is looked at photo by photo, when a person asks."""
     _close_look_here(inspection)
     if close_look.enabled() and len(inspection.photos) <= close_look.AUTO_PHOTOS:
         redis, s3 = get_async_redis(), await get_async_s3_client()

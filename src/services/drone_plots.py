@@ -396,7 +396,11 @@ def find_plots(cog_url: str, progress: Callable[[int, int], None] = lambda done,
             if readable[y0:y0 + TILE_PX, x0:x0 + TILE_PX].mean() < 0.05:
                 progress(done + 1, len(tiles))
                 continue
-            result = model.predict(tile, imgsz=TILE_PX, conf=MODEL_CONF, iou=MODEL_IOU, retina_masks=True,
+            # A photo narrower than a tile is set in an empty square: the model library would enlarge it to fill one, and
+            # plots read at the wrong detail are missed (none found on a 230 m photo, 2026-12-16).
+            full = np.zeros((TILE_PX, TILE_PX, 3), tile.dtype)
+            full[:tile.shape[0], :tile.shape[1]] = tile
+            result = model.predict(full, imgsz=TILE_PX, conf=MODEL_CONF, iou=MODEL_IOU, retina_masks=True,
                                    verbose=False, device="cpu", max_det=1000)[0]
             if result.masks is not None:
                 h, w = tile.shape[:2]
@@ -535,13 +539,18 @@ def stored_plots_key(photo_key: str) -> str:
     return _store_key(photo_key)
 
 
+_READER = 2  # 2: small photos are read at their true detail. An empty answer of reader 1 is not believed.
+
+
 def _to_json(plots: PlotSet) -> bytes:
     return json.dumps({"geojson": plots.geojson, "found_at": plots.found_at, "seconds": plots.seconds,
-                       "source": plots.source, "read_m_per_px": plots.read_m_per_px}).encode()
+                       "source": plots.source, "read_m_per_px": plots.read_m_per_px, "reader": _READER}).encode()
 
 
-def _from_json(raw: bytes) -> PlotSet:
+def _from_json(raw: bytes) -> Optional[PlotSet]:
     data = json.loads(raw)
+    if not data["geojson"]["features"] and data.get("reader", 1) < _READER:
+        return None  # found again; plots that were found keep their outlines and numbers
     return PlotSet(geojson=data["geojson"], found_at=data["found_at"], seconds=data["seconds"],
                    source=data["source"], read_m_per_px=data["read_m_per_px"])
 
@@ -556,7 +565,8 @@ async def load_plots(s3: Any, bucket: str, photo_key: str) -> Optional[PlotSet]:
         return None
     async with response["Body"] as body:
         plots = _from_json(await body.read())
-    _results[photo_key] = plots
+    if plots is not None:
+        _results[photo_key] = plots
     return plots
 
 

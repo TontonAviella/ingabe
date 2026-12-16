@@ -21,6 +21,7 @@ from src.services import (
     field_facts,
     field_flights,
     field_health,
+    field_prepare,
     field_taps,
     industry,
     my_crop,
@@ -116,6 +117,9 @@ async def get_field_taps(layer: MapLayer = Depends(get_layer),
     # a link that outlasts the background job measuring green cover, as the other background photo readers use
     cog_url = await photo_context.cog_url(s3, bucket, layer.metadata_dict or {}, photo_context.LONG_URL_SECONDS)
     state = await field_taps.state(s3, bucket, key, layer.layer_id, cog_url)
+    metadata = layer.metadata_dict or {}
+    if not state["prepared"] and photo_context.can_outline(metadata):  # from before photos were prepared by themselves
+        state["preparing"] = field_prepare.ensure(key, metadata["cog_key"])
     thermal_photos: list[dict[str, Any]] = []
     try:
         async with async_read_conn("field_taps.thermal", user_id=session.get_user_id()) as conn:

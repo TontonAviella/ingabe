@@ -26,6 +26,9 @@ from src.services import (
     field_facts,
     field_flights,
     field_health,
+    field_prepare,
+    field_taps,
+    industry,
     photo_plots,
     reader_roles,
     satellite_view,
@@ -33,6 +36,7 @@ from src.services import (
 from src.services.remote_cog_layer import validate_remote_cog_bounds
 from src.services.shown_maps import SHOWN_MAPS_SQL
 from src.structures import async_read_conn
+from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +123,11 @@ class PhotoContext:
 
 def is_photo_ready(metadata: dict[str, Any]) -> bool:
     return metadata.get("cog_status") == "ready" and bool(metadata.get("cog_key"))
+
+
+def can_outline(metadata: dict[str, Any]) -> bool:
+    """Whether fields can be outlined on the photo once it is prepared: its optimised file is ready and has colours."""
+    return is_photo_ready(metadata) and int(metadata.get("band_count") or 0) >= 3
 
 
 def is_georeferenced(metadata: dict[str, Any], bounds: Any) -> bool:
@@ -236,6 +245,32 @@ async def _found_plots(s3: Any, bucket: str, metadata: dict[str, Any], *, start:
     if start and plots is None and (job is None or (retry_failed and job.state == "failed")):
         job = drone_plots.start_finding(s3, bucket, key, await cog_url(s3, bucket, metadata, LONG_URL_SECONDS))
     return plots, (None if plots is not None else job)
+
+
+async def start_after_upload(layer_id: str) -> None:
+    """Once a farm photo's optimised file is ready: find its plots and prepare its field outlines, so Questions, Fields
+    and Sage have their answers when someone opens them. Each runs in the background, once per photo; what fails here
+    is started again when the tool is opened."""
+    try:
+        await _start_after_upload(layer_id)
+    except Exception:  # the upload is done; opening a tool starts its work again
+        logger.exception("photo context: the work after the upload of %s was not started", layer_id)
+
+
+async def _start_after_upload(layer_id: str) -> None:
+    async with async_read_conn("photo_context.after_upload") as conn:
+        row = await conn.fetchrow("SELECT type, metadata FROM map_layers WHERE layer_id = $1", layer_id)
+        project_industry = await industry.industry_of_layer(conn, layer_id)
+    metadata = (row["metadata"] if row else None) or {}
+    metadata = json.loads(metadata) if isinstance(metadata, str) else dict(metadata)
+    if row is None or row["type"] != "raster" or not can_outline(metadata):
+        return
+    s3, bucket = await get_async_s3_client(), get_bucket_name()
+    key = photo_plots.photo_key(metadata)
+    if industry.available("drone_cards", project_industry):
+        await _found_plots(s3, bucket, metadata, start=True, retry_failed=False)
+    if industry.available("field_taps", project_industry) and await field_taps.grid(s3, bucket, key) is None:
+        field_prepare.ensure(key, metadata["cog_key"])
 
 
 async def _survey(s3: Any, bucket: str, metadata: dict[str, Any], plots: drone_plots.PlotSet, place: Optional[str], *,

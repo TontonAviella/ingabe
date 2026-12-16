@@ -2,8 +2,8 @@
 to six more taps ("this part too" / "not this part"), keep it. Switch FIELD_TAPS (off by default).
 
 How it works. Segment Anything (ViT-H) has a heavy half that reads a picture once and a light half that answers a
-tap. The heavy half never runs in the app: `scripts/prepare_field_taps.py` runs it on our own machine when we upload
-a photo, over a fixed grid of windows (WINDOW_M wide, read at WINDOW_PX, centres every STEP_M from the photo's
+tap. The heavy half runs once per photo, by itself, in a process of its own (`src/services/field_prepare.py`;
+`scripts/prepare_field_taps.py` does the same on another machine), over a fixed grid of windows (WINDOW_M wide, read at WINDOW_PX, centres every STEP_M from the photo's
 top-left corner), and stores one array per window plus a manifest. The app runs only the light half (one ONNX file,
 checked by sha256): about half a second for a first tap on the server, of which the model is 0.18 s and cleaning
 and shaping three outlines the rest (measured 2026-11-12/13, one thread, throw-away container).

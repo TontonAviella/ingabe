@@ -525,7 +525,7 @@ describe('photo screen: parts the trained models scan', () => {
         progress: null,
       },
     });
-    routes[`POST ${photoUrl(SHA)}/close-look`] = () => ({
+    routes[`GET ${photoUrl(SHA)}/close-look`] = () => ({
       status: 200,
       body: {
         status: 'ready',

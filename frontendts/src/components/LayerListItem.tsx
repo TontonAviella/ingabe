@@ -156,7 +156,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
               value={nameValue}
               onChange={handleNameChange}
               aria-label="Layer name"
-              className={`border-0 rounded-none !bg-transparent p-0 h-auto !text-sm font-medium focus-visible:ring-0 focus-visible:ring-offset-0 shadow-none outline-none flex-1 ${nameClassName}`}
+              className={`border-0 rounded-none !bg-transparent p-0 h-auto !text-sm font-medium focus-visible:ring-2 focus-visible:ring-caramel focus-visible:ring-offset-0 shadow-none outline-none flex-1 ${nameClassName}`}
               title={name}
             />
             {isDebouncing && <Loader2 className="h-3 w-3 animate-spin text-gray-400" />}
@@ -213,12 +213,12 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
           <div className="w-5 h-5 flex-shrink-0 relative">
             <div className="absolute inset-0 flex items-center justify-center group-hover:hidden">{legendSymbol}</div>
             <button
-              className="absolute inset-0 flex items-center justify-center rounded cursor-pointer hover:bg-slate-200 dark:hover:bg-gray-500 opacity-0 group-hover:opacity-100 transition-opacity"
+              className="absolute inset-0 flex items-center justify-center rounded cursor-pointer hover:bg-slate-200 dark:hover:bg-gray-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:bg-raised focus-visible:ring-2 focus-visible:ring-caramel transition-opacity"
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleVisibility?.(layerId);
               }}
-              aria-label={isVisible ? 'Hide layer' : 'Show layer'}
+              aria-label={isVisible ? `Hide layer ${name}` : `Show layer ${name}`}
             >
               {isVisible ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
             </button>

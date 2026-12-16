@@ -16,7 +16,7 @@ import pytest
 
 from src.database.pool import _build_postgres_url
 from src.dependencies.session import ServiceUserContext, verify_session_required
-from src.services import count_check, field_taps, my_crop, photo_plots, plant_finder
+from src.services import count_check, field_prepare, field_taps, my_crop, photo_plots, plant_finder
 from src.services.test_field_taps import CRS, GRID, NORTH, WEST, WINDOW_ARRAY, RecordedShapeModel, _tap
 from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
@@ -96,6 +96,7 @@ def taps_on(monkeypatch):
         return model
 
     monkeypatch.setattr(field_taps, "_tap_model", recorded_model)
+    monkeypatch.setattr(field_prepare, "ensure", lambda key, cog_key: {"state": "waiting"})  # else the heavy work starts
     monkeypatch.setattr(field_taps, "_windows", type(field_taps._windows)())
     yield model
     app.dependency_overrides.pop(verify_session_required, None)
@@ -232,7 +233,8 @@ async def test_a_photo_that_was_not_prepared_and_a_tower_project(client, photo, 
     plain = await photo(prepared=False)
     _as(plain["owner"])
     base = f"/api/layer/{plain['layer']}/field-taps"
-    assert (await client.get(base)).json()["prepared"] is False
+    answer = (await client.get(base)).json()
+    assert answer["prepared"] is False and answer["preparing"] == {"state": "waiting"}
     refused = await client.post(f"{base}/outline", json=_json(_tap(60, 10)))
     assert refused.status_code == 422 and "not prepared" in refused.json()["detail"]
 

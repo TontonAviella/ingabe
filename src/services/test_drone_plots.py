@@ -233,3 +233,30 @@ def test_the_bare_percent_shown_stays_on_the_plots_side_of_the_cut():
     assert drone_plots._kept_share(0.4996) == 0.499  # kept to three decimals, still under the cut
     assert drone_plots._kept_share(0.4994) == 0.499 and drone_plots._kept_share(0.5) == 0.5
     assert drone_plots.plot_groups([(0.1, drone_plots._kept_share(0.4996))] * 5)[0] != drone_plots.MOSTLY_SOIL
+
+
+def test_a_small_photo_is_read_at_its_true_detail(photo, monkeypatch):
+    """The model library enlarges a small picture to fill a tile, and then finds nothing (a 230 m photo, 2026-12-16)."""
+    seen = []
+
+    class Model:
+        def predict(self, picture, **_):
+            seen.append(picture)
+            return [type("Result", (), {"masks": None})()]
+
+    monkeypatch.setattr(drone_plots, "ensure_model", lambda: "model.pt")
+    monkeypatch.setattr(drone_plots, "_load_model", lambda path: Model())
+    drone_plots.find_plots(str(photo))
+    assert seen and all(p.shape == (drone_plots.TILE_PX, drone_plots.TILE_PX, 3) for p in seen)
+    with rasterio.open(photo) as ds:
+        rows = int(ds.height * drone_plots._photo_m_per_px(ds) / drone_plots.READ_M_PER_PX)
+    assert rows < drone_plots.TILE_PX and not seen[0][rows + 1:].any()  # the photo, then empty ground
+
+
+def test_an_empty_answer_from_before_small_photos_were_read_right_is_found_again(plots):
+    old = json.loads(drone_plots._to_json(plots))
+    del old["reader"]
+    assert drone_plots._from_json(json.dumps(old).encode()).plots() == plots.plots()  # found plots keep their numbers
+    old["geojson"]["features"] = []
+    assert drone_plots._from_json(json.dumps(old).encode()) is None
+    assert drone_plots._from_json(json.dumps({**old, "reader": 2}).encode()).count == 0  # a true "none here"

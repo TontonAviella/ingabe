@@ -91,8 +91,19 @@ export interface FieldRecordRow {
 /** A corner of an outline as [longitude, latitude]. */
 export type Corner = [number, number];
 
+/** How far the server is with making outlines possible on a photo; it does this by itself, one photo at a time. */
+export interface FieldPreparing {
+  /** failed: the server tries again later by itself; gave_up: it does not. */
+  state: 'waiting' | 'running' | 'failed' | 'gave_up';
+  parts_done: number;
+  parts: number;
+  minutes_left: number | null;
+}
+
 export interface FieldTapState {
   prepared: boolean;
+  /** Present while the photo is not prepared yet. */
+  preparing?: FieldPreparing;
   windows: number;
   max_corrections: number;
   measured: string;
@@ -133,7 +144,13 @@ export function useFieldTapState(layerId: string | null) {
     // so is a field's outline on the other flights of its place; that stops being asked after a few minutes, since a
     // flight that cannot be read stays "being measured"
     refetchInterval: (query) =>
-      query.state.data?.cover_filling ? 3_000 : query.state.data?.flights_measuring && query.state.dataUpdateCount < 40 ? 8_000 : false,
+      query.state.data?.preparing
+        ? { waiting: 10_000, running: 5_000, failed: 60_000, gave_up: false as const }[query.state.data.preparing.state]
+        : query.state.data?.cover_filling
+          ? 3_000
+          : query.state.data?.flights_measuring && query.state.dataUpdateCount < 40
+            ? 8_000
+            : false,
   });
 }
 

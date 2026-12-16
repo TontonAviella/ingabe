@@ -33,7 +33,7 @@ from src.dependencies.base_map import BaseMapProvider
 from src.postgis_tiles import MVT_LAYER_NAME
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
-from src.services import raster_display
+from src.services import photo_inspections, raster_display
 from src.services.remote_cog_layer import build_remote_cog_maplibre_layer
 from src.upload.pmtiles import postgis_layer_pmtiles_key
 
@@ -827,6 +827,9 @@ async def get_map_style_internal(
     # ── Inject persisted paint overrides (choropleth, color, opacity) ──────
     # These are saved per (map_id, layer_id) via the PATCH overrides endpoint.
     # Injecting them here ensures ALL users see choropleth colors on map load.
+    photo_inspections.shrink_points(style_json["layers"], {
+        layer["layer_id"] for layer in vector_layers if photo_inspections.is_inspection(layer["metadata"])})
+
     override_rows = []
     try:
         async with async_conn("get_map_style_internal.paint_overrides") as conn:
