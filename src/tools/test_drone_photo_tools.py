@@ -3,6 +3,9 @@ the person asked for the other green."""
 
 from __future__ import annotations
 
+from pathlib import Path
+import types
+import re
 import pytest
 
 from src.services import count_check, field_taps
@@ -67,3 +70,35 @@ def test_a_count_must_say_whether_the_number_is_a_field_or_a_plot():
     with pytest.raises(pydantic.ValidationError):
         CountPlantsArgs(layer_id="L1", plot_number=7, show_other_green=False)  # type: ignore[call-arg]
     assert CountPlantsArgs(layer_id="L1", plot_number=7, show_other_green=False, outlined_field=True).outlined_field is True
+
+
+def _field(number, area_ha):
+    return types.SimpleNamespace(name=f"Plot {number}", area_ha=area_ha)
+
+
+def test_sage_is_given_sizes_it_cannot_rank_wrongly():
+    """Given "480 m²" and "0.10 ha", Sage called the first the largest plot (Murambi, 2026-12-16)."""
+    told = tools._sizes([_field(8, 0.048), _field(2, 0.102), _field(15, 0.028)])
+    assert told == {"largest": "Plot 2, 1,020 m² (0.10 ha)", "smallest": "Plot 15, 280 m²",
+                    "largest_first": ["Plot 2", "Plot 8", "Plot 15"], "total": "1,780 m² (0.18 ha)"}
+    assert tools._sizes([]) is None
+
+
+@pytest.mark.parametrize("cm, camera, starts", [
+    (3.2, "colour", "Yes"), (0.3, "colour", "No: it is sharper than"), (8.0, "colour", "No: it is less sharp than"),
+    (3.2, "multispectral", "No: Ingabe's plant finder reads normal colour photos only"), (None, "colour", "No:")])
+def test_sage_knows_before_offering_whether_plants_can_be_counted(cm, camera, starts):
+    analysis = types.SimpleNamespace(camera=camera, look=types.SimpleNamespace(resolution_cm=cm))
+    said = tools._plant_counts(analysis)
+    assert said.startswith(starts)
+    assert said.startswith("Yes") or "Do not offer a count" in said
+
+
+def test_no_answer_tells_anyone_to_fly():
+    """Roger, 2026-10-11: Ingabe works with the photo it has; how and when to fly is not its business."""
+    root = Path(tools.__file__).parents[1]
+    files = ["services/drone_cards.py", "services/drone_first_look.py", "services/plant_finder.py",
+             "tools/drone_photo_tools.py", "tools/raster_interpret.py"]
+    for name in files:
+        said = re.findall(r"(?i)\bre-?fly\b|\bfly (?:again|a|the|lower|higher|with)\b|nearer to midday", (root / name).read_text())
+        assert not said, f"{name}: {said}"

@@ -72,6 +72,13 @@ _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _STD = np.array([0.229, 0.224, 0.225], np.float32)
 
 
+def cannot_count_pixels(metres_per_px: float) -> str:
+    """Why a photo with these pixels gets no count: what Ingabe's finder was taught, never a fault of the photo."""
+    sharper = "sharper than the photos" if metres_per_px < PIXEL_M[0] else "less sharp than the photos"
+    return (f"it is {sharper} Ingabe's plant finder was taught on ({metres_per_px * 100:.1f} cm a pixel, against about "
+            "3 cm), and the finder has not been tested on pixels like these. The photo is not at fault.")
+
+
 class CannotCount(ValueError):
     """The photo or plot cannot give a plant count; the message says why, in plain words."""
 
@@ -192,8 +199,7 @@ def layout(ds: Any, feature: dict[str, Any]) -> Layout:
     outline_wgs84 = shape(feature["geometry"])
     metres_per_px = _ground_metres_per_px(ds, outline_wgs84.centroid.y)
     if not PIXEL_M[0] <= metres_per_px <= PIXEL_M[1]:
-        raise CannotCount(f"This photo has {metres_per_px * 100:.1f} cm per pixel; the plant finder was taught and "
-                          "tested on 3 cm pixels only.")
+        raise CannotCount(f"Plants cannot be counted on this photo yet: {cannot_count_pixels(metres_per_px)}")
     to_photo = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform
     to_pixel = ~ds.transform
     outline = reproject(lambda x, y, z=None: to_pixel * (x, y), reproject(to_photo, outline_wgs84)).buffer(0)

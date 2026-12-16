@@ -10,7 +10,7 @@ import json
 import logging
 import math
 import uuid
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
@@ -96,6 +96,37 @@ async def _context(row: dict[str, Any], meta: IngabeToolCallMetaArgs) -> Optiona
         org_id=meta.session.get_org_id() if meta.session is not None else None, audience=None, start_jobs=False)
 
 
+def _size_told(area_ha: float) -> str:
+    """A size as Sage is given it: square metres first, always, so that sizes can be compared; hectares beside it as
+    the panels show them. (Given "480 m²" and "0.10 ha" side by side, Sage called the first the larger one.)"""
+    said = field_facts.area_said(area_ha)
+    return said if said.endswith("m²") else f"{round(area_ha * 10_000, -1):,.0f} m² ({said})"
+
+
+def _sizes(fields: Sequence[field_facts.FieldFacts]) -> Optional[dict[str, Any]]:
+    """The largest, the smallest and the total, worked out here: a model that ranks a list by itself gets it wrong."""
+    if not fields:
+        return None
+    ranked = sorted(fields, key=lambda f: f.area_ha, reverse=True)
+
+    def told(f: field_facts.FieldFacts) -> str:
+        return f"{f.name}, {_size_told(f.area_ha)}"
+
+    return {"largest": told(ranked[0]), "smallest": told(ranked[-1]),
+            "largest_first": [f.name for f in ranked[:MAX_FIELDS_TOLD]],
+            "total": _size_told(sum(f.area_ha for f in fields))}
+
+
+def _plant_counts(analysis: drone_cards.PhotoAnalysis) -> str:
+    """Whether a plant count may be offered on this photo, said before anyone offers one."""
+    if drone_cards.countable(analysis):
+        return "Yes, for one plot at a time, with count_plants_in_plot."
+    size = analysis.look.resolution_cm
+    why = (plant_finder.cannot_count_pixels(size / 100) if analysis.camera == "colour" and size is not None
+           else "Ingabe's plant finder reads normal colour photos only.")
+    return f"No: {why} Do not offer a count, and do not ask for another photo."
+
+
 async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
     """What Ingabe already found on a drone photo, plot by plot: the plots and their sizes, the crop in each
     (named only where two looks by the vision model agreed, or where someone checked it on the ground), problems
@@ -134,6 +165,8 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
                   "cm_per_pixel": round(look.resolution_cm, 1) if look.resolution_cm is not None else None,
                   "camera": analysis.camera},
         "plots": here.plots.count if here.plots else None,
+        "sizes": _sizes(here.fields),  # say the largest and the smallest from here, never from the list
+        "plant_counts": _plant_counts(analysis),
         # the fields the person outlined themselves, when the plots above are not those fields: "Field 7" is one of
         # these, "Plot 7" one of the plots; the same number is a different piece of land
         "fields_the_person_outlined": own_fields,
@@ -141,7 +174,7 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
             "These are the person's own fields ('Field N'). The plots in this answer ('Plot N') were found by Ingabe "
             "and are numbered apart: Field N is not Plot N." if own_fields else None),
         # each field's own facts, the same ones the cards and the field panel show, in the same words
-        "fields": [{k: v for k, v in {"field": facts.name, "size": facts.area_said, "green_cover": facts.cover_said,
+        "fields": [{k: v for k, v in {"field": facts.name, "size": _size_told(facts.area_ha), "green_cover": facts.cover_said,
                                       "plants": facts.plants_said, "counted_share_of_field": facts.counted_share,
                                       "checked_by_a_person": facts.checked_said,
                                       "health_index": facts.health_said,
@@ -304,7 +337,7 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
         "crop_seen": look,
         "plants_about": about,
         "say_it_as": said,
-        "size": field_facts.area_said(feature["properties"]["area_ha"]),
+        "size": _size_told(feature["properties"]["area_ha"]),
         "other_green_spots": found.other_green,
         "counted_share_of_plot": found.counted_share,
         "plants_per_ha_in_counted_part": field_facts.about(found.per_ha) if found.per_ha is not None else None,

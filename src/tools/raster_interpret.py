@@ -827,7 +827,7 @@ async def compare_rasters(
                 f"(threshold: {BOUNDS_MISALIGN_THRESHOLD_M:.0f}m). The two "
                 f"flights cover different framings of the field, so a per-pixel "
                 f"NDVI delta would compare non-corresponding ground locations. "
-                f"Re-fly with consistent extents, or trim/reproject both rasters "
+                f"Trim and reproject both rasters "
                 f"onto a common grid before comparing."
             ),
             "center_offset_m": round(center_offset_m, 1),
@@ -1345,7 +1345,7 @@ async def evaluate_insurance_trigger(
             payout_rec = "PARTIAL_PAYOUT — trigger threshold met but signals are mixed; investigate before full payout."
     else:
         if composite_score >= 40:
-            payout_rec = "MONITOR — below trigger but elevated; re-fly before claim closure."
+            payout_rec = "MONITOR — below trigger but elevated; check on the ground before claim closure."
         else:
             payout_rec = "NO_PAYOUT — signals do not indicate insurable damage."
 
