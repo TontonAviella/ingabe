@@ -1,8 +1,15 @@
 import { X } from 'lucide-react';
 import { Marker, type Map as MLMap, Popup } from 'maplibre-gl';
 import { useEffect, useMemo, useState } from 'react';
-import { drawerPadding, ToolSlot, useOpenTool } from '@/components/MapDrawer';
-import { useFieldCloseLook, useInspectionCloseLooks } from '@/hooks/useCloseLook';
+import { AskCloseLook } from '@/components/AskCloseLook';
+import { drawerPadding, ToolSlot, useInDrawer, useOpenTool } from '@/components/MapDrawer';
+import {
+  useFieldCloseLook,
+  useInspectionCloseLooks,
+  type useStartCloseLook,
+  useStartFieldCloseLook,
+  useStartInspectionCloseLook,
+} from '@/hooks/useCloseLook';
 import { isPhotoInspectionLayer } from '@/lib/inspectionPhoto';
 import type { MapLayer } from '@/lib/types';
 
@@ -157,6 +164,18 @@ function useBubbles(map: MLMap | null, bubbles: Bubble[], quiet: boolean) {
 
 const NONE: Bubble[] = [];
 
+/** Under the questions in the drawer: the button that asks for a close look, or that one is on its way. */
+function AskInDrawer(props: { working: boolean; start: ReturnType<typeof useStartCloseLook>; of: string }) {
+  if (!useInDrawer()) return null;
+  return (
+    <ToolSlot tool="questions">
+      <div className="order-last px-1 pt-1">
+        <AskCloseLook {...props} />
+      </div>
+    </ToolSlot>
+  );
+}
+
 const WORRY: Record<string, string> = {
   structure: 'Steel',
   theft_tampering: 'Site',
@@ -170,6 +189,7 @@ const WORRY: Record<string, string> = {
 
 function InspectionBubbles({ map, layerId, quiet }: { map: MLMap | null; layerId: string; quiet: boolean }) {
   const looks = useInspectionCloseLooks(layerId);
+  const start = useStartInspectionCloseLook(layerId);
   const bubbles = useMemo<Bubble[]>(
     () =>
       (looks.data?.photos ?? []).map((p) => ({
@@ -186,11 +206,19 @@ function InspectionBubbles({ map, layerId, quiet }: { map: MLMap | null; layerId
       })),
     [looks.data],
   );
-  return useBubbles(map, bubbles, quiet);
+  const card = useBubbles(map, bubbles, quiet);
+  const { whole = false, photos = [], running = false } = looks.data ?? {};
+  return (
+    <>
+      {card}
+      {(running || (whole && photos.length === 0)) && <AskInDrawer working={running} start={start} of="these photos" />}
+    </>
+  );
 }
 
 function FieldBubbles({ map, layerId, quiet }: { map: MLMap | null; layerId: string; quiet: boolean }) {
   const look = useFieldCloseLook(layerId);
+  const start = useStartFieldCloseLook(layerId);
   const bubbles = useMemo<Bubble[]>(() => {
     const result = look.data?.result;
     if (!result) return [];
@@ -210,7 +238,14 @@ function FieldBubbles({ map, layerId, quiet }: { map: MLMap | null; layerId: str
       ].filter((l) => l.text),
     }));
   }, [look.data]);
-  return useBubbles(map, bubbles, quiet);
+  const card = useBubbles(map, bubbles, quiet);
+  const status = look.data?.status;
+  return (
+    <>
+      {card}
+      {(status === 'none' || status === 'working') && <AskInDrawer working={status === 'working'} start={start} of="this map" />}
+    </>
+  );
 }
 
 /** Close-look bubbles for the inspections and farm photos shown on the map. */

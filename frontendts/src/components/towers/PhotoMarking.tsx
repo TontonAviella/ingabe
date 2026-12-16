@@ -2,13 +2,14 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, LoaderCircle, ScanSearch, Trash2, Undo2, X } from 'lucide-react';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { AskCloseLook } from '@/components/AskCloseLook';
 import { AskSageBox } from '@/components/AskSageBox';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
 import { SageAnswerHere, type SageLink } from '@/components/SageReply';
 import { BOX_STYLE, type BoxKind, type CanvasBox, type CanvasTool, PhotoCanvas } from '@/components/towers/PhotoCanvas';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
-import { usePhotoCloseLook } from '@/hooks/useCloseLook';
+import { usePhotoCloseLook, useStartPhotoCloseLook } from '@/hooks/useCloseLook';
 import {
   photosToCheckNow,
   towerBase,
@@ -278,14 +279,20 @@ function RegionCrop({ url, region }: { url: string; region: CloseLookRegion }) {
   );
 }
 
-function CloseLookBlock({ look, questionId, url }: { look: PhotoCloseLook | undefined; questionId: string; url: string }) {
+function CloseLookBlock({
+  look,
+  start,
+  questionId,
+  url,
+}: {
+  look: PhotoCloseLook | undefined;
+  start: ReturnType<typeof useStartPhotoCloseLook>;
+  questionId: string;
+  url: string;
+}) {
   if (!look || look.status === 'off') return null;
   if (look.status === 'working' || look.status === 'none')
-    return (
-      <p role="status" className="m-0 flex items-center gap-2 text-[13px] text-fg-muted">
-        <LoaderCircle className="size-4 animate-spin text-caramel" /> A close look at this photo is on its way…
-      </p>
-    );
+    return <AskCloseLook working={look.status === 'working'} start={start} of="this photo" />;
   const result = look.result;
   if (!result) return null;
   const worry = result.worries.find((w) => w.id === WORRY_OF[questionId]);
@@ -332,12 +339,14 @@ function QuestionDetail({
   markParts,
   onMark,
   look,
+  startLook,
   photoUrl,
 }: {
   layerId: string;
   question: PhotoQuestion;
   audience: TowerAudience;
   look: PhotoCloseLook | undefined;
+  startLook: ReturnType<typeof useStartPhotoCloseLook>;
   photoUrl: string;
   /** Parts a person can mark on this photo to answer it (bolts on a close-up). */
   markParts: PartLabel[];
@@ -354,7 +363,7 @@ function QuestionDetail({
         <h3 className="m-0 text-[11px] font-bold uppercase tracking-[0.1em] text-fg-subtle">On this photo</h3>
         <p className="m-0 text-[14.5px] leading-snug text-fg">{question.on_photo}</p>
       </section>
-      <CloseLookBlock look={look} questionId={question.id} url={photoUrl} />
+      <CloseLookBlock look={look} start={startLook} questionId={question.id} url={photoUrl} />
       {answer.data && (
         <section className="flex flex-col gap-1">
           <h3 className="m-0 text-[11px] font-bold uppercase tracking-[0.1em] text-fg-subtle">Why it matters</h3>
@@ -432,6 +441,7 @@ function PhotoWorkspace({
   };
   const questions = usePhotoQuestions(layerId, photo.sha256, audience);
   const look = usePhotoCloseLook(layerId, photo.sha256);
+  const startLook = useStartPhotoCloseLook(layerId, photo.sha256);
   const saveMarks = useSaveMarks(layerId, photo.sha256);
   const find = useFindTheRest(layerId, photo.sha256);
   const saveReview = useSaveReview(layerId, photo.sha256);
@@ -952,6 +962,7 @@ function PhotoWorkspace({
           markParts={question.lights === 'defects' ? marked.filter((p) => litParts('defects', [p]).length) : []}
           onMark={(part) => setView({ kind: 'part', part })}
           look={look.data}
+          startLook={startLook}
           photoUrl={photo.url}
         />
       </div>
