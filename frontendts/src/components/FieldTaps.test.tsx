@@ -3,7 +3,7 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FieldTaps } from '@/components/FieldTaps';
 import { timing } from '@/components/MyCrop';
-import type { FieldPreparing, KeptOutline, Tap } from '@/hooks/useFieldTaps';
+import type { FieldPreparing, FieldTapState, KeptOutline, Tap } from '@/hooks/useFieldTaps';
 import type { MapLayer } from '@/lib/types';
 import { byButton, byText, click, mount, unmountAll } from '@/test/dom';
 
@@ -28,7 +28,7 @@ const square = (size: number): GeoJSON.Polygon => ({
   ],
 });
 
-function fakeServer(prepared: boolean, preparing?: FieldPreparing) {
+function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial<FieldTapState> = {}) {
   const kept: KeptOutline[] = [];
   const asked: { taps: Tap[]; pick: number | null }[] = [];
   const turnedDown: { taps: Tap[]; pick: number | null; reason: string }[] = [];
@@ -61,6 +61,7 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing) {
         kept,
         turned_down: turnedDown.length,
         file_day: fileDay,
+        ...more,
       });
     if (url.endsWith('/moved-line')) {
       measured.push(body);
@@ -619,6 +620,24 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha')).not.toBeNull());
     expect(m.cropDrawn()).toHaveLength(0);
     expect(tapping.at(-1)).toBe(false);
+  });
+
+  it('shows the count of a sharp photo with no button to ask for it, and says when it is being made', async () => {
+    const more: Partial<FieldTapState> = { counts_by_itself: true, plants_counting: true };
+    const server = fakeServer(true, undefined, more);
+    const field = { id: 'a', number: 3, centre: [30.5, -1.5] as [number, number], geometry: square(1), area_ha: 0.18 };
+    server.kept.push({ ...field, corrections: 0, kept_at: 'then', facts: { area_said: '0.18 ha', plants_said: null, checked_said: null } });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={() => undefined} />);
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    m.clickOn('a');
+    await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha · counting the plants…')).not.toBeNull());
+    expect(byButton('Count my crop')).toBeNull();
+    expect(byButton('Check the count')).toBeNull();
+    // the panel asks again by itself until the count is there
+    server.kept[0] = { ...server.kept[0], facts: { area_said: '0.18 ha', plants_said: 'about 3,400 plants', checked_said: null } };
+    more.plants_counting = false;
+    await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha · about 3,400 plants')).not.toBeNull(), 5_000);
   });
 
   it('lets the reader check the count on a part the app chose: rings that are not plants, plants with no ring', async () => {

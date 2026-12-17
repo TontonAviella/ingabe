@@ -26,7 +26,7 @@ from pyproj import Transformer
 from shapely.geometry import MultiPolygon, Point, box, mapping, shape
 from shapely.ops import transform as reproject
 
-from src.services import plant_finder, stored_files
+from src.services import field_taps, plant_finder, stored_files
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.services.plant_finder import SQUARE_PX, CannotCount
 
@@ -113,10 +113,6 @@ _reading = threading.Lock()  # one read of the photo with the models at a time
 _waiting = 0
 
 
-def _feature(row: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "Feature", "geometry": row["geometry"], "properties": {"area_ha": row.get("area_ha", 0.0)}}
-
-
 def _polygons(geometry: Any) -> list[Any]:
     """The polygons of a geometry: an outline that only touches a square's edge leaves lines and points behind."""
     return [g for g in getattr(geometry, "geoms", [geometry]) if g.geom_type == "Polygon" and not g.is_empty and g.area > 0]
@@ -147,7 +143,7 @@ def _read(cog_url: str, photo_key: str, row: dict[str, Any], models: plant_finde
     chooses, that is not in `skip` (the squares already checked). Blocking; one at a time."""
     field = (photo_key, _geometry_mark(row["geometry"]), plant_finder.METHOD)
     with _reading, rasterio.Env(**GDAL_HTTP_TIMEOUTS), rasterio.open(cog_url) as ds:
-        placed = plant_finder.layout(ds, _feature(row))
+        placed = plant_finder.layout(ds, field_taps.as_feature(row))
         to_wgs84 = Transformer.from_crs(ds.crs, "EPSG:4326", always_xy=True).transform
         with _memory_lock:
             refused = set(_refused.get(field, ()))

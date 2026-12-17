@@ -215,9 +215,7 @@ if __name__ == "__main__":
     from src.utils import get_bucket_name, get_s3_client
 
     logging.basicConfig(level=logging.INFO)
-    if os.path.exists("/proc/self/oom_score_adj"):  # short of memory, the system stops this process, not the app
-        with open("/proc/self/oom_score_adj", "w") as f:
-            f.write("1000")
+    background_jobs.stop_me_first()
     client, store = get_s3_client(), get_bucket_name()
     # made here, not by the app: a photo may wait in line longer than a link lasts
     link = client.generate_presigned_url("get_object", Params={"Bucket": store, "Key": sys.argv[2]}, ExpiresIn=86_400)

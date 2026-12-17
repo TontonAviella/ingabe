@@ -982,8 +982,8 @@ def test_stand_count_is_offered_only_where_a_count_can_be_given(photo):
     small = drone_cards.Here(plots=_plots(0.2, 0.9))
     assert drone_cards.statuses(coarse, small)["plant_count"] == drone_cards.CANT_TELL
     refused = drone_cards.answer_card("plant_count", coarse, "farmer", small)
-    assert "50.0 cm" in refused["what"] and "2.9 to 3.6 cm" in refused["what"] and refused["ask_sage"] == []
-    assert "once the plant finder is tested" in refused["todo"] and "photo of this place" not in refused["todo"]
+    assert "50.0 cm" in refused["what"] and "about 0.3 cm and about 3 cm" in refused["what"] and refused["ask_sage"] == []
+    assert "once a counter is tested" in refused["todo"] and "photo of this place" not in refused["todo"]
     for edge in (2.9, 3.25, 3.6):  # the finder's own range, its ends included
         fine = dataclasses.replace(coarse, look=dataclasses.replace(coarse.look, resolution_cm=edge))
         assert drone_cards.statuses(fine, small)["plant_count"] == drone_cards.PARTLY
@@ -1002,6 +1002,29 @@ def test_stand_count_is_offered_only_where_a_count_can_be_given(photo):
     # more bands than colour: the finder was not measured on such a photo
     spectral = dataclasses.replace(fine, band_count=5)
     assert drone_cards.statuses(spectral, small)["plant_count"] == drone_cards.CANT_TELL
+
+
+def test_a_sharp_photos_plots_are_counted_without_asking(photo):
+    from src.services import background_jobs, field_facts
+
+    sharp = dataclasses.replace(_analysis(photo), look=dataclasses.replace(_analysis(photo).look, resolution_cm=0.3))
+    fields = (field_facts.FieldFacts(number=1, name="Plot 1", area_ha=0.2, area_said="0.20 ha", plants_said="about 3,400 plants"),
+              field_facts.FieldFacts(number=2, name="Plot 2", area_ha=0.4, area_said="0.40 ha"),
+              field_facts.FieldFacts(number=3, name="Plot 3", area_ha=2.5, area_said="2.5 ha"))  # too large to count
+    job = background_jobs.Job(state="running", parts_done=1, parts=2, started=0.0)
+    counting = drone_cards.Here(plots=_plots(0.2, 0.4, 2.5), fields=fields, count_job=job)
+    assert drone_cards.statuses(sharp, counting)["plant_count"] == drone_cards.WORKING
+    answer = drone_cards.answer_card("plant_count", sharp, "farmer", counting)
+    assert answer["what"] == "The plants of 1 plot of 3 are counted. The others are being counted now."
+    assert answer["facts"] == [{"label": "Plot 1", "value": "about 3,400 plants"}]
+    assert answer["how_sure"]["because"] == ["Counted from the photo"]
+    assert "Check the count" not in str(answer)  # that check reads photos of about 3 cm only
+    assert drone_cards._preview("plant_count", sharp, counting) == "Plot 1: about 3,400 plants. Counted from the photo."
+    waiting = dataclasses.replace(counting, fields=(), count_job=None)
+    assert drone_cards.statuses(sharp, waiting)["plant_count"] == drone_cards.PARTLY
+    done = dataclasses.replace(counting, count_job=None, fields=(
+        fields[0], dataclasses.replace(fields[1], plants_said="about 9,000 plants"), fields[2]))
+    assert drone_cards.statuses(sharp, done)["plant_count"] == drone_cards.READY
 
 
 def test_the_cards_say_a_field_as_the_field_panel_and_sage_do(photo):

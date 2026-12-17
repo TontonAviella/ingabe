@@ -195,6 +195,13 @@ async def _kept_and_counts(s3: Any, bucket: str, photo_key: str,
     return rows, covered, counts
 
 
+def _count_of(counts: dict[str, dict[str, Any]], number: int, geometry: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The photo's count of one field: made on its own outline (same number, same line), on whichever surface."""
+    return next((_counted(entry) for entry in counts.values()
+                 if entry.get("number") == number and isinstance(entry.get("geometry"), dict)
+                 and same_field(entry["geometry"], geometry)), None)
+
+
 async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: Any,
                    records: Optional[dict[int, list[str]]] = None,
                    health: Optional[dict[str, field_health.FieldHealth]] = None,
@@ -216,7 +223,7 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
         row = by_number.get(props["number"])
         if row is not None and not same_field(row["geometry"], feature["geometry"]):
             row = None
-        count = _counted(counts.get(plant_finder.answer_key(photo_key, feature)))
+        count = _count_of(counts, props["number"], feature["geometry"])
         out.append(_facts(props["number"], name(props["number"], of_outlined, own_name(props)), props["area_ha"], row,
                           field_taps.cover_share(row) if row is not None and covered else None, count,
                           await _check(s3, bucket, photo_key, layer_id, row, count), records,
@@ -239,9 +246,7 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
     rows, covered, counts = await _kept_and_counts(s3, bucket, photo_key, layer_id)
     out: dict[str, FieldFacts] = {}
     for row in rows:
-        count = next((_counted(entry) for entry in counts.values()
-                      if entry.get("number") == row["number"] and isinstance(entry.get("geometry"), dict)
-                      and same_field(entry["geometry"], row["geometry"])), None)
+        count = _count_of(counts, row["number"], row["geometry"])
         out[row["id"]] = _facts(row["number"], name(row["number"], True, row.get("name")), row.get("area_ha") or 0.0, row,
                                 field_taps.cover_share(row) if covered else None, count,
                                 await _check(s3, bucket, photo_key, layer_id, row, count), records,

@@ -129,6 +129,10 @@ export interface FieldTapState {
   photos_not_told_apart?: number;
   /** true while another flight of these fields is being measured in the background: ask again soon. */
   flights_measuring?: boolean;
+  /** true on a sharp photo: its fields are counted without anyone asking, and the counts made by hand do not apply. */
+  counts_by_itself?: boolean;
+  /** true while those counts are being made in the background: ask again soon. */
+  plants_counting?: boolean;
   /** How many taps on this photo ended without a kept outline. */
   turned_down: number;
 }
@@ -152,7 +156,7 @@ export function useFieldTapState(layerId: string | null) {
     refetchInterval: (query) =>
       query.state.data?.preparing
         ? { waiting: 10_000, running: 5_000, failed: 60_000, gave_up: false as const }[query.state.data.preparing.state]
-        : query.state.data?.cover_filling
+        : query.state.data?.cover_filling || query.state.data?.plants_counting
           ? 3_000
           : query.state.data?.flights_measuring && query.state.dataUpdateCount < 40
             ? 8_000

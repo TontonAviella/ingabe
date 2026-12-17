@@ -146,7 +146,11 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     plant count ("about 700 plants", and when only part of the field could be counted, never without that part:
     "about 280 plants in the 40% of it that can be counted") are worded in that module and nowhere else. It
     gathers per field what is already kept: green cover (only on a photo the rule was checked on, only a figure
-    made by today's rule), the plant finder's count once someone asked for it, and a person's check of that count.
+    made by today's rule), the plant finder's count, and a person's check of that count. On a photo of about 3 cm a
+    pixel a count is made when someone asks for it. On a sharp one (about 0.3 cm, `src/services/sharp_plants.py`;
+    Roger 2026-12-17: no count button, no cost per plot) every plot and kept field is counted by itself, in a
+    process of its own at the lowest priority (`plant_finder.ensure_counted`), so "Count my crop" and "Check the
+    count", which read photos of about 3 cm only, are not offered there.
     The question cards (every label and size, the stand count card), Sage (`get_drone_photo_findings` lists every
     field; `count_plants_in_plot`) and the field panel read it.
     - A plot is a kept field when it has the field's number and its outline (shared area over joined area at

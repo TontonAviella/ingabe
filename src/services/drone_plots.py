@@ -637,8 +637,10 @@ def job(photo_key: str) -> Optional[background_jobs.Job]:
     return background_jobs.status(_job_key(photo_key))
 
 
-def start_finding(s3: Any, bucket: str, photo_key: str, cog_url: str) -> background_jobs.Job:
-    """Start the plot search for a photo in the background, once; the running or failed job is returned."""
+def start_finding(s3: Any, bucket: str, photo_key: str, cog_url: str,
+                  found: Callable[[PlotSet], Awaitable[Any]]) -> background_jobs.Job:
+    """Start the plot search for a photo in the background, once; the running or failed job is returned. `found`
+    starts what waits for the plots, once they are kept."""
 
     def run(progress: background_jobs.Progress) -> PlotSet:
         with _job_lock:
@@ -650,6 +652,7 @@ def start_finding(s3: Any, bucket: str, photo_key: str, cog_url: str) -> backgro
                             ContentType="application/json")
         _results[photo_key] = plots
         logger.info("found %d plots for %s in %.0f s", plots.count, photo_key, plots.seconds)
+        await found(plots)
 
     return background_jobs.start(_job_key(photo_key), work)
 
