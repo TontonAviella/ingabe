@@ -227,6 +227,7 @@ Key routing rules:
 - Developer experience of a plan → invoke /plan-devex-review
 - "Review everything", full review pipeline → invoke /autoplan
 - Bugs, errors, "why is this broken", "wtf", "this doesn't work" → invoke /investigate
+- An alarm fired (phone push, Health page, Grafana), "is the server OK" → read `.claude/skills/investigate-alarm/SKILL.md`
 - Test the site, find bugs, "does this work" → invoke /qa (or /qa-only for report only)
 - Code review, check the diff, "look at my changes" → invoke /review
 - Visual polish, design audit, "this looks off" → invoke /design-review
