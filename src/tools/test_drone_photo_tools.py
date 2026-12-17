@@ -85,8 +85,9 @@ def test_sage_is_given_sizes_it_cannot_rank_wrongly():
 
 
 @pytest.mark.parametrize("cm, camera, starts", [
-    (3.2, "colour", "Yes"), (0.3, "colour", "No: it is sharper than"), (8.0, "colour", "No: it is less sharp than"),
-    (3.2, "multispectral", "No: Ingabe's plant finder reads normal colour photos only"), (None, "colour", "No:")])
+    (3.2, "colour", "Yes, for one plot at a time"), (0.3, "colour", "Yes: every plot is counted by itself"),
+    (8.0, "colour", "No: it is 8.0 cm a pixel"), (1.0, "colour", "No: it is 1.0 cm a pixel"),
+    (3.2, "multispectral", "No: Ingabe's plant counters read normal colour photos only"), (None, "colour", "No:")])
 def test_sage_knows_before_offering_whether_plants_can_be_counted(cm, camera, starts):
     analysis = types.SimpleNamespace(camera=camera, look=types.SimpleNamespace(resolution_cm=cm))
     said = tools._plant_counts(analysis)

@@ -640,7 +640,15 @@ export function FieldTaps({
               {selected.by_hand ? ' · by hand' : ''}
               {selected.facts?.crops_said ? ` · ${selected.facts.crops_said}` : ''}
               {coverText(selected) ? ` · ${coverText(selected)}` : ''}
-              {selected.facts?.plants_said ? ` · ${selected.facts.plants_said}` : ''}
+              {selected.facts?.plants_said ? (
+                <span
+                  title={state.data?.counts_by_itself ? 'Counted from the photo' : undefined}
+                >{` · ${selected.facts.plants_said}`}</span>
+              ) : state.data?.plants_counting ? (
+                ' · counting the plants…'
+              ) : (
+                ''
+              )}
               {selected.facts?.health_said ? (
                 <span title={selected.facts.health_note ?? undefined}>{` · ${selected.facts.health_said}`}</span>
               ) : (
@@ -782,12 +790,16 @@ export function FieldTaps({
                     {selected.facts?.crops_said ? 'Change the crops' : 'What grows here?'}
                   </button>
                 )}
-                <button type="button" className={plain} onClick={() => setCropping(true)}>
-                  Count my crop
-                </button>
-                <button type="button" className={plain} onClick={() => setChecking(true)}>
-                  Check the count
-                </button>
+                {!state.data?.counts_by_itself && (
+                  <>
+                    <button type="button" className={plain} onClick={() => setCropping(true)}>
+                      Count my crop
+                    </button>
+                    <button type="button" className={plain} onClick={() => setChecking(true)}>
+                      Check the count
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}

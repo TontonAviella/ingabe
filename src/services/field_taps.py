@@ -593,6 +593,12 @@ async def _kept_record(s3: Any, bucket: str, photo_key: str, layer_id: str) -> t
     return rows, following
 
 
+def as_feature(row: dict[str, Any]) -> dict[str, Any]:
+    """A kept outline as a plot, the way the plant counters take one."""
+    return {"type": "Feature", "geometry": row["geometry"],
+            "properties": {"number": row.get("number"), "area_ha": row.get("area_ha", 0.0)}}
+
+
 async def kept(s3: Any, bucket: str, photo_key: str, layer_id: str) -> list[dict[str, Any]]:
     """The outlines kept on this photo layer, oldest first, each with its field number."""
     return (await _kept_record(s3, bucket, photo_key, layer_id))[0]

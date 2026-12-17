@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
@@ -34,6 +35,13 @@ class Job:
 
 
 _jobs: dict[str, Job] = {}
+
+
+def stop_me_first() -> None:
+    """For a process of its own doing background work: short of memory, the system stops it, not the app."""
+    if os.path.exists("/proc/self/oom_score_adj"):
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("1000")
 
 
 def status(key: str) -> Optional[Job]:

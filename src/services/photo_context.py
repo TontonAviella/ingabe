@@ -30,6 +30,7 @@ from src.services import (
     field_taps,
     industry,
     photo_plots,
+    plant_finder,
     reader_roles,
     satellite_view,
 )
@@ -240,10 +241,15 @@ async def cog_url(s3: Any, bucket: str, metadata: dict[str, Any], seconds: int =
 async def _found_plots(s3: Any, bucket: str, metadata: dict[str, Any], *, start: bool,
                        retry_failed: bool) -> tuple[Optional[drone_plots.PlotSet], Optional[background_jobs.Job]]:
     key = photo_plots.photo_key(metadata)
+
+    async def count(found: drone_plots.PlotSet) -> None:
+        await _counts(s3, bucket, metadata, start=True, features=found.geojson["features"])
+
     plots = await drone_plots.load_plots(s3, bucket, key)
     job = drone_plots.job(key)
     if start and plots is None and (job is None or (retry_failed and job.state == "failed")):
-        job = drone_plots.start_finding(s3, bucket, key, await cog_url(s3, bucket, metadata, LONG_URL_SECONDS))
+        job = drone_plots.start_finding(s3, bucket, key, await cog_url(s3, bucket, metadata, LONG_URL_SECONDS),
+                                        count)
     return plots, (None if plots is not None else job)
 
 
@@ -295,6 +301,19 @@ async def _fingerprints(s3: Any, bucket: str, metadata: dict[str, Any], plots: d
     if start and prints is None and (job is None or (retry_failed and job.state == "failed")):
         job = crop_fingerprints.start(s3, bucket, key, metadata["cog_key"], plots)
     return prints, (None if prints is not None else job)
+
+
+async def _counts(s3: Any, bucket: str, metadata: dict[str, Any], *, features: list[dict[str, Any]],
+                  start: bool) -> Optional[background_jobs.Job]:
+    """The job counting the plants of a sharp photo's plots, started when `start` for the `features` with no count;
+    None when nothing runs. The counts themselves are read with the fields' facts."""
+    key = photo_plots.photo_key(metadata)
+    try:
+        if start and await plant_finder.counts_by_itself(await cog_url(s3, bucket, metadata), key):
+            return await plant_finder.ensure_counted(s3, bucket, key, metadata["cog_key"], features)
+    except Exception:  # the other cards still answer
+        logger.exception("photo context: the plant count of %s was not started", key)
+    return background_jobs.status(plant_finder.counting_key(key))
 
 
 def _picture_record(looked: Optional[drone_vision.Survey], examples: dict[int, str],
@@ -450,6 +469,11 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
                          "by": next((h.zone_index for _, _, h in zoned if h.zone_index), None)}
         except Exception:  # the cards still answer, without the per-field facts gathered from the other surfaces
             logger.exception("photo context: the fields' facts could not be read for layer %s", layer_id)
+    count_job = None
+    if plots is not None:
+        counted = {f.number for f in fields if f.plants_said}
+        count_job = await _counts(s3, bucket, metadata, start=start_jobs, features=[
+            f for f in plots.geojson["features"] if f["properties"]["number"] not in counted])
     satellite = None
     if bounds:
         try:  # the view already kept for this photo: a small file read, no satellite
@@ -463,5 +487,5 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
                             vision_looks=drone_vision.survey_enabled(), seed=seed,
                             records=tuple(records), linked=tuple(linked), checked=looks.checked, record=looks.record,
                             picture_record=looks.picture_record, fingerprinted=looks.fingerprinted,
-                            fingerprint_job=looks.fingerprint_job)
+                            fingerprint_job=looks.fingerprint_job, count_job=count_job)
     return PhotoContext(analysis=analysis, here=here, reader=reader)

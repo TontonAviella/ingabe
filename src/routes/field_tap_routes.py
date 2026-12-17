@@ -138,6 +138,8 @@ async def get_field_taps(layer: MapLayer = Depends(get_layer),
     apart, unsure = field_flights.other_flights(this_photo, other_flights)
     state["kept"] = await _with_facts(state["kept"], s3, bucket, key, layer.layer_id, session.get_user_id(), cog_url,
                                       thermal_photos, apart, this_photo, layer.bounds)
+    state["counts_by_itself"], state["plants_counting"] = await _plant_count(
+        s3, bucket, key, metadata, cog_url, [row for row in state["kept"] if not (row.get("facts") or {}).get("plants_said")])
     # photos of this place added the same day with no flight day given: not known to be other flights
     state["photos_not_told_apart"] = unsure
     given = field_flights.flown_on(layer.metadata_dict or {})
@@ -164,6 +166,20 @@ async def get_field_taps(layer: MapLayer = Depends(get_layer),
     state["flights_measuring"] = any(entry["said"] == field_flights.NOT_YET
                                      for row in state["kept"] for entry in (row.get("facts") or {}).get("flights", ()))
     return state
+
+
+async def _plant_count(s3: Any, bucket: str, key: str, metadata: dict[str, Any], cog_url: str,
+                       uncounted: list[dict[str, Any]]) -> tuple[bool, bool]:
+    """(whether this photo is sharp enough for its fields to be counted by themselves, whether that is under way)."""
+    try:
+        if not await plant_finder.counts_by_itself(cog_url, key):
+            return False, False
+        job = await plant_finder.ensure_counted(s3, bucket, key, metadata["cog_key"],
+                                                [field_taps.as_feature(row) for row in uncounted])
+        return True, job is not None and job.state == "running"
+    except Exception:  # the fields are still shown, without a count
+        logger.exception("field taps: the plants of the kept fields could not be counted")
+        return False, False
 
 
 class FlownIn(BaseModel):
@@ -446,10 +462,9 @@ async def count_my_crop_in_field(outline_id: str, body: MyCropIn, layer: MapLaye
     row = next((r for r in await field_taps.kept(s3, bucket, key, layer.layer_id) if r["id"] == outline_id), None)
     if row is None:
         raise HTTPException(404, "No such kept outline on this photo")
-    feature = {"type": "Feature", "geometry": row["geometry"], "properties": {"area_ha": row.get("area_ha", 0.0)}}
     url = await photo_context.cog_url(s3, bucket, layer.metadata_dict or {}, photo_context.LONG_URL_SECONDS)
     try:
-        return await my_crop.count(url, feature, get_s3_client(), bucket, key,
+        return await my_crop.count(url, field_taps.as_feature(row), get_s3_client(), bucket, key,
                                    [(p.lon, p.lat) for p in body.crop], [(p.lon, p.lat) for p in body.other])
     except (my_crop.TapProblem, plant_finder.CannotCount) as e:
         raise HTTPException(422, str(e)) from None

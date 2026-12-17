@@ -208,6 +208,7 @@ class Here:
     # then a plot nobody checked is named from its fingerprint or not at all.
     fingerprinted: Optional[int] = None
     fingerprint_job: Optional[background_jobs.Job] = None
+    count_job: Optional[background_jobs.Job] = None  # counting the plots of a sharp photo (plant_finder.ensure_counted)
     # zones inside the fields from a photo with a near-infrared band (photo_context): {"geojson", "zoned", "even",
     # "by", "bare_m2"}; None while not measured, on a colour photo, or on raw camera values
     zones: Optional[dict[str, Any]] = None
@@ -665,14 +666,18 @@ def _survey_status(here: Here) -> str:
 
 
 def countable(analysis: PhotoAnalysis) -> bool:
-    """Whether the plant finder may be used on this photo: it was taught and tested at one pixel size only."""
+    """Whether plants are counted on this photo: the counters were taught and tested at certain pixel sizes only."""
     size = analysis.look.resolution_cm
-    low, high = plant_finder.PIXEL_M
-    return analysis.camera == "colour" and size is not None and low <= round(size / 100, 4) <= high  # as the finder
+    return analysis.camera == "colour" and size is not None and plant_finder.counts_pixels(round(size / 100, 4))
+
+
+def counted_by_itself(analysis: PhotoAnalysis) -> bool:
+    """Whether every plot is counted without anyone asking (a sharp photo: plant_finder.ensure_counted)."""
+    return countable(analysis) and plant_finder.is_sharp(round((analysis.look.resolution_cm or 0) / 100, 4))
 
 
 def _countable_plots(here: Here) -> list[dict[str, Any]]:
-    """The plots small enough to count live (the finder refuses a larger one)."""
+    """The plots small enough to count (the counter refuses a larger one)."""
     return [p for p in here.plots.plots() if p["area_ha"] <= plant_finder.MAX_PLOT_HA] if here.plots is not None else []
 
 
@@ -739,7 +744,11 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
             return CANT_TELL
         if here.plots is None:  # a count is of one plot: none yet
             return WORKING if _running(here.plot_job) else CANT_TELL
-        return PARTLY if _countable_plots(here) else CANT_TELL
+        can = len(_countable_plots(here))
+        if can and counted_by_itself(analysis):
+            done = sum(1 for f in here.fields if f.plants_said)
+            return READY if done >= can else WORKING if _running(here.count_job) else PARTLY
+        return PARTLY if can else CANT_TELL
     if card_id == "learn_camera":
         return LEARN
     return TO_BUILD
@@ -828,7 +837,11 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         counted = [f for f in here.fields if f.plants_said]
         if counted:
             return (f"{counted[0].name}: {counted[0].plants_said}"
-                    + (f", and {len(counted) - 1} more counted" if len(counted) > 1 else "") + ". An estimate you can check.")
+                    + (f", and {len(counted) - 1} more counted" if len(counted) > 1 else "")
+                    + (". Counted from the photo." if counted_by_itself(analysis) else ". An estimate you can check."))
+        if counted_by_itself(analysis):
+            return ("The plants of each plot are being counted now." if _running(here.count_job)
+                    else "The plants of each plot, counted from the photo.")
         return "An estimate, one field at a time, with a ring on each plant; you can check it yourself."
     if card_id == "yield":
         return "A harvest range for each field that narrows through the season."
@@ -2001,19 +2014,19 @@ def _fertilizer(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
 
 
 def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
-    """Stand count as it exists today: an estimate for one field at a time, on request, that the reader can check."""
+    """Stand count as it exists today: every plot of a sharp photo, counted by itself; on a photo of about 3 cm a
+    pixel an estimate for one field at a time, on request, that the reader can check."""
     size = analysis.look.resolution_cm
-    low, high = (round(v * 100, 1) for v in plant_finder.PIXEL_M)
     if not countable(analysis):
         pixels = f"{size:.1f} cm" if size is not None else "an unknown size"
         why_not = ("it is not a normal colour photo" if analysis.camera != "colour"
-                   else f"its pixels are {pixels}, and plants are counted only at {low} to {high} cm")
+                   else f"its pixels are {pixels}, and plants are counted only at about 0.3 cm and about 3 cm")
         return _answer(
             "plant_count", analysis, here,
             what=f"Plants cannot be counted on this photo yet: {why_not}.",
-            why="The plant finder was taught and tested at one pixel size. At another it has not been measured, so "
-                "it gives no number instead of an untested one.",
-            todo="Outline a field on the photo to get its size. The count opens here once the plant finder is tested on "
+            why="The plant counters were taught and tested at two pixel sizes. At another they have not been measured, "
+                "so they give no number instead of an untested one.",
+            todo="Outline a field on the photo to get its size. The count opens here once a counter is tested on "
                  "pixels like these.",
             how_sure=_how_sure("low", ["Not counted on this photo"], None), terms=[], audience=audience)
     if here.plots is None or not _countable_plots(here):
@@ -2030,6 +2043,16 @@ def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
     facts = [{"label": f.name, "value": f.plants_said} for f in counted]
     facts += [{"label": f"{f.name}, checked by hand", "value": f.checked_said} for f in counted if f.checked_said]
     can, total = len(_countable_plots(here)), here.plots.count
+    if counted_by_itself(analysis):
+        done = (f"The plants of {_count(len(counted), 'plot')} of {total} are counted." if counted
+                else "No plot is counted yet.")
+        return _answer(
+            "plant_count", analysis, here,
+            what=done + (" The others are being counted now." if _running(here.count_job) else ""),
+            why="Knowing early how many plants came up tells you whether to fill the gaps while there is time.",
+            todo="Ask Sage to show the plants of a plot: each plant seen gets a ring on the map.",
+            how_sure=_how_sure("medium", ["Counted from the photo"], "A count of a few rows on the ground."),
+            terms=["hectare"], audience=audience, facts=facts)
     kind = "fields you outlined" if here.plots.source == drone_plots.OUTLINED_FIELDS_NAME else "plots"
     of_them = (f"All {total} {kind} here are small enough." if can == total and total > 1 else
                "The one here is small enough." if total == 1 else f"{can} of the {total} {kind} here are small enough.")

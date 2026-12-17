@@ -120,11 +120,14 @@ def _sizes(fields: Sequence[field_facts.FieldFacts]) -> Optional[dict[str, Any]]
 
 def _plant_counts(analysis: drone_cards.PhotoAnalysis) -> str:
     """Whether a plant count may be offered on this photo, said before anyone offers one."""
+    if drone_cards.counted_by_itself(analysis):
+        return ("Yes: every plot is counted by itself, and a plot's count is with that plot as soon as it is made. To draw a "
+                "plot's plants on the map, or when a plot has no count yet, use count_plants_in_plot.")
     if drone_cards.countable(analysis):
         return "Yes, for one plot at a time, with count_plants_in_plot."
     size = analysis.look.resolution_cm
     why = (plant_finder.cannot_count_pixels(size / 100) if analysis.camera == "colour" and size is not None
-           else "Ingabe's plant finder reads normal colour photos only.")
+           else "Ingabe's plant counters read normal colour photos only.")
     return f"No: {why} Do not offer a count, and do not ask for another photo."
 
 
@@ -245,18 +248,18 @@ async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
 
 async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
     """Estimate the crop plants in one plot of a drone photo and draw them on the map, with the other green
-    (weeds, grass, bush) drawn apart. Plants are found by their shape, not their colour, so green that is not
-    a crop plant is not counted; it is flagged as "other green" where it lies. Parts of the plot where single
-    plants cannot be told apart (closed canopy, pasture, bush) are refused and left out, and the answer says
-    how much of the plot was counted. Needs a photo of about 3 cm per pixel and a plot of up to 0.5 ha.
+    (weeds, grass, bush) drawn apart. Green that is not a crop plant is not counted; it is flagged as "other
+    green" where it lies. Parts of the plot where single plants cannot be told apart are left out, and the answer
+    says how much of the plot was counted. Works on photos of about 0.3 cm per pixel (counted by themselves once the
+    plots are found) and of about 3 cm per pixel (counted when asked), in plots up to 0.5 ha.
 
-    It is an estimate, measured on one photo: on ground two careful markers could fully count, the total came
-    within 18%, about 4 plant dots in 5 sat on a crop plant, and 9 plants in 10 were found. Always give it as
-    "about N", with the share of the plot counted and these limits; never as an exact count. What each piece
+    It is an estimate; `how_sure` says what was measured. Always give it as "about N", with the share of the plot
+    counted when it is not all of it; never as an exact count. On a photo of about 0.3 cm per pixel say only
+    "counted from the photo" beside it, and give the rest of `how_sure` when the person asks. What each piece
     of other green is (weed, grass or bush) is not known: do not name it. An answer is kept, so asking again
     is free. When `checked_by_a_person` is given, say it too: it is the person's own count in parts of the field,
-    not scaled to the whole field; when it is not, say they can check the count themselves with "Check the count"
-    on the field. Give the number exactly as `say_it_as` gives it (two figures, "about 700", with the part of the field it
+    not scaled to the whole field. When `can_be_checked` is true and it is not given, say they can check the count
+    themselves with "Check the count" on the field. Give the number exactly as `say_it_as` gives it (two figures, "about 700", with the part of the field it
     covers when that is not all of it), never a longer one, and the field's size as `size` gives it. The
     map shows a ring around each plant counted; other green is drawn only with show_other_green, so set that
     when, and only when, the person asks where the weeds, grass or other green are; "remove the grass" or "show
@@ -300,6 +303,8 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     found = await plant_finder.load_found(s3, bucket, key, feature)
     if found is None:
         try:
+            if await plant_finder.counts_by_itself(url, key):
+                return await _being_counted(s3, bucket, key, metadata["cog_key"], feature)
             models = await asyncio.to_thread(plant_finder.load_models, get_s3_client(), bucket)
             found = await asyncio.to_thread(plant_finder.find_plants, url, feature, models)
         except plant_finder.CannotCount as why:
@@ -324,7 +329,9 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     about = plants_about(found.plants)
     points = points_drawn(found.points, args.show_other_green)
     said = field_facts.plants_said(found.plants, found.counted_share)  # the words every surface uses
-    items = [{"label": "each ring is one plant, found by its shape", "color": SPOT_COLOUR}]
+    by_itself = found.seen is not None  # a sharp photo: rings are the plants seen, fewer than the plants standing
+    items = [{"label": "each ring is a plant seen in the photo" if by_itself else "each ring is one plant, found by its shape",
+              "color": SPOT_COLOUR}]
     if args.show_other_green:
         items.append({"label": f"{found.other_green:,} other green (weed, grass or bush; which is not known)",
                       "color": OTHER_GREEN_COLOUR})
@@ -355,18 +362,28 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
         # the person's own count in parts of this field the app chose (Check the count, on the field's panel); say it
         # as written when present, and when absent say they can check the count themselves there
         "checked_by_a_person": checked,
+        "can_be_checked": not by_itself,
+        "plants_ringed": found.seen if by_itself else found.plants,
         "photo_cm_per_pixel": found.cm_per_px,
         "drawn_on_map": ("a ring around each plant counted, and the other green in another colour" if args.show_other_green
                          else "a ring around each plant counted; other green is not drawn unless the person asks for it"),
-        "how_sure": ("An estimate. Plants are found by their shape. Measured on one photo (Cyampirita), on ground two "
-                     "careful markers could fully count: the total came within 18%; about 4 plant dots in 5 sat on a "
-                     "crop plant; 9 plants in 10 were found. Of the spots flagged as other green, 19 in 20 were not "
-                     "crop plants, and about 7 in 10 of such spots were flagged. Only the counted share of the plot is "
-                     "in the number: the rest is ground where single plants cannot be told apart, or thin edges. Other "
-                     "green is not named: weed, grass and bush cannot be told apart by this. Not measured on other "
-                     "photos or crops. A count of a few rows on the ground is the way to an exact figure."),
+        "how_sure": plant_finder.HOW_SURE[found.method],
         "source": "Ingabe plant finder on the drone photo",
     }
+
+
+async def _being_counted(s3: Any, bucket: str, key: str, cog_key: str, feature: dict[str, Any]) -> dict[str, Any]:
+    """The answer for a plot of a sharp photo that has no count yet: its count is under way, or why there is none."""
+    largest, area = plant_finder.MAX_PLOT_HA, feature["properties"]["area_ha"]
+    if area > largest:
+        return {"status": "error", "error": f"This plot is {area:.1f} ha; plants are counted in plots up to {largest} ha."}
+    job = await plant_finder.ensure_counted(s3, bucket, key, cog_key, [feature])
+    if job is not None and job.state == "failed":
+        return {"status": "error", "error": "This plot could not be counted just now. It is tried again by itself."}
+    left = job.minutes_left if job is not None else None
+    return {"status": "counting", "plot_number": feature["properties"]["number"],
+            "say": ("The plants of this photo's plots are being counted now" + (f", about {left} minutes left" if left else "")
+                    + ". The number shows on the plot by itself when it is ready.")}
 
 
 async def _crop_seen(s3: Any, bucket: str, metadata: dict[str, Any], plots: Any, number: int,

@@ -50,6 +50,7 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
     rows = [{"id": "a", "number": 3, "geometry": _square(30.0), "green_cover": {"share": 0.624, "threshold": field_taps.GREEN_THRESHOLD}},
             {"id": "b", "number": 4, "geometry": _square(30.01), "green_cover": {"share": 0.5, "threshold": 0.05}}]
     counts = {"k3": {"number": 3, "plants": 702, "squares_counted": 5, "counted_share": 0.86, "geometry": _square(30.0)},
+              "own3": {"number": 3, "plants": 95, "squares_counted": 5, "counted_share": 1.0, "geometry": _square(31.0)},
               "k5": {"number": 5, "plants": 0, "squares_counted": 0, "counted_share": 0.0, "geometry": _square(30.02)}}
     reads: list[str] = []
 
@@ -71,7 +72,6 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
     monkeypatch.setattr(field_taps, "kept", kept)
     monkeypatch.setattr(field_taps, "cover_checked", cover_checked)
     monkeypatch.setattr(plant_finder, "counted", counted)
-    monkeypatch.setattr(plant_finder, "answer_key", lambda key, feature: f"k{feature['properties']['number']}")
     monkeypatch.setattr(count_check, "summary", summary)
     plots = _plots(drone_plots.OUTLINED_FIELDS_NAME, (3, _square(30.0), 0.184, {}), (4, _square(30.01), 0.02, {}),
                    (5, _square(30.02), 0.3, {}))
@@ -91,7 +91,7 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
     checked["on"] = True
     plot, named = await field_facts.of_plots(None, "b", "photo", "L1", own)
     assert plot.name == "Plot 3" and plot.kept_id is None and plot.cover_said is None and plot.checked_said is None
-    assert plot.plants_said.startswith("about 700 plants")  # the count belongs to the plot's number in its own set
+    assert plot.plants_said == "about 95 plants"  # Plot 3's own count, never that of the reader's Field 3
     assert named.name == "Block A · plot 9" and named.area_said == "1.2 ha"
     # the field panel reads the same facts from the kept fields themselves: no plot set is built for it
     kept_facts = await field_facts.of_kept(None, "b", "photo", "L1")
