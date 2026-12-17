@@ -75,7 +75,9 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
     title: string;
     detail: string;
     plots: { id: string; number: number; title: string; detail: string; lon: number; lat: number; picture?: string }[];
-    options: { id: string; label: string }[];
+    options: { id: string; label: string; alone?: boolean }[];
+    /** How many crops one plot can hold when they grow mixed. */
+    max_crops: number;
     href: string;
     checked: number;
   } | null;
@@ -184,13 +186,14 @@ export function useRemoveFarmRecord(layerId: string | null) {
 /** Say what really grows in a plot; every card of the photo is asked again. */
 export function useCheckPlot(layerId: string | null) {
   const queryClient = useQueryClient();
-  return useMutation<void, ServerError, { href: string; number: number; crop: string }>({
-    mutationFn: async ({ href, number, crop }) => {
-      await sendJson(href.replace('{number}', String(number)), 'POST', { crop });
+  return useMutation<void, ServerError, { href: string; number: number; crops: string[] }>({
+    mutationFn: async ({ href, number, crops: [crop, ...also] }) => {
+      await sendJson(href.replace('{number}', String(number)), 'POST', { crop, also });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['drone-cards', layerId] });
       queryClient.invalidateQueries({ queryKey: ['drone-card-answer', layerId] });
+      queryClient.invalidateQueries({ queryKey: ['field-taps', layerId] }); // the Fields panel says the same crops
     },
   });
 }

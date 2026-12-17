@@ -769,7 +769,7 @@ def test_with_the_looks_off_a_failed_fingerprint_job_is_said_plainly_and_nothing
     assert answer["how_sure"]["because"][:2] == ["Named only in the 2 plots checked on the ground", failed.rstrip(".")]
     assert answer["todo"] == "Open this question again to try once more. Walk to the plots listed below and tap what you find."
     assert answer["progress"] is None
-    assert answer["field_check"]["detail"] == "Tap the crop you find in each plot."
+    assert answer["field_check"]["detail"] == "Tap the crops you find in each plot, the main one first, then Save."
     assert answer["field_check"]["plots"]  # people can still name plots
 
 
@@ -1237,3 +1237,18 @@ def test_colour_answers_are_withheld_in_golden_sun(photo, card):
     answer = drone_cards.answer_card(card, warm, "farmer", drone_cards.Here())
     assert "warm, low sun" in answer["what"] and answer["status"] == drone_cards.CANT_TELL and answer["overlay"] is None
     assert "warm, low sun" not in drone_cards.answer_card(card, analysis, "farmer", drone_cards.Here())["what"]
+
+
+def test_mixed_crops_a_person_named_are_on_the_map_and_in_the_answer(photo):
+    from src.services import field_checks
+
+    plots = _plot_set()
+    checks = {n: field_checks.Check(number=n, crop="beans", at="t", also=("irish_potato",) if n <= 2 else ()) for n in (1, 2, 3)}
+    survey = field_checks.apply(drone_vision.no_looks(plots), checks)
+    here = drone_cards.Here(plots=plots, survey=survey, vision_looks=False, checked=frozenset(checks),
+                            record=field_checks.model_record(survey, checks), fingerprinted=0)
+    answer = drone_cards.answer_card("crop_types", _analysis(photo), "farmer", here)
+    assert "Mixed crops: beans and Irish potato in 2 plots." in answer["what"] and "intercropped" not in answer["what"]
+    badges = {f["properties"]["number"]: f["properties"].get("badge") for f in answer["overlay"]["geojson"]["features"]}
+    assert badges[1] == "✓ Beans + Irish potato" and badges[3] == "✓ Beans"
+    assert answer["field_check"]["max_crops"] == field_checks.MAX_CROPS

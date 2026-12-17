@@ -126,3 +126,16 @@ def test_a_field_the_reader_named_is_said_with_its_name_and_its_number():
     # a name given to an outlined field is laid over its plot as field_name; a map's own name is "name"
     assert field_facts.own_name({"number": 7, "field_name": "Block A"}) == "Block A"
     assert field_facts.own_name({"number": 3, "name": "Maize A"}) == "Maize A" and field_facts.own_name({"number": 1}) is None
+
+
+@pytest.mark.anyio
+async def test_a_fields_crops_are_said_the_same_to_sage_the_cards_and_the_panel(monkeypatch):
+    async def none(*args):
+        return [] if len(args) == 4 else {}
+
+    monkeypatch.setattr(field_taps, "enabled", lambda: False)
+    monkeypatch.setattr(plant_finder, "counted", none)
+    monkeypatch.setattr(plant_finder, "answer_key", lambda key, feature: "k")
+    plots = _plots(drone_plots.OUTLINED_FIELDS_NAME, (3, _square(30.0), 0.184, {}), (4, _square(30.01), 0.2, {}))
+    three, four = await field_facts.of_plots(None, "b", "photo", "L1", plots, crops={3: "beans and Irish potato"})
+    assert field_facts.said(three) == "Field 3 · 0.18 ha · beans and Irish potato" and four.crops_said is None

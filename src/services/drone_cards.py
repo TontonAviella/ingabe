@@ -1428,7 +1428,7 @@ def _behind(pairs: list[tuple[dict[str, Any], drone_vision.PlotLook]]) -> tuple[
 
 
 def _crop_words(crop: str) -> str:
-    return drone_vision.CROP_LABELS[crop].lower() if crop != "unsure" else "not sure"
+    return drone_vision.crop_word(crop) if crop != "unsure" else "not sure"
 
 
 def _crop_source(survey: drone_vision.Survey) -> str:
@@ -1588,10 +1588,11 @@ def _field_check(analysis: PhotoAnalysis, plots: drone_plots.PlotSet, survey: dr
 
     return {
         "title": "What really grows here?",
-        "detail": ("Tap the crop you find in each plot." + _naming_promise(here) if named_by_checks else
-                   "Tap the crop you find in each plot. Your answer replaces the model's, and shows how often it is right."),
+        "detail": ("Tap the crops you find in each plot, the main one first, then Save." + _naming_promise(here) if named_by_checks else
+                   "Tap the crops you find in each plot, the main one first, then Save. Your answer replaces the model's, and shows how often it is right."),
         "plots": [{**_plot_item(analysis, _named(p, here.plots), guess(look)), "number": p["number"]} for p, look in chosen],
-        "options": [{"id": c, "label": drone_vision.CROP_LABELS[c]} for c in field_checks.CHECK_CROPS],
+        "options": field_checks.options(),
+        "max_crops": field_checks.MAX_CROPS,
         "href": f"/api/layer/{analysis.layer_id}/plots/{{number}}/check",
         "checked": len(here.checked),
     }
@@ -1692,7 +1693,15 @@ def _crop_types(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
         what = f"No crop could be named with certainty in the {len(pairs)} plots looked at."
     if here.checked:
         what += f" {len(here.checked)} plot{'s' if len(here.checked) != 1 else ''} checked on the ground."
-    mixed = sum(1 for _, look in pairs if look.other_crops)
+    told: dict[str, int] = {}  # the mixed plots a person named, by their crops
+    for p, look in pairs:
+        if look.other_crops and p["number"] in here.checked:
+            crops_said = field_checks.said((look.main_crop, *look.other_crops))
+            told[crops_said] = told.get(crops_said, 0) + 1
+    if told:
+        what += (" Mixed crops: " + "; ".join(f"{words} in {n} plot{'s' if n != 1 else ''}"
+                                               for words, n in sorted(told.items(), key=lambda kv: -kv[1])[:3]) + ".")
+    mixed = sum(1 for p, look in pairs if look.other_crops and p["number"] not in here.checked)
     if mixed:
         what += f" {mixed} plot{'s' if mixed != 1 else ''} look{'s' if mixed == 1 else ''} intercropped."
     pending, job = _fingerprints_pending(here), here.fingerprint_job
@@ -1713,7 +1722,9 @@ def _crop_types(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
                  + (" · checked on the ground" if checked else ""))
         props = {**p, "crop": crop, "label": label, "checked": checked}
         if crop not in _NOT_A_CROP:
-            props["badge"] = ("✓ " if checked else "") + drone_vision.CROP_LABELS[crop]
+            # only a person's answer puts a second crop on the map; the model's guess at one stays in the label
+            others = "".join(f" + {_crop_words(c)}" for c in look.other_crops) if checked and look else ""
+            props["badge"] = ("✓ " if checked else "") + drone_vision.CROP_LABELS[crop] + others
         features.append({**f, "properties": props})
     overlay = {"kind": "crop_map", "legend": "Crop seen in each plot",
                "legend_items": [{"key": c, "label": drone_vision.CROP_LABELS[c], "count": n} for c, n, _ in totals],

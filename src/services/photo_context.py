@@ -340,7 +340,8 @@ async def plot_looks(s3: Any, bucket: str, metadata: dict[str, Any], plots: dron
     # with its own check hidden) with the checks.
     prints, fingerprint_job = await _fingerprints(s3, bucket, metadata, plots, start=start, retry_failed=retry_failed)
     examples = await crop_fingerprints.load_examples(s3, bucket, project_id, plot_set)
-    looked = crop_fingerprints.looked(survey, prints, {**examples, **{n: c.crop for n, c in checks.items()}})
+    taught = {**{n: c for n, c in examples.items() if n not in checks}, **field_checks.examples(checks)}
+    looked = crop_fingerprints.looked(survey, prints, taught)
     return PlotLooks(survey=field_checks.apply(looked, checks), survey_job=survey_job, checked=frozenset(checks),
                      record=field_checks.model_record(looked, checks) if checks else None,
                      picture_record=_picture_record(looked, examples, checks) if prints else None,
@@ -432,7 +433,10 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
                     logger.exception("photo context: the other flights could not be read for layer %s", layer_id)
             fields = await field_facts.of_plots(s3, bucket, photo_plots.photo_key(metadata), layer_id, plots,
                                                 record_links.by_field(linked), health, flights, this_photo,
-                                                await satellite_of_fields(bounds, plots.geojson["features"]))
+                                                await satellite_of_fields(bounds, plots.geojson["features"]),
+                                                await field_checks.said_by_plot(
+                                                    s3, bucket, project_id, field_checks.checks_set_id(
+                                                        photo_plots.photo_key(metadata), plots, layer_id)))
             of_outlined = field_facts.outlined(plots)
             zoned = [(f["properties"]["number"],
                       field_facts.name(f["properties"]["number"], of_outlined, field_facts.own_name(f["properties"])),

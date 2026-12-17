@@ -140,3 +140,11 @@ def test_an_outline_larger_than_its_part_or_ragged_is_left_to_check():
     assert close_look.why_to_check("panel_antenna", {**solid, "solidity": 0.4}, 2000) == "the outline is ragged (steel or ground)"
     assert close_look.why_to_check("panel_antenna", {**solid, "ratio": 1.2}, 2000) == "not the shape of a panel antenna"
     assert close_look.why_to_check("microwave_dish", {**solid, "ratio": 1.2}, 2000) is None
+
+
+def test_a_look_told_what_people_named_is_that_projects_alone():
+    """The same photo can sit in two partners' projects: what one partner's people named must not reach the other."""
+    shared = close_look.raster_key("cog/a.tif")
+    assert len({shared, close_look.raster_key("cog/a.tif", "PA"), close_look.raster_key("cog/a.tif", "PB")}) == 3
+    assert close_look.named_words([]) == ""
+    assert "beans and Irish potato" in close_look.named_words(["beans and Irish potato"])

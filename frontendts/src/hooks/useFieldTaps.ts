@@ -41,6 +41,9 @@ export interface KeptOutline {
     name?: string;
     area_said: string;
     plants_said: string | null;
+    /** What a person said grows in the field ("beans and Irish potato"), and the same as crop ids, main crop first. */
+    crops_said?: string | null;
+    crops?: string[];
     checked_said: string | null;
     health_said?: string | null;
     health_note?: string | null;
@@ -112,6 +115,9 @@ export interface FieldTapState {
   /** true while the server is measuring green cover for kept fields in the background: ask again soon. */
   cover_filling?: boolean;
   kept: KeptOutline[];
+  /** What can be said to grow in a field, and how many crops one field can hold. */
+  crop_options?: { id: string; label: string; alone?: boolean }[];
+  max_crops?: number;
   /** The day this photo was flown, as the reader gave it (ISO); null until given. */
   flown_on?: string | null;
   /** What the photo's own file says of its day, in the server's words, while the reader has given none: `day` (ISO)
@@ -325,6 +331,15 @@ export function useNameField(layerId: string | null) {
   const client = useQueryClient();
   return useMutation<KeptOutline, ServerError, { id: string; name: string }>({
     mutationFn: ({ id, name }) => sendJson<KeptOutline>(`${url(layerId as string)}/kept/${id}/name`, 'PUT', { name }),
+    onSuccess: () => fieldsChanged(client, layerId),
+  });
+}
+
+/** Say what grows in a kept field, the main crop first (empty: take it off). The cards and Sage then say it too. */
+export function useNameCrops(layerId: string | null) {
+  const client = useQueryClient();
+  return useMutation<{ number: number; crops: string[] }, ServerError, { id: string; crops: string[] }>({
+    mutationFn: ({ id, crops }) => sendJson(`${url(layerId as string)}/kept/${id}/crops`, 'PUT', { crops }),
     onSuccess: () => fieldsChanged(client, layerId),
   });
 }

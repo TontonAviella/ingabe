@@ -15,6 +15,7 @@ import {
   useCountChecked,
   useFieldTapState,
   useKeepOutline,
+  useNameCrops,
   useNameField,
   useRemoveOutline,
 } from '@/hooks/useFieldTaps';
@@ -24,6 +25,7 @@ import type { ServerError } from '@/lib/serverError';
 import { inside, type Pixel } from '@/lib/traceEdge';
 import type { MapLayer } from '@/lib/types';
 import { CountCheck } from './CountCheck';
+import { CropPicker } from './CropPicker';
 import { FieldFlights } from './FieldFlights';
 import { FieldRecords } from './FieldRecords';
 import { drawerPadding, useInDrawer } from './MapDrawer';
@@ -271,6 +273,7 @@ export function FieldTaps({
   const keep = useKeepOutline(layerId);
   const remove = useRemoveOutline(layerId);
   const rename = useNameField(layerId);
+  const nameCrops = useNameCrops(layerId);
   const [mode, setMode] = useState<Mode>('off');
   const [steps, setSteps] = useState<Step[]>([]);
   const [pick, setPick] = useState<number | null>(null);
@@ -282,6 +285,7 @@ export function FieldTaps({
   const [question, setQuestion] = useState('');
   const [removing, setRemoving] = useState(false); // "Remove Field 7?" is showing
   const [naming, setNaming] = useState<string | null>(null); // the name being typed for the picked field
+  const [growing, setGrowing] = useState(false); // saying what grows in the picked field
   const [cropping, setCropping] = useState(false); // the reader is tapping their crop in the picked field
   const [checking, setChecking] = useState(false); // the reader is checking the plant count in the picked field
   const [slow, setSlow] = useState(false); // an answer is taking over a second: say what is happening
@@ -405,6 +409,7 @@ export function FieldTaps({
       setQuestion('');
       setRemoving(false);
       setNaming(null);
+      setGrowing(false);
     };
     map.on('click', onClick);
     return () => {
@@ -633,6 +638,7 @@ export function FieldTaps({
             <span className="text-[14px] font-semibold">
               {selected.facts?.name ?? fieldName(selected)} · {selected.facts?.area_said ?? ha(selected.area_ha)}
               {selected.by_hand ? ' · by hand' : ''}
+              {selected.facts?.crops_said ? ` · ${selected.facts.crops_said}` : ''}
               {coverText(selected) ? ` · ${coverText(selected)}` : ''}
               {selected.facts?.plants_said ? ` · ${selected.facts.plants_said}` : ''}
               {selected.facts?.health_said ? (
@@ -701,6 +707,29 @@ export function FieldTaps({
               </span>
             </form>
           )}
+          {growing && !removing && naming === null && (
+            <CropPicker
+              key={selected.id}
+              where={`Field ${selected.number}`}
+              options={state.data?.crop_options ?? []}
+              most={state.data?.max_crops ?? 1}
+              named={selected.facts?.crops ?? []}
+              saving={nameCrops.isPending}
+              onCancel={() => setGrowing(false)}
+              onSave={(crops) =>
+                nameCrops.mutate(
+                  { id: selected.id, crops },
+                  {
+                    onSuccess: () => {
+                      setGrowing(false);
+                      setProblem(null);
+                    },
+                    onError: (e) => setProblem(e.message),
+                  },
+                )
+              }
+            />
+          )}
           {selected.green_cover?.why_not && <p className="m-0 text-[12px] text-fg-muted">Green cover: {selected.green_cover.why_not}</p>}
           {selected.facts?.satellite_note && <p className="m-0 text-[12px] text-fg-muted">{selected.facts.satellite_note}</p>}
           {layerId && !removing && naming === null && (
@@ -748,6 +777,11 @@ export function FieldTaps({
               {checked.data?.checked && <p className="m-0 text-[12.5px] text-fg-soft">{checked.data.checked.said}</p>}
               {layerId && <FieldRecords key={selected.id} layerId={layerId} field={selected} />}
               <div className="flex flex-wrap gap-2">
+                {!growing && !!state.data?.crop_options?.length && (
+                  <button type="button" className={plain} onClick={() => setGrowing(true)}>
+                    {selected.facts?.crops_said ? 'Change the crops' : 'What grows here?'}
+                  </button>
+                )}
                 <button type="button" className={plain} onClick={() => setCropping(true)}>
                   Count my crop
                 </button>
@@ -958,6 +992,7 @@ export function FieldTaps({
                   setSelectedId(k.id);
                   setRemoving(false);
                   setNaming(null);
+                  setGrowing(false);
                   setListed(false);
                   // the whole field lands above (or beside) this panel, not under it: closer when it was a
                   // speck on the screen, further out when the map was left so close that its line ran off

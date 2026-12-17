@@ -17,6 +17,7 @@ import {
   StatusIcon,
   writeCollapsed,
 } from '@/components/CardAnswer';
+import { CropPicker } from '@/components/CropPicker';
 import { PhotoBandsForm } from '@/components/PhotoBands';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
@@ -295,9 +296,6 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
   );
 }
 
-// The crops offered first when checking a plot; the rest open behind "Other crops".
-const COMMON_CHECK_CROPS = ['maize', 'cassava', 'beans', 'banana', 'irish_potato', 'sweet_potato', 'fallow_or_bare'];
-
 function FieldCheck({
   layerId,
   check,
@@ -308,9 +306,6 @@ function FieldCheck({
   onGoTo: (lon: number, lat: number) => void;
 }) {
   const save = useCheckPlot(layerId);
-  const [more, setMore] = useState<number | null>(null);
-  const common = check.options.filter((o) => COMMON_CHECK_CROPS.includes(o.id));
-  const rest = check.options.filter((o) => !COMMON_CHECK_CROPS.includes(o.id));
   return (
     <div className="flex flex-col gap-2 rounded-[18px] bg-panel border border-caramel/30 p-4">
       <div className="flex items-baseline justify-between gap-3">
@@ -336,29 +331,14 @@ function FieldCheck({
                 <span className="text-[13px] leading-snug text-fg-muted">{plot.detail}</span>
               </span>
             </button>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label={`What grows in ${plot.title}`}>
-              {(more === plot.number ? [...common, ...rest] : common).map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  disabled={save.isPending}
-                  onClick={() => save.mutate({ href: check.href, number: plot.number, crop: option.id })}
-                  className="min-h-9 px-3 rounded-full text-[13px] font-semibold bg-white/[0.06] text-fg border border-white/10 hover:bg-caramel hover:text-panel disabled:opacity-60 cursor-pointer"
-                >
-                  {option.label}
-                </button>
-              ))}
-              {more !== plot.number && rest.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setMore(plot.number)}
-                  className="min-h-9 px-3 rounded-full text-[13px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
-                >
-                  Other crops
-                </button>
-              )}
-              {busy && <LoaderCircle className="size-4 self-center text-caramel animate-spin" />}
-            </div>
+            <CropPicker
+              where={plot.title}
+              options={check.options}
+              most={check.max_crops}
+              saving={busy}
+              disabled={save.isPending}
+              onSave={(crops) => save.mutate({ href: check.href, number: plot.number, crops })}
+            />
           </div>
         );
       })}

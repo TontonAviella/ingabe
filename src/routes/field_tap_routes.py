@@ -17,7 +17,9 @@ from src.dependencies.session import UserContext, verify_session_required
 from src.routes.switched_routes import switched_route
 from src.services import (
     count_check,
+    drone_vision,
     farm_records,
+    field_checks,
     field_facts,
     field_flights,
     field_health,
@@ -157,6 +159,7 @@ async def get_field_taps(layer: MapLayer = Depends(get_layer),
             read, in_file = False, None
         state["file_day"] = field_flights.file_day_offered(
             in_file, names, datetime.now(timezone.utc).date() + timedelta(days=1), file_read=read)
+    state["crop_options"], state["max_crops"] = field_checks.options(), field_checks.MAX_CROPS
     state["flights_note"] = field_flights.NOTE
     state["flights_measuring"] = any(entry["said"] == field_flights.NOT_YET
                                      for row in state["kept"] for entry in (row.get("facts") or {}).get("flights", ()))
@@ -242,12 +245,21 @@ async def _with_facts(rows: list[dict[str, Any]], s3: Any, bucket: str, key: str
                 s3, bucket, rows, other_flights, lambda companion: photo_context.long_cog_url(s3, bucket, companion))
         except Exception:
             logger.exception("field taps: the other flights of the kept fields could not be read")
+    named: dict[int, field_checks.Check] = {}
+    try:  # what people said grows in each field
+        named = await field_checks.load_checks(s3, bucket, await _project(layer_id, user_id),
+                                               field_checks.outlined_set_id(key, layer_id))
+    except Exception:
+        logger.exception("field taps: the crops named in the kept fields could not be read")
     try:
         known = await field_facts.of_kept(s3, bucket, key, layer_id, record_links.by_field(linked), health, flights,
-                                          this_photo, await photo_context.satellite_of_fields(bounds, rows))
+                                          this_photo, await photo_context.satellite_of_fields(bounds, rows),
+                                          {n: field_checks.said(check.crops) for n, check in named.items()})
     except Exception:
         logger.exception("field taps: the facts of the kept fields could not be read")
     return [{**row, "facts": {"name": known[row["id"]].name, "area_said": known[row["id"]].area_said, "plants_said": known[row["id"]].plants_said,
+                              "crops_said": known[row["id"]].crops_said,
+                              "crops": list(named[row["number"]].crops) if row["number"] in named else [],
                               "checked_said": known[row["id"]].checked_said,
                               "health_said": known[row["id"]].health_said,
                               "health_note": (field_health.health_note(known[row["id"]].health_from)
@@ -393,6 +405,34 @@ async def name_field_outline(outline_id: str, body: NameIn, layer: MapLayer = De
     if row is None:
         raise HTTPException(404, "No such kept outline on this photo")
     return field_taps.shown(row)
+
+
+class CropsIn(BaseModel):
+    crops: list[str] = Field(max_length=field_checks.MAX_CROPS, description="the main crop first; empty takes them off")
+
+
+@router.put("/layer/{layer_id}/field-taps/kept/{outline_id}/crops", operation_id="name_field_crops")
+async def name_field_crops(outline_id: str, body: CropsIn, layer: MapLayer = Depends(edit_layer),
+                           session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """Say what grows in a kept field: one crop, or several when they grow mixed. The question cards, Sage and the
+    panel then all say it; it is kept where the cards keep a plot's checked crop (field_checks)."""
+    key, s3, bucket, row = await _kept_field(layer, outline_id)
+    project_id = await _project(layer.layer_id, session.get_user_id(), to_edit=True)
+    if not project_id:
+        raise HTTPException(404, "This photo is not in a project")
+    plot_set = field_checks.outlined_set_id(key, layer.layer_id)
+    if not body.crops:
+        await field_checks.remove_check(s3, bucket, project_id, plot_set, row["number"])
+        return {"number": row["number"], "crops": []}
+    feature = {"type": "Feature", "geometry": row["geometry"],
+               "properties": {"number": row["number"], "area_ha": row.get("area_ha", 0.0)}}
+    url = await photo_context.cog_url(s3, bucket, layer.metadata_dict or {})
+    try:
+        checks = await field_checks.keep(s3, bucket, project_id, plot_set, feature, body.crops,
+                                         drone_vision.reference_scope(session.get_org_id(), session.get_user_id()), url)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return {"number": row["number"], "crops": list(checks[row["number"]].crops)}
 
 
 @router.post("/layer/{layer_id}/field-taps/kept/{outline_id}/my-crop", operation_id="count_my_crop_in_field")

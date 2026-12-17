@@ -443,6 +443,34 @@ async def test_a_field_is_given_the_farms_own_name_and_keeps_its_number(client, 
 
 
 @pytest.mark.anyio
+async def test_the_crops_of_a_field_are_named_by_people_who_may_edit_and_taken_off_again(client, photo, taps_on, monkeypatch):
+    from src.services import drone_vision
+
+    monkeypatch.setattr(drone_vision, "closeup_of_plot", lambda url, feature: b"jpg")
+    ids = await photo()
+    base = f"/api/layer/{ids['layer']}/field-taps"
+    _as(ids["owner"])
+    kept = (await client.post(f"{base}/kept", json=_json(_tap(60, 10), pick=0))).json()
+    state = (await client.get(base)).json()
+    assert {"id": "irish_potato", "label": "Irish potato", "alone": False} in state["crop_options"] and state["max_crops"] == 4
+    assert state["kept"][0]["facts"]["crops"] == [] and state["kept"][0]["facts"]["crops_said"] is None
+    url = f"{base}/kept/{kept['id']}/crops"
+    named = await client.put(url, json={"crops": ["beans", "irish_potato"]})
+    assert named.status_code == 200 and named.json() == {"number": kept["number"], "crops": ["beans", "irish_potato"]}
+    (row,) = (await client.get(base)).json()["kept"]
+    assert row["facts"]["crops_said"] == "beans and Irish potato" and row["facts"]["crops"] == ["beans", "irish_potato"]
+    assert (await client.put(url, json={"crops": ["beans", "fallow_or_bare"]})).status_code == 422
+    assert (await client.put(url, json={"crops": ["wheatgrass"]})).status_code == 422
+    assert (await client.put(f"{base}/kept/nope/crops", json={"crops": ["beans"]})).status_code == 404
+    _as(VIEWER)
+    assert (await client.put(url, json={"crops": ["maize"]})).status_code in (403, 404)
+    _as(ids["owner"])
+    assert (await client.put(url, json={"crops": []})).json()["crops"] == []
+    (row,) = (await client.get(base)).json()["kept"]
+    assert row["facts"]["crops_said"] is None
+
+
+@pytest.mark.anyio
 async def test_an_uploaded_document_is_removed_for_good_with_its_links(client, photo, taps_on, monkeypatch):
     from fastapi import HTTPException
 

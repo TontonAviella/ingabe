@@ -102,6 +102,7 @@ class FieldFacts:
     plants_about: Optional[int] = None  # the plant finder's count, once someone asked for it
     plants_said: Optional[str] = None
     counted_share: Optional[float] = None  # the share of the field where plants could be counted
+    crops_said: Optional[str] = None  # what a person said grows in it (field_checks): "beans and Irish potato"
     checked_said: Optional[str] = None  # a person's own check of that count, in parts the app chose
     # rows of the farm's documents linked to this field by place (record_links), each as it is said everywhere
     records_said: tuple[str, ...] = ()
@@ -126,8 +127,8 @@ class FieldFacts:
 
 
 def said(facts: FieldFacts) -> str:
-    """One line for a field, the same on every surface: "Field 7 · 0.18 ha · green cover 62% · about 700 plants · satellite NDVI 0.52 on 19 Nov"."""
-    parts = [facts.name, facts.area_said, facts.cover_said, facts.plants_said, facts.health_said,
+    """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · satellite NDVI 0.52 on 19 Nov"."""
+    parts = [facts.name, facts.area_said, facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said,
              facts.temperature_said, facts.satellite_said]
     return " · ".join(part for part in parts if part)
 
@@ -142,7 +143,8 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
            records: Optional[dict[int, list[str]]] = None,
            health: Optional[field_health.FieldHealth] = None,
            flights: Optional[list[dict[str, Any]]] = None, this_photo: Optional[dict[str, Any]] = None,
-           satellite: Optional[tuple[Optional[str], Optional[str]]] = None) -> FieldFacts:
+           satellite: Optional[tuple[Optional[str], Optional[str]]] = None,
+           crops: Optional[dict[int, str]] = None) -> FieldFacts:
     cover_said = f"green cover {round(cover * 100)}%" if cover is not None else None
     counted = plants_said(count["plants"], count.get("counted_share")) if count else None
     own = (field_flights.line(this_photo.get("name"), this_photo.get("metadata") or {}, this_photo.get("uploaded"),
@@ -163,6 +165,7 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
         green_cover=cover, cover_said=cover_said,
         plants_about=about(count["plants"]) if count else None, plants_said=counted,
         counted_share=count.get("counted_share") if count else None,
+        crops_said=(crops or {}).get(number),
         checked_said=check["said"] if check else None, records_said=tuple((records or {}).get(number, ())))
 
 
@@ -197,11 +200,13 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                    health: Optional[dict[str, field_health.FieldHealth]] = None,
                    flights: Optional[dict[str, list[dict[str, Any]]]] = None,
                    this_photo: Optional[dict[str, Any]] = None,
-                   satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None) -> list[FieldFacts]:
+                   satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
+                   crops: Optional[dict[int, str]] = None) -> list[FieldFacts]:
     """The facts of every plot in a plot set, in the set's order. The reader's kept fields bring green cover and
     checks; a plot bears them only when it is that field (same number, same outline). `records`: what the farm's
     documents say per plot number, already linked by place (record_links.by_field). `satellite`: what the photo's
-    kept satellite view says of each outline (satellite_view.of_fields), by field_health.key_of."""
+    kept satellite view says of each outline (satellite_view.of_fields), by field_health.key_of. `crops`: what a person
+    said grows in each plot of this set (field_checks.said_by_plot)."""
     rows, covered, counts = await _kept_and_counts(s3, bucket, photo_key, layer_id)
     of_outlined = outlined(plots)
     by_number = {row["number"]: row for row in rows}
@@ -217,7 +222,7 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                           await _check(s3, bucket, photo_key, layer_id, row, count), records,
                           (health or {}).get(field_health.key_of(feature["geometry"])),
                           (flights or {}).get(field_health.key_of(feature["geometry"])), this_photo,
-                          (satellite or {}).get(field_health.key_of(feature["geometry"]))))
+                          (satellite or {}).get(field_health.key_of(feature["geometry"])), crops))
     return out
 
 
@@ -226,7 +231,8 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
                   health: Optional[dict[str, field_health.FieldHealth]] = None,
                   flights: Optional[dict[str, list[dict[str, Any]]]] = None,
                   this_photo: Optional[dict[str, Any]] = None,
-                  satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None) -> dict[str, FieldFacts]:
+                  satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
+                  crops: Optional[dict[int, str]] = None) -> dict[str, FieldFacts]:
     """The facts of the reader's kept fields, by field id, for the field panel: read from the fields themselves and
     the photo's record of counts, so nothing is measured and no plot set is built. A count is the field's when it
     was made on the field's own outline (same number, same outline)."""
@@ -241,5 +247,5 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
                                 await _check(s3, bucket, photo_key, layer_id, row, count), records,
                                 (health or {}).get(field_health.key_of(row["geometry"])),
                                 (flights or {}).get(field_health.key_of(row["geometry"])), this_photo,
-                                (satellite or {}).get(field_health.key_of(row["geometry"])))
+                                (satellite or {}).get(field_health.key_of(row["geometry"])), crops)
     return out

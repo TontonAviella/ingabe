@@ -1,4 +1,7 @@
-"""What people found when they checked a plot on the ground: the crop really in it.
+"""What people found when they checked a plot on the ground: the crop really in it, or the crops when it is mixed.
+
+A mixed plot (beans with Irish potatoes, Murambi 2026-12-17) keeps its main crop first. It never teaches what one crop
+looks like (`examples`) and never scores the model, which can name one crop only (`model_record`).
 
 A check overrides the vision model for that plot in every card, and the checks together say how often the
 model was right; nothing else in Ingabe can say that. Kept per project and plot set in object storage:
@@ -11,25 +14,47 @@ set is part of the key so a check never lands on a different polygon with the sa
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import json
+import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from src.services import drone_plots, drone_vision
+
+logger = logging.getLogger(__name__)
 
 _STORE_PREFIX = "field_checks/v2"
 # Crops a person can pick when checking (the model's lists, without its own "unsure" and "other").
 CHECK_CROPS = [c for c in drone_vision.CROPS if c not in ("unsure",)]
+ALONE = ("fallow_or_bare", "grass_or_pasture", "woodlot")  # what a plot is when no crop grows in it: never mixed
+MAX_CROPS = 4  # crops a person can name in one plot
 
 
 @dataclass(frozen=True)
 class Check:
     number: int  # the plot
-    crop: str
+    crop: str  # the main crop
     at: str
+    also: tuple[str, ...] = ()  # the crops grown among it
+
+    @property
+    def crops(self) -> tuple[str, ...]:
+        return (self.crop, *self.also)
+
+
+def options() -> list[dict[str, Any]]:
+    """What a person can say grows in a plot; `alone` cannot be mixed with a crop."""
+    return [{"id": c, "label": drone_vision.CROP_LABELS[c], "alone": c in ALONE} for c in CHECK_CROPS]
+
+
+def said(crops: Sequence[str]) -> str:
+    """The crops of a plot as they are said everywhere: "beans", "beans and Irish potato"."""
+    words = [drone_vision.crop_word(c) for c in crops]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
 def plot_set_id(photo_key: str, plots: Any) -> str:
@@ -46,8 +71,13 @@ def checks_set_id(photo_key: str, plots: Any, layer_id: Optional[str] = None) ->
         # the fields belong to one photo layer: a copy of the photo has its own fields under the same numbers
         if not layer_id:
             raise ValueError("a reader's outlined fields belong to a photo layer")
-        return f"{photo_key}|{plots.source}|{layer_id}"
+        return outlined_set_id(photo_key, layer_id)
     return plot_set_id(photo_key, plots)
+
+
+def outlined_set_id(photo_key: str, layer_id: str) -> str:
+    """The plot set of the fields a reader outlined on one photo layer (checks_set_id of those plots)."""
+    return f"{photo_key}|{drone_plots.OUTLINED_FIELDS_NAME}|{layer_id}"
 
 
 def _key(project_id: str, plot_set: str) -> str:
@@ -66,18 +96,77 @@ async def load_checks(s3: Any, bucket: str, project_id: Optional[str], plot_set:
         return {}
     async with response["Body"] as body:
         data = json.loads(await body.read())
-    return {int(item["number"]): Check(**item) for item in data.get("checks", [])}
+    return {int(item["number"]): Check(number=int(item["number"]), crop=item["crop"], at=item["at"],
+                                       also=tuple(item.get("also") or ()))
+            for item in data.get("checks", [])}
 
 
-async def add_check(s3: Any, bucket: str, project_id: str, plot_set: str, number: int, crop: str) -> dict[int, Check]:
-    """Record the crop really in a plot (a later check of the same plot replaces it); all checks are returned."""
-    if crop not in CHECK_CROPS:
-        raise ValueError(f"unknown crop {crop!r}")
-    checks = await load_checks(s3, bucket, project_id, plot_set)
-    checks[number] = Check(number=number, crop=crop, at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+def _valid(crops: Sequence[str]) -> tuple[str, ...]:
+    """The crops named, each once, in the order given (the main crop first)."""
+    named = tuple(dict.fromkeys(crops))
+    unknown = [c for c in named if c not in CHECK_CROPS]
+    if not named or unknown:
+        raise ValueError(f"unknown crop {unknown[0]!r}" if unknown else "no crop was named")
+    if len(named) > MAX_CROPS:
+        raise ValueError(f"name at most {MAX_CROPS} crops in one plot")
+    if len(named) > 1 and any(c in ALONE for c in named):
+        raise ValueError("a plot with no crop in it cannot also hold a crop")
+    return named
+
+
+async def said_by_plot(s3: Any, bucket: str, project_id: Optional[str], plot_set: str) -> dict[int, str]:
+    """The crops a person named in each plot of a set, in the words every surface uses."""
+    return {n: said(check.crops) for n, check in (await load_checks(s3, bucket, project_id, plot_set)).items()}
+
+
+async def _store(s3: Any, bucket: str, project_id: str, plot_set: str, checks: dict[int, Check]) -> None:
     body = json.dumps({"checks": [asdict(c) for c in sorted(checks.values(), key=lambda c: c.number)]}).encode()
     await s3.put_object(Bucket=bucket, Key=_key(project_id, plot_set), Body=body, ContentType="application/json")
+
+
+async def add_check(s3: Any, bucket: str, project_id: str, plot_set: str, number: int, crop: str,
+                    also: Sequence[str] = ()) -> dict[int, Check]:
+    """Record the crop really in a plot, with the crops grown among it (a later check of the same plot replaces it);
+    all checks are returned."""
+    main, *others = _valid((crop, *also))
+    checks = await load_checks(s3, bucket, project_id, plot_set)
+    checks[number] = Check(number=number, crop=main, at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                           also=tuple(others))
+    await _store(s3, bucket, project_id, plot_set, checks)
     return checks
+
+
+async def remove_check(s3: Any, bucket: str, project_id: str, plot_set: str, number: int) -> dict[int, Check]:
+    """Take a person's answer for a plot off; the checks left are returned."""
+    checks = await load_checks(s3, bucket, project_id, plot_set)
+    if checks.pop(number, None) is not None:
+        await _store(s3, bucket, project_id, plot_set, checks)
+    return checks
+
+
+async def keep(s3: Any, bucket: str, project_id: str, plot_set: str, feature: dict[str, Any], crops: Sequence[str],
+               scope: str, cog_url: str) -> dict[int, Check]:
+    """Keep what a person says grows in a plot, from the cards or from the field panel. A plot of one crop also gives
+    a square of it as a reference for later looks in this `scope`."""
+    main, *others = _valid(crops)
+    checks = await add_check(s3, bucket, project_id, plot_set, feature["properties"]["number"], main, others)
+    if teaches((main, *others)):
+        try:
+            square = await asyncio.to_thread(drone_vision.closeup_of_plot, cog_url, feature)
+            await drone_vision.add_reference(s3, bucket, scope, main, square, "checked in the field")
+        except Exception:  # the person's answer is kept; only the example for later looks is missing
+            logger.exception("field checks: no reference square could be kept from plot %s", feature["properties"]["number"])
+    return checks
+
+
+def teaches(crops: Sequence[str]) -> bool:
+    """Whether a plot named so shows what one crop looks like: one crop alone, and a crop with a name."""
+    return len(crops) == 1 and crops[0] not in (*ALONE, "other")
+
+
+def examples(checks: dict[int, Check]) -> dict[int, str]:
+    """The crop of each checked plot that holds one crop alone. A mixed plot would teach a mixture as that crop."""
+    return {n: check.crop for n, check in checks.items() if not check.also}
 
 
 def apply(survey: Optional[drone_vision.Survey], checks: dict[int, Check]) -> Optional[drone_vision.Survey]:
@@ -89,7 +178,7 @@ def apply(survey: Optional[drone_vision.Survey], checks: dict[int, Check]) -> Op
         look = looks.get(number)
         if look is not None:
             looks[number] = dataclasses.replace(look, main_crop=check.crop, candidates=(), confidence="high",
-                                                other_crops=[c for c in look.other_crops if c != check.crop])
+                                                other_crops=list(check.also))
     return dataclasses.replace(survey, looks=looks)
 
 
@@ -107,9 +196,12 @@ class Record:
 
 
 def model_record(survey: Optional[drone_vision.Survey], checks: dict[int, Check]) -> Record:
-    """Compare the model's own looks (before checks are applied) with the checks."""
+    """Compare the model's own looks (before checks are applied) with the checks of plots that hold one crop: naming
+    one crop of a mixed plot is neither right nor wrong."""
     right = named = unsure = 0
     for number, check in checks.items():
+        if check.also:
+            continue
         look = survey.look(number) if survey else None
         if look is None:
             continue
