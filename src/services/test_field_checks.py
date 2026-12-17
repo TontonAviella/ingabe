@@ -53,3 +53,66 @@ def test_the_model_is_scored_only_where_it_named_a_crop():
     assert (record.right, record.named, record.unsure) == (1, 2, 1) and record.share == 0.5
     applied = field_checks.apply(survey, checks)
     assert {n: look.main_crop for n, look in applied.looks.items()} == {1: "maize", 2: "maize", 3: "maize"}
+
+
+def test_a_mixed_plot_keeps_its_crops_and_teaches_and_scores_nothing():
+    s3 = _FakeS3()
+    found = field_checks.plot_set_id("cog/a.tif", _Plots())
+    asyncio.run(field_checks.add_check(s3, "b", "P", found, 3, "beans", ["irish_potato", "beans"]))
+    asyncio.run(field_checks.add_check(s3, "b", "P", found, 4, "maize"))
+    checks = asyncio.run(field_checks.load_checks(s3, "b", "P", found))
+    assert checks[3].crops == ("beans", "irish_potato") and checks[4].crops == ("maize",)
+    assert field_checks.examples(checks) == {4: "maize"}  # a mixture is never an example of beans
+    survey = _survey({3: "beans", 4: "maize"})
+    record = field_checks.model_record(survey, checks)
+    assert (record.right, record.named, record.unsure) == (1, 1, 0)  # naming one crop of two is no right answer
+    assert field_checks.apply(survey, checks).looks[3].other_crops == ["irish_potato"]
+    assert asyncio.run(field_checks.said_by_plot(s3, "b", "P", found)) == {3: "beans and Irish potato", 4: "maize"}
+    assert asyncio.run(field_checks.remove_check(s3, "b", "P", found, 3)) == {4: checks[4]}
+
+
+def test_what_cannot_be_said_of_a_plot_is_refused():
+    s3 = _FakeS3()
+    for main, also in (("fallow_or_bare", ["maize"]), ("maize", ["woodlot"]), ("maize", ["unsure"]),
+                       ("maize", ["beans", "cassava", "banana", "sorghum"])):
+        with pytest.raises(ValueError):
+            asyncio.run(field_checks.add_check(s3, "b", "P", "set", 1, main, also))
+
+
+def test_a_check_kept_before_crops_could_be_mixed_still_reads_and_replaces_the_looks_guess():
+    import json
+    s3 = _FakeS3()
+    key = field_checks._key("P", "set")
+    asyncio.run(s3.put_object(Bucket="b", Key=key, Body=json.dumps({"checks": [{"number": 1, "crop": "maize", "at": "t"}]}).encode(),
+                              ContentType="application/json"))
+    checks = asyncio.run(field_checks.load_checks(s3, "b", "P", "set"))
+    assert checks[1].crops == ("maize",)
+    look = drone_vision._look(1, {"main_crop": "beans", "other_crops": ["maize", "cassava"], "stage": "young", "crop_cover_percent": 50,
+                                  "weeds": "few", "problems": [], "note": "", "confidence": "medium"})
+    survey = drone_vision.Survey(looks={1: look}, plots=1, model="m", done_at="t", cost_usd=0.0)
+    assert field_checks.apply(survey, checks).looks[1].other_crops == []
+
+
+def test_a_square_is_a_reference_only_from_a_plot_of_one_crop(monkeypatch):
+    kept = []
+
+    async def add_reference(s3, bucket, scope, crop, picture, source):
+        kept.append(crop)
+
+    monkeypatch.setattr(drone_vision, "closeup_of_plot", lambda url, feature: b"jpg")
+    monkeypatch.setattr(drone_vision, "add_reference", add_reference)
+    s3 = _FakeS3()
+
+    def keep(number, crops):
+        return asyncio.run(field_checks.keep(s3, "b", "P", "set", {"properties": {"number": number}}, crops, "scope", "url"))
+
+    keep(1, ["beans", "irish_potato"])
+    keep(2, ["fallow_or_bare"])
+    keep(3, ["beans"])
+    assert kept == ["beans"]
+
+    def broken(url, feature):
+        raise IndexError("no whole square in this field")
+
+    monkeypatch.setattr(drone_vision, "closeup_of_plot", broken)
+    assert keep(4, ["maize"])[4].crop == "maize"  # a field too small for a square keeps the person's answer

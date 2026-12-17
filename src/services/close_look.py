@@ -441,12 +441,21 @@ def squares_in(width: int, height: int, size: int, valid: np.ndarray, seed: str,
     return picked
 
 
-def raster_key(cog_key: str) -> str:
-    return f"{STORE_PREFIX}/raster/{hashlib.sha256(cog_key.encode()).hexdigest()[:32]}"
+def raster_key(cog_key: str, project_id: Optional[str] = None) -> str:
+    """Where the look at a photo is kept. The same photo can sit in several partners' projects and shares one look;
+    a look told what people named in one project (`project_id`) is that project's alone."""
+    told = cog_key if project_id is None else f"{cog_key}|{project_id}"
+    return f"{STORE_PREFIX}/raster/{hashlib.sha256(told.encode()).hexdigest()[:32]}"
 
 
-async def load_raster(s3: Any, bucket: str, cog_key: str) -> Optional[dict[str, Any]]:
-    data = await stored_files.load_json(s3, bucket, f"{raster_key(cog_key)}/look.json")
+def named_words(crops: Sequence[str]) -> str:
+    """What people named on this photo, for the questions; "" when nobody named anything."""
+    return (f"People who were in the field say these grow on this land: {'; '.join(crops)}. Use a name only where you see "
+            "that plant; the land may hold other plants too. " if crops else "")
+
+
+async def load_raster(s3: Any, bucket: str, cog_key: str, project_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+    data = await stored_files.load_json(s3, bucket, f"{raster_key(cog_key, project_id)}/look.json")
     return data if data is not None and data.get("method") == METHOD else None
 
 
@@ -483,21 +492,23 @@ def _read_raster(cog_url: str, place: str) -> tuple[bytes, float, float, list[di
         return jpeg(Image.fromarray(rgb)), ds.width * res, ds.height * res, places, pictures
 
 
-async def look_at_raster(redis: Any, s3: Any, bucket: str, cog_key: str, cog_url: str, place: str) -> dict[str, Any]:
+async def look_at_raster(redis: Any, s3: Any, bucket: str, cog_key: str, cog_url: str, place: str,
+                         project_id: Optional[str] = None, crops: Sequence[str] = ()) -> dict[str, Any]:
     """The close look at an orthomosaic: the whole field, then each square; the squares' pictures are kept beside it."""
     overview, w_m, h_m, places, pictures = await asyncio.to_thread(_read_raster, cog_url, place)
     field = await _ask(redis, "field_overview", f"""A drone orthomosaic (looking straight down) of farmland at {place}, Rwanda; the
 whole area is about {w_m:.0f} m x {h_m:.0f} m, shrunk to fit. Describe the main land uses (crops, fallow, forest,
 settlement) and where, the roads and paths, buildings and water, and anything a farm manager or insurer should look
-at. Where a crop cannot be identified at this scale, say so. {HONEST}""", [overview], FIELD_SCHEMA)
+at. {named_words(crops)}Where a crop cannot be identified at this scale, say so. {HONEST}""", [overview], FIELD_SCHEMA)
     squares = []
     for n, (where, picture) in enumerate(zip(places, pictures), 1):
         answer = await _ask(redis, "field_square", f"""A {SQUARE_M:.0f} m x {SQUARE_M:.0f} m square of a drone orthomosaic (straight down, about
 {where['cm_per_px']} cm per pixel; the white bar is 5 m) of farmland at {place}, Rwanda. Say which crops you see and
 where in the square, their growth stage, gaps or bare soil, weeds, signs of stress or disease, and anything odd.
-Crops in Rwanda often grow mixed (maize, beans, cassava, banana, sweet potato, sorghum); if you cannot tell a crop
-apart, say so. Do not count plants. {HONEST}""", [picture], SQUARE_SCHEMA)
-        await s3.put_object(Bucket=bucket, Key=f"{raster_key(cog_key)}/square{n}.jpg", Body=picture, ContentType="image/jpeg")
+{named_words(crops)}Crops in Rwanda often grow mixed. When a plant looks different from the main crop and you cannot name it with
+high confidence, do not call it a weed and do not guess: write "another kind of plant, not named yet" as the crop and
+say what its leaves look like. Call weeds only what is clearly wild growth. Do not count plants. {HONEST}""", [picture], SQUARE_SCHEMA)
+        await s3.put_object(Bucket=bucket, Key=f"{raster_key(cog_key, project_id)}/square{n}.jpg", Body=picture, ContentType="image/jpeg")
         squares.append({"n": n, **where, **answer})
     return {"method": METHOD, "place": place, "field": field, "squares": squares}
 
@@ -586,18 +597,20 @@ async def ensure_photo(redis: Any, s3: Any, bucket: str, project_id: str, layer_
                                              shown, nouns))
 
 
-async def ensure_raster(redis: Any, s3: Any, bucket: str, cog_key: str, cog_url: str, place: str) -> bool:
-    """Look at an orthomosaic in the background unless its look is kept (or one runs). True while one runs."""
+async def ensure_raster(redis: Any, s3: Any, bucket: str, cog_key: str, cog_url: str, place: str,
+                        project_id: Optional[str] = None, crops: Sequence[str] = ()) -> bool:
+    """Look at an orthomosaic in the background unless its look is kept (or one runs). True while one runs. With
+    `crops`, what people named in `project_id`, the look is told them and kept for that project."""
     if not enabled():
         return False
-    if await load_raster(s3, bucket, cog_key) is not None:
+    if await load_raster(s3, bucket, cog_key, project_id) is not None:
         return False
 
     async def work() -> None:
-        if await load_raster(s3, bucket, cog_key) is not None:
+        if await load_raster(s3, bucket, cog_key, project_id) is not None:
             return
-        result = await look_at_raster(redis, s3, bucket, cog_key, cog_url, place)
-        await s3.put_object(Bucket=bucket, Key=f"{raster_key(cog_key)}/look.json", Body=json.dumps(result).encode(),
+        result = await look_at_raster(redis, s3, bucket, cog_key, cog_url, place, project_id, crops)
+        await s3.put_object(Bucket=bucket, Key=f"{raster_key(cog_key, project_id)}/look.json", Body=json.dumps(result).encode(),
                             ContentType="application/json")
 
-    return await run_once(redis, f"raster:{raster_key(cog_key)}", work)
+    return await run_once(redis, f"raster:{raster_key(cog_key, project_id)}", work)

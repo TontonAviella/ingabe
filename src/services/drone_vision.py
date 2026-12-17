@@ -137,6 +137,12 @@ _CHECK_SCHEMA = {
 }
 
 
+def crop_word(crop: str) -> str:
+    """A crop inside a sentence: "beans", "Irish potato"."""
+    label = CROP_LABELS[crop]
+    return label if label.startswith("Irish") else label.lower()
+
+
 @dataclass(frozen=True)
 class PlotLook:
     number: int

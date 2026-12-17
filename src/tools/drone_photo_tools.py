@@ -21,6 +21,7 @@ from src.services import (
     count_check,
     drone_cards,
     drone_vision,
+    field_checks,
     field_facts,
     field_flights,
     field_taps,
@@ -174,7 +175,9 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
             "These are the person's own fields ('Field N'). The plots in this answer ('Plot N') were found by Ingabe "
             "and are numbered apart: Field N is not Plot N." if own_fields else None),
         # each field's own facts, the same ones the cards and the field panel show, in the same words
-        "fields": [{k: v for k, v in {"field": facts.name, "size": _size_told(facts.area_ha), "green_cover": facts.cover_said,
+        "fields": [{k: v for k, v in {"field": facts.name, "size": _size_told(facts.area_ha),
+                                      # what a person said grows there, the main crop first: say it as theirs
+                                      "crops_named_by_a_person": facts.crops_said, "green_cover": facts.cover_said,
                                       "plants": facts.plants_said, "counted_share_of_field": facts.counted_share,
                                       "checked_by_a_person": facts.checked_said,
                                       "health_index": facts.health_said,
@@ -227,7 +230,13 @@ async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
                                                await photo_context.cog_url(s3, bucket, metadata))
         if own is None:
             return None
-        facts = await field_facts.of_plots(s3, bucket, photo_plots.photo_key(metadata), row["layer_id"], own)
+        key = photo_plots.photo_key(metadata)
+        async with async_read_conn("drone_findings.project", user_id=meta.user_uuid) as conn:
+            project_id = await photo_context.project_of(conn, row["layer_id"])
+        facts = await field_facts.of_plots(
+            s3, bucket, key, row["layer_id"], own,
+            crops=await field_checks.said_by_plot(s3, bucket, project_id,
+                                                  field_checks.outlined_set_id(key, row["layer_id"])))
         return [field_facts.said(f) for f in facts[:MAX_FIELDS_TOLD]] or None
     except Exception:  # the findings are still given, without the person's own fields
         logger.exception("drone photo findings: the outlined fields of layer %s could not be read", row["layer_id"])
@@ -369,6 +378,8 @@ async def _crop_seen(s3: Any, bucket: str, metadata: dict[str, Any], plots: Any,
     look = looks.survey.look(number) if looks.survey else None
     if look is None or look.main_crop == "unsure":
         return None
+    if number in looks.checked and look.other_crops:
+        return field_checks.said((look.main_crop, *look.other_crops)) + " (mixed; a count is of both together)"
     return drone_vision.CROP_LABELS[look.main_crop]
 
 
