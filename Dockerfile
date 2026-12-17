@@ -59,8 +59,22 @@ RUN npm run build
 FROM ${BASE_IMAGE} AS final
 WORKDIR /app
 
+# The user comes first so every COPY below can set the owner itself. Never
+# `chown -R /app` after the copies: that stores the whole virtual environment
+# (gigabytes) a second time in a new layer, on every build.
+#
+# /home/appuser must be appuser-owned: compose sets HOME there, and the app
+# reads ~/.cache (src/services/pipeline_evidence.py) and ~/.cdsapirc
+# (src/services/weather_service.py) from it. The `-m` flag to useradd creates
+# /home/appuser in the first place; `-r` alone (system user) skips it.
+RUN useradd -r -m -s /bin/false appuser \
+    && chown appuser:appuser /app /home/appuser \
+    && chmod 755 /home/appuser \
+    && mkdir -p /cache/matplotlib /cache/torch /cache/ultralytics /cache/ingabe /tmp/ingabe_cache \
+    && chown -R appuser:appuser /cache /tmp/ingabe_cache
+
 # Copy Python virtual environment from builder
-COPY --from=python-builder /app/.venv /app/.venv
+COPY --chown=appuser:appuser --from=python-builder /app/.venv /app/.venv
 COPY --from=ghcr.io/astral-sh/uv:0.8.14 /uv /bin/uv
 ENV PATH="/app/.venv/bin:$PATH"
 
@@ -68,9 +82,10 @@ ENV PATH="/app/.venv/bin:$PATH"
 RUN /app/.venv/bin/python -c "import duckdb; con = duckdb.connect(':memory:'); con.install_extension('spatial'); con.close()"
 
 # Copy application files
-COPY . /app/
-COPY --from=frontend-builder /app/frontendts/dist /app/frontendts/dist
+COPY --chown=appuser:appuser . /app/
+COPY --chown=appuser:appuser --from=frontend-builder /app/frontendts/dist /app/frontendts/dist
 RUN find /app -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; true
+RUN chmod -R u+rwX,go+rX /app/src
 
 # Setup environment
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -85,18 +100,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TORCH_HOME="/cache/torch" \
     YOLO_CONFIG_DIR="/cache/ultralytics"
 
-RUN useradd -r -m -s /bin/false appuser \
-    && chown -R appuser:appuser /app \
-    && chmod -R u+rwX,go+rX /app/src \
-    && mkdir -p /cache/matplotlib /cache/torch /cache/ultralytics /cache/ingabe /tmp/ingabe_cache \
-    && chown appuser:appuser /cache \
-    && chown -R appuser:appuser /cache/matplotlib /cache/torch /cache/ultralytics /cache/ingabe /tmp/ingabe_cache \
-    && chown appuser:appuser /home/appuser \
-    && chmod 755 /home/appuser
-# /home/appuser must be appuser-owned: compose sets HOME there, and the app
-# reads ~/.cache (src/services/pipeline_evidence.py) and ~/.cdsapirc
-# (src/services/weather_service.py) from it. The `-m` flag to useradd creates
-# /home/appuser in the first place; `-r` alone (system user) skips it.
 USER appuser
 
 ENTRYPOINT []
