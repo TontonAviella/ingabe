@@ -5,6 +5,7 @@ tests are about the rest: every tuft seen once, only inside the plot, and what i
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 
 import numpy as np
@@ -243,3 +244,51 @@ async def test_a_counting_process_that_ends_early_is_a_failed_count_not_a_wait(m
     with pytest.raises(RuntimeError, match="ended with code"):
         async for _ in plant_finder._answers("cog", [_plot(0, 0, 900, 900, pixel_m=PIXEL_M)]):
             raise AssertionError("no answer can come")
+
+
+def _nudged(feature):
+    """The same outline as another surface writes it: every corner off in its last digits."""
+    ring = [[x + 1e-12, y - 1e-12] for x, y in feature["geometry"]["coordinates"][0]]
+    return {**feature, "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+
+@pytest.mark.anyio
+async def test_one_outline_read_by_two_surfaces_is_counted_once(sharp, in_this_process):
+    in_this_process(sharp)
+    store, key = Store(), plant_finder.counting_key("photo")
+    field = _plot(0, 0, 1400, 1400, pixel_m=PIXEL_M, number=1)
+    other = _nudged(field)
+    assert other["geometry"] != field["geometry"]
+    assert plant_finder.answer_key("photo", field) == plant_finder.answer_key("photo", other)
+    await plant_finder.ensure_counted(store, "b", "photo", "cog", [field])
+    assert await _finished(key) is None
+    assert await plant_finder.load_found(store, "b", "photo", other) is not None  # the other surface finds it
+    assert await plant_finder.ensure_counted(store, "b", "photo", "cog", [other]) is None  # and nothing is recounted
+
+
+@pytest.mark.anyio
+async def test_a_count_kept_under_its_every_digit_is_still_found_and_not_made_again(sharp):
+    store, field = Store(), _plot(0, 0, 1400, 1400, pixel_m=PIXEL_M, number=1)
+    with rasterio.open(sharp) as ds:
+        found = plant_finder.find_sharp_plants(ds, field, sharp_plants.load_finder(None, "b"))
+    old = plant_finder._key_of("photo", field["geometry"])  # how counts were kept before 18 Dec 2026
+    await store.put_object(Bucket="b", Key=old, Body=json.dumps(dataclasses.asdict(found)).encode())
+    entry = {"number": 1, "plants": found.plants, "counted_share": found.counted_share,
+             "squares_counted": found.squares_counted, "geometry": field["geometry"], "method": found.method}
+    await store.put_object(Bucket="b", Key=plant_finder._index_key("photo"), Body=json.dumps({old: entry}).encode())
+    assert (await plant_finder.load_found(store, "b", "photo", _nudged(field))).plants == found.plants
+    assert await plant_finder.ensure_counted(store, "b", "photo", "cog", [_nudged(field)]) is None
+
+
+@pytest.mark.anyio
+async def test_the_asker_waits_for_a_small_plots_count_and_gets_the_number(sharp, monkeypatch, in_this_process):
+    in_this_process(sharp)
+    monkeypatch.setattr(plant_finder, "_WAIT_STEP_S", 0.05)
+    store, field = Store(), _plot(0, 0, 1400, 1400, pixel_m=PIXEL_M, number=1)
+    found, job = await plant_finder.wait_counted(store, "b", "photo", "cog", field, seconds=30)
+    assert job is None and found is not None and found.plants > 0
+    # a wait too short to see it made says the count is under way
+    later = _plot(1400, 0, 2800, 1400, pixel_m=PIXEL_M, number=2)
+    found, job = await plant_finder.wait_counted(store, "b", "photo", "cog", later, seconds=0)
+    assert found is None and job is not None and job.state == "running"
+    assert await _finished(plant_finder.counting_key("photo")) is None

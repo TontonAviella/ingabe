@@ -354,14 +354,36 @@ def find_sharp_plants(ds: Any, feature: dict[str, Any], finder: Any) -> PlantsFo
 
 
 
-def _store_key(photo_key: str, feature: dict[str, Any]) -> str:
-    """One answer per photo, plot outline and method."""
-    raw = json.dumps([photo_key, feature["geometry"], METHOD], sort_keys=True)
+_PLACE_DECIMALS = 7  # about 1 cm: the same outline read by two surfaces differs only in its last digits
+
+
+def _to_place(value: Any) -> Any:
+    """Coordinates rounded to the place they name, so one outline has one key whichever surface wrote it."""
+    if isinstance(value, float):
+        return round(value, _PLACE_DECIMALS)
+    if isinstance(value, (list, tuple)):
+        return [_to_place(v) for v in value]
+    return value
+
+
+def _key_of(photo_key: str, geometry: Any) -> str:
+    raw = json.dumps([photo_key, geometry, METHOD], sort_keys=True)
     return f"{_STORE_PREFIX}/{hashlib.sha256(raw.encode()).hexdigest()[:32]}.json"
 
 
+def _store_key(photo_key: str, feature: dict[str, Any]) -> str:
+    """One answer per photo, plot outline (to about 1 cm) and method."""
+    geometry = feature["geometry"]
+    return _key_of(photo_key, {**geometry, "coordinates": _to_place(geometry["coordinates"])})
+
+
 async def load_found(s3: Any, bucket: str, photo_key: str, feature: dict[str, Any]) -> Optional[PlantsFound]:
-    record = await stored_files.load_json(s3, bucket, _store_key(photo_key, feature))
+    here = _store_key(photo_key, feature)
+    record = await stored_files.load_json(s3, bucket, here)
+    if record is None:  # kept before 18 Dec 2026 under its outline's every digit: found in the record by place
+        name = next((name for name, entry in (await counted(s3, bucket, photo_key)).items()
+                     if isinstance(entry.get("geometry"), dict) and answer_key(photo_key, entry) == here), None)
+        record = await stored_files.load_json(s3, bucket, name) if name else None
     return PlantsFound(**record) if record is not None and record.get("method") in METHODS else None
 
 
@@ -446,11 +468,32 @@ async def ensure_counted(s3: Any, bucket: str, photo_key: str, cog_key: str,
     job = background_jobs.status(key)
     if job is not None and (job.state == "running" or time.time() - job.started < _RETRY_S):
         return job
-    known = await counted(s3, bucket, photo_key)
+    known = {answer_key(photo_key, {"geometry": entry["geometry"]}) for entry in (await counted(s3, bucket, photo_key)).values()
+             if isinstance(entry.get("geometry"), dict)}  # by place: a count kept under an older key is still known
     missing = [f for f in features if answer_key(photo_key, f) not in known
                and f["properties"].get("area_ha", 0) <= MAX_PLOT_HA]
     missing.sort(key=lambda f: f["properties"].get("area_ha", 0))  # the small plots first: answers come sooner
     return background_jobs.start(key, partial(_count_all, s3, bucket, photo_key, cog_key, missing)) if missing else None
+
+
+async def wait_counted(s3: Any, bucket: str, photo_key: str, cog_key: str, feature: dict[str, Any],
+                       seconds: float) -> tuple[Optional[PlantsFound], Optional[background_jobs.Job]]:
+    """This plot's count, waiting up to `seconds` while it is made (a small field takes about half a minute), so the
+    one who asked gets the number in the same answer: (the count or None, the job when there is none yet)."""
+    end = time.monotonic() + seconds
+    while True:
+        found = await load_found(s3, bucket, photo_key, feature)
+        if found is not None:
+            return found, None
+        job = await ensure_counted(s3, bucket, photo_key, cog_key, [feature])
+        if job is None:  # counted between the two reads, or too large to count
+            return await load_found(s3, bucket, photo_key, feature), None
+        if job.state == "failed" or time.monotonic() >= end:
+            return None, job
+        await asyncio.sleep(_WAIT_STEP_S)
+
+
+_WAIT_STEP_S = 2.0
 
 
 async def _count_all(s3: Any, bucket: str, photo_key: str, cog_key: str, features: list[dict[str, Any]],
