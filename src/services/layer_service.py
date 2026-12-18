@@ -23,6 +23,7 @@ import json
 
 from fastapi import HTTPException, status
 
+from src.services.project_people import MAP_WORK_COLUMNS, can_work_on_map
 from src.dependencies.layer_describer import LayerDescriber
 from src.structures import get_async_db_connection
 
@@ -57,20 +58,20 @@ async def describe_layer_internal(
         # Check if the layer is associated with any maps via the layers array
         # Order by created_on DESC to get the most recently created map first
         map_result = await conn.fetchrow(
-            """
-            SELECT id, title, description, owner_uuid
-            FROM user_mundiai_maps
-            WHERE $1 = ANY(layers) AND soft_deleted_at IS NULL
-            ORDER BY created_on DESC
+            f"""
+            SELECT m.id, m.title, m.description, {MAP_WORK_COLUMNS}
+            FROM user_mundiai_maps m
+            JOIN user_mundiai_projects p ON p.id = m.project_id
+            WHERE $1 = ANY(m.layers) AND m.soft_deleted_at IS NULL
+            ORDER BY m.created_on DESC
             """,
             layer_id,
         )
         if map_result:
-            # User must own the map to access this endpoint
-            if session_user_id != str(map_result["owner_uuid"]):
+            if not can_work_on_map(map_result, session_user_id):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="You must own this map to access layer description",
+                    detail="Only the map's owner and the project's editors can read the layer description",
                 )
 
         # Use the injected LayerDescriber to generate the response

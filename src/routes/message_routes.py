@@ -23,6 +23,7 @@ from src.services.legacy_tool_shim import (
     execute_legacy_tool,
 )
 from src.dependencies.dag import get_map
+from src.services.project_people import MAP_WORK_COLUMNS, can_work_on_map
 from typing import Callable
 from src.dependencies.rate_limiter import expensive_limit
 from src.dependencies.redis_client import get_redis_client
@@ -3470,7 +3471,8 @@ async def cancel_map_message(
     async with async_conn("cancel_map_message") as conn:
         # Authenticate and check map
         map_result = await conn.fetchrow(
-            "SELECT owner_uuid FROM user_mundiai_maps WHERE id = $1 AND soft_deleted_at IS NULL",
+            f"SELECT {MAP_WORK_COLUMNS} FROM user_mundiai_maps m JOIN user_mundiai_projects p ON p.id = m.project_id "
+            "WHERE m.id = $1 AND m.soft_deleted_at IS NULL",
             map_id,
         )
 
@@ -3479,7 +3481,7 @@ async def cancel_map_message(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Map not found"
             )
 
-        if session.get_user_id() != str(map_result["owner_uuid"]):
+        if not can_work_on_map(map_result, session.get_user_id()):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication required",
