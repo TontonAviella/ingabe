@@ -48,7 +48,7 @@ FROM_SATELLITE_NOTE = (
 RECORD_CARDS = ("soil", "history")  # added when the project has a lab report or harvest records
 MAX_FIELDS_ACROSS_FLIGHTS = 10  # fields whose other flights are listed too: each adds several lines to the answer
 MAX_FIELDS_TOLD = 60  # fields listed one by one in Sage's findings; more are counted, not listed
-SPOT_COLOUR = "#FF4D1A"  # the cards' colour for things found inside plots
+SPOT_COLOUR = "#FFFFFF"  # a white ring around each plant counted (Roger, 18 Dec 2026: as the helpers marked them)
 OTHER_GREEN_COLOUR = "#2F80ED"  # green that is not a crop plant: weed, grass or bush
 
 _LAYER_ON_MAP_SQL = """
