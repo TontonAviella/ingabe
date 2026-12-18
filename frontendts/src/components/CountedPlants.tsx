@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import type { GeoJSONSource, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useMemo } from 'react';
 import { getJson } from '@/lib/apiJson';
+import { PLANT_RINGS_MINZOOM, plantRingPaint } from '@/lib/plantRings';
 import type { MapLayer } from '@/lib/types';
 
 // The plants of every count kept on the photo, one white ring each, drawn by the map itself from what the server
-// keeps (src/routes/field_tap_routes.py get_counted_plants). Rings Sage drew lived only in the open page, so a
+// keeps (src/routes/field_tap_routes.py get_counted_plants), as src/lib/plantRings.ts draws plants. Rings Sage drew lived only in the open page, so a
 // reload, a restart or another question took them away; these stay. Roger, 18 Dec 2026: white rings.
 
 interface CountedPlantsData extends GeoJSON.FeatureCollection {
@@ -50,15 +51,8 @@ export function CountedPlants({ map, layers, hiddenLayerIDs }: { map: MLMap | nu
           type: 'circle',
           source: SOURCE,
           metadata: { 'mundi:legend': LEGEND },
-          // too small to tell one plant from the next below this: the rings would only grey the photo
-          minzoom: 17,
-          paint: {
-            'circle-color': RING,
-            'circle-opacity': 0,
-            'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 17, 1.1, 18, 1.6, 20, 6, 22, 20],
-            'circle-stroke-color': RING,
-            'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 17, 0.8, 19, 1.5, 21, 2.5],
-          },
+          minzoom: PLANT_RINGS_MINZOOM, // further out a ring would be a dot
+          paint: plantRingPaint(RING),
         });
       }
       (map.getSource(SOURCE) as GeoJSONSource).setData(data);

@@ -65,7 +65,7 @@ describe('CountedPlants', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/layer/L1/field-taps/plants');
     expect(layers).toHaveLength(1);
     expect(layers[0].paint?.['circle-stroke-color']).toBe('#FFFFFF');
-    expect(layers[0].minzoom).toBe(17); // not drawn where one plant cannot be told from the next
+    expect(layers[0].minzoom).toBe(22); // not drawn where a ring would be a dot
     expect(shown.get('counted-plants-rings')).toBe('visible');
     newStyle();
     expect(sources.get('counted-plants')?.features).toHaveLength(2);

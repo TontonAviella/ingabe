@@ -1,4 +1,5 @@
 import type { ExpressionSpecification, Map as MLMap } from 'maplibre-gl';
+import { PLANT_RINGS_MINZOOM, plantRingPaint } from './plantRings';
 import type { GeoJsonLayerUpdate } from './types';
 
 /** The colour of each feature: one colour, or a step over `color_property` with the style's stops. */
@@ -21,6 +22,18 @@ export function addSageGeoJsonLayer(map: MLMap, gl: GeoJsonLayerUpdate, data: un
   const colour = colourOf(style);
   const strokeColour = style.stroke_color || '#1a1a1a';
   const metadata = style.legend ? { 'mundi:legend': style.legend } : undefined;
+  if (style.geometry === 'point' && gl.source_id.startsWith('plants-')) {
+    // a count's plants (source ids of counts: src/tools/drone_photo_tools.py), drawn as the map's own rings are
+    map.addLayer({
+      id: `${gl.source_id}-points`,
+      type: 'circle',
+      source: gl.source_id,
+      metadata,
+      minzoom: PLANT_RINGS_MINZOOM,
+      paint: plantRingPaint(colour),
+    });
+    return;
+  }
   if (style.geometry === 'point') {
     map.addLayer({
       id: `${gl.source_id}-points`,

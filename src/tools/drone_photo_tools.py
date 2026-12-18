@@ -442,7 +442,7 @@ def points_drawn(points: dict[str, Any], show_other_green: bool) -> dict[str, An
 plants_about = field_facts.about  # a count as it is said, the same on every surface
 
 
-CLOSE_VIEW_M = 30.0  # the square the map opens on, inside the plot
+CLOSE_VIEW_M = 8.0  # the square the map opens on, inside the plot: close enough, on a phone too, for the rings (zoom 22+)
 
 
 def _close_view(feature: dict[str, Any]) -> list[float]:
