@@ -305,6 +305,15 @@ async def _records_and_fields(layer: MapLayer, user_id: str,
     return s3, bucket, project_id, await field_taps.kept(s3, bucket, key, layer.layer_id)
 
 
+@router.get("/layer/{layer_id}/field-taps/plants", operation_id="get_counted_plants")
+async def get_counted_plants(layer: MapLayer = Depends(get_layer),
+                             _session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """A point for each plant in every count kept on this photo: the map draws them itself, so they stay after a
+    reload, a restart or another question."""
+    key = await _photo_key(layer)
+    return await plant_finder.plants_kept(await get_async_s3_client(), get_bucket_name(), key)
+
+
 @router.get("/layer/{layer_id}/field-taps/records", operation_id="get_field_records")
 async def get_field_records(layer: MapLayer = Depends(get_layer),
                             session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:

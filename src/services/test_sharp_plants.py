@@ -292,3 +292,21 @@ async def test_the_asker_waits_for_a_small_plots_count_and_gets_the_number(sharp
     found, job = await plant_finder.wait_counted(store, "b", "photo", "cog", later, seconds=0)
     assert found is None and job is not None and job.state == "running"
     assert await _finished(plant_finder.counting_key("photo")) is None
+
+
+@pytest.mark.anyio
+async def test_the_map_gets_every_kept_counts_plants_once_and_no_other_green(sharp, in_this_process):
+    in_this_process(sharp)
+    store = Store()
+    field, other = _plot(0, 0, 1400, 1400, pixel_m=PIXEL_M, number=1), _plot(1400, 0, 2800, 1400, pixel_m=PIXEL_M, number=2)
+    await plant_finder.ensure_counted(store, "b", "photo", "cog", [field, other])
+    assert await _finished(plant_finder.counting_key("photo")) is None
+    one = await plant_finder.load_found(store, "b", "photo", field)
+    two = await plant_finder.load_found(store, "b", "photo", other)
+    await plant_finder.note_counted(store, "b", "photo", _nudged(field), one)  # the same place, from another surface
+    drawn = await plant_finder.plants_kept(store, "b", "photo")
+    plants = [f for found in (one, two) for f in found.points["features"] if f["properties"]["kind_code"] == 0]
+    assert len(drawn["features"][0]["geometry"]["coordinates"]) == len(plants) > 0  # each place once, plants alone
+    assert drawn["counting"] is False
+    assert await plant_finder.plants_kept(store, "b", "elsewhere") == {"type": "FeatureCollection", "features": [],
+                                                                      "counting": False}

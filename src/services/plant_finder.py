@@ -431,6 +431,26 @@ async def note_counted(s3: Any, bucket: str, photo_key: str, feature: dict[str, 
         await s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(record).encode(), ContentType="application/json")
 
 
+async def plants_kept(s3: Any, bucket: str, photo_key: str) -> dict[str, Any]:
+    """One point for each plant in every count kept on this photo, for the map to draw by itself (src/routes/
+    field_tap_routes.py): rings Sage drew live only in an open page, so a reload or a restart lost them. A place
+    counted from two surfaces is drawn once. Other green is left out: unasked, it buries the plants."""
+    names: dict[str, str] = {}
+    for name, entry in (await counted(s3, bucket, photo_key)).items():
+        if isinstance(entry.get("geometry"), dict):
+            names.setdefault(answer_key(photo_key, entry), name)
+    records = await asyncio.gather(*(stored_files.load_json(s3, bucket, name) for name in names.values()))
+    plants = [_to_place(f["geometry"]["coordinates"])
+              for record in records if isinstance(record, dict) and record.get("method") in METHODS
+              for f in (record.get("points") or {}).get("features", [])
+              if f.get("properties", {}).get("kind_code") == 0]
+    # one set of points, not one feature each: a farm's 40,000 plants come to about 1 MB instead of 5
+    features = [{"type": "Feature", "properties": {}, "geometry": {"type": "MultiPoint", "coordinates": plants}}] if plants else []
+    job = background_jobs.status(counting_key(photo_key))
+    return {"type": "FeatureCollection", "features": features,
+            "counting": job is not None and job.state == "running"}  # more rings to come: the map asks again
+
+
 # A sharp photo's plots are counted by themselves, in a process of their own at the lowest priority: the count is free,
 # the photo never leaves this server, and the app keeps answering meanwhile (a plot takes a minute or so).
 
