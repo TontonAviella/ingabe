@@ -43,7 +43,8 @@ async def create_conversation(
             """
             SELECT id
             FROM user_mundiai_projects
-            WHERE id = $1 AND owner_uuid = $2 AND soft_deleted_at IS NULL
+            WHERE id = $1 AND soft_deleted_at IS NULL
+              AND (owner_uuid = $2 OR $2 = ANY(editor_uuids))  -- an editor asks Sage too; a viewer does not
             """,
             request.project_id,
             user_id,
