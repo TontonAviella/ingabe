@@ -1,0 +1,52 @@
+"""A project's editor can start a chat with Sage on it, as its owner can; a viewer and a stranger cannot."""
+import uuid
+
+import asyncpg
+import pytest
+
+from src.database.pool import _build_postgres_url
+from src.dependencies.session import ServiceUserContext, verify_session_required
+from src.wsgi import app
+
+
+@pytest.fixture
+async def shared():
+    owner, editor, viewer = (str(uuid.uuid4()) for _ in range(3))
+    tag = uuid.uuid4().hex[:10]  # each test its own project: the ids are unique keys
+    project, map_id = f"PE{tag}", f"ME{tag}"
+    conn = await asyncpg.connect(_build_postgres_url())
+    try:
+        await conn.execute("SELECT set_config('app.user_id', '', false)")  # seeding: the admin branch of RLS
+        await conn.execute(
+            "INSERT INTO user_mundiai_projects (id, owner_uuid, editor_uuids, viewer_uuids, title, industry) "
+            "VALUES ($1, $2::uuid, ARRAY[$3::uuid], ARRAY[$4::uuid], 'shared', 'agriculture')",
+            project, owner, editor, viewer)
+        await conn.execute("INSERT INTO user_mundiai_maps (id, project_id, owner_uuid, title, layers) "
+                           "VALUES ($1, $2, $3::uuid, 'shared', '{}')", map_id, project, owner)
+    finally:
+        await conn.close()
+    yield {"owner": owner, "editor": editor, "viewer": viewer, "project": project, "map": map_id}
+    app.dependency_overrides.pop(verify_session_required, None)
+
+
+@pytest.mark.anyio
+async def test_an_editor_starts_a_chat_on_a_project_they_edit(client, shared):
+    for who, allowed in (("owner", True), ("editor", True), ("viewer", False), ("stranger", False)):
+        user = shared.get(who) or str(uuid.uuid4())
+        app.dependency_overrides[verify_session_required] = lambda user=user: ServiceUserContext(user)
+        response = await client.post("/api/conversations", json={"project_id": shared["project"]})
+        assert (response.status_code == 200) is allowed, (who, response.status_code)
+        if allowed:
+            assert response.json()["owner_uuid"] == user  # the chat is the asker's own
+            listed = await client.get(f"/api/conversations?project_id={shared['project']}")
+            assert response.json()["id"] in [c["id"] for c in listed.json()]
+
+
+@pytest.mark.anyio
+async def test_an_editor_starts_a_chat_from_a_first_message(shared):
+    from src.dependencies.conversation import get_or_create_conversation
+
+    made = await get_or_create_conversation("NEW", shared["map"], ServiceUserContext(shared["editor"]))
+    assert made.project_id == shared["project"] and str(made.owner_uuid) == shared["editor"]
+    with pytest.raises(Exception, match="not found"):
+        await get_or_create_conversation("NEW", shared["map"], ServiceUserContext(shared["viewer"]))

@@ -47,9 +47,11 @@ async def get_or_create_conversation(
             # Get project_id from map
             map_row = await conn.fetchrow(
                 """
-                SELECT project_id
-                FROM user_mundiai_maps
-                WHERE id = $1 AND owner_uuid = $2 AND soft_deleted_at IS NULL
+                SELECT m.project_id
+                FROM user_mundiai_maps m
+                JOIN user_mundiai_projects p ON p.id = m.project_id
+                WHERE m.id = $1 AND m.soft_deleted_at IS NULL AND p.soft_deleted_at IS NULL
+                  AND (p.owner_uuid = $2 OR $2 = ANY(p.editor_uuids))  -- as POST /conversations
                 """,
                 map_id,
                 user_id,
