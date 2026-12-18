@@ -48,6 +48,7 @@ function visibleLegends(map: MLMap): LayerLegend[] {
     // a block needs something to show: colours to list, or a scale or a reading of its own
     if (!legend || !(legend.items?.length || legend.scale || legend.value)) continue;
     if (map.getLayoutProperty(layer.id, 'visibility') === 'none') continue;
+    if (layer.minzoom !== undefined && map.getZoom() < layer.minzoom) continue; // not drawn this far out: nothing to explain
     const key = JSON.stringify(legend);
     if (seen.has(key)) continue;
     seen.add(key);

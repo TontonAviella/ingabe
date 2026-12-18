@@ -62,6 +62,8 @@ export function CountedPlants({ map, layers, hiddenLayerIDs }: { map: MLMap | nu
         });
       }
       (map.getSource(SOURCE) as GeoJSONSource).setData(data);
+      // no rings, no legend: a map without counts (or another industry's map) says nothing of plants
+      map.setLayoutProperty(LAYER, 'visibility', data.features.length ? 'visible' : 'none');
     };
     if (map.isStyleLoaded()) apply();
     else map.once('idle', apply);

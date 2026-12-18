@@ -16,6 +16,7 @@ function fakeMap() {
   const handlers = new Map<string, (() => void)[]>();
   const sources = new Map<string, GeoJSON.FeatureCollection>();
   const layers: { id: string; minzoom?: number; paint?: Record<string, unknown> }[] = [];
+  const shown = new Map<string, string>(); // each layer's visibility, as last set
   const map = {
     on: (name: string, fn: () => void) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
     off: (name: string, fn: () => void) =>
@@ -28,11 +29,13 @@ function fakeMap() {
     getSource: (id: string) => (sources.has(id) ? { setData: (d: GeoJSON.FeatureCollection) => void sources.set(id, d) } : undefined),
     addSource: (id: string) => void sources.set(id, { type: 'FeatureCollection', features: [] }),
     addLayer: (layer: (typeof layers)[number]) => void layers.push(layer),
+    setLayoutProperty: (id: string, _name: string, value: string) => void shown.set(id, value),
   };
   return {
     map: map as unknown as MLMap,
     sources,
     layers,
+    shown,
     /** A new style (another basemap, a layer shown or hidden) wipes every source and layer, then says so. */
     newStyle: () => {
       sources.clear();
@@ -56,23 +59,25 @@ describe('CountedPlants', () => {
           headers: { 'Content-Type': 'application/json' },
         }),
     );
-    const { map, sources, layers, newStyle } = fakeMap();
+    const { map, sources, layers, shown, newStyle } = fakeMap();
     mount(<CountedPlants map={map} layers={[photo]} hiddenLayerIDs={[]} />);
     await findBy(() => (sources.get('counted-plants')?.features.length === 2 ? true : null), 'the plants drawn');
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/layer/L1/field-taps/plants');
     expect(layers).toHaveLength(1);
     expect(layers[0].paint?.['circle-stroke-color']).toBe('#FFFFFF');
     expect(layers[0].minzoom).toBe(17); // not drawn where one plant cannot be told from the next
+    expect(shown.get('counted-plants-rings')).toBe('visible');
     newStyle();
     expect(sources.get('counted-plants')?.features).toHaveLength(2);
     expect(layers).toHaveLength(1);
   });
 
-  it('draws nothing while the photo is hidden', async () => {
-    const { map, sources } = fakeMap();
+  it('draws nothing, and shows no legend, while the photo is hidden', async () => {
+    const { map, sources, shown } = fakeMap();
     mount(<CountedPlants map={map} layers={[photo]} hiddenLayerIDs={['L1']} />);
     await new Promise((r) => setTimeout(r, 50));
     expect(fetchMock).not.toHaveBeenCalled();
     expect(sources.get('counted-plants')?.features ?? []).toHaveLength(0);
+    expect(shown.get('counted-plants-rings')).toBe('none'); // its legend goes with it
   });
 });

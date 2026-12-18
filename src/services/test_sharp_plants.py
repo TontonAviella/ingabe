@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections import OrderedDict
 
 import numpy as np
 import pytest
@@ -72,6 +73,7 @@ def stand_in(monkeypatch):
     monkeypatch.setattr(sharp_plants, "SEEN_TO_STANDING", 1.5)
     monkeypatch.setattr(plant_finder, "_sharp", {})
     monkeypatch.setattr(background_jobs, "_jobs", {})
+    monkeypatch.setattr(plant_finder, "_rings_cache", OrderedDict())  # a count read in one test is not another's
 
 
 def _count(path, feature):
@@ -295,7 +297,7 @@ async def test_the_asker_waits_for_a_small_plots_count_and_gets_the_number(sharp
 
 
 @pytest.mark.anyio
-async def test_the_map_gets_every_kept_counts_plants_once_and_no_other_green(sharp, in_this_process):
+async def test_the_map_gets_the_plants_of_todays_places_once_and_no_other_green(sharp, in_this_process):
     in_this_process(sharp)
     store = Store()
     field, other = _plot(0, 0, 1400, 1400, pixel_m=PIXEL_M, number=1), _plot(1400, 0, 2800, 1400, pixel_m=PIXEL_M, number=2)
@@ -303,10 +305,17 @@ async def test_the_map_gets_every_kept_counts_plants_once_and_no_other_green(sha
     assert await _finished(plant_finder.counting_key("photo")) is None
     one = await plant_finder.load_found(store, "b", "photo", field)
     two = await plant_finder.load_found(store, "b", "photo", other)
-    await plant_finder.note_counted(store, "b", "photo", _nudged(field), one)  # the same place, from another surface
-    drawn = await plant_finder.plants_kept(store, "b", "photo")
-    plants = [f for found in (one, two) for f in found.points["features"] if f["properties"]["kind_code"] == 0]
-    assert len(drawn["features"][0]["geometry"]["coordinates"]) == len(plants) > 0  # each place once, plants alone
-    assert drawn["counting"] is False
-    assert await plant_finder.plants_kept(store, "b", "elsewhere") == {"type": "FeatureCollection", "features": [],
-                                                                      "counting": False}
+    plants = lambda *found: [f for x in found for f in x.points["features"] if f["properties"]["kind_code"] == 0]  # noqa: E731
+    # the same place also kept under its every digit, as before 18 Dec 2026: two names, one place
+    assert plant_finder._key_of("photo", field["geometry"]) != plant_finder.answer_key("photo", field)
+    index = json.loads(store.kept[plant_finder._index_key("photo")])
+    index[plant_finder._key_of("photo", field["geometry"])] = index[plant_finder.answer_key("photo", field)]
+    await store.put_object(Bucket="b", Key=plant_finder._index_key("photo"), Body=json.dumps(index).encode())
+    rings = lambda drawn: len(drawn["features"][0]["geometry"]["coordinates"]) if drawn["features"] else 0  # noqa: E731
+    places = [field["geometry"], _nudged(other)["geometry"]]
+    drawn = await plant_finder.plants_kept(store, "b", "photo", places)
+    assert rings(drawn) == len(plants(one, two)) > 0 and drawn["counting"] is False  # each place once, plants alone
+    # a field since removed (or its line moved) is no longer a place: its rings go
+    assert rings(await plant_finder.plants_kept(store, "b", "photo", [other["geometry"]])) == len(plants(two))
+    assert await plant_finder.plants_kept(store, "b", "elsewhere", places) == {
+        "type": "FeatureCollection", "features": [], "counting": False}

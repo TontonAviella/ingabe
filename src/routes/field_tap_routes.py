@@ -17,6 +17,7 @@ from src.dependencies.session import UserContext, verify_session_required
 from src.routes.switched_routes import switched_route
 from src.services import (
     count_check,
+    drone_plots,
     drone_vision,
     farm_records,
     field_checks,
@@ -307,11 +308,20 @@ async def _records_and_fields(layer: MapLayer, user_id: str,
 
 @router.get("/layer/{layer_id}/field-taps/plants", operation_id="get_counted_plants")
 async def get_counted_plants(layer: MapLayer = Depends(get_layer),
-                             _session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
-    """A point for each plant in every count kept on this photo: the map draws them itself, so they stay after a
-    reload, a restart or another question."""
+                             session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """A point for each plant counted in the plots and fields this photo has now: the map draws them itself, so
+    they stay after a reload, a restart or another question."""
     key = await _photo_key(layer)
-    return await plant_finder.plants_kept(await get_async_s3_client(), get_bucket_name(), key)
+    s3, bucket = await get_async_s3_client(), get_bucket_name()
+    metadata = layer.metadata_dict or {}
+    places = [row["geometry"] for row in await field_taps.kept(s3, bucket, key, layer.layer_id)]
+    found = await drone_plots.load_plots(s3, bucket, key)  # counts made on the plots Ingabe found
+    cog_url = await photo_context.cog_url(s3, bucket, metadata)
+    chosen = await photo_plots.current_plots(s3, bucket, layer.layer_id, list(layer.bounds) if layer.bounds else None,
+                                             metadata, session.get_user_id(), cog_url)  # the plot map the reader chose
+    for plots in (found, chosen):
+        places += [f["geometry"] for f in plots.geojson["features"]] if plots is not None else []
+    return await plant_finder.plants_kept(s3, bucket, key, places)
 
 
 @router.get("/layer/{layer_id}/field-taps/records", operation_id="get_field_records")
