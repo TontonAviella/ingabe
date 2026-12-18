@@ -304,12 +304,15 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     if found is None:
         try:
             if await plant_finder.counts_by_itself(url, key):
-                return await _being_counted(s3, bucket, key, metadata["cog_key"], feature)
-            models = await asyncio.to_thread(plant_finder.load_models, get_s3_client(), bucket)
-            found = await asyncio.to_thread(plant_finder.find_plants, url, feature, models)
+                found, job = await _counted_soon(s3, bucket, key, metadata["cog_key"], feature)
+                if found is None:
+                    return _being_counted(feature, job)
+            if found is None:
+                models = await asyncio.to_thread(plant_finder.load_models, get_s3_client(), bucket)
+                found = await asyncio.to_thread(plant_finder.find_plants, url, feature, models)
+                await plant_finder.save_found(s3, bucket, key, feature, found)
         except plant_finder.CannotCount as why:
             return {"status": "error", "error": str(why)}
-        await plant_finder.save_found(s3, bucket, key, feature, found)
     else:  # a count kept before the photo had its record of counts joins it now, so every surface shows it
         await plant_finder.note_counted(s3, bucket, key, feature, found)
     name = field_facts.name(args.plot_number, field_facts.outlined(plots), field_facts.own_name(feature["properties"]))
@@ -372,12 +375,23 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     }
 
 
-async def _being_counted(s3: Any, bucket: str, key: str, cog_key: str, feature: dict[str, Any]) -> dict[str, Any]:
-    """The answer for a plot of a sharp photo that has no count yet: its count is under way, or why there is none."""
+# How long Sage waits for a sharp photo's plot to be counted, so the number and its rings come in the same answer:
+# a small field takes about half a minute on the server. Under SAGE_TOOL_TIMEOUT_SECONDS (120 by default).
+COUNT_WAIT_S = 75.0
+
+
+async def _counted_soon(s3: Any, bucket: str, key: str, cog_key: str,
+                        feature: dict[str, Any]) -> tuple[Optional[plant_finder.PlantsFound], Optional[Any]]:
+    if feature["properties"]["area_ha"] > plant_finder.MAX_PLOT_HA:
+        return None, None
+    return await plant_finder.wait_counted(s3, bucket, key, cog_key, feature, COUNT_WAIT_S)
+
+
+def _being_counted(feature: dict[str, Any], job: Optional[Any]) -> dict[str, Any]:
+    """The answer for a plot of a sharp photo that has no count after the wait: still under way, or why not."""
     largest, area = plant_finder.MAX_PLOT_HA, feature["properties"]["area_ha"]
     if area > largest:
         return {"status": "error", "error": f"This plot is {area:.1f} ha; plants are counted in plots up to {largest} ha."}
-    job = await plant_finder.ensure_counted(s3, bucket, key, cog_key, [feature])
     if job is not None and job.state == "failed":
         return {"status": "error", "error": "This plot could not be counted just now. It is tried again by itself."}
     left = job.minutes_left if job is not None else None
