@@ -64,3 +64,30 @@ async def test_an_editor_sends_messages_in_their_own_chat_and_no_one_else_does(s
     for who in ("owner", "viewer"):  # a chat is its asker's alone, even for the project's owner
         with pytest.raises(HTTPException, match="not found"):
             await get_or_create_conversation(str(made.id), shared["map"], ServiceUserContext(shared[who]))
+
+
+@pytest.mark.anyio
+@pytest.mark.timeout(120)
+async def test_an_editor_asks_sage_and_gets_an_answer(client, shared, monkeypatch):
+    """The whole path of a first question, as the project's editor: chat, map description, the turn, the reply."""
+    from unittest.mock import AsyncMock, patch
+
+    from src._test_streaming_mock import MockResponse
+
+    monkeypatch.setenv("SAGE_ABDICATION_GUARD", "0")
+    app.dependency_overrides[verify_session_required] = lambda: ServiceUserContext(shared["viewer"])
+    assert (await client.get(f"/api/maps/{shared['map']}/describe")).status_code == 403  # a viewer reads no description
+    app.dependency_overrides[verify_session_required] = lambda: ServiceUserContext(shared["editor"])
+    assert (await client.get(f"/api/maps/{shared['map']}/describe")).status_code == 200
+    with patch("src.routes.message_routes.get_openai_client") as get_client:
+        model = AsyncMock()
+        model.chat.completions.create = AsyncMock(side_effect=lambda *a, **k: MockResponse("about 3,400 plants"))
+        get_client.return_value = model
+        sent = await client.post(f"/api/maps/conversations/NEW/maps/{shared['map']}/send?await_end=true",
+                                 json={"message": {"role": "user", "content": "how many plants in plot 5?"},
+                                       "selected_feature": None})
+        assert sent.status_code == 200, sent.text
+        chat = sent.json()["conversation_id"]
+    said = (await client.get(f"/api/conversations/{chat}/messages")).json()
+    assert any("about 3,400 plants" in str(m) for m in said), said
+    assert (await client.post(f"/api/maps/{shared['map']}/messages/cancel")).status_code != 401  # may stop Sage

@@ -15,7 +15,9 @@ from fastapi import (
 )
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from src.dependencies.dag import forked_map_by_user, get_map, get_layer, edit_map, edit_layer
+from src.dependencies.dag import (
+    MAP_WORK_COLUMNS, can_work_on_map, edit_layer, edit_map, forked_map_by_user, get_layer, get_map,
+)
 from src.dependencies.rate_limiter import heavy_limit
 from src.database.models import MundiMap, MapLayer, LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR
 from src.dependencies.session import (
@@ -501,10 +503,11 @@ async def get_map_description(
     async with get_async_db_connection(user_id=session.get_user_id()) as conn:
         # First check if the map exists and is accessible
         map_result = await conn.fetchrow(
-            """
-            SELECT id, title, description, owner_uuid, project_id
-            FROM user_mundiai_maps
-            WHERE id = $1 AND soft_deleted_at IS NULL
+            f"""
+            SELECT m.id, m.title, m.description, m.project_id, {MAP_WORK_COLUMNS}
+            FROM user_mundiai_maps m
+            JOIN user_mundiai_projects p ON p.id = m.project_id
+            WHERE m.id = $1 AND m.soft_deleted_at IS NULL
             """,
             map_id,
         )
@@ -513,11 +516,11 @@ async def get_map_description(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Map not found"
             )
 
-        # User must own the map to access this endpoint
-        if session.get_user_id() != str(map_result["owner_uuid"]):
+        # Sage reads this before every answer: the map's owner and the project's editors may
+        if not can_work_on_map(map_result, session.get_user_id()):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="You must own this map to access map description",
+                detail="Only the map's owner and the project's editors can read the map description",
             )
         # Auto-provision the internal Rwanda PostGIS connection so Sage
         # always sees it and can create layers from admin boundary tables.
