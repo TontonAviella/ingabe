@@ -50,3 +50,17 @@ async def test_an_editor_starts_a_chat_from_a_first_message(shared):
     assert made.project_id == shared["project"] and str(made.owner_uuid) == shared["editor"]
     with pytest.raises(Exception, match="not found"):
         await get_or_create_conversation("NEW", shared["map"], ServiceUserContext(shared["viewer"]))
+
+
+@pytest.mark.anyio
+async def test_an_editor_sends_messages_in_their_own_chat_and_no_one_else_does(shared):
+    from fastapi import HTTPException
+
+    from src.dependencies.conversation import get_or_create_conversation
+
+    made = await get_or_create_conversation("NEW", shared["map"], ServiceUserContext(shared["editor"]))
+    again = await get_or_create_conversation(str(made.id), shared["map"], ServiceUserContext(shared["editor"]))
+    assert again.id == made.id  # the next message goes to the same chat
+    for who in ("owner", "viewer"):  # a chat is its asker's alone, even for the project's owner
+        with pytest.raises(HTTPException, match="not found"):
+            await get_or_create_conversation(str(made.id), shared["map"], ServiceUserContext(shared[who]))

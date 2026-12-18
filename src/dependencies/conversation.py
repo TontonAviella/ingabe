@@ -93,8 +93,10 @@ async def get_or_create_conversation(
             SELECT c.id, c.project_id, c.owner_uuid, c.title, c.created_at, c.updated_at, c.soft_deleted_at
             FROM conversations c
             JOIN user_mundiai_maps m ON c.project_id = m.project_id
+            JOIN user_mundiai_projects p ON p.id = m.project_id
             WHERE c.id = $1 AND c.owner_uuid = $2 AND c.soft_deleted_at IS NULL
-              AND m.id = $3 AND m.owner_uuid = $2 AND m.soft_deleted_at IS NULL
+              AND m.id = $3 AND m.soft_deleted_at IS NULL
+              AND (m.owner_uuid = $2 OR p.owner_uuid = $2 OR $2 = ANY(p.editor_uuids))  -- an editor's own chat
             """,
             conversation_id_int,
             user_id,

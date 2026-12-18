@@ -601,10 +601,16 @@ async def _handle_set_layer_style(ctx: LegacyToolContext) -> Dict[str, Any]:
         layers = json.loads(maplibre_json_layers_str)
         layer_row = await ctx.conn.fetchrow(
             """
-            SELECT * FROM map_layers
-            WHERE layer_id = $1 AND owner_uuid = $2
+            SELECT ml.* FROM map_layers ml
+            WHERE ml.layer_id = $1 AND (
+                ml.owner_uuid = $2
+                OR EXISTS (  -- a layer on this map, in a project the asker owns or edits
+                    SELECT 1 FROM user_mundiai_maps m
+                    JOIN user_mundiai_projects p ON p.id = m.project_id
+                    WHERE m.id = $3 AND ml.layer_id = ANY(m.layers) AND m.soft_deleted_at IS NULL
+                      AND (p.owner_uuid = $2 OR $2 = ANY(p.editor_uuids))))
             """,
-            layer_id, ctx.user_id,
+            layer_id, ctx.user_id, ctx.map_id,
         )
         if not layer_row:
             raise HTTPException(404, f"Layer {layer_id} not found")

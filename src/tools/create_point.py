@@ -77,9 +77,11 @@ async def create_point_layer(
     async with async_conn("create_point_layer_project_lookup") as conn:
         map_row = await conn.fetchrow(
             """
-            SELECT project_id
-            FROM user_mundiai_maps
-            WHERE id = $1 AND owner_uuid = $2 AND soft_deleted_at IS NULL
+            SELECT m.project_id
+            FROM user_mundiai_maps m
+            JOIN user_mundiai_projects p ON p.id = m.project_id
+            WHERE m.id = $1 AND m.soft_deleted_at IS NULL
+              AND (m.owner_uuid = $2 OR p.owner_uuid = $2 OR $2 = ANY(p.editor_uuids))
             """,
             meta.map_id,
             user_id,
