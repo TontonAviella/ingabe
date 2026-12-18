@@ -8,13 +8,12 @@ from src.database.pool import _build_postgres_url
 from src.dependencies.session import ServiceUserContext, verify_session_required
 from src.wsgi import app
 
-TAG = uuid.uuid4().hex[:6]
-
 
 @pytest.fixture
 async def shared():
     owner, editor, viewer = (str(uuid.uuid4()) for _ in range(3))
-    project, map_id = f"PE{TAG}"[:12], f"ME{TAG}"[:12]
+    tag = uuid.uuid4().hex[:10]  # each test its own project: the ids are unique keys
+    project, map_id = f"PE{tag}", f"ME{tag}"
     conn = await asyncpg.connect(_build_postgres_url())
     try:
         await conn.execute("SELECT set_config('app.user_id', '', false)")  # seeding: the admin branch of RLS
