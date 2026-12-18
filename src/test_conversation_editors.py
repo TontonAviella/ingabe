@@ -91,3 +91,12 @@ async def test_an_editor_asks_sage_and_gets_an_answer(client, shared, monkeypatc
     said = (await client.get(f"/api/conversations/{chat}/messages")).json()
     assert any("about 3,400 plants" in str(m) for m in said), said
     assert (await client.post(f"/api/maps/{shared['map']}/messages/cancel")).status_code != 401  # may stop Sage
+    # the chat is the editor's: another member of the project reads none of it
+    conn = await asyncpg.connect(_build_postgres_url())
+    try:
+        await conn.execute("SELECT set_config('app.user_id', $1, false)", shared["viewer"])
+        assert await conn.fetchval("SELECT count(*) FROM chat_completion_messages WHERE conversation_id = $1", chat) == 0
+        await conn.execute("SELECT set_config('app.user_id', $1, false)", shared["editor"])
+        assert await conn.fetchval("SELECT count(*) FROM chat_completion_messages WHERE conversation_id = $1", chat) > 0
+    finally:
+        await conn.close()
