@@ -41,19 +41,6 @@ def _can_edit_project(project_row, user_id: str) -> bool:
     return user_id in [str(u) for u in editors]
 
 
-def can_work_on_map(map_row, user_id: str) -> bool:
-    """Whether a user may work on a map, Sage included: its owner, or the owner or an editor of its project.
-    `map_row` carries the map's `owner_uuid` and its project's `project_owner_uuid` and `editor_uuids`."""
-    if str(map_row["owner_uuid"]) == user_id:
-        return True
-    return _can_edit_project({"owner_uuid": map_row["project_owner_uuid"],
-                              "editor_uuids": map_row["editor_uuids"]}, user_id)
-
-
-# The columns can_work_on_map reads, for a query on user_mundiai_maps m joined to user_mundiai_projects p.
-MAP_WORK_COLUMNS = "m.owner_uuid, p.owner_uuid AS project_owner_uuid, p.editor_uuids"
-
-
 async def forked_map(
     original_map_id: str,
     session: UserContext,

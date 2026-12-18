@@ -55,6 +55,17 @@ def owns(owner_uuid: Any, user_id: str) -> bool:
     return str(owner_uuid) == user_id
 
 
+def can_work_on_map(map_row: Any, user_id: str) -> bool:
+    """Whether a user may work on a map, Sage included: its owner, or the owner or an editor of its project.
+    `map_row` carries MAP_WORK_COLUMNS."""
+    editors = [str(u) for u in (map_row["editor_uuids"] or [])]
+    return owns(map_row["owner_uuid"], user_id) or owns(map_row["project_owner_uuid"], user_id) or user_id in editors
+
+
+# The columns can_work_on_map reads, for a query on user_mundiai_maps m joined to user_mundiai_projects p.
+MAP_WORK_COLUMNS = "m.owner_uuid, p.owner_uuid AS project_owner_uuid, p.editor_uuids"
+
+
 async def _require_owner(conn: asyncpg.Connection, project_id: str, user_id: str) -> None:
     owner = await conn.fetchval("SELECT owner_uuid FROM user_mundiai_projects WHERE id = $1", project_id)
     if owner is None:

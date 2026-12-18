@@ -23,7 +23,7 @@ import json
 
 from fastapi import HTTPException, status
 
-from src.dependencies.dag import MAP_WORK_COLUMNS, can_work_on_map
+from src.services.project_people import MAP_WORK_COLUMNS, can_work_on_map
 from src.dependencies.layer_describer import LayerDescriber
 from src.structures import get_async_db_connection
 

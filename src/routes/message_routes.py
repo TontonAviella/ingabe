@@ -22,7 +22,8 @@ from src.services.legacy_tool_shim import (
     LegacyToolContext,
     execute_legacy_tool,
 )
-from src.dependencies.dag import MAP_WORK_COLUMNS, can_work_on_map, get_map
+from src.dependencies.dag import get_map
+from src.services.project_people import MAP_WORK_COLUMNS, can_work_on_map
 from typing import Callable
 from src.dependencies.rate_limiter import expensive_limit
 from src.dependencies.redis_client import get_redis_client

@@ -16,8 +16,9 @@ from fastapi import (
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from src.dependencies.dag import (
-    MAP_WORK_COLUMNS, can_work_on_map, edit_layer, edit_map, forked_map_by_user, get_layer, get_map,
+    edit_layer, edit_map, forked_map_by_user, get_layer, get_map,
 )
+from src.services.project_people import MAP_WORK_COLUMNS, can_work_on_map
 from src.dependencies.rate_limiter import heavy_limit
 from src.database.models import MundiMap, MapLayer, LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR
 from src.dependencies.session import (
