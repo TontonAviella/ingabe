@@ -1072,15 +1072,35 @@ async def _raster_xyz_tile(
             headers=_tile_headers,
         )
 
+    metadata = layer.metadata_dict or {}
+
     async def send(png: bytes, headers: dict[str, str], *, keep: bool) -> Response:
-        """Serve the drawn tile `png` in `fmt`; with `keep`, keep it in the tile cache first."""
-        tile = await fmt.from_drawn(png)
+        """Serve the drawn tile `png` in `fmt`; with `keep`, keep it in the tile cache first. A drawn tile that cannot
+        be made into `fmt` is served as drawn and not kept, so the next view draws it again."""
+        try:
+            tile = await fmt.from_drawn(png, metadata)
+        except Exception:
+            logger.warning(
+                "Raster tile for layer=%s z=%d x=%d y=%d could not be made %s; served as drawn",
+                layer.layer_id, z, x, y, fmt.suffix, exc_info=True,
+            )
+            # No ETag: the route answers the layer's ETag with 304 for any of its tiles, so a browser would keep this
+            # stand-in until the layer changes.
+            served = {key: value for key, value in headers.items() if key != "ETag"} | {"Cache-Control": "no-cache"}
+            return Response(content=png, media_type=raster_display.PNG_TILE.media_type, headers=served)
         if keep:
             await tile_cache.put(layer.layer_id, z, x, y, tile, fmt=fmt.cache_fmt)
         return Response(content=tile, media_type=fmt.media_type, headers=headers)
 
+    # A photo's tile already kept as drawn (the map loaded PNG tiles until 2026-12-19) is made into `fmt`, not drawn
+    # again. A colour layer's is drawn again: until then the tiles drawn ahead at its centre were kept grey.
+    if fmt.cache_fmt != raster_display.PNG_TILE.cache_fmt and not raster_display.colour_ramped(metadata):
+        # str(): the model types layer_id as its column, which the type checker refuses here.
+        drawn = await tile_cache.get(str(layer.layer_id), z, x, y, fmt=raster_display.PNG_TILE.cache_fmt)
+        if drawn is not None:
+            return await send(drawn, _tile_headers, keep=True)
+
     # --- Cache miss: render from optimized COG or raw uploaded raster -----
-    metadata = layer.metadata_dict or {}
     cog_key = metadata.get("cog_key")
     source_key = cog_key or layer.s3_key
     source_kind = "optimized_cog" if cog_key else "raw_upload"

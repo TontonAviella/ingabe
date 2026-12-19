@@ -193,12 +193,12 @@ class TileCache:
             return 0
 
     async def invalidate_tile(self, layer_id: str, z: int, x: int, y: int) -> bool:
-        """Delete a single cached tile. Returns True if the key existed."""
+        """Delete one tile in every format a layer's tiles are kept in. Returns True if any was kept."""
         if not _enabled():
             return False
         try:
             client = _get_async_redis()
-            return bool(await client.delete(self._key(layer_id, z, x, y)))
+            return bool(await client.delete(*(self._key(layer_id, z, x, y, fmt) for fmt in LAYER_FMTS)))
         except redis.exceptions.RedisError as e:
             logger.warning("Redis error in tile cache invalidate_tile: %s", e)
             return False

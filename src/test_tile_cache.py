@@ -204,10 +204,10 @@ class TestInvalidateLayer:
 
 class TestInvalidateTile:
     @pytest.mark.asyncio
-    async def test_deletes_single_key(self, cache, mock_redis):
+    async def test_deletes_the_tile_in_every_format(self, cache, mock_redis):
         mock_redis.delete.return_value = 1
         assert await cache.invalidate_tile("L1", 5, 10, 20) is True
-        mock_redis.delete.assert_awaited_once_with("tile:L1:5:10:20")
+        mock_redis.delete.assert_awaited_once_with("tile:L1:5:10:20", "webp:L1:5:10:20", "mvt:L1:5:10:20")
 
     @pytest.mark.asyncio
     async def test_key_not_found(self, cache, mock_redis):

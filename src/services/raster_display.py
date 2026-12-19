@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, NamedTuple, Optional
 
 from PIL import Image
@@ -27,38 +28,55 @@ SINGLE_BAND_COLORMAP = "spectral_r"
 class TileFormat(NamedTuple):
     """A picture format the map tiles of a stored raster layer are served in.
 
-    The tile engine (rasterd) and rio-tiler draw every tile as a PNG; `encode` makes the served picture from that
-    PNG (None: the PNG is served as drawn)."""
+    The tile engine (rasterd) and rio-tiler draw every tile as a PNG; `encode(png, exact)` makes the served picture
+    from that PNG, with every colour as drawn when `exact` (None: the PNG is served as drawn)."""
 
     suffix: str  # of the tile's URL: /api/layer/{id}/{z}/{x}/{y}.<suffix>
     media_type: str
     cache_fmt: str  # prefix of the tile's key in the Redis tile cache (src/tile_cache.py)
-    encode: Optional[Callable[[bytes], bytes]] = None
+    encode: Optional[Callable[[bytes, bool], bytes]] = None
 
-    async def from_drawn(self, png: bytes) -> bytes:
-        """The drawn tile `png` in this format. Encoding runs off the event loop."""
+    async def from_drawn(self, png: bytes, metadata: Optional[dict]) -> bytes:
+        """The drawn tile `png` of the layer with `metadata`, in this format; a colour-ramped layer's colours exactly
+        as drawn. Encoding runs on the tile encoders' own threads."""
         if self.encode is None:
             return png
-        return await asyncio.to_thread(self.encode, png)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_TILE_ENCODERS, self.encode, png, colour_ramped(metadata))
 
 
-# Quality of the map's WebP tiles, chosen 2026-12-19 on drone tiles of Murambi (0.3 cm a pixel) and Cyampirita
+# The tile encoders' own threads, not asyncio's shared default pool, which Sage's tools and raster work fill: the
+# map's tiles never wait behind them. A 256-pixel tile takes about 20 ms of one core (Pillow lets go of the GIL).
+TILE_ENCODE_THREADS = 4
+_TILE_ENCODERS = ThreadPoolExecutor(max_workers=TILE_ENCODE_THREADS, thread_name_prefix="tile-encode")
+
+# Quality of the map's lossy WebP tiles, chosen 2026-12-19 on drone tiles of Murambi (0.3 cm a pixel) and Cyampirita
 # (3 cm) against the PNG drawn for them: at 90 a tile is 5 to 11 times smaller and, looked at 8 times enlarged,
 # keeps the grass and soil texture that 85 smooths.
 TILE_WEBP_QUALITY = 90
 
 
-def tile_webp(png: bytes) -> bytes:
-    """The drawn tile `png` as the lossy WebP the map loads: the same picture, 5 to 11 times smaller.
+def tile_webp(png: bytes, exact: bool = False) -> bytes:
+    """The drawn tile `png` as the WebP the map loads.
 
-    Transparency is kept exactly (WebP keeps alpha without loss). A 16-bit grey tile is shown by its top 8 bits, as a
-    browser shows that PNG, not cut off at 255.
+    Lossy at TILE_WEBP_QUALITY: it looks the same and is 5 to 11 times smaller. `exact`, for a colour-ramped layer
+    whose colours the legend reads: lossless, every colour as drawn (lossy moved up to 69 of the ramp's 255 steps at
+    sharp field edges) and still smaller than the PNG (2.7 times on a test NDVI tile, 2026-12-19).
+
+    Transparency is kept exactly (WebP keeps alpha without loss), including the colour an RGB tile marks transparent
+    (tRNS), which Pillow would otherwise drop. A 16-bit grey tile is shown by its top 8 bits, as a browser shows that
+    PNG, not cut off at 255.
     """
     img = Image.open(io.BytesIO(png))
     if img.mode == "I" or img.mode.startswith("I;16"):
         img = img.convert("I").point(lambda v: v * (1 / 256)).convert("L")
+    if img.mode == "RGB" and img.has_transparency_data:
+        img = img.convert("RGBA")
     out = io.BytesIO()
-    img.save(out, format="WEBP", quality=TILE_WEBP_QUALITY, method=4)
+    if exact:
+        img.save(out, format="WEBP", lossless=True)
+    else:
+        img.save(out, format="WEBP", quality=TILE_WEBP_QUALITY, method=4)
     return out.getvalue()
 
 

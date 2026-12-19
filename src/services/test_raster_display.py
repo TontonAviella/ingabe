@@ -110,6 +110,7 @@ def test_a_map_tile_as_webp_is_the_same_picture_and_smaller():
     assert 10 * np.log10(255**2 / mse) > 35
     assert len(webp) < len(png) / 3
 
+
 def test_a_16_bit_grey_tile_is_shown_by_its_top_eight_bits_not_cut_off():
     grey = np.linspace(0, 65535, 256 * 256).reshape(256, 256).astype(np.uint16)
     out = io.BytesIO()
@@ -117,6 +118,20 @@ def test_a_16_bit_grey_tile_is_shown_by_its_top_eight_bits_not_cut_off():
 
     shown = np.asarray(Image.open(io.BytesIO(raster_display.tile_webp(out.getvalue()))).convert("L")).astype(float)
     assert np.abs(shown - (grey >> 8)).mean() < 2  # as a browser shows that PNG; cut off at 255 it would be ~127
+
+
+def test_an_rgb_tile_whose_nodata_colour_is_transparent_stays_transparent():
+    """The tile engine draws a raw upload with GDAL, whose PNG marks a 3-band tile's nodata colour transparent (tRNS);
+    a browser shows those pixels as transparent, and so must the WebP, not as a black frame."""
+    rgb = np.zeros((256, 256, 3), np.uint8)
+    rgb[64:192, 64:192] = (90, 140, 60)
+    out = io.BytesIO()
+    Image.fromarray(rgb, "RGB").save(out, format="PNG", transparency=(0, 0, 0))
+    drawn = np.asarray(Image.open(io.BytesIO(out.getvalue())).convert("RGBA"))
+
+    shown = np.asarray(Image.open(io.BytesIO(raster_display.tile_webp(out.getvalue()))).convert("RGBA"))
+    assert (drawn[..., 3] == 0).sum() == 256 * 256 - 128 * 128
+    assert (shown[..., 3] == drawn[..., 3]).all(), "the nodata frame is transparent, as the browser shows the PNG"
 
 
 def test_the_map_asks_for_webp_tiles():

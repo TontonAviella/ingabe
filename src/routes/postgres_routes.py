@@ -1332,6 +1332,8 @@ async def _prewarm_raster_tiles_after_cog(
     """Render a tiny center grid once so the first map view is not cold."""
     if not _truthy_env("RASTER_COG_PREWARM_TILES", "1"):
         return
+    if raster_display.colour_ramped(metadata):
+        return  # rio-tiler draws these with the colour ramp; the tile engine asked here would draw them grey
     if str(metadata.get("cog_srs", "")).upper() not in {"EPSG:3857", "3857"}:
         return
     if not bounds or len(bounds) != 4:
@@ -1376,7 +1378,7 @@ async def _prewarm_raster_tiles_after_cog(
                     params={"url": asset_url, "layer_id": layer_id, "bands": bands},
                 )
                 if resp.status_code == 200 and resp.content:
-                    tile = await raster_display.MAP_TILE.from_drawn(resp.content)
+                    tile = await raster_display.MAP_TILE.from_drawn(resp.content, metadata)
                     await tile_cache.put(layer_id, prewarm_zoom, x, y, tile, fmt=raster_display.MAP_TILE.cache_fmt)
                     warmed += 1
         elapsed = asyncio.get_running_loop().time() - started
