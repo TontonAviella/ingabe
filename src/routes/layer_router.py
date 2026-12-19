@@ -1035,10 +1035,9 @@ async def get_raster_xyz_tile(
         if if_none_match and if_none_match == _etag:
             return Response(status_code=304)
 
-    # Tiles are immutable once rendered (layer.last_edited changes on edit).
-    # Browser caches for 1h; nginx proxy_cache also caches for 1h.
+    # Who may keep a tile, and for how long, is CacheControlMiddleware's (src/wsgi.py): only the viewer's browser,
+    # since a layer's tiles need sign-in. The ETag (layer.last_edited changes on edit) lets it check cheaply.
     _tile_headers = {
-        "Cache-Control": "public, max-age=3600",
         "Access-Control-Allow-Origin": "*",
     }
     if _etag:
@@ -1196,9 +1195,8 @@ async def get_layer_mvt_tile(
             return Response(status_code=304)
 
     # --- Server-side cache: Redis (MVT) ------------------------------------
-    _mvt_headers_base = {
+    _mvt_headers_base = {  # Cache-Control: CacheControlMiddleware (src/wsgi.py)
         "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "public, max-age=300",
         "Vary": "Accept-Encoding",
     }
     if _mvt_etag:
@@ -1358,7 +1356,7 @@ async def get_layer_geojson(
             media_type="application/geo+json",
             headers={
                 "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=300",
+                "Cache-Control": "private, max-age=300",  # needs the viewer's sign-in: no shared cache
             },
         )
 
@@ -1408,7 +1406,7 @@ async def get_layer_geojson(
             headers={
                 "Content-Disposition": f'attachment; filename="{layer.name}.geojson"',
                 "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=86400",  # Cache for 24 hours
+                "Cache-Control": "private, max-age=86400",  # 24 hours, the viewer's browser only (needs sign-in)
             },
         )
 

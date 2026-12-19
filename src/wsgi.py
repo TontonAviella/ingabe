@@ -521,15 +521,41 @@ app.add_middleware(RequestIdMetricsMiddleware)
 # Cache-Control middleware (CDN & browser caching)
 # ---------------------------------------------------------------------------
 
+def _keeping_restricted(cache_control: str | None) -> bool:
+    """Whether a route said its reply must not be kept (no-cache, no-store) or kept only by the viewer (private)."""
+    directives = {part.split("=", 1)[0].strip().lower() for part in (cache_control or "").split(",")}
+    return not directives.isdisjoint({"no-cache", "no-store", "private"})
+
+
 class CacheControlMiddleware(BaseHTTPMiddleware):
-    """Set Cache-Control headers for static assets, tiles, and API responses."""
+    """Set Cache-Control headers for static assets, tiles, and API responses.
+
+    The one owner of how long a tile may be kept, and by whom. A tile route sets no Cache-Control of its own, except
+    on a reply that must not be kept (``no-cache`` / ``no-store``: a stand-in while the real tile cannot be made) or
+    that only the viewer may keep at an address otherwise public (``private``: a COG tile drawn from one of our own
+    layers), which is left as the route said.
+    """
 
     # Immutable hashed assets (Vite adds content hash to filenames)
     _IMMUTABLE_PREFIXES = ("/assets/", "/api/basemaps/terrain/")  # elevation tiles never change
-    # Tile responses — cache at CDN, short browser cache
+    # Tile responses: the viewer's browser keeps them 5 min; a CDN keeps only tiles of public data (below)
     _TILE_SUFFIXES = (".mvt", ".pmtiles", ".pbf", ".png", ".webp")
+    # Tiles of public data, which anyone may fetch without signing in, so a CDN (Cloudflare) may keep them and hand
+    # them to anyone; a COG tile drawn from one of our own layers is sent private by its route. Every other tile needs
+    # the viewer's sign-in (a layer's tiles, a map's picture): a CDN keeping one would hand it to the next request for
+    # the same address, signed in or not.
+    _PUBLIC_TILE_PREFIXES = ("/api/basemaps/", "/api/worldcover/", "/api/cog-tiles/")
+    # A project's picture for link previews (/api/projects/{project_id}/social.webp), public by design
+    _LINK_PREVIEW = ("/api/projects/", "/social.webp")
     # Favicons / static images — moderate cache
     _STATIC_FILES = ("/favicon-light.svg", "/favicon-dark.svg")
+
+    @classmethod
+    def _public_tile(cls, path: str) -> bool:
+        """A tile of public data: anyone may fetch it without signing in."""
+        start, end = cls._LINK_PREVIEW
+        link_preview = path.startswith(start) and path.endswith(end) and path.count("/") == 4
+        return link_preview or path.startswith(cls._PUBLIC_TILE_PREFIXES)
 
     async def dispatch(self, request: Request, call_next) -> Response:
         response: Response = await call_next(request)
@@ -544,9 +570,12 @@ class CacheControlMiddleware(BaseHTTPMiddleware):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return response
 
-        # Tile responses — CDN caches 1h, browser caches 5min
+        # Tile responses — browser caches 5min; the CDN 1h, only tiles of public data
         if any(path.endswith(s) for s in self._TILE_SUFFIXES):
-            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=3600"
+            if not _keeping_restricted(response.headers.get("Cache-Control")):
+                response.headers["Cache-Control"] = (
+                    "public, max-age=300, s-maxage=3600" if self._public_tile(path) else "private, max-age=300"
+                )
             return response
 
         # Static files — CDN caches 1d, browser caches 1h

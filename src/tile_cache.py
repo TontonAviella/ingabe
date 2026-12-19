@@ -4,8 +4,9 @@ Stores rendered PNG tiles keyed by ``tile:{layer_id}:{z}:{x}:{y}`` with a
 configurable TTL (default 1 hour).  Uses ``redis.asyncio`` so that cache
 operations do not block the event loop.
 
-The browser/CDN ``Cache-Control: public, max-age=3600`` header on tile
-responses acts as the first-level cache (closest to the client).  This
+The viewer's own browser is the first-level cache (closest to the client):
+``CacheControlMiddleware`` (``src/wsgi.py``) lets it keep a layer's tiles for
+5 minutes, and no shared cache, since they need sign-in.  This
 Redis layer is the *server-side* cache that avoids re-rendering tiles from
 the COG on repeated requests.
 

@@ -84,12 +84,18 @@ INDEX_RESCALE = {
     "nbr": (-0.5, 0.8),
 }
 
-_TILE_HEADERS = {
-    "Cache-Control": "public, max-age=86400",
+_CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, OPTIONS",
     "Access-Control-Allow-Headers": "Range, Content-Type",
 }
+# A tile drawn from any of our own layers (mundi-layer:<id>, /api/layer/<id>.cog.tif) needs the viewer's sign-in
+# (_resolve_cog_asset): only the viewer's browser may keep it, never a shared cache such as Cloudflare, which would hand
+# it to the next request for the same address. The default, so a reply that does not choose stays private;
+# CacheControlMiddleware (src/wsgi.py) leaves it as said.
+_TILE_HEADERS = {**_CORS_HEADERS, "Cache-Control": "private, max-age=300"}
+# A tile drawn only from outside public pictures: who may keep it, and for how long, is CacheControlMiddleware's.
+_OPEN_TILE_HEADERS = _CORS_HEADERS
 
 
 def _cache_key(url_hash: str, expression: str) -> str:
@@ -225,6 +231,10 @@ async def get_cog_tile(
     if z < 0 or z > 18 or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
         raise HTTPException(status_code=400, detail="Invalid tile coordinates")
 
+    # Read before the addresses are resolved: a tile with any of our own layers in it needs the viewer's sign-in.
+    own_layer = any(_local_layer_id(asset) for asset in (url, nir_url, green_url, swir_url) if asset)
+    headers = _TILE_HEADERS if own_layer else _OPEN_TILE_HEADERS
+
     url, url_identity = await _resolve_cog_asset(url, request)
     if nir_url:
         nir_url, nir_identity = await _resolve_cog_asset(nir_url, request)
@@ -246,7 +256,7 @@ async def get_cog_tile(
 
     cached = await tile_cache.get(cache_id, z, x, y, fmt="cog")
     if cached is not None:
-        return Response(content=cached, media_type="image/png", headers=_TILE_HEADERS)
+        return Response(content=cached, media_type="image/png", headers=headers)
 
     _ensure_rio_tiler()
     import numpy as np
@@ -366,11 +376,11 @@ async def get_cog_tile(
 
         await tile_cache.put(cache_id, z, x, y, content, fmt="cog")
 
-        return Response(content=content, media_type="image/png", headers=_TILE_HEADERS)
+        return Response(content=content, media_type="image/png", headers=headers)
     except _TileOutsideBounds:
         empty = _transparent_tile()
         await tile_cache.put(cache_id, z, x, y, empty, fmt="cog")
-        return Response(content=empty, media_type="image/png", headers=_TILE_HEADERS)
+        return Response(content=empty, media_type="image/png", headers=headers)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:
@@ -378,5 +388,5 @@ async def get_cog_tile(
         return Response(
             content=_transparent_tile(),
             media_type="image/png",
-            headers={**_TILE_HEADERS, "Cache-Control": "no-cache"},
+            headers={**headers, "Cache-Control": "no-cache"},
         )

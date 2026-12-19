@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from src.routes import cog_tile_router as router
 
@@ -101,3 +102,50 @@ async def test_mundi_layer_ref_resolves_server_side_without_private_url_validati
     assert calls["validated"] is False
     assert resolved_url.startswith("http://minio:9000/")
     assert cache_identity == "mundi-layer:L9r2NA2L7sye:cog/layer/L9r2NA2L7sye.cog.tif"
+
+
+# Who may keep a COG tile: one drawn from any of our own layers needs the viewer's sign-in (_resolve_cog_asset), so only
+# the viewer's browser may keep it; a CDN such as Cloudflare would hand it to the next request for the same address.
+_OUTSIDE = "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/35/M/RT/scene/TCI.tif"
+_OUTSIDE_NIR = "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/35/M/RT/scene/B08.tif"
+
+
+class _KeptTiles:
+    """tile_cache stand-in that already has every tile, so the route answers without drawing one."""
+
+    async def get(self, *args, **kwargs) -> bytes:
+        return b"\x89PNG kept"
+
+
+async def _cog_reply(monkeypatch, url: str, **bands: str):
+    async def resolve(asset_url, request):
+        return asset_url, asset_url  # sign-in, the database and storage: _resolve_cog_asset's tests above
+
+    monkeypatch.setattr(router, "_resolve_cog_asset", resolve)
+    monkeypatch.setattr(router, "tile_cache", _KeptTiles())
+    band_urls = {"nir_url": "", "green_url": "", "swir_url": ""} | bands
+    return await router.get_cog_tile(
+        12, 2390, 2070, Request({"type": "http", "headers": []}), url=url, expression="visual",
+        colormap="", rescale="", band_index=1, **band_urls,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("own_layer", ["mundi-layer:LcogTile0001", "/api/layer/LcogTile0001.cog.tif"])
+async def test_a_tile_drawn_from_one_of_our_layers_is_kept_only_by_the_viewer_s_browser(monkeypatch, own_layer):
+    reply = await _cog_reply(monkeypatch, own_layer)
+    assert reply.headers["cache-control"] == "private, max-age=300"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("band", ["nir_url", "green_url", "swir_url"])
+async def test_one_of_our_layers_as_any_band_makes_the_tile_private(monkeypatch, band):
+    reply = await _cog_reply(monkeypatch, _OUTSIDE, **{band: "mundi-layer:LcogTile0001"})
+    assert reply.headers["cache-control"] == "private, max-age=300"
+
+
+@pytest.mark.anyio
+async def test_a_tile_of_outside_public_pictures_leaves_who_may_keep_it_to_the_middleware(monkeypatch):
+    reply = await _cog_reply(monkeypatch, _OUTSIDE, nir_url=_OUTSIDE_NIR)
+    # CacheControlMiddleware (src/wsgi.py) then lets the CDN keep it: test_a_tile_of_public_data_may_still_be_kept...
+    assert "cache-control" not in reply.headers
