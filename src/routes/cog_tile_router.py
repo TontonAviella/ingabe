@@ -385,8 +385,9 @@ async def get_cog_tile(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:
         logger.exception("COG tile render failed z=%d x=%d y=%d", z, x, y)
+        # A stand-in is kept by no one, so it does not outlast the failure; one for our own layers stays private too.
         return Response(
             content=_transparent_tile(),
             media_type="image/png",
-            headers={**headers, "Cache-Control": "no-cache"},
+            headers={**headers, "Cache-Control": "private, no-store" if own_layer else "no-cache"},
         )

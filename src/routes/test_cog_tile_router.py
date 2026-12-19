@@ -117,12 +117,12 @@ class _KeptTiles:
         return b"\x89PNG kept"
 
 
-async def _cog_reply(monkeypatch, url: str, **bands: str):
+async def _cog_reply(monkeypatch, url: str, *, tiles: object = None, **bands: str):
     async def resolve(asset_url, request):
         return asset_url, asset_url  # sign-in, the database and storage: _resolve_cog_asset's tests above
 
     monkeypatch.setattr(router, "_resolve_cog_asset", resolve)
-    monkeypatch.setattr(router, "tile_cache", _KeptTiles())
+    monkeypatch.setattr(router, "tile_cache", tiles or _KeptTiles())
     band_urls = {"nir_url": "", "green_url": "", "swir_url": ""} | bands
     return await router.get_cog_tile(
         12, 2390, 2070, Request({"type": "http", "headers": []}), url=url, expression="visual",
@@ -149,3 +149,35 @@ async def test_a_tile_of_outside_public_pictures_leaves_who_may_keep_it_to_the_m
     reply = await _cog_reply(monkeypatch, _OUTSIDE, nir_url=_OUTSIDE_NIR)
     # CacheControlMiddleware (src/wsgi.py) then lets the CDN keep it: test_a_tile_of_public_data_may_still_be_kept...
     assert "cache-control" not in reply.headers
+
+
+class _NoTiles:
+    """tile_cache stand-in with no tile kept; a stand-in tile must never be kept either."""
+
+    async def get(self, *args, **kwargs) -> None:
+        return None
+
+    async def put(self, *args, **kwargs) -> None:
+        raise AssertionError("a stand-in tile must not be kept")
+
+
+class _UnreadablePicture:
+    def __init__(self, *args, **kwargs) -> None:
+        raise RuntimeError("the picture cannot be read")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("url", "kept_as"),
+    [
+        ("mundi-layer:LcogTile0001", "private, no-store"),  # a signed-in tile's stand-in stays the viewer's alone
+        (_OUTSIDE, "no-cache"),
+    ],
+)
+async def test_the_stand_in_for_a_tile_that_cannot_be_drawn_is_kept_by_no_one(monkeypatch, url, kept_as):
+    monkeypatch.setattr(router, "_rio_tiler_loaded", True)  # nothing is read: the picture cannot be opened
+    monkeypatch.setattr(router, "_Reader", _UnreadablePicture)
+    monkeypatch.setattr(router, "_TileOutsideBounds", LookupError)  # anything but the error the picture raises
+    reply = await _cog_reply(monkeypatch, url, tiles=_NoTiles())
+    assert reply.status_code == 200
+    assert reply.headers["cache-control"] == kept_as

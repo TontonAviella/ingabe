@@ -530,10 +530,10 @@ def _keeping_restricted(cache_control: str | None) -> bool:
 class CacheControlMiddleware(BaseHTTPMiddleware):
     """Set Cache-Control headers for static assets, tiles, and API responses.
 
-    The one owner of how long a tile may be kept, and by whom. A tile route sets no Cache-Control of its own, except
-    on a reply that must not be kept (``no-cache`` / ``no-store``: a stand-in while the real tile cannot be made) or
-    that only the viewer may keep at an address otherwise public (``private``: a COG tile drawn from one of our own
-    layers), which is left as the route said.
+    The one owner of how long a tile may be kept, and by whom: whatever Cache-Control a tile route sets is replaced,
+    unless it says the reply must not be kept (``no-cache`` / ``no-store``: a stand-in while the real tile cannot be
+    made) or that only the viewer may keep it at an address otherwise public (``private``: a COG tile drawn from one
+    of our own layers), which is left as the route said.
     """
 
     # Immutable hashed assets (Vite adds content hash to filenames)
@@ -561,8 +561,11 @@ class CacheControlMiddleware(BaseHTTPMiddleware):
         response: Response = await call_next(request)
         path = request.url.path
 
-        # Don't cache error responses
+        # Don't cache error responses, and say so: with no Cache-Control, Cloudflare keeps a 404 at an address that looks
+        # like a file (a tile's .png) for 3 minutes, and the "not found" answered to someone who may not see a layer
+        # would reach the layer's owner in place of its tile.
         if response.status_code >= 400:
+            response.headers.setdefault("Cache-Control", "no-store")
             return response
 
         # Vite hashed assets — immutable, long cache

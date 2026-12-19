@@ -1,7 +1,10 @@
 import pytest
+from botocore.exceptions import ClientError
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
+from src.routes import project_routes
+from src.tile_cache import _get_async_redis, tile_cache
 from src.wsgi import CacheControlMiddleware, _background_workers_enabled
 
 
@@ -75,6 +78,72 @@ def test_a_tile_reply_its_route_restricted_stays_as_the_route_said(route_says):
     assert _kept("/api/cog-tiles/12/2390/2070.png", route_says) == route_says
 
 
-def test_terrain_tiles_stay_immutable_and_a_failed_tile_reply_is_left_alone():
+def test_terrain_tiles_stay_immutable():
     assert _kept("/api/basemaps/terrain/12/2390/2070.png") == "public, max-age=31536000, immutable"
-    assert _kept("/api/layer/LtileCache01/18/152960/132492.png", status=404) is None
+
+
+# An error reply is kept by no one. Sent with no Cache-Control, Cloudflare keeps a 404 or 410 at an address that looks
+# like a file (.png, .js) for 3 minutes: the "not found" that get_layer answers someone who may not see a layer would
+# reach the layer's owner in place of its tile.
+@pytest.mark.parametrize("status", [404, 410, 423, 500])
+@pytest.mark.parametrize(
+    "path", ["/api/layer/LtileCache01/18/152960/132492.png", "/api/basemaps/render.png", "/api/maps/MtileCache01", "/assets/index-0a1b2c3d.js"]
+)
+def test_an_error_reply_is_kept_by_no_one(path, status):
+    assert _kept(path, status=status) == "no-store"
+
+
+def test_an_error_reply_its_route_gave_a_cache_control_stays_as_the_route_said():
+    assert _kept("/api/layer/LtileCache01/18/152960/132492.png", "no-cache", status=404) == "no-cache"
+
+
+# Through the whole app: the real routes, this middleware and whatever wraps them.
+
+
+@pytest.mark.anyio
+async def test_a_layer_s_real_tile_and_its_unchanged_reply_leave_the_app_private(auth_client, test_map_with_vector_layers):
+    layer_id = test_map_with_vector_layers["beaches_layer_id"]
+    z, x, y = 18, 132469, 97945  # a tile no other test asks for, kept here so it is served without PostGIS
+    await tile_cache.put(layer_id, z, x, y, b"\x1a\x00", fmt="mvt")
+    try:
+        tile = await auth_client.get(f"/api/layer/{layer_id}/{z}/{x}/{y}.mvt")
+        assert tile.status_code == 200, tile.text
+        assert tile.headers["cache-control"] == "private, max-age=300"
+        assert "etag" in tile.headers
+        unchanged = await auth_client.get(
+            f"/api/layer/{layer_id}/{z}/{x}/{y}.mvt", headers={"If-None-Match": tile.headers["etag"]}
+        )
+        assert unchanged.status_code == 304
+        assert unchanged.headers["cache-control"] == "private, max-age=300"
+    finally:
+        redis = _get_async_redis()  # None only when there is no Redis, and then nothing was kept
+        if redis is not None:
+            await redis.delete(tile_cache._key(layer_id, z, x, y, fmt="mvt"))
+
+
+class _NoKeptPreview:
+    """Object storage with no link-preview picture kept yet."""
+
+    async def get_object(self, **kwargs):
+        raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "none kept"}}, "GetObject")
+
+
+@pytest.mark.anyio
+async def test_the_stand_in_for_a_link_preview_that_cannot_be_drawn_is_kept_by_no_one(
+    auth_client, test_map_with_vector_layers, monkeypatch
+):
+    # A project's link preview is public data, which a CDN may keep for an hour: a stand-in must not outlast the failure.
+    async def no_kept_preview():
+        return _NoKeptPreview()
+
+    async def cannot_draw(*args, **kwargs):
+        raise RuntimeError("renderer down")
+
+    monkeypatch.setattr(project_routes, "get_async_s3_client", no_kept_preview)
+    monkeypatch.setattr(project_routes, "render_map_internal", cannot_draw)
+
+    reply = await auth_client.get(f"/api/projects/{test_map_with_vector_layers['project_id']}/social.webp")
+
+    assert reply.status_code == 200
+    assert reply.headers["content-type"] == "image/webp"
+    assert reply.headers["cache-control"] == "no-cache"
