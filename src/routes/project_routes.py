@@ -743,6 +743,7 @@ def _default_social_preview_response(
     base_map_provider: BaseMapProvider,
     *,
     cache_seconds: int = 900,
+    stand_in: bool = False,
 ) -> Response:
     try:
         with open(base_map_provider.get_default_preview_path(), "rb") as f:
@@ -761,7 +762,8 @@ def _default_social_preview_response(
         media_type="image/webp",
         headers={
             "Content-Type": "image/webp",
-            "Cache-Control": f"max-age={cache_seconds}, public",
+            # A stand-in for a picture that cannot be drawn is kept by no one, so it does not outlast the failure
+            "Cache-Control": "no-cache" if stand_in else f"max-age={cache_seconds}, public",
         },
     )
 
@@ -878,7 +880,7 @@ async def get_project_social_preview(
                     latest_map_id,
                     e,
                 )
-                return _default_social_preview_response(base_map_provider)
+                return _default_social_preview_response(base_map_provider, stand_in=True)
 
     return Response(
         content=image_data,
