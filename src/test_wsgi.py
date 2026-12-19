@@ -4,7 +4,8 @@ from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from src.routes import project_routes
-from src.tile_cache import _get_async_redis, tile_cache
+from src.structures import get_async_db_connection
+from src.tile_cache import _get_async_redis, layer_version, tile_cache
 from src.wsgi import CacheControlMiddleware, _background_workers_enabled
 
 
@@ -104,7 +105,11 @@ def test_an_error_reply_its_route_gave_a_cache_control_stays_as_the_route_said()
 async def test_a_layer_s_real_tile_and_its_unchanged_reply_leave_the_app_private(auth_client, test_map_with_vector_layers):
     layer_id = test_map_with_vector_layers["beaches_layer_id"]
     z, x, y = 18, 132469, 97945  # a tile no other test asks for, kept here so it is served without PostGIS
-    await tile_cache.put(layer_id, z, x, y, b"\x1a\x00", fmt="mvt")
+    async with get_async_db_connection() as conn:  # kept under the layer's version: the only one the route reads
+        row = await conn.fetchrow("SELECT last_edited FROM map_layers WHERE layer_id = $1", layer_id)
+    assert row is not None
+    version = layer_version(row["last_edited"])
+    await tile_cache.put(layer_id, z, x, y, b"\x1a\x00", fmt="mvt", version=version)
     try:
         tile = await auth_client.get(f"/api/layer/{layer_id}/{z}/{x}/{y}.mvt")
         assert tile.status_code == 200, tile.text
@@ -118,7 +123,7 @@ async def test_a_layer_s_real_tile_and_its_unchanged_reply_leave_the_app_private
     finally:
         redis = _get_async_redis()  # None only when there is no Redis, and then nothing was kept
         if redis is not None:
-            await redis.delete(tile_cache._key(layer_id, z, x, y, fmt="mvt"))
+            await redis.delete(tile_cache._key(layer_id, z, x, y, fmt="mvt", version=version))
 
 
 class _NoKeptPreview:
