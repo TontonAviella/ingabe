@@ -1,16 +1,45 @@
 # Alertmanager: sends every alarm from monitoring/alerts.yml to Roger's phone through the alert-notifier service
-# (scripts/alert_notifier.py -> ntfy), when it fires and when it is fixed. Alarms of one kind and area are grouped;
-# one still firing is repeated every 12 hours (critical: every 4 hours) so it is not forgotten.
+# (scripts/alert_notifier.py -> ntfy), when it fires and when it is fixed. Alarms of one kind and area are grouped.
+# A red (critical) one still firing is repeated every 4 hours so it is not forgotten; a warning every 24 hours, since
+# the morning check at 08:00 Kigali already lists every alarm still firing.
+#
+# 2026-12-14 (Roger: too many alarms): when one thing breaks, everything built on it breaks too and each part used to
+# push its own alarm. The inhibit rules below keep the cause and hold back what follows from it while the cause is
+# firing; once the cause is fixed, anything still wrong is pushed as usual. The notifier also drops repeats of an
+# alarm it already pushed (scripts/alert_notifier.py, Gate).
 route:
   receiver: phone
   group_by: [alertname, area]
   group_wait: 30s
   group_interval: 5m
-  repeat_interval: 12h
+  repeat_interval: 24h
   routes:
+    # Alarms for the Health page and Grafana only (label notify="dashboard" in alerts.yml).
+    - matchers: ['notify="dashboard"']
+      receiver: dashboard-only
     - matchers: ['severity="critical"']
       receiver: phone
       repeat_interval: 4h
+
+inhibit_rules:
+  # The app or a data store it needs is down: say that, not again for every feature that uses it.
+  - source_matchers:
+      - 'alertname=~"AppProcessDown|ContainerMissing_mundi_app|PostgresUnavailable|RedisDown|StorageNotHealthy|ContainerMissing_postgresdb|ContainerMissing_redis|ContainerMissing_minio"'
+    target_matchers:
+      - 'area=~"components|sage|ai-model|maps|requests|browsers|feeds"'
+  # The site does not answer at all: "slow" adds nothing.
+  - source_matchers: ['alertname="AppUnreachable"']
+    target_matchers: ['alertname="AppSlow"']
+  # The AI credit ends within 2 days (red): the 7-day warning about the same date adds nothing.
+  - source_matchers: ['alertname="AICreditEndsVerySoon"']
+    target_matchers: ['alertname="AICreditEndsSoon"']
+  # The Dagster scheduler is down: its jobs not running and data going stale follow from it.
+  - source_matchers: ['alertname=~"DagsterDaemonDown|ContainerMissing_dagster_daemon"']
+    target_matchers: ['alertname=~"DataPipelineStale|DagsterRunStuck|DagsterJobFailed"']
+  # In the hour after the server restarts every container starts at once and warnings fire while things settle.
+  # Red alarms still come at once; a warning still firing when this hour ends is pushed then.
+  - source_matchers: ['alertname="ServerRestarted"']
+    target_matchers: ['severity="warning"']
 
 receivers:
   - name: phone
@@ -18,3 +47,4 @@ receivers:
       - url: http://alert-notifier:8080/alertmanager
         send_resolved: true
         max_alerts: 10
+  - name: dashboard-only
