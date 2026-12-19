@@ -212,7 +212,7 @@ def _get_dask():
     return _DASK_AVAILABLE, _RasterPipeline
 
 
-from src.tile_cache import MVT_FMT, layer_version, tile_cache
+from src.tile_cache import EMPTY_MVT_TTL, MVT_FMT, layer_version, tile_cache
 from src.structures import get_async_db_connection, async_conn
 from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
@@ -1300,12 +1300,13 @@ async def get_layer_mvt_tile(
             else:
                 mvt_data = completed_task.result()
 
+        # Keep the tile, raw (not compressed), for later views; an empty one only for a short while, as
+        # fetch_mvt_tile kept it until it stopped keeping tiles of its own (2026-12-19).
         if mvt_data is None:
             mvt_data = b""
-
-        # Store raw (uncompressed) MVT in Redis for subsequent requests
-        if mvt_data:
-            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt=MVT_FMT)
+        else:
+            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt=MVT_FMT,
+                                 ttl=None if mvt_data else EMPTY_MVT_TTL)
 
         # Check if client accepts gzip encoding and if there's data to compress
         accept_encoding = request.headers.get("accept-encoding", "").lower()

@@ -51,6 +51,7 @@ RASTER_FMT = "tile"  # raster tiles as drawn (PNG); the default of get/put
 WEBP_FMT = "webp"  # the same raster tiles as the map loads them (WebP)
 MVT_FMT = "mvt"  # vector tiles
 LAYER_FMTS = (RASTER_FMT, WEBP_FMT, MVT_FMT)
+EMPTY_MVT_TTL = 300  # seconds an empty vector tile (no features in its square) is kept; others keep the usual TTL
 
 
 def layer_version(last_edited: datetime) -> str:

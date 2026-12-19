@@ -6,7 +6,6 @@ from fastapi import HTTPException, status
 from typing import List
 
 from src.database.models import LAYER_TYPE_POSTGIS, MapLayer
-import redis.exceptions
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +15,6 @@ _SAFE_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,62}$")
 
 # MVT source layer name — must match frontend tile source references
 MVT_LAYER_NAME = "reprojectedfgb"
-
-# MVT tile cache TTL in seconds (default: 5 minutes)
-_MVT_CACHE_TTL = 300
-
-from src.dependencies.redis_client import get_async_redis as _get_async_redis
 
 
 def _validate_column_name(name: str) -> str:
@@ -42,7 +36,7 @@ async def fetch_mvt_tile(
     x: int,
     y: int,
 ) -> bytes:
-    """Generate an MVT tile for a PostGIS layer."""
+    """Generate an MVT tile for a PostGIS layer. Not kept here: the tile route keeps tiles (src/tile_cache.py)."""
     # Check if layer is a PostGIS type
     if layer.type != LAYER_TYPE_POSTGIS:
         raise HTTPException(
@@ -55,22 +49,6 @@ async def fetch_mvt_tile(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"PostGIS layer {layer.name} has no attribute columns, you must re-create the layer.",
         )
-
-    # --- Redis cache check ---
-    cache_key = f"mvt:{layer.layer_id}:{z}:{x}:{y}"
-    redis_client = _get_async_redis()
-
-    # Try to get cached tile
-    if redis_client is not None:
-        try:
-            cached_tile = await redis_client.get(cache_key)
-            if cached_tile is not None:
-                logger.debug("MVT cache HIT for %s/%s/%s/%s", layer.layer_id, z, x, y)
-                return cached_tile
-        except redis.exceptions.RedisError as e:
-            logger.warning("Redis error during MVT cache get for %s: %s", cache_key, e)
-        except Exception as e:
-            logger.error("Unexpected error during MVT cache get for %s: %s", cache_key, e)
 
     raw_names: List[str] = list(layer.postgis_attribute_column_list or []) + ["id"]
     try:
@@ -128,16 +106,6 @@ async def fetch_mvt_tile(
             timeout_ms = 20000 if z <= 10 else 10000
             await conn.execute(f"SET LOCAL statement_timeout = '{timeout_ms}'")
             result = await conn.fetchval(mvt_query, z, x, y)
-
-        # --- Cache the result in Redis ---
-        if redis_client is not None and result is not None:
-            try:
-                await redis_client.setex(cache_key, _MVT_CACHE_TTL, result)
-                logger.debug("MVT cache MISS → cached %s/%s/%s/%s", layer.layer_id, z, x, y)
-            except redis.exceptions.RedisError as e:
-                logger.warning("Redis error during MVT cache write for %s: %s", cache_key, e)
-            except Exception as e:
-                logger.error("Unexpected error during MVT cache write for %s: %s", cache_key, e)
 
         return result
     except asyncpg.QueryCanceledError:

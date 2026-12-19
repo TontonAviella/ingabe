@@ -13,20 +13,26 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Unit tests for PostGIS MVT tile generation (fetch_mvt_tile).
+"""Unit tests for PostGIS MVT tile generation (fetch_mvt_tile) and the vector tile route that keeps its tiles.
 
-Tests cover error handling, column validation, and cache behaviour
+Tests cover error handling, column validation, and what the route keeps
 without requiring a live PostGIS database — all external dependencies
 are mocked.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
 import pytest
+from starlette.requests import Request
 
 from src.database.models import MapLayer
 from src.postgis_tiles import fetch_mvt_tile, _validate_column_name
+from src.routes import layer_router
+from src.tile_cache import EMPTY_MVT_TTL, MVT_FMT, TileCache
 
 
 # ---------------------------------------------------------------------------
@@ -105,12 +111,6 @@ class TestFetchMvtTile:
         conn.transaction.return_value = tx
         return conn
 
-    @pytest.fixture(autouse=True)
-    def _disable_redis(self):
-        """Disable Redis so tests don't depend on a running server."""
-        with patch("src.postgis_tiles._get_async_redis", return_value=None):
-            yield
-
     async def test_non_postgis_layer_rejected(self, mock_conn):
         """Layers that aren't type=postgis should be rejected with 400."""
         layer = _make_layer(type="vector")
@@ -185,32 +185,94 @@ class TestFetchMvtTile:
         result = await fetch_mvt_tile(_make_layer(), mock_conn, 10, 512, 512)
         assert result is None
 
-    async def test_redis_error_on_cache_write_is_non_fatal(self, mock_conn):
-        """Redis write failure during caching should not break tile serving."""
-        import redis.exceptions
 
-        fake_mvt = b"\x1a\x00"
-        mock_conn.fetchval = AsyncMock(return_value=fake_mvt)
 
-        mock_redis = AsyncMock()
-        mock_redis.get = AsyncMock(return_value=None)  # cache miss
-        mock_redis.setex = AsyncMock(
-            side_effect=redis.exceptions.ConnectionError("redis down")
-        )
+# ---------------------------------------------------------------------------
+# The vector tile route keeps the tiles fetch_mvt_tile draws
+# ---------------------------------------------------------------------------
 
-        with patch("src.postgis_tiles._get_async_redis", return_value=mock_redis):
-            result = await fetch_mvt_tile(_make_layer(), mock_conn, 10, 512, 512)
-        # Should still return the tile despite Redis failure
-        assert result == fake_mvt
 
-    async def test_redis_cache_hit_returns_cached_tile(self, mock_conn):
-        """When Redis has a cached tile, it should be returned without querying PostGIS."""
-        cached_mvt = b"\x1a\x01cached"
-        mock_redis = AsyncMock()
-        mock_redis.get = AsyncMock(return_value=cached_mvt)
+class KeptTiles:
+    """The tile cache's get and put, in memory, keyed as the real one keys them (TileCache._key): each tile with the
+    time it is kept for (None: the cache's usual time)."""
 
-        with patch("src.postgis_tiles._get_async_redis", return_value=mock_redis):
-            result = await fetch_mvt_tile(_make_layer(), mock_conn, 10, 512, 512)
-        assert result == cached_mvt
-        # PostGIS should NOT have been queried
-        mock_conn.fetchval.assert_not_awaited()
+    def __init__(self):
+        self.kept: dict[str, tuple[bytes, int | None]] = {}
+
+    async def get(self, layer_id, z, x, y, fmt=MVT_FMT):
+        kept = self.kept.get(TileCache._key(layer_id, z, x, y, fmt))
+        return None if kept is None else kept[0]
+
+    async def put(self, layer_id, z, x, y, tile, ttl=None, fmt=MVT_FMT):
+        self.kept[TileCache._key(layer_id, z, x, y, fmt)] = (tile, ttl)
+
+
+def _vector_layer():
+    return MapLayer(layer_id="LvectorTile1", type="postgis", postgis_connection_id="Ctest001",
+                    last_edited=datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc))
+
+
+@pytest.fixture
+def vector_route(monkeypatch):
+    """The vector tile route with its database, PostGIS and tile cache replaced. Returns the kept tiles, the tiles
+    PostGIS was asked for, and `reply`: what PostGIS answers next."""
+    kept, asked, reply = KeptTiles(), [], {"tile": b"\x1a\x00"}
+
+    class Database:
+        async def fetchrow(self, *_):
+            return {"connection_uri": "postgresql://postgis.test/parcels"}
+
+    @asynccontextmanager
+    async def database(*_):
+        yield Database()
+
+    @asynccontextmanager
+    async def postgis(*_):
+        yield object()
+
+    async def draw(layer, conn, z, x, y):
+        asked.append((z, x, y))
+        return reply["tile"]
+
+    monkeypatch.setattr(layer_router, "tile_cache", kept)
+    monkeypatch.setattr(layer_router, "async_conn", database)
+    monkeypatch.setattr(layer_router, "get_pooled_connection", postgis)
+    monkeypatch.setattr(layer_router, "fetch_mvt_tile", draw)
+    return kept, asked, reply
+
+
+async def _view(layer, z=10, x=512, y=512):
+    """The route's reply to a map asking for tile z/x/y of `layer`, the viewer staying on the page."""
+
+    async def receive():
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    return await layer_router.get_layer_mvt_tile(z, x, y, Request({"type": "http", "headers": []}, receive), layer=layer)
+
+
+class TestVectorTileRoute:
+    async def test_a_tile_is_kept_and_the_next_view_is_served_from_it(self, vector_route):
+        kept, asked, _ = vector_route
+
+        first = await _view(_vector_layer())
+        again = await _view(_vector_layer())
+
+        assert first.body == again.body == b"\x1a\x00"
+        assert asked == [(10, 512, 512)], "the second view comes from the cache, PostGIS is not asked again"
+        assert kept.kept == {TileCache._key("LvectorTile1", 10, 512, 512, MVT_FMT): (b"\x1a\x00", None)}
+
+    async def test_an_empty_tile_is_kept_only_for_a_short_while(self, vector_route):
+        """A square with no features is drawn as an empty tile: kept 5 minutes, as fetch_mvt_tile kept it."""
+        kept, _, reply = vector_route
+        reply["tile"] = b""
+
+        assert (await _view(_vector_layer())).body == b""
+        assert list(kept.kept.values()) == [(b"", EMPTY_MVT_TTL)]
+
+    async def test_a_tile_postgis_returns_nothing_for_is_not_kept(self, vector_route):
+        kept, _, reply = vector_route
+        reply["tile"] = None
+
+        assert (await _view(_vector_layer())).body == b""
+        assert kept.kept == {}
