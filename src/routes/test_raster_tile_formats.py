@@ -121,3 +121,42 @@ def test_a_tile_the_browser_has_is_not_sent_again(monkeypatch):
 def test_the_tile_url_the_map_asks_for_is_a_route_the_app_serves():
     routes = {route.path for route in layer_router.layer_router.routes}
     assert raster_display.tile_url("{layer_id}").removeprefix("/api") in routes
+
+
+def test_a_tile_rio_tiler_colours_is_served_as_webp_too(monkeypatch, tmp_path):
+    """The tile engine draws no colour ramps: rio-tiler draws an NDVI layer's tiles, and the map gets them as WebP."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+
+    west, south, east, north = 3386000.0, -189300.0, 3386400.0, -189100.0  # a field near Cyampirita, Web Mercator
+    ndvi = np.tile(np.linspace(0, 1, 400, dtype=np.float32), (1, 200, 1))  # 0 in the west to 1 in the east
+    path = str(tmp_path / "ndvi.tif")
+    with rasterio.open(path, "w", driver="GTiff", width=400, height=200, count=1, dtype="float32",
+                       crs="EPSG:3857", transform=from_bounds(west, south, east, north, 400, 200)) as dst:
+        dst.write(ndvi)
+    half = 20037508.342789244  # half the Web Mercator world, in metres
+    z = 18
+    x = int(((west + east) / 2 + half) / (2 * half) * 2**z)
+    y = int((half - (south + north) / 2) / (2 * half) * 2**z)
+
+    cache = FakeTileCache()
+    monkeypatch.setattr(layer_router, "tile_cache", cache)
+    monkeypatch.setattr(layer_router, "_get_raster_engine_asset_url", lambda key: None)
+    monkeypatch.setattr(layer_router, "_get_raster_engine_url", lambda: None)
+
+    async def local_file(key):
+        return path
+
+    monkeypatch.setattr(layer_router, "_get_presigned_url", local_file)
+    monkeypatch.delenv("RASTER_SOURCE_MINZOOM", raising=False)
+    layer = _layer(band_count=1, raster_value_stats_b1={"min": 0.0, "max": 1.0})
+
+    reply = asyncio.run(layer_router.get_raster_xyz_tile_webp(z, x, y, SimpleNamespace(headers={}), layer=layer))
+
+    assert reply.media_type == "image/webp"
+    shown = Image.open(io.BytesIO(reply.body)).convert("RGBA")
+    assert shown.getextrema()[3] == (255, 255), "the field covers the whole tile"
+    left, right = shown.getpixel((0, 128)), shown.getpixel((255, 128))
+    assert left != right and len(set(left[:3])) > 1, "a colour ramp, not grey"
+    assert cache.kept == {f"{WEBP_FMT}:LtileFormat1:{z}:{x}:{y}": reply.body}
