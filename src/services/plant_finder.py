@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections import OrderedDict
 import logging
 import math
 import sys
@@ -430,58 +429,6 @@ async def note_counted(s3: Any, bucket: str, photo_key: str, feature: dict[str, 
             return
         record[name] = entry
         await s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(record).encode(), ContentType="application/json")
-
-
-_RINGS_CACHE_POINTS = 400_000  # plants kept in memory between asks (about 40 MB); the oldest go first
-_rings_cache: "OrderedDict[str, list[Any]]" = OrderedDict()
-_READS_AT_ONCE = 8
-
-
-async def _plants_of(s3: Any, bucket: str, name: str, entry: dict[str, Any], gate: asyncio.Semaphore) -> Optional[list[Any]]:
-    """The plants (no other green) of one kept count, read once and kept in memory while the count is the same."""
-    seen = json.dumps([name, entry.get("plants"), entry.get("counted_share"), entry.get("method")])
-    if seen in _rings_cache:
-        _rings_cache.move_to_end(seen)
-        return _rings_cache[seen]
-    async with gate:
-        record = await stored_files.load_json(s3, bucket, name)
-    if not isinstance(record, dict) or record.get("method") not in METHODS:
-        return None
-    plants = [_to_place(f["geometry"]["coordinates"]) for f in (record.get("points") or {}).get("features", [])
-              if f.get("properties", {}).get("kind_code") == 0]
-    _rings_cache[seen] = plants
-    while sum(len(v) for v in _rings_cache.values()) > _RINGS_CACHE_POINTS and len(_rings_cache) > 1:
-        _rings_cache.popitem(last=False)
-    return plants
-
-
-async def plants_kept(s3: Any, bucket: str, photo_key: str, places: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """One point for each plant counted in each of `places` (the outlines that exist now: plots and kept fields),
-    for the map to draw by itself (src/routes/field_tap_routes.py): rings Sage drew lived only in an open page, so a
-    reload or a restart lost them. A count of an outline since moved or removed is not drawn. A place counted from
-    two surfaces is drawn once, from the first of its counts that can be read. Other green is left out."""
-    wanted = {answer_key(photo_key, {"geometry": g}) for g in places}
-    by_place: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    for name, entry in (await counted(s3, bucket, photo_key)).items():
-        if isinstance(entry.get("geometry"), dict):
-            place = answer_key(photo_key, entry)
-            if place in wanted:
-                by_place.setdefault(place, []).append((name, entry))
-    gate = asyncio.Semaphore(_READS_AT_ONCE)
-
-    async def first_readable(counts: list[tuple[str, dict[str, Any]]]) -> list[Any]:
-        for name, entry in counts:
-            plants = await _plants_of(s3, bucket, name, entry, gate)
-            if plants is not None:
-                return plants
-        return []
-
-    plants = [p for found in await asyncio.gather(*(first_readable(c) for c in by_place.values())) for p in found]
-    # one set of points, not one feature each: a farm's 40,000 plants come to about 1 MB instead of 5
-    features = [{"type": "Feature", "properties": {}, "geometry": {"type": "MultiPoint", "coordinates": plants}}] if plants else []
-    job = background_jobs.status(counting_key(photo_key))
-    return {"type": "FeatureCollection", "features": features,
-            "counting": job is not None and job.state == "running"}  # more rings to come: the map asks again
 
 
 # A sharp photo's plots are counted by themselves, in a process of their own at the lowest priority: the count is free,

@@ -1,9 +1,10 @@
 import type { CircleLayerSpecification, ExpressionSpecification } from 'maplibre-gl';
 
-// How counted plants are drawn, the same for the map's own rings (CountedPlants) and Sage's (a count's layer):
-// circles, never dots (Roger, 18 Dec 2026). Each ring keeps the same size on the ground, about a plant's, so the
-// plant shows inside it at every zoom. Further out than PLANT_RINGS_MINZOOM a ring would be a few pixels across,
-// a dot: nothing is drawn there, and the field's count is in Fields.
+// How the plants of a count Sage draws look (a count's layer, when a person asks about a plot): circles, never dots
+// (Roger, 18 Dec 2026). The map draws no rings by itself (Roger, 19 Dec 2026: rings nobody asked for, and only the
+// plants the counter saw, about 83 in 100 of the count). Each ring keeps the same size on the ground, about a
+// plant's, so the plant shows inside it at every zoom. Further out than PLANT_RINGS_MINZOOM a ring would be a few
+// pixels across, a dot: nothing is drawn there, and the field's count is in Fields.
 
 /** A ring's radius on the ground, in metres. */
 const RING_RADIUS_M = 0.08;

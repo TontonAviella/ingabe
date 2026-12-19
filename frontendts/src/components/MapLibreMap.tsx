@@ -152,7 +152,6 @@ import { toast } from 'sonner';
 import { AdminLevelsOverlay } from '@/components/AdminLevelsOverlay';
 import AttributeTable from '@/components/AttributeTable';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
-import { CountedPlants } from '@/components/CountedPlants';
 import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
 import { FieldTaps } from '@/components/FieldTaps';
@@ -1977,12 +1976,6 @@ export default function MapLibreMap({
           />
         </ToolSlot>
         <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} />
-        <CountedPlants
-          key={`plants-${mapInstanceId}`}
-          map={mapRef.current}
-          layers={mapData?.layers ?? []}
-          hiddenLayerIDs={hiddenLayerIDs}
-        />
 
         {/* Render the attribute table if showAttributeTable is true */}
         {selectedLayer && (
