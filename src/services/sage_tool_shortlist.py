@@ -241,6 +241,11 @@ def _doc_key(tool: dict) -> str:
     return hashlib.sha1(_tool_document(tool).encode()).hexdigest()
 
 
+# A warm-up stops after this many failed descriptions in a row: Ollama is down
+# or refusing, and the next warm-up (the next guarded answer) tries again.
+_WARM_FAILURES_TO_STOP = 3
+
+
 class ToolEmbeddingCache:
     """Tool-description embeddings, computed once per description.
 
@@ -266,15 +271,35 @@ class ToolEmbeddingCache:
         return [self._vectors[key] for key in keys]
 
     def warm(self, tools: list[dict], embed: Embedder) -> None:
-        """Start embedding the catalog in the background, once at a time."""
+        """Start embedding the catalog in the background, once at a time.
+
+        One description per call, each kept as it comes: a warm-up holds one
+        of Ollama's two threads at most, so Sage's searches keep the other.
+        A description that fails is left for the next warm-up and the others
+        go on; ``_WARM_FAILURES_TO_STOP`` failures in a row (Ollama down) end
+        the warm-up early."""
         if self._warming is not None and not self._warming.done():
             return
 
         async def run() -> None:
-            try:
-                await self.vectors(tools, embed)
-            except Exception:
-                logger.warning("tool shortlist: warming tool embeddings failed", exc_info=True)
+            in_a_row = 0
+            last_error: Exception | None = None
+            for tool in tools:
+                try:
+                    await self.vectors([tool], embed)
+                    in_a_row = 0
+                except Exception as exc:
+                    in_a_row, last_error = in_a_row + 1, exc
+                    if in_a_row >= _WARM_FAILURES_TO_STOP:
+                        break
+            if last_error is not None:
+                missing = sum(1 for tool in tools if _doc_key(tool) not in self._vectors)
+                logger.warning(
+                    "tool shortlist: %d of %d tool descriptions not embedded yet%s; the next warm-up tries them again",
+                    missing, len(tools),
+                    f" (stopped after {in_a_row} failures in a row)" if in_a_row >= _WARM_FAILURES_TO_STOP else "",
+                    exc_info=last_error,
+                )
 
         self._warming = asyncio.get_running_loop().create_task(run())
 

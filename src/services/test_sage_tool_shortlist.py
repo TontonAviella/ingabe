@@ -120,6 +120,56 @@ async def test_a_cold_cache_never_blocks_the_turn() -> None:
 
 
 @pytest.mark.asyncio
+async def test_warming_embeds_one_description_at_a_time_and_skips_one_that_fails(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A warm-up holds one of Ollama's two threads at most (2026-12-19: the whole catalog at once took every
+    thread). A description that fails is left for the next warm-up, and the others are still embedded."""
+    monkeypatch.setattr(sl.logger, "warning", lambda *args, **kwargs: None)
+    calls: list[list[str]] = []
+    fast = _fake_embedder(calls)
+    failed: list[list[str]] = []
+
+    async def times_out_once_on_the_fourth(texts: list[str]):
+        if len(calls) == 3 and not failed:
+            failed.append(list(texts))
+            raise TimeoutError("Ollama took over 60 s")
+        return await fast(texts)
+
+    cache = sl.ToolEmbeddingCache()
+    cache.warm(TOOLS, times_out_once_on_the_fourth)
+    assert cache._warming is not None
+    await cache._warming
+    assert [len(batch) for batch in calls] == [1] * (len(TOOLS) - 1)
+    assert not cache.ready(TOOLS) and len(cache._vectors) == len(TOOLS) - 1
+    cache.warm(TOOLS, fast)
+    assert cache._warming is not None
+    await cache._warming
+    assert cache.ready(TOOLS)
+    assert calls[-1] == failed[0] and len(calls) == len(TOOLS)  # the second warm-up embedded only that one
+
+
+@pytest.mark.asyncio
+async def test_warming_stops_after_three_failures_in_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ollama down: every call fails, so the warm-up stops after three and says so once."""
+    warnings: list[str] = []
+    monkeypatch.setattr(sl.logger, "warning",
+                        lambda msg, *args, **kwargs: warnings.append(msg % args if args else msg))
+    attempts: list[list[str]] = []
+
+    async def ollama_down(texts: list[str]):
+        attempts.append(list(texts))
+        raise ConnectionRefusedError("Ollama is not answering")
+
+    cache = sl.ToolEmbeddingCache()
+    cache.warm(TOOLS, ollama_down)
+    assert cache._warming is not None
+    await cache._warming
+    assert len(attempts) == 3 < len(TOOLS)
+    assert not cache._vectors
+    assert len(warnings) == 1  # one line per warm-up, not one per description
+
+
+@pytest.mark.asyncio
 async def test_a_slow_query_embedding_falls_back_to_bm25(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     fast = _fake_embedder(calls)
