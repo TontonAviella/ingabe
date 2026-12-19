@@ -104,10 +104,17 @@ def engine_bands(metadata: Optional[dict], *, optimized: bool) -> str:
     return "1,2,3,4" if optimized and metadata.get("alpha_band") == 4 else "1,2,3"
 
 
+def colour_ramped(metadata: Optional[dict]) -> bool:
+    """Whether the layer is drawn with the colour ramp (SINGLE_BAND_COLORMAP): a single band with stored value
+    statistics, such as NDVI or plant heights, whose colours the legend reads. The tile engine draws no colour
+    ramps, so rio-tiler draws these tiles."""
+    return "raster_value_stats_b1" in (metadata or {})
+
+
 def render_png(img: Any, metadata: Optional[dict]) -> bytes:
     """Encode a rio-tiler ImageData read with `display_indexes` as the PNG the map shows."""
     metadata = metadata or {}
-    if "raster_value_stats_b1" in metadata:
+    if colour_ramped(metadata):
         from rio_tiler.colormap import cmap  # lazy: rio-tiler loads GDAL; app startup stays light
 
         min_val = metadata["raster_value_stats_b1"]["min"]

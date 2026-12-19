@@ -127,21 +127,12 @@ def _get_raster_engine_asset_url(s3_key: str | None) -> str | None:
     return None
 
 
-def _raster_engine_can_render_plain_png(metadata: dict) -> bool:
-    """Return True when rasterd can render this layer without Python styling.
-
-    Single-band rasters with stored value statistics use the Python color-ramp
-    path so NDVI/DEM-style layers keep their semantic colors.
-    """
-    return "raster_value_stats_b1" not in (metadata or {})
-
-
 def _raw_raster_tiles_available(s3_key: str | None, metadata: dict, bounds) -> bool:
     """Raw upload tiles are live when rasterd can place and render the source."""
     return bool(
         s3_key
         and _get_raster_engine_url()
-        and _raster_engine_can_render_plain_png(metadata)
+        and not raster_display.colour_ramped(metadata)
         and bounds
         and len(bounds) == 4
     )
@@ -178,7 +169,7 @@ async def _try_raster_engine_tile(
     engine_url = _get_raster_engine_url()
     if not engine_url:
         return None
-    if not _raster_engine_can_render_plain_png(metadata):
+    if raster_display.colour_ramped(metadata):
         return None
     bands = raster_display.engine_bands(metadata, optimized=optimized)
 
