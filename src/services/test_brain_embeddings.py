@@ -82,7 +82,10 @@ async def test_ollama_calls_leave_the_shared_threads_to_sign_in_checks(monkeypat
     texts = [f"tool description {i}" for i in range(40)]  # more than the shared pool's 32 threads at most
     batch = asyncio.create_task(brain_embeddings.embed_texts(texts))
     try:
-        await asyncio.sleep(0.2)
+        for _ in range(500):  # until both of Ollama's threads are taken (5 s at most)
+            if running >= 2:
+                break
+            await asyncio.sleep(0.01)
         assert await asyncio.wait_for(asyncio.to_thread(lambda: "signed in"), 2.0) == "signed in"
     finally:
         release.set()
@@ -111,3 +114,30 @@ async def test_a_failed_ollama_call_drops_the_calls_not_yet_started(monkeypatch)
         await brain_embeddings.embed_texts([f"text {i}" for i in range(30)])
     await asyncio.sleep(0.3)  # the calls already running finish
     assert len(started) < 10  # the other 20-odd never reached Ollama
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_stops_waiting_leaves_two_calls_running_and_starts_no_more(monkeypatch):
+    """Sage's tool ranking waits 1 s for its query embedding (sage_tool_shortlist.QUERY_EMBED_TIMEOUT_S).
+    When it stops waiting, at most Ollama's two threads are still busy, and nothing queued starts after."""
+    release = threading.Event()
+    lock = threading.Lock()
+    started: list[str] = []
+
+    def call(base_url, model, text, timeout=60):
+        with lock:
+            started.append(text)
+        release.wait(10)  # Ollama busy with each text for seconds
+        return [1.0, 0.0]
+
+    _ollama_answers_with(monkeypatch, call)
+    try:
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(brain_embeddings.embed_texts([f"text {i}" for i in range(30)]), 0.2)
+        with lock:
+            running = len(started)
+    finally:
+        release.set()
+    await asyncio.sleep(0.3)  # a queued call, were any left, would start now that the running ones end
+    assert 0 < running <= 2  # Ollama's two threads at most (the whole shared pool before)
+    assert len(started) == running
