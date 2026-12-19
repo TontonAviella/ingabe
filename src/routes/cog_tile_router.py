@@ -25,7 +25,7 @@ from fastapi.responses import Response
 from src.dependencies.session import verify_session_required
 from src.services.remote_cog_url import RemoteCogUrlError, validate_remote_cog_url
 from src.structures import async_read_conn
-from src.tile_cache import tile_cache
+from src.tile_cache import NO_VERSION, tile_cache
 from src.utils import get_async_s3_client, get_bucket_name, s3_op
 
 logger = logging.getLogger(__name__)
@@ -244,7 +244,7 @@ async def get_cog_tile(
     ).hexdigest()[:16]
     cache_id = _cache_key(url_hash, expression)
 
-    cached = await tile_cache.get(cache_id, z, x, y, fmt="cog")
+    cached = await tile_cache.get(cache_id, z, x, y, fmt="cog", version=NO_VERSION)
     if cached is not None:
         return Response(content=cached, media_type="image/png", headers=_TILE_HEADERS)
 
@@ -364,12 +364,12 @@ async def get_cog_tile(
             loop = asyncio.get_running_loop()
             content = await loop.run_in_executor(None, _render_tile)
 
-        await tile_cache.put(cache_id, z, x, y, content, fmt="cog")
+        await tile_cache.put(cache_id, z, x, y, content, fmt="cog", version=NO_VERSION)
 
         return Response(content=content, media_type="image/png", headers=_TILE_HEADERS)
     except _TileOutsideBounds:
         empty = _transparent_tile()
-        await tile_cache.put(cache_id, z, x, y, empty, fmt="cog")
+        await tile_cache.put(cache_id, z, x, y, empty, fmt="cog", version=NO_VERSION)
         return Response(content=empty, media_type="image/png", headers=_TILE_HEADERS)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

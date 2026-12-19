@@ -1048,11 +1048,12 @@ async def _raster_xyz_tile(
     if z < 0 or z > DEEPEST_ZOOM or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
         raise HTTPException(status_code=400, detail="Invalid tile coordinates")
 
-    # ETag from layer last_edited timestamp — enables browser 304 responses
+    # The version of the layer this request reads: in the names its tiles are kept under, and in the ETag that
+    # enables browser 304 responses. cast: the model types last_edited as its column, which the type checker refuses.
+    version = layer_version(cast(datetime, layer.last_edited))
     _etag = None
     if layer.last_edited:
-        # cast: the model types last_edited as its column, which the type checker refuses here.
-        _etag = f'"{layer.layer_id}-{layer_version(cast(datetime, layer.last_edited))}"'
+        _etag = f'"{layer.layer_id}-{version}"'
         if_none_match = request.headers.get("if-none-match")
         if if_none_match and if_none_match == _etag:
             return Response(status_code=304)
@@ -1067,7 +1068,7 @@ async def _raster_xyz_tile(
         _tile_headers["ETag"] = _etag
 
     # --- Server-side cache: Redis -----------------------------------------
-    cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt)
+    cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt, version=version)
     if cached is not None:
         return Response(
             content=cached,
@@ -1092,14 +1093,16 @@ async def _raster_xyz_tile(
             served = {key: value for key, value in headers.items() if key != "ETag"} | {"Cache-Control": "no-cache"}
             return Response(content=png, media_type=raster_display.PNG_TILE.media_type, headers=served)
         if keep:
-            await tile_cache.put(layer.layer_id, z, x, y, tile, fmt=fmt.cache_fmt)
+            await tile_cache.put(layer.layer_id, z, x, y, tile, fmt=fmt.cache_fmt, version=version)
         return Response(content=tile, media_type=fmt.media_type, headers=headers)
 
-    # A photo's tile already kept as drawn (the map loaded PNG tiles until 2026-12-19) is made into `fmt`, not drawn
-    # again. A colour layer's is drawn again: until then the tiles drawn ahead at its centre were kept grey.
+    # A photo's tile already kept as drawn for this version (the PNG route still serves tiles as drawn) is made into
+    # `fmt`, not drawn again. A colour layer's is drawn again: until 2026-12-19 the tiles drawn ahead at its centre
+    # were kept grey.
     if fmt.cache_fmt != raster_display.PNG_TILE.cache_fmt and not raster_display.colour_ramped(metadata):
         # str(): the model types layer_id as its column, which the type checker refuses here.
-        drawn = await tile_cache.get(str(layer.layer_id), z, x, y, fmt=raster_display.PNG_TILE.cache_fmt)
+        drawn = await tile_cache.get(str(layer.layer_id), z, x, y, fmt=raster_display.PNG_TILE.cache_fmt,
+                                     version=version)
         if drawn is not None:
             return await send(drawn, _tile_headers, keep=True)
 
@@ -1124,7 +1127,7 @@ async def _raster_xyz_tile(
     lock_key, render_lock = await _get_raster_tile_inflight_lock(layer.layer_id, z, x, y)
     try:
         async with render_lock:
-            cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt)
+            cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt, version=version)
             if cached is not None:
                 return Response(
                     content=cached,
@@ -1211,10 +1214,12 @@ async def get_layer_mvt_tile(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tile coordinates"
         )
 
-    # ETag from layer last_edited timestamp — enables browser 304 responses
+    # The version of the layer this request reads: in the names its tiles are kept under, and in the ETag that
+    # enables browser 304 responses.
+    version = layer_version(cast(datetime, layer.last_edited))
     _mvt_etag = None
     if layer.last_edited:
-        _mvt_etag = f'"{layer.layer_id}-mvt-{layer_version(cast(datetime, layer.last_edited))}"'
+        _mvt_etag = f'"{layer.layer_id}-mvt-{version}"'
         if_none_match = request.headers.get("if-none-match")
         if if_none_match and if_none_match == _mvt_etag:
             return Response(status_code=304)
@@ -1228,7 +1233,7 @@ async def get_layer_mvt_tile(
     if _mvt_etag:
         _mvt_headers_base["ETag"] = _mvt_etag
 
-    cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt=MVT_FMT)
+    cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt=MVT_FMT, version=version)
     if cached_mvt is not None:
         accept_encoding = request.headers.get("accept-encoding", "").lower()
         if "gzip" in accept_encoding and len(cached_mvt) > 0:
@@ -1305,7 +1310,7 @@ async def get_layer_mvt_tile(
         if mvt_data is None:
             mvt_data = b""
         else:
-            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt=MVT_FMT,
+            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt=MVT_FMT, version=version,
                                  ttl=None if mvt_data else EMPTY_MVT_TTL)
 
         # Check if client accepts gzip encoding and if there's data to compress

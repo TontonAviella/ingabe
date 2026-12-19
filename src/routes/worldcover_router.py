@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
 from src.services.admin_boundaries import lookup_admin_geometry
-from src.tile_cache import tile_cache
+from src.tile_cache import NO_VERSION, tile_cache
 from src.worldcover import render_tile
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ async def get_worldcover_tile(
     cache_key = f"wc-{mode}{admin_suffix}"
 
     # Check Redis cache
-    cached = await tile_cache.get(cache_key, z, x, y)
+    cached = await tile_cache.get(cache_key, z, x, y, version=NO_VERSION)
     if cached is not None:
         return Response(content=cached, media_type="image/png", headers=_TILE_HEADERS)
 
@@ -113,8 +113,8 @@ async def get_worldcover_tile(
     if png_bytes is None:
         # Tile outside WorldCover extent — cache the empty tile
         empty = _transparent_tile()
-        await tile_cache.put(cache_key, z, x, y, empty)
+        await tile_cache.put(cache_key, z, x, y, empty, version=NO_VERSION)
         return Response(content=empty, media_type="image/png", headers=_TILE_HEADERS)
 
-    await tile_cache.put(cache_key, z, x, y, png_bytes)
+    await tile_cache.put(cache_key, z, x, y, png_bytes, version=NO_VERSION)
     return Response(content=png_bytes, media_type="image/png", headers=_TILE_HEADERS)

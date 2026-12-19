@@ -22,7 +22,8 @@ are mocked.
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatchcase
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
@@ -32,7 +33,7 @@ from starlette.requests import Request
 from src.database.models import MapLayer
 from src.postgis_tiles import fetch_mvt_tile, _validate_column_name
 from src.routes import layer_router
-from src.tile_cache import EMPTY_MVT_TTL, MVT_FMT, TileCache
+from src.tile_cache import EMPTY_MVT_TTL, LAYER_FMTS, MVT_FMT, TileCache, layer_version
 
 
 # ---------------------------------------------------------------------------
@@ -193,23 +194,31 @@ class TestFetchMvtTile:
 
 
 class KeptTiles:
-    """The tile cache's get and put, in memory, keyed as the real one keys them (TileCache._key): each tile with the
-    time it is kept for (None: the cache's usual time)."""
+    """The tile cache's get, put and invalidate_layer, in memory, keyed as the real one keys them (TileCache._key and
+    _pattern, with whatever names the key the route passes): each tile with the time it is kept for (None: the
+    cache's usual time)."""
 
     def __init__(self):
         self.kept: dict[str, tuple[bytes, int | None]] = {}
 
-    async def get(self, layer_id, z, x, y, fmt=MVT_FMT):
-        kept = self.kept.get(TileCache._key(layer_id, z, x, y, fmt))
+    async def get(self, layer_id, z, x, y, fmt=MVT_FMT, **name):
+        kept = self.kept.get(TileCache._key(layer_id, z, x, y, fmt, **name))
         return None if kept is None else kept[0]
 
-    async def put(self, layer_id, z, x, y, tile, ttl=None, fmt=MVT_FMT):
-        self.kept[TileCache._key(layer_id, z, x, y, fmt)] = (tile, ttl)
+    async def put(self, layer_id, z, x, y, tile, ttl=None, fmt=MVT_FMT, **name):
+        self.kept[TileCache._key(layer_id, z, x, y, fmt, **name)] = (tile, ttl)
+
+    async def invalidate_layer(self, layer_id):
+        patterns = [TileCache._pattern(layer_id, fmt) for fmt in LAYER_FMTS]
+        for key in [key for key in self.kept if any(fnmatchcase(key, pattern) for pattern in patterns)]:
+            del self.kept[key]
 
 
-def _vector_layer():
-    return MapLayer(layer_id="LvectorTile1", type="postgis", postgis_connection_id="Ctest001",
-                    last_edited=datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc))
+EDITED = datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc)
+
+
+def _vector_layer(edited=EDITED):
+    return MapLayer(layer_id="LvectorTile1", type="postgis", postgis_connection_id="Ctest001", last_edited=edited)
 
 
 @pytest.fixture
@@ -260,7 +269,9 @@ class TestVectorTileRoute:
 
         assert first.body == again.body == b"\x1a\x00"
         assert asked == [(10, 512, 512)], "the second view comes from the cache, PostGIS is not asked again"
-        assert kept.kept == {TileCache._key("LvectorTile1", 10, 512, 512, MVT_FMT): (b"\x1a\x00", None)}
+        assert kept.kept == {
+            TileCache._key("LvectorTile1", 10, 512, 512, MVT_FMT, version=layer_version(EDITED)): (b"\x1a\x00", None)
+        }
 
     async def test_an_empty_tile_is_kept_only_for_a_short_while(self, vector_route):
         """A square with no features is drawn as an empty tile: kept 5 minutes, as fetch_mvt_tile kept it."""
@@ -276,3 +287,27 @@ class TestVectorTileRoute:
 
         assert (await _view(_vector_layer())).body == b""
         assert kept.kept == {}
+
+    async def test_a_tile_drawn_before_the_layer_changed_is_not_served_after_the_change(self, vector_route,
+                                                                                          monkeypatch):
+        """As for raster tiles: a view still drawing from the layer as it was when a change clears its kept tiles
+        keeps its tile after that; the next view, of the changed layer, gets the tile drawn from it as it is now."""
+        kept, _, _ = vector_route
+        before, after = _vector_layer(), _vector_layer(EDITED + timedelta(minutes=1))
+        drawing, changed = asyncio.Event(), asyncio.Event()
+
+        async def draw(layer, conn, z, x, y):
+            if layer is before:
+                drawing.set()
+                await changed.wait()
+                return b"\x1a\x01old"
+            return b"\x1a\x01new"
+
+        monkeypatch.setattr(layer_router, "fetch_mvt_tile", draw)
+        first = asyncio.create_task(_view(before))
+        await drawing.wait()
+        await kept.invalidate_layer("LvectorTile1")  # the change clears the layer's kept tiles...
+        changed.set()  # ...while the first view is still drawing from the layer as it was
+        assert (await first).body == b"\x1a\x01old"
+
+        assert (await _view(after)).body == b"\x1a\x01new"
