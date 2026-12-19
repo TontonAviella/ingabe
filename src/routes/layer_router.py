@@ -2,6 +2,8 @@ import os
 import json
 import asyncpg
 import gzip
+from datetime import datetime
+from typing import cast
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -210,7 +212,7 @@ def _get_dask():
     return _DASK_AVAILABLE, _RasterPipeline
 
 
-from src.tile_cache import MVT_FMT, tile_cache
+from src.tile_cache import MVT_FMT, layer_version, tile_cache
 from src.structures import get_async_db_connection, async_conn
 from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
@@ -1049,7 +1051,8 @@ async def _raster_xyz_tile(
     # ETag from layer last_edited timestamp — enables browser 304 responses
     _etag = None
     if layer.last_edited:
-        _etag = f'"{layer.layer_id}-{int(layer.last_edited.timestamp())}"'
+        # cast: the model types last_edited as its column, which the type checker refuses here.
+        _etag = f'"{layer.layer_id}-{layer_version(cast(datetime, layer.last_edited))}"'
         if_none_match = request.headers.get("if-none-match")
         if if_none_match and if_none_match == _etag:
             return Response(status_code=304)
@@ -1211,7 +1214,7 @@ async def get_layer_mvt_tile(
     # ETag from layer last_edited timestamp — enables browser 304 responses
     _mvt_etag = None
     if layer.last_edited:
-        _mvt_etag = f'"{layer.layer_id}-mvt-{int(layer.last_edited.timestamp())}"'
+        _mvt_etag = f'"{layer.layer_id}-mvt-{layer_version(cast(datetime, layer.last_edited))}"'
         if_none_match = request.headers.get("if-none-match")
         if if_none_match and if_none_match == _mvt_etag:
             return Response(status_code=304)

@@ -31,6 +31,7 @@ from src.upload.keys import upload_key
 from src.upload.models import InternalLayerUploadResponse
 from src.dependencies.base_map import BaseMapProvider
 from src.postgis_tiles import MVT_LAYER_NAME
+from src.tile_cache import layer_version
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
 from src.services import photo_inspections, raster_display
@@ -619,7 +620,7 @@ async def get_map_style_internal(
 
             source_id = inline_raster_source_id(layer_id)
             # Add cache-busting parameter using last_edited timestamp
-            cache_param = f"v={int(layer['last_edited'].timestamp())}" if layer.get('last_edited') else ""
+            cache_param = f"v={layer_version(layer['last_edited'])}" if layer.get('last_edited') else ""
             tile_url = raster_display.tile_url(layer_id)
             if cache_param:
                 tile_url += f"?{cache_param}"
@@ -803,7 +804,7 @@ async def get_map_style_internal(
             # Always use real-time MVT tiles for PostGIS layers.
             # MVT tiles dynamically join enrichment data (temp_mean, etc.)
             # via CTE, which static PMTiles cannot include.
-            cache_param = f"v={int(layer['last_edited'].timestamp())}" if layer.get('last_edited') else ""
+            cache_param = f"v={layer_version(layer['last_edited'])}" if layer.get('last_edited') else ""
             tile_url = f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.mvt"
             if cache_param:
                 tile_url += f"?{cache_param}"

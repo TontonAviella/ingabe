@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime
 from typing import Optional
 
 import redis.exceptions
@@ -50,6 +51,12 @@ RASTER_FMT = "tile"  # raster tiles as drawn (PNG); the default of get/put
 WEBP_FMT = "webp"  # the same raster tiles as the map loads them (WebP)
 MVT_FMT = "mvt"  # vector tiles
 LAYER_FMTS = (RASTER_FMT, WEBP_FMT, MVT_FMT)
+
+
+def layer_version(last_edited: datetime) -> str:
+    """Which version of a map layer its tiles are drawn from: the layer's last_edited stamp, which every change to
+    what its tiles show moves. The one stamp in a tile's check tag (ETag) and in the tile address the map asks for."""
+    return str(int(last_edited.timestamp()))
 
 
 def _enabled() -> bool:
