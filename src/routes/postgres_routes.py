@@ -1376,7 +1376,8 @@ async def _prewarm_raster_tiles_after_cog(
                     params={"url": asset_url, "layer_id": layer_id, "bands": bands},
                 )
                 if resp.status_code == 200 and resp.content:
-                    await tile_cache.put(layer_id, prewarm_zoom, x, y, resp.content)
+                    tile = await raster_display.MAP_TILE.from_drawn(resp.content)
+                    await tile_cache.put(layer_id, prewarm_zoom, x, y, tile, fmt=raster_display.MAP_TILE.cache_fmt)
                     warmed += 1
         elapsed = asyncio.get_running_loop().time() - started
         logger.info(

@@ -620,7 +620,7 @@ async def get_map_style_internal(
             source_id = inline_raster_source_id(layer_id)
             # Add cache-busting parameter using last_edited timestamp
             cache_param = f"v={int(layer['last_edited'].timestamp())}" if layer.get('last_edited') else ""
-            tile_url = f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png"
+            tile_url = raster_display.tile_url(layer_id)
             if cache_param:
                 tile_url += f"?{cache_param}"
 

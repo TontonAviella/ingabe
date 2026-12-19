@@ -219,7 +219,7 @@ def _get_dask():
     return _DASK_AVAILABLE, _RasterPipeline
 
 
-from src.tile_cache import tile_cache
+from src.tile_cache import MVT_FMT, tile_cache
 from src.structures import get_async_db_connection, async_conn
 from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
@@ -317,7 +317,7 @@ async def get_layer_render_status(
                 "optimized_ready": False,
                 "detail": detail,
                 "updated_at": metadata.get("cog_status_updated_at"),
-                "tile_url": f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png",
+                "tile_url": raster_display.tile_url(layer_id),
                 "minzoom": raster_source_minzoom(metadata, row["bounds"]),
             }
         if cog_status == "failed":
@@ -359,7 +359,7 @@ async def get_layer_render_status(
                 "optimized_ready": False,
                 "detail": "Raw raster tiles ready; waiting for optimized raster file",
                 "updated_at": metadata.get("cog_status_updated_at") if isinstance(metadata, dict) else None,
-                "tile_url": f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png",
+                "tile_url": raster_display.tile_url(layer_id),
                 "minzoom": raster_source_minzoom(metadata, row["bounds"]),
             }
         return {
@@ -377,7 +377,7 @@ async def get_layer_render_status(
         "status": "ready",
         "type": layer_type,
         "optimized_ready": True,
-        "tile_url": f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png",
+        "tile_url": raster_display.tile_url(layer_id),
         "minzoom": raster_source_minzoom(metadata, row["bounds"]),
     }
 
@@ -1018,6 +1018,19 @@ async def get_raster_xyz_tile(
     request: Request,
     layer: MapLayer = Depends(get_layer),
 ):
+    return await _raster_xyz_tile(layer, z, x, y, request, raster_display.PNG_TILE)
+
+
+async def _raster_xyz_tile(
+    layer: MapLayer,
+    z: int,
+    x: int,
+    y: int,
+    request: Request,
+    fmt: raster_display.TileFormat,
+) -> Response:
+    """Tile z/x/y of a stored raster layer in `fmt`: from the Redis tile cache, or drawn by the tile engine
+    (rio-tiler when the engine has no tile) and kept in the cache, except where a reply says it is not."""
     if layer.type != LAYER_TYPE_RASTER:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1045,13 +1058,20 @@ async def get_raster_xyz_tile(
         _tile_headers["ETag"] = _etag
 
     # --- Server-side cache: Redis -----------------------------------------
-    cached = await tile_cache.get(layer.layer_id, z, x, y)
+    cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt)
     if cached is not None:
         return Response(
             content=cached,
-            media_type="image/png",
+            media_type=fmt.media_type,
             headers=_tile_headers,
         )
+
+    async def send(png: bytes, headers: dict[str, str], *, keep: bool) -> Response:
+        """Serve the drawn tile `png` in `fmt`; with `keep`, keep it in the tile cache first."""
+        tile = await fmt.from_drawn(png)
+        if keep:
+            await tile_cache.put(layer.layer_id, z, x, y, tile, fmt=fmt.cache_fmt)
+        return Response(content=tile, media_type=fmt.media_type, headers=headers)
 
     # --- Cache miss: render from optimized COG or raw uploaded raster -----
     metadata = layer.metadata_dict or {}
@@ -1060,30 +1080,26 @@ async def get_raster_xyz_tile(
     source_kind = "optimized_cog" if cog_key else "raw_upload"
 
     if not source_key:
-        return Response(
-            content=_get_empty_tile(),
-            media_type="image/png",
-            headers={**_tile_headers, "X-Raster-Status": "missing_source", "Cache-Control": "no-cache"},
+        return await send(
+            _get_empty_tile(),
+            {**_tile_headers, "X-Raster-Status": "missing_source", "Cache-Control": "no-cache"},
+            keep=False,
         )
 
     raster_minzoom = raster_source_minzoom(metadata, layer.bounds)
     if z < raster_minzoom:
-        empty_png = _get_empty_tile()
-        await tile_cache.put(layer.layer_id, z, x, y, empty_png)
-        return Response(
-            content=empty_png,
-            media_type="image/png",
-            headers={**_tile_headers, "X-Raster-MinZoom": str(raster_minzoom)},
+        return await send(
+            _get_empty_tile(), {**_tile_headers, "X-Raster-MinZoom": str(raster_minzoom)}, keep=True
         )
 
     lock_key, render_lock = await _get_raster_tile_inflight_lock(layer.layer_id, z, x, y)
     try:
         async with render_lock:
-            cached = await tile_cache.get(layer.layer_id, z, x, y)
+            cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt)
             if cached is not None:
                 return Response(
                     content=cached,
-                    media_type="image/png",
+                    media_type=fmt.media_type,
                     headers=_tile_headers,
                 )
 
@@ -1103,23 +1119,18 @@ async def get_raster_xyz_tile(
                     y=y,
                 )
             if engine_tile is not None:
-                await tile_cache.put(layer.layer_id, z, x, y, engine_tile)
-                return Response(
-                    content=engine_tile,
-                    media_type="image/png",
-                    headers={**_tile_headers, "X-Raster-Source": source_kind},
-                )
+                return await send(engine_tile, {**_tile_headers, "X-Raster-Source": source_kind}, keep=True)
 
             if not cog_key:
-                return Response(
-                    content=_get_empty_tile(),
-                    media_type="image/png",
-                    headers={
+                return await send(
+                    _get_empty_tile(),
+                    {
                         **_tile_headers,
                         "X-COG-Status": "pending",
                         "X-Raster-Status": "raw_engine_unavailable",
                         "Cache-Control": "no-cache",
                     },
+                    keep=False,
                 )
 
             # Reuse presigned URL across concurrent tile requests for the Python fallback.
@@ -1138,22 +1149,10 @@ async def get_raster_xyz_tile(
                     content = await loop.run_in_executor(None, _render_tile)
 
                 # Store in Redis for subsequent requests.
-                await tile_cache.put(layer.layer_id, z, x, y, content)
-
-                return Response(
-                    content=content,
-                    media_type="image/png",
-                    headers=_tile_headers,
-                )
+                return await send(content, _tile_headers, keep=True)
             except _TileOutsideBounds:
                 # Expected: tile coords outside raster extent — transparent tile, cached
-                empty_png = _get_empty_tile()
-                await tile_cache.put(layer.layer_id, z, x, y, empty_png)
-                return Response(
-                    content=empty_png,
-                    media_type="image/png",
-                    headers=_tile_headers,
-                )
+                return await send(_get_empty_tile(), _tile_headers, keep=True)
             except Exception as e:
                 error_class = type(e).__name__
                 logger.error(
@@ -1161,11 +1160,7 @@ async def get_raster_xyz_tile(
                     layer.layer_id, z, x, y, error_class, str(e),
                     exc_info=True
                 )
-                return Response(
-                    content=_get_empty_tile(),
-                    media_type="image/png",
-                    headers=_tile_headers,
-                )
+                return await send(_get_empty_tile(), _tile_headers, keep=False)
     finally:
         await _release_raster_tile_inflight_lock(lock_key, render_lock)
 
@@ -1204,7 +1199,7 @@ async def get_layer_mvt_tile(
     if _mvt_etag:
         _mvt_headers_base["ETag"] = _mvt_etag
 
-    cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt="mvt")
+    cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt=MVT_FMT)
     if cached_mvt is not None:
         accept_encoding = request.headers.get("accept-encoding", "").lower()
         if "gzip" in accept_encoding and len(cached_mvt) > 0:
@@ -1281,7 +1276,7 @@ async def get_layer_mvt_tile(
 
         # Store raw (uncompressed) MVT in Redis for subsequent requests
         if mvt_data:
-            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt="mvt")
+            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt=MVT_FMT)
 
         # Check if client accepts gzip encoding and if there's data to compress
         accept_encoding = request.headers.get("accept-encoding", "").lower()

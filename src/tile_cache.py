@@ -44,6 +44,12 @@ def _ttl() -> int:
     return int(os.environ.get("TILE_CACHE_TTL", _DEFAULT_TTL))
 
 
+# Prefixes of the keys a map layer's own tiles are kept under; invalidate_layer clears each of them.
+RASTER_FMT = "tile"  # raster tiles as drawn (PNG); the default of get/put
+MVT_FMT = "mvt"  # vector tiles
+LAYER_FMTS = (RASTER_FMT, MVT_FMT)
+
+
 def _enabled() -> bool:
     """Check if tile caching is enabled (default: True)."""
     return os.environ.get("TILE_CACHE_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -64,18 +70,18 @@ class TileCache:
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _key(layer_id: str, z: int, x: int, y: int, fmt: str = "tile") -> str:
+    def _key(layer_id: str, z: int, x: int, y: int, fmt: str = RASTER_FMT) -> str:
         return f"{fmt}:{layer_id}:{z}:{x}:{y}"
 
     @staticmethod
-    def _pattern(layer_id: str, fmt: str = "tile") -> str:
+    def _pattern(layer_id: str, fmt: str = RASTER_FMT) -> str:
         return f"{fmt}:{layer_id}:*"
 
     # ------------------------------------------------------------------ #
     # Core API (all async)
     # ------------------------------------------------------------------ #
 
-    async def get(self, layer_id: str, z: int, x: int, y: int, fmt: str = "tile") -> Optional[bytes]:
+    async def get(self, layer_id: str, z: int, x: int, y: int, fmt: str = RASTER_FMT) -> Optional[bytes]:
         """Return cached tile bytes, or ``None`` on miss / error."""
         if not _enabled():
             return None
@@ -100,7 +106,7 @@ class TileCache:
         y: int,
         png_bytes: bytes,
         ttl: Optional[int] = None,
-        fmt: str = "tile",
+        fmt: str = RASTER_FMT,
     ) -> None:
         """Store rendered tile bytes in cache."""
         if not _enabled():
@@ -130,8 +136,7 @@ class TileCache:
         try:
             client = _get_async_redis()
             deleted = 0
-            # Clear both raster ("tile:") and vector ("mvt:") caches
-            for fmt in ("tile", "mvt"):
+            for fmt in LAYER_FMTS:
                 pattern = self._pattern(layer_id, fmt)
                 cursor: int = 0
                 while True:

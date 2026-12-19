@@ -1,22 +1,53 @@
-"""How a stored raster layer is drawn as a picture: which bands are shown, and how one band is coloured.
+"""How a stored raster layer is drawn as a picture: which bands are shown, how one band is coloured, and the
+picture format its map tiles are served in.
 
 One home for every place that draws a raster layer, so a drone orthophoto looks the same on the map
-tiles (`/api/layer/{id}/{z}/{x}/{y}.png`) as in a rendered picture of the map.
+tiles (`tile_url`) as in a rendered picture of the map.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from src.services import raster_process
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
+from src.tile_cache import RASTER_FMT
 
 logger = logging.getLogger(__name__)
 
 # Single-band rasters with value statistics are stretched over their min..max and coloured with this.
 SINGLE_BAND_COLORMAP = "spectral_r"
+
+
+class TileFormat(NamedTuple):
+    """A picture format the map tiles of a stored raster layer are served in.
+
+    The tile engine (rasterd) and rio-tiler draw every tile as a PNG; `encode` makes the served picture from that
+    PNG (None: the PNG is served as drawn)."""
+
+    suffix: str  # of the tile's URL: /api/layer/{id}/{z}/{x}/{y}.<suffix>
+    media_type: str
+    cache_fmt: str  # prefix of the tile's key in the Redis tile cache (src/tile_cache.py)
+    encode: Optional[Callable[[bytes], bytes]] = None
+
+    async def from_drawn(self, png: bytes) -> bytes:
+        """The drawn tile `png` in this format. Encoding runs off the event loop."""
+        if self.encode is None:
+            return png
+        return await asyncio.to_thread(self.encode, png)
+
+
+PNG_TILE = TileFormat("png", "image/png", RASTER_FMT)
+
+# The format the map style asks for (`tile_url`) and the tile prewarm after an upload fills.
+MAP_TILE = PNG_TILE
+
+
+def tile_url(layer_id: str) -> str:
+    """The map's tile URL template of a stored raster layer; MapLibre fills in z, x and y."""
+    return f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.{MAP_TILE.suffix}"
 
 
 def display_indexes(metadata: Optional[dict]) -> Optional[tuple[int, ...]]:
