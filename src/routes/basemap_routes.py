@@ -115,6 +115,8 @@ async def render_basemap(
                     b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx"
                     b"\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n\xb4\x00\x00\x00\x00IEND\xaeB`\x82",
             media_type="image/png",
+            # A stand-in is kept by no one: this address is public data, which a CDN may otherwise keep for an hour
+            headers={"Cache-Control": "no-cache"},
         )
 
     try:

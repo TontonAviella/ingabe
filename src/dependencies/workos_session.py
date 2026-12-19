@@ -166,7 +166,10 @@ class WorkOSSessionMiddleware:
 
         async def send_with_cookie(message: Message) -> None:
             if message["type"] == "http.response.start":
-                message["headers"] = list(message.get("headers", [])) + extra
+                # A reply carrying someone's session cookie is theirs alone, whatever the route said (a basemap tile
+                # is public): a CDN keeping it would hand the cookie to the next request for the same address.
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
+                message["headers"] = headers + [(b"cache-control", b"private, no-store")] + extra
             await send(message)
 
         await self.app(scope, receive, send_with_cookie)

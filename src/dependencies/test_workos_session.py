@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI, Request, WebSocketException
+from fastapi import Depends, FastAPI, Request, Response, WebSocketException
 
 from src.dependencies import session as session_dep
 from src.dependencies.session import WS_SESSION_REFRESH_NEEDED, verify_session_required, verify_websocket
@@ -37,6 +37,10 @@ def _app() -> FastAPI:
     @app.get("/private")
     async def private(_session=Depends(verify_session_required)):
         return {}
+
+    @app.get("/api/basemaps/render.png")
+    async def public_tile():  # public data: CacheControlMiddleware (src/wsgi.py) lets a CDN keep it
+        return Response(b"tile", media_type="image/png", headers={"Cache-Control": "public, max-age=300, s-maxage=3600"})
 
     return app
 
@@ -134,3 +138,28 @@ async def test_the_websocket_uses_a_refresh_a_page_request_just_made(fake_workos
     assert (await verify_websocket(handshake)).user == USER["id"]
     assert fake_workos.refresh_calls == 1 and not handshake.accepted  # the route accepts, not the check
     assert (await verify_websocket(_Handshake(fake_workos.cookie(expired=False)))).user == USER["id"]
+
+
+# The renewed (or deleted) session cookie rides on whatever request renews it, a public basemap tile too: a CDN such as
+# Cloudflare keeping that reply would hand one person's sign-in to the next request for the same address.
+@pytest.mark.anyio
+async def test_a_reply_that_renews_the_sign_in_is_kept_by_no_cache(fake_workos):
+    (resp,) = await _get("/api/basemaps/render.png", fake_workos.cookie())
+    assert _cookie_sent(resp) not in (None, KEPT)
+    assert resp.headers.get_list("cache-control") == ["private, no-store"]
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_signs_out_is_kept_by_no_cache(fake_workos):
+    cookie = fake_workos.cookie()
+    assert workos_auth.load(cookie) is not None  # spends its refresh token outside the middleware
+    (resp,) = await _get("/api/basemaps/render.png", cookie)
+    assert _cookie_sent(resp) is None
+    assert resp.headers.get_list("cache-control") == ["private, no-store"]
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_leaves_the_sign_in_alone_keeps_its_cache_control(fake_workos):
+    (resp,) = await _get("/api/basemaps/render.png", fake_workos.cookie(expired=False))
+    assert _cookie_sent(resp) == KEPT
+    assert resp.headers.get_list("cache-control") == ["public, max-age=300, s-maxage=3600"]
