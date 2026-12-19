@@ -222,28 +222,6 @@ class TestInvalidateLayer:
 
 
 # ---------------------------------------------------------------------------
-# Invalidate single tile
-# ---------------------------------------------------------------------------
-
-class TestInvalidateTile:
-    @pytest.mark.asyncio
-    async def test_deletes_the_tile_in_every_format(self, cache, mock_redis):
-        mock_redis.delete.return_value = 1
-        assert await cache.invalidate_tile("L1", 5, 10, 20, version=V) is True
-        mock_redis.delete.assert_awaited_once_with(f"tile:L1:{V}:5:10:20", f"webp:L1:{V}:5:10:20", f"mvt:L1:{V}:5:10:20")
-
-    @pytest.mark.asyncio
-    async def test_key_not_found(self, cache, mock_redis):
-        mock_redis.delete.return_value = 0
-        assert await cache.invalidate_tile("L1", 5, 10, 20, version=V) is False
-
-    @pytest.mark.asyncio
-    async def test_redis_error_returns_false(self, cache, mock_redis):
-        mock_redis.delete.side_effect = ConnectionError("Redis down")
-        assert await cache.invalidate_tile("L1", 5, 10, 20, version=V) is False
-
-
-# ---------------------------------------------------------------------------
 # Module-level singleton
 # ---------------------------------------------------------------------------
 

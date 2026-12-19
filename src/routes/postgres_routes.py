@@ -1695,9 +1695,11 @@ async def generate_cog_for_layer(
             metadata["cog_key"] = expected_cog_key
             async with async_conn("generate_cog_update") as conn:
                 await conn.execute(
-                    "UPDATE map_layers SET metadata = $1 WHERE layer_id = $2",
+                    "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
                     json.dumps(metadata), layer_id,
                 )
+            # A new version of the layer: tiles drawn from the raw upload are not read again; this frees them.
+            await tile_cache.invalidate_layer(layer_id)
             return {"status": "linked_existing", "cog_key": expected_cog_key}
         except Exception:
             pass  # COG not in S3 yet, generate it

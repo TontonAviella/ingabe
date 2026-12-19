@@ -221,21 +221,6 @@ class TileCache:
             logger.error("Unexpected error in tile cache invalidate_satellite: %s", e, exc_info=True)
             return 0
 
-    async def invalidate_tile(self, layer_id: str, z: int, x: int, y: int, *, version: str) -> bool:
-        """Delete one tile of one version in every format a layer's tiles are kept in. Returns True if any was kept."""
-        if not _enabled():
-            return False
-        try:
-            client = _get_async_redis()
-            keys = (self._key(layer_id, z, x, y, fmt, version=version) for fmt in LAYER_FMTS)
-            return bool(await client.delete(*keys))
-        except redis.exceptions.RedisError as e:
-            logger.warning("Redis error in tile cache invalidate_tile: %s", e)
-            return False
-        except Exception as e:
-            logger.error("Unexpected error in tile cache invalidate_tile: %s", e, exc_info=True)
-            return False
-
 
 # Module-level singleton
 tile_cache = TileCache()

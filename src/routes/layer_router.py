@@ -486,11 +486,12 @@ async def get_layer_cog_tif(
                             metadata = {}
                         metadata["cog_key"] = cog_key
 
-                        # Update the database
+                        # Update the database, and the layer's version with it: tiles drawn from the raw upload (the
+                        # tile engine draws it without its transparency band) are not read again
                         await conn.execute(
                             """
                             UPDATE map_layers
-                            SET metadata = $1
+                            SET metadata = $1, last_edited = CURRENT_TIMESTAMP
                             WHERE layer_id = $2
                             """,
                             json.dumps(metadata),
@@ -1049,14 +1050,13 @@ async def _raster_xyz_tile(
         raise HTTPException(status_code=400, detail="Invalid tile coordinates")
 
     # The version of the layer this request reads: in the names its tiles are kept under, and in the ETag that
-    # enables browser 304 responses. cast: the model types last_edited as its column, which the type checker refuses.
+    # enables browser 304 responses. Every layer has one (last_edited is NOT NULL). cast: the model types
+    # last_edited as its column, which the type checker refuses.
     version = layer_version(cast(datetime, layer.last_edited))
-    _etag = None
-    if layer.last_edited:
-        _etag = f'"{layer.layer_id}-{version}"'
-        if_none_match = request.headers.get("if-none-match")
-        if if_none_match and if_none_match == _etag:
-            return Response(status_code=304)
+    _etag = f'"{layer.layer_id}-{version}"'
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and if_none_match == _etag:
+        return Response(status_code=304)
 
     # Tiles are immutable once rendered (layer.last_edited changes on edit).
     # Browser caches for 1h; nginx proxy_cache also caches for 1h.
@@ -1064,8 +1064,7 @@ async def _raster_xyz_tile(
         "Cache-Control": "public, max-age=3600",
         "Access-Control-Allow-Origin": "*",
     }
-    if _etag:
-        _tile_headers["ETag"] = _etag
+    _tile_headers["ETag"] = _etag
 
     # --- Server-side cache: Redis -----------------------------------------
     cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt, version=version)
@@ -1215,14 +1214,12 @@ async def get_layer_mvt_tile(
         )
 
     # The version of the layer this request reads: in the names its tiles are kept under, and in the ETag that
-    # enables browser 304 responses.
+    # enables browser 304 responses. Every layer has one (last_edited is NOT NULL).
     version = layer_version(cast(datetime, layer.last_edited))
-    _mvt_etag = None
-    if layer.last_edited:
-        _mvt_etag = f'"{layer.layer_id}-mvt-{version}"'
-        if_none_match = request.headers.get("if-none-match")
-        if if_none_match and if_none_match == _mvt_etag:
-            return Response(status_code=304)
+    _mvt_etag = f'"{layer.layer_id}-mvt-{version}"'
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and if_none_match == _mvt_etag:
+        return Response(status_code=304)
 
     # --- Server-side cache: Redis (MVT) ------------------------------------
     _mvt_headers_base = {
@@ -1230,8 +1227,7 @@ async def get_layer_mvt_tile(
         "Cache-Control": "public, max-age=300",
         "Vary": "Accept-Encoding",
     }
-    if _mvt_etag:
-        _mvt_headers_base["ETag"] = _mvt_etag
+    _mvt_headers_base["ETag"] = _mvt_etag
 
     cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt=MVT_FMT, version=version)
     if cached_mvt is not None:
