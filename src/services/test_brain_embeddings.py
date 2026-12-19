@@ -1,3 +1,6 @@
+import asyncio
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -44,3 +47,67 @@ async def test_embed_page_does_not_hide_unrelated_value_errors(monkeypatch):
 
     with pytest.raises(ValueError, match="invalid embedding dimensions"):
         await brain_embeddings.embed_page(object(), BrokenBrain(), "still-present")
+
+
+def _ollama_answers_with(monkeypatch, call):
+    """Embeddings from Ollama, with `call` standing in for one HTTP call to it."""
+    monkeypatch.delenv("BRAIN_EMBEDDINGS_DISABLED", raising=False)
+    monkeypatch.setattr(brain_embeddings, "_auth_failed_at", 0.0)
+    monkeypatch.setattr(brain_embeddings, "_resolve_embed_config", lambda: {
+        "provider": "ollama", "base_url": "http://ollama.test", "api_key": None, "model": "fake-embed", "dims": 2})
+    monkeypatch.setattr(brain_embeddings, "_ollama_embed_one", call)
+
+
+@pytest.mark.asyncio
+async def test_ollama_calls_leave_the_shared_threads_to_sign_in_checks(monkeypatch):
+    """2026-12-19: Sage's ~55 tool descriptions sent at once took every thread of the
+    shared pool for minutes; sign-in checks (asyncio.to_thread) waited behind them
+    and signed-in pages hung. Ollama's calls now run on two threads of their own."""
+    release = threading.Event()
+    lock = threading.Lock()
+    running, most, threads = 0, 0, set()
+
+    def slow_call(base_url, model, text, timeout=60):
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+            threads.add(threading.current_thread().name)
+        release.wait(10)  # Ollama busy with each text for seconds
+        with lock:
+            running -= 1
+        return [1.0, float(len(text))]
+
+    _ollama_answers_with(monkeypatch, slow_call)
+    texts = [f"tool description {i}" for i in range(40)]  # more than the shared pool's 32 threads at most
+    batch = asyncio.create_task(brain_embeddings.embed_texts(texts))
+    try:
+        await asyncio.sleep(0.2)
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "signed in"), 2.0) == "signed in"
+    finally:
+        release.set()
+    vectors, model = await asyncio.wait_for(batch, 10)
+    assert model == "fake-embed"
+    assert vectors == [[1.0, float(len(t))] for t in texts]  # in the order asked
+    assert most == brain_embeddings._OLLAMA_THREADS
+    assert threads and all(name.startswith("ollama-embed") for name in threads)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ollama_call_drops_the_calls_not_yet_started(monkeypatch):
+    started: list[str] = []
+    lock = threading.Lock()
+
+    def call(base_url, model, text, timeout=60):
+        with lock:
+            started.append(text)
+        if text == "text 0":
+            raise TimeoutError("Ollama took over 60 s")
+        time.sleep(0.05)
+        return [1.0, 0.0]
+
+    _ollama_answers_with(monkeypatch, call)
+    with pytest.raises(TimeoutError):
+        await brain_embeddings.embed_texts([f"text {i}" for i in range(30)])
+    await asyncio.sleep(0.3)  # the calls already running finish
+    assert len(started) < 10  # the other 20-odd never reached Ollama

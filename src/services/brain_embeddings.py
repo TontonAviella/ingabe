@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
@@ -301,6 +302,17 @@ def _chunk_text_fixed(text: str, chunk_size: int = _CHUNK_SIZE, overlap: int = _
     return chunks
 
 
+# Ollama's calls run on two threads of their own, never in the event loop's
+# shared default pool. On the server's CPU one text of ~1,300 characters takes
+# 3-5 s; two at a time was the fastest (8 texts in 17 s, four at a time 34 s,
+# measured 2026-12-19). In the shared pool a burst of them (the ~55 tool
+# descriptions Sage's tool shortlist embeds after each restart) took every
+# thread for minutes, and sign-in checks (asyncio.to_thread) waited behind
+# them, so signed-in pages hung.
+_OLLAMA_THREADS = 2
+_ollama_pool = ThreadPoolExecutor(max_workers=_OLLAMA_THREADS, thread_name_prefix="ollama-embed")
+
+
 def _ollama_embed_one(base_url: str, model: str, text: str, timeout: int = 60) -> list[float]:
     """Call Ollama /api/embeddings for a single string. Synchronous: Ollama
     serializes inference per model anyway, so async wouldn't buy throughput.
@@ -359,20 +371,23 @@ async def _get_embeddings(texts: list[str]) -> tuple[list[list[float]], str]:
     cfg = _resolve_embed_config()
 
     if cfg["provider"] == "ollama":
-        # Ollama's /api/embeddings is one-text-per-call. Loop in a thread pool
-        # so we don't block the asyncio event loop on the (CPU-bound,
-        # single-stream) inference. nomic-embed-text on 8 vCPU CPU is ~50ms
-        # per text for chunks of our size, so a 20-chunk page takes ~1s.
+        # Ollama's /api/embeddings is one text per call, run on Ollama's own
+        # threads (_ollama_pool) so the event loop never waits on it. When one
+        # call fails, or the caller stops waiting, the calls not yet started
+        # are dropped: they would only keep Ollama busy for nothing.
         import asyncio
 
-        loop = asyncio.get_event_loop()
-
-        async def _embed_one(t: str) -> list[float]:
-            return await loop.run_in_executor(
-                None, _ollama_embed_one, cfg["base_url"], cfg["model"], t
-            )
-
-        embeddings = await asyncio.gather(*(_embed_one(t) for t in texts))
+        loop = asyncio.get_running_loop()
+        calls = [
+            loop.run_in_executor(_ollama_pool, _ollama_embed_one, cfg["base_url"], cfg["model"], t)
+            for t in texts
+        ]
+        try:
+            embeddings = await asyncio.gather(*calls)
+        except BaseException:
+            for call in calls:
+                call.cancel()
+            raise
 
         # Sanity-check the dim — if Ollama is serving a different model than
         # we expect, fail loud rather than silently writing wrong-dim vectors

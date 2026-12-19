@@ -266,13 +266,19 @@ class ToolEmbeddingCache:
         return [self._vectors[key] for key in keys]
 
     def warm(self, tools: list[dict], embed: Embedder) -> None:
-        """Start embedding the catalog in the background, once at a time."""
+        """Start embedding the catalog in the background, once at a time.
+
+        One description per call, each kept as it comes: a warm-up holds one
+        of Ollama's two threads at most, so Sage's searches keep the other,
+        and a failure loses only the description it failed on (the next
+        warm-up starts from there, not from the beginning)."""
         if self._warming is not None and not self._warming.done():
             return
 
         async def run() -> None:
             try:
-                await self.vectors(tools, embed)
+                for tool in tools:
+                    await self.vectors([tool], embed)
             except Exception:
                 logger.warning("tool shortlist: warming tool embeddings failed", exc_info=True)
 
