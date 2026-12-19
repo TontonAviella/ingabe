@@ -46,7 +46,7 @@ from src.utils import (
     is_r2_enabled,
 )
 from src.structures import get_async_db_connection, async_conn
-from src.tile_cache import tile_cache
+from src.tile_cache import layer_version, tile_cache
 from src.fs_lru import layer_cache
 from src.dependencies.base_map import BaseMapProvider, get_base_map_provider
 from src.dependencies.postgis import get_postgis_provider
@@ -1328,10 +1328,17 @@ async def _prewarm_raster_tiles_after_cog(
     cog_key: str,
     metadata: dict,
     bounds: list | tuple | None,
+    edited: datetime | None,
 ) -> None:
-    """Render a tiny center grid once so the first map view is not cold."""
+    """Render a tiny center grid once so the first map view is not cold. `edited` is the layer's last_edited as the
+    step that made `cog_key` its photo wrote it: the tiles are kept under that version, the one the first view reads,
+    and never under a later one, which may show another photo."""
+    if edited is None:
+        return  # the layer was deleted meanwhile
     if not _truthy_env("RASTER_COG_PREWARM_TILES", "1"):
         return
+    if raster_display.colour_ramped(metadata):
+        return  # rio-tiler draws these with the colour ramp; the tile engine asked here would draw them grey
     if str(metadata.get("cog_srs", "")).upper() not in {"EPSG:3857", "3857"}:
         return
     if not bounds or len(bounds) != 4:
@@ -1360,6 +1367,7 @@ async def _prewarm_raster_tiles_after_cog(
     cx, cy = _tile_xy_from_lonlat(center_lon, center_lat, prewarm_zoom)
     bands = raster_display.engine_bands(metadata, optimized=True)
     asset_url = f"/vsis3/{get_bucket_name()}/{cog_key}"
+    version = layer_version(edited)
 
     try:
         import httpx
@@ -1376,7 +1384,9 @@ async def _prewarm_raster_tiles_after_cog(
                     params={"url": asset_url, "layer_id": layer_id, "bands": bands},
                 )
                 if resp.status_code == 200 and resp.content:
-                    await tile_cache.put(layer_id, prewarm_zoom, x, y, resp.content)
+                    tile = await raster_display.MAP_TILE.from_drawn(resp.content, metadata)
+                    await tile_cache.put(layer_id, prewarm_zoom, x, y, tile, fmt=raster_display.MAP_TILE.cache_fmt,
+                                         version=version)
                     warmed += 1
         elapsed = asyncio.get_running_loop().time() - started
         logger.info(
@@ -1403,13 +1413,13 @@ async def _point_layer_at_cog(conn, layer_id: str, cog_key: str, cog_srs: str | 
     metadata["cog_status_detail"] = "Reused existing optimized raster tiles"
     metadata["cog_status_updated_at"] = datetime.now(timezone.utc).isoformat()
     metadata.pop("cog_error", None)
-    await conn.execute(
-        "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
+    edited = await conn.fetchval(
+        "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2 RETURNING last_edited",
         json.dumps(metadata),
         layer_id,
     )
     await tile_cache.invalidate_layer(layer_id)
-    await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None)
+    await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None, edited)
 
 
 async def _background_generate_cog(
@@ -1502,14 +1512,15 @@ async def _background_generate_cog(
                 metadata.pop("cog_error", None)
                 if source_epsg:
                     metadata["cog_srs"] = f"EPSG:{source_epsg}"
-                await conn.execute(
-                    "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
+                edited = await conn.fetchval(
+                    "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2 "
+                    "RETURNING last_edited",
                     json.dumps(metadata), layer_id,
                 )
             await tile_cache.invalidate_layer(layer_id)
             await photo_content.remember(s3, bucket_name, content_sha, target_srs, cog_key, metadata.get("cog_srs"))
             logger.info("Background COG fast-path complete for %s", layer_id)
-            await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None)
+            await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None, edited)
             capture_backend_event(
                 "backend_cog_generation_completed",
                 properties={
@@ -1594,14 +1605,15 @@ async def _background_generate_cog(
             metadata.pop("cog_error", None)
             if target_srs:
                 metadata["cog_srs"] = target_srs.upper()
-            await conn.execute(
-                "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
+            edited = await conn.fetchval(
+                "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2 "
+                "RETURNING last_edited",
                 json.dumps(metadata), layer_id,
             )
         await tile_cache.invalidate_layer(layer_id)
         await photo_content.remember(s3, bucket_name, content_sha, target_srs, cog_key, metadata.get("cog_srs"))
         logger.info("Background COG uploaded for %s -> %s", layer_id, cog_key)
-        await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None)
+        await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None, edited)
         capture_backend_event(
             "backend_cog_generation_completed",
             properties={
@@ -1683,9 +1695,11 @@ async def generate_cog_for_layer(
             metadata["cog_key"] = expected_cog_key
             async with async_conn("generate_cog_update") as conn:
                 await conn.execute(
-                    "UPDATE map_layers SET metadata = $1 WHERE layer_id = $2",
+                    "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
                     json.dumps(metadata), layer_id,
                 )
+            # A new version of the layer: tiles drawn from the raw upload are not read again; this frees them.
+            await tile_cache.invalidate_layer(layer_id)
             return {"status": "linked_existing", "cog_key": expected_cog_key}
         except Exception:
             pass  # COG not in S3 yet, generate it

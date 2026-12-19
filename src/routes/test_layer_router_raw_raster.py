@@ -28,7 +28,7 @@ def test_render_status_ready_raw_before_cog_when_rasterd_configured(monkeypatch)
     assert status["ready"] is True
     assert status["status"] == "ready_raw"
     assert status["optimized_ready"] is False
-    assert status["tile_url"] == "/api/layer/LrawRaster01/{z}/{x}/{y}.png"
+    assert status["tile_url"] == "/api/layer/LrawRaster01/{z}/{x}/{y}.webp"
 
 
 def test_raster_engine_tile_allows_raw_non_webmercator(monkeypatch):

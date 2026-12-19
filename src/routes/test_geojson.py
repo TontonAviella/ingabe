@@ -1,7 +1,12 @@
 import pytest
 import os
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
+
+from src.routes import layer_router
+from src.structures import async_conn
+from src.utils import generate_id
 
 
 @pytest.fixture
@@ -127,3 +132,53 @@ async def test_layer_geojson_endpoint(test_map_with_airports_layer, auth_client)
     sample_feature = geojson_data["features"][0]
     assert "properties" in sample_feature
     assert "NAME" in sample_feature["properties"], "NAME property missing from feature"
+
+
+@pytest.mark.anyio
+async def test_a_layer_s_geojson_is_kept_only_by_the_viewer_s_browser(test_map_with_airports_layer, auth_client):
+    # A layer's GeoJSON needs the viewer's sign-in: a CDN such as Cloudflare keeping it would hand the layer to the
+    # next request for the same address, signed in or not.
+    layer_id = test_map_with_airports_layer["layer_id"]
+    response = await auth_client.get(f"/api/layer/{layer_id}.geojson")
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "private, max-age=86400"
+
+
+@pytest.mark.anyio
+async def test_a_postgis_layer_s_geojson_is_kept_only_by_the_viewer_s_browser(auth_client, monkeypatch):
+    # A PostGIS layer's GeoJSON is read from the project's own database with the viewer's sign-in: a CDN such as
+    # Cloudflare keeping it would hand the layer to the next request for the same address, signed in or not.
+    created = await auth_client.post("/api/maps/create", json={"title": "PostGIS GeoJSON"})
+    assert created.status_code == 200, created.text
+    map_id = created.json()["id"]
+    connection_id, layer_id = generate_id(prefix="C"), generate_id(prefix="L")
+    async with async_conn("test_geojson") as conn:
+        row = await conn.fetchrow("SELECT owner_uuid, project_id FROM user_mundiai_maps WHERE id = $1", map_id)
+        assert row is not None, map_id
+        await conn.execute(
+            "INSERT INTO project_postgres_connections (id, project_id, user_id, connection_uri, connection_name) "
+            "VALUES ($1, $2, $3, 'postgresql://example.invalid/db', 'Cooperative database')",
+            connection_id, row["project_id"], row["owner_uuid"],
+        )
+        await conn.execute(
+            "INSERT INTO map_layers (layer_id, owner_uuid, name, type, source_map_id, postgis_connection_id, "
+            "postgis_query) VALUES ($1, $2, 'Cooperative plots', 'postgis', $3, $4, 'SELECT 1')",
+            layer_id, row["owner_uuid"], map_id, connection_id,
+        )
+        await conn.execute(
+            "UPDATE user_mundiai_maps SET layers = array_append(COALESCE(layers, '{}'), $1) WHERE id = $2",
+            layer_id, map_id,
+        )
+
+    class _Database:  # the project's own database, which the tests do not have
+        async def fetch(self, _query):
+            return [{"fc": {"type": "FeatureCollection", "features": []}}]
+
+    @asynccontextmanager
+    async def _pooled(_connection_uri):
+        yield _Database()
+
+    monkeypatch.setattr(layer_router, "get_pooled_connection", _pooled)
+    response = await auth_client.get(f"/api/layer/{layer_id}.geojson")
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "private, max-age=300"

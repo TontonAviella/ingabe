@@ -1,5 +1,8 @@
 import pytest
 
+from src.dependencies.base_map import get_base_map_provider
+from src.routes import basemap_routes
+
 
 @pytest.mark.anyio
 async def test_get_available_basemaps(auth_client, expected_basemaps):
@@ -227,3 +230,30 @@ async def test_render_basemap_invalid_basemap_name(auth_client):
     error_data = response.json()
     assert "Invalid basemap" in error_data["detail"]
     assert "Available options:" in error_data["detail"]
+
+
+class _NoPreviewKept:
+    """Object storage with no basemap preview kept yet."""
+
+    async def head_object(self, **kwargs):
+        raise RuntimeError("no preview kept")
+
+
+@pytest.mark.anyio
+async def test_the_stand_in_for_a_basemap_preview_that_cannot_be_drawn_is_kept_by_no_one(monkeypatch):
+    # /api/basemaps/ is public data, so a reply that says nothing is kept by a CDN such as Cloudflare for an hour
+    # (CacheControlMiddleware, src/wsgi.py): the blank stand-in would outlast the failure. no-cache is left as said.
+    async def no_previews():
+        return _NoPreviewKept()
+
+    async def cannot_draw(**kwargs):
+        raise RuntimeError("renderer down")
+
+    monkeypatch.setattr(basemap_routes, "get_async_s3_client", no_previews)
+    monkeypatch.setattr(basemap_routes, "get_bucket_name", lambda: "basemap-test")
+    monkeypatch.setattr(basemap_routes, "render_map_internal", cannot_draw)
+
+    reply = await basemap_routes.render_basemap(basemap="openstreetmap", base_map=get_base_map_provider())
+
+    assert reply.media_type == "image/png"
+    assert reply.headers.get("cache-control") == "no-cache"

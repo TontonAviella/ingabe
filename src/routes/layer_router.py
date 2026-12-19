@@ -2,6 +2,8 @@ import os
 import json
 import asyncpg
 import gzip
+from datetime import datetime
+from typing import cast
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -127,21 +129,12 @@ def _get_raster_engine_asset_url(s3_key: str | None) -> str | None:
     return None
 
 
-def _raster_engine_can_render_plain_png(metadata: dict) -> bool:
-    """Return True when rasterd can render this layer without Python styling.
-
-    Single-band rasters with stored value statistics use the Python color-ramp
-    path so NDVI/DEM-style layers keep their semantic colors.
-    """
-    return "raster_value_stats_b1" not in (metadata or {})
-
-
 def _raw_raster_tiles_available(s3_key: str | None, metadata: dict, bounds) -> bool:
     """Raw upload tiles are live when rasterd can place and render the source."""
     return bool(
         s3_key
         and _get_raster_engine_url()
-        and _raster_engine_can_render_plain_png(metadata)
+        and not raster_display.colour_ramped(metadata)
         and bounds
         and len(bounds) == 4
     )
@@ -178,7 +171,7 @@ async def _try_raster_engine_tile(
     engine_url = _get_raster_engine_url()
     if not engine_url:
         return None
-    if not _raster_engine_can_render_plain_png(metadata):
+    if raster_display.colour_ramped(metadata):
         return None
     bands = raster_display.engine_bands(metadata, optimized=optimized)
 
@@ -219,7 +212,7 @@ def _get_dask():
     return _DASK_AVAILABLE, _RasterPipeline
 
 
-from src.tile_cache import tile_cache
+from src.tile_cache import EMPTY_MVT_TTL, MVT_FMT, layer_version, tile_cache
 from src.structures import get_async_db_connection, async_conn
 from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
@@ -317,7 +310,7 @@ async def get_layer_render_status(
                 "optimized_ready": False,
                 "detail": detail,
                 "updated_at": metadata.get("cog_status_updated_at"),
-                "tile_url": f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png",
+                "tile_url": raster_display.tile_url(layer_id),
                 "minzoom": raster_source_minzoom(metadata, row["bounds"]),
             }
         if cog_status == "failed":
@@ -359,7 +352,7 @@ async def get_layer_render_status(
                 "optimized_ready": False,
                 "detail": "Raw raster tiles ready; waiting for optimized raster file",
                 "updated_at": metadata.get("cog_status_updated_at") if isinstance(metadata, dict) else None,
-                "tile_url": f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png",
+                "tile_url": raster_display.tile_url(layer_id),
                 "minzoom": raster_source_minzoom(metadata, row["bounds"]),
             }
         return {
@@ -377,7 +370,7 @@ async def get_layer_render_status(
         "status": "ready",
         "type": layer_type,
         "optimized_ready": True,
-        "tile_url": f"/api/layer/{layer_id}/{{z}}/{{x}}/{{y}}.png",
+        "tile_url": raster_display.tile_url(layer_id),
         "minzoom": raster_source_minzoom(metadata, row["bounds"]),
     }
 
@@ -493,11 +486,12 @@ async def get_layer_cog_tif(
                             metadata = {}
                         metadata["cog_key"] = cog_key
 
-                        # Update the database
+                        # Update the database, and the layer's version with it: tiles drawn from the raw upload (the
+                        # tile engine draws it without its transparency band) are not read again
                         await conn.execute(
                             """
                             UPDATE map_layers
-                            SET metadata = $1
+                            SET metadata = $1, last_edited = CURRENT_TIMESTAMP
                             WHERE layer_id = $2
                             """,
                             json.dumps(metadata),
@@ -1018,6 +1012,34 @@ async def get_raster_xyz_tile(
     request: Request,
     layer: MapLayer = Depends(get_layer),
 ):
+    return await _raster_xyz_tile(layer, z, x, y, request, raster_display.PNG_TILE)
+
+
+@layer_router.get(
+    "/layer/{layer_id}/{z}/{x}/{y}.webp",
+    operation_id="get_raster_xyz_tile_webp",
+)
+async def get_raster_xyz_tile_webp(
+    z: int,
+    x: int,
+    y: int,
+    request: Request,
+    layer: MapLayer = Depends(get_layer),
+):
+    """The tile the map loads (`raster_display.tile_url`): the .png tile's picture as WebP, 5 to 11 times smaller."""
+    return await _raster_xyz_tile(layer, z, x, y, request, raster_display.WEBP_TILE)
+
+
+async def _raster_xyz_tile(
+    layer: MapLayer,
+    z: int,
+    x: int,
+    y: int,
+    request: Request,
+    fmt: raster_display.TileFormat,
+) -> Response:
+    """Tile z/x/y of a stored raster layer in `fmt`: from the Redis tile cache, or drawn by the tile engine
+    (rio-tiler when the engine has no tile) and kept in the cache, except where a reply says it is not."""
     if layer.type != LAYER_TYPE_RASTER:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1027,63 +1049,87 @@ async def get_raster_xyz_tile(
     if z < 0 or z > DEEPEST_ZOOM or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
         raise HTTPException(status_code=400, detail="Invalid tile coordinates")
 
-    # ETag from layer last_edited timestamp — enables browser 304 responses
-    _etag = None
-    if layer.last_edited:
-        _etag = f'"{layer.layer_id}-{int(layer.last_edited.timestamp())}"'
-        if_none_match = request.headers.get("if-none-match")
-        if if_none_match and if_none_match == _etag:
-            return Response(status_code=304)
+    # The version of the layer this request reads: in the names its tiles are kept under, and in the ETag that
+    # enables browser 304 responses. Every layer has one (last_edited is NOT NULL). cast: the model types
+    # last_edited as its column, which the type checker refuses.
+    version = layer_version(cast(datetime, layer.last_edited))
+    _etag = f'"{layer.layer_id}-{version}"'
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and if_none_match == _etag:
+        return Response(status_code=304)
 
-    # Tiles are immutable once rendered (layer.last_edited changes on edit).
-    # Browser caches for 1h; nginx proxy_cache also caches for 1h.
+    # Who may keep a tile, and for how long, is CacheControlMiddleware's (src/wsgi.py): only the viewer's browser,
+    # since a layer's tiles need sign-in. The ETag (layer.last_edited changes on edit) lets it check cheaply.
     _tile_headers = {
-        "Cache-Control": "public, max-age=3600",
         "Access-Control-Allow-Origin": "*",
     }
-    if _etag:
-        _tile_headers["ETag"] = _etag
+    _tile_headers["ETag"] = _etag
 
     # --- Server-side cache: Redis -----------------------------------------
-    cached = await tile_cache.get(layer.layer_id, z, x, y)
+    cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt, version=version)
     if cached is not None:
         return Response(
             content=cached,
-            media_type="image/png",
+            media_type=fmt.media_type,
             headers=_tile_headers,
         )
 
-    # --- Cache miss: render from optimized COG or raw uploaded raster -----
     metadata = layer.metadata_dict or {}
+
+    async def send(png: bytes, headers: dict[str, str], *, keep: bool) -> Response:
+        """Serve the drawn tile `png` in `fmt`; with `keep`, keep it in the tile cache first. A drawn tile that cannot
+        be made into `fmt` is served as drawn and not kept, so the next view draws it again."""
+        try:
+            tile = await fmt.from_drawn(png, metadata)
+        except Exception:
+            logger.warning(
+                "Raster tile for layer=%s z=%d x=%d y=%d could not be made %s; served as drawn",
+                layer.layer_id, z, x, y, fmt.suffix, exc_info=True,
+            )
+            # No ETag: the route answers the layer's ETag with 304 for any of its tiles, so a browser would keep this
+            # stand-in until the layer changes.
+            served = {key: value for key, value in headers.items() if key != "ETag"} | {"Cache-Control": "no-cache"}
+            return Response(content=png, media_type=raster_display.PNG_TILE.media_type, headers=served)
+        if keep:
+            await tile_cache.put(layer.layer_id, z, x, y, tile, fmt=fmt.cache_fmt, version=version)
+        return Response(content=tile, media_type=fmt.media_type, headers=headers)
+
+    # A photo's tile already kept as drawn for this version (the PNG route still serves tiles as drawn) is made into
+    # `fmt`, not drawn again. A colour layer's is drawn again: until 2026-12-19 the tiles drawn ahead at its centre
+    # were kept grey.
+    if fmt.cache_fmt != raster_display.PNG_TILE.cache_fmt and not raster_display.colour_ramped(metadata):
+        # str(): the model types layer_id as its column, which the type checker refuses here.
+        drawn = await tile_cache.get(str(layer.layer_id), z, x, y, fmt=raster_display.PNG_TILE.cache_fmt,
+                                     version=version)
+        if drawn is not None:
+            return await send(drawn, _tile_headers, keep=True)
+
+    # --- Cache miss: render from optimized COG or raw uploaded raster -----
     cog_key = metadata.get("cog_key")
     source_key = cog_key or layer.s3_key
     source_kind = "optimized_cog" if cog_key else "raw_upload"
 
     if not source_key:
-        return Response(
-            content=_get_empty_tile(),
-            media_type="image/png",
-            headers={**_tile_headers, "X-Raster-Status": "missing_source", "Cache-Control": "no-cache"},
+        return await send(
+            _get_empty_tile(),
+            {**_tile_headers, "X-Raster-Status": "missing_source", "Cache-Control": "no-cache"},
+            keep=False,
         )
 
     raster_minzoom = raster_source_minzoom(metadata, layer.bounds)
     if z < raster_minzoom:
-        empty_png = _get_empty_tile()
-        await tile_cache.put(layer.layer_id, z, x, y, empty_png)
-        return Response(
-            content=empty_png,
-            media_type="image/png",
-            headers={**_tile_headers, "X-Raster-MinZoom": str(raster_minzoom)},
+        return await send(
+            _get_empty_tile(), {**_tile_headers, "X-Raster-MinZoom": str(raster_minzoom)}, keep=True
         )
 
     lock_key, render_lock = await _get_raster_tile_inflight_lock(layer.layer_id, z, x, y)
     try:
         async with render_lock:
-            cached = await tile_cache.get(layer.layer_id, z, x, y)
+            cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt, version=version)
             if cached is not None:
                 return Response(
                     content=cached,
-                    media_type="image/png",
+                    media_type=fmt.media_type,
                     headers=_tile_headers,
                 )
 
@@ -1103,23 +1149,18 @@ async def get_raster_xyz_tile(
                     y=y,
                 )
             if engine_tile is not None:
-                await tile_cache.put(layer.layer_id, z, x, y, engine_tile)
-                return Response(
-                    content=engine_tile,
-                    media_type="image/png",
-                    headers={**_tile_headers, "X-Raster-Source": source_kind},
-                )
+                return await send(engine_tile, {**_tile_headers, "X-Raster-Source": source_kind}, keep=True)
 
             if not cog_key:
-                return Response(
-                    content=_get_empty_tile(),
-                    media_type="image/png",
-                    headers={
+                return await send(
+                    _get_empty_tile(),
+                    {
                         **_tile_headers,
                         "X-COG-Status": "pending",
                         "X-Raster-Status": "raw_engine_unavailable",
                         "Cache-Control": "no-cache",
                     },
+                    keep=False,
                 )
 
             # Reuse presigned URL across concurrent tile requests for the Python fallback.
@@ -1138,22 +1179,10 @@ async def get_raster_xyz_tile(
                     content = await loop.run_in_executor(None, _render_tile)
 
                 # Store in Redis for subsequent requests.
-                await tile_cache.put(layer.layer_id, z, x, y, content)
-
-                return Response(
-                    content=content,
-                    media_type="image/png",
-                    headers=_tile_headers,
-                )
+                return await send(content, _tile_headers, keep=True)
             except _TileOutsideBounds:
                 # Expected: tile coords outside raster extent — transparent tile, cached
-                empty_png = _get_empty_tile()
-                await tile_cache.put(layer.layer_id, z, x, y, empty_png)
-                return Response(
-                    content=empty_png,
-                    media_type="image/png",
-                    headers=_tile_headers,
-                )
+                return await send(_get_empty_tile(), _tile_headers, keep=True)
             except Exception as e:
                 error_class = type(e).__name__
                 logger.error(
@@ -1161,11 +1190,7 @@ async def get_raster_xyz_tile(
                     layer.layer_id, z, x, y, error_class, str(e),
                     exc_info=True
                 )
-                return Response(
-                    content=_get_empty_tile(),
-                    media_type="image/png",
-                    headers=_tile_headers,
-                )
+                return await send(_get_empty_tile(), _tile_headers, keep=False)
     finally:
         await _release_raster_tile_inflight_lock(lock_key, render_lock)
 
@@ -1187,24 +1212,22 @@ async def get_layer_mvt_tile(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tile coordinates"
         )
 
-    # ETag from layer last_edited timestamp — enables browser 304 responses
-    _mvt_etag = None
-    if layer.last_edited:
-        _mvt_etag = f'"{layer.layer_id}-mvt-{int(layer.last_edited.timestamp())}"'
-        if_none_match = request.headers.get("if-none-match")
-        if if_none_match and if_none_match == _mvt_etag:
-            return Response(status_code=304)
+    # The version of the layer this request reads: in the names its tiles are kept under, and in the ETag that
+    # enables browser 304 responses. Every layer has one (last_edited is NOT NULL).
+    version = layer_version(cast(datetime, layer.last_edited))
+    _mvt_etag = f'"{layer.layer_id}-mvt-{version}"'
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and if_none_match == _mvt_etag:
+        return Response(status_code=304)
 
     # --- Server-side cache: Redis (MVT) ------------------------------------
-    _mvt_headers_base = {
+    _mvt_headers_base = {  # Cache-Control: CacheControlMiddleware (src/wsgi.py)
         "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "public, max-age=300",
         "Vary": "Accept-Encoding",
     }
-    if _mvt_etag:
-        _mvt_headers_base["ETag"] = _mvt_etag
+    _mvt_headers_base["ETag"] = _mvt_etag
 
-    cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt="mvt")
+    cached_mvt = await tile_cache.get(layer.layer_id, z, x, y, fmt=MVT_FMT, version=version)
     if cached_mvt is not None:
         accept_encoding = request.headers.get("accept-encoding", "").lower()
         if "gzip" in accept_encoding and len(cached_mvt) > 0:
@@ -1276,12 +1299,13 @@ async def get_layer_mvt_tile(
             else:
                 mvt_data = completed_task.result()
 
+        # Keep the tile, raw (not compressed), for later views; an empty one only for a short while, as
+        # fetch_mvt_tile kept it until it stopped keeping tiles of its own (2026-12-19).
         if mvt_data is None:
             mvt_data = b""
-
-        # Store raw (uncompressed) MVT in Redis for subsequent requests
-        if mvt_data:
-            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt="mvt")
+        else:
+            await tile_cache.put(layer.layer_id, z, x, y, mvt_data, fmt=MVT_FMT, version=version,
+                                 ttl=None if mvt_data else EMPTY_MVT_TTL)
 
         # Check if client accepts gzip encoding and if there's data to compress
         accept_encoding = request.headers.get("accept-encoding", "").lower()
@@ -1358,7 +1382,7 @@ async def get_layer_geojson(
             media_type="application/geo+json",
             headers={
                 "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=300",
+                "Cache-Control": "private, max-age=300",  # needs the viewer's sign-in: no shared cache
             },
         )
 
@@ -1408,7 +1432,7 @@ async def get_layer_geojson(
             headers={
                 "Content-Disposition": f'attachment; filename="{layer.name}.geojson"',
                 "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=86400",  # Cache for 24 hours
+                "Cache-Control": "private, max-age=86400",  # 24 hours, the viewer's browser only (needs sign-in)
             },
         )
 

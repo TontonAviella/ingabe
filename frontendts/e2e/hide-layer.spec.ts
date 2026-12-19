@@ -14,10 +14,10 @@ test('a layer hidden while the map is still loading is hidden', async ({ page })
   const aprilTiles: string[] = [];
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.includes(`/api/layer/${APRIL}/`) && path.endsWith('.png')) aprilTiles.push(path);
+    if (path.includes(`/api/layer/${APRIL}/`) && path.endsWith('.webp')) aprilTiles.push(path);
   });
   // the other flight's tiles never arrive, so the map always has something left to load
-  await page.route(new RegExp(`/api/layer/${MARCH}/\\d+/\\d+/\\d+\\.png`), () => {});
+  await page.route(new RegExp(`/api/layer/${MARCH}/\\d+/\\d+/\\d+\\.webp`), () => {});
 
   await page.goto(`/project/${PROJECT}`);
   await page.locator('.maplibregl-canvas').waitFor({ timeout: 30_000 });
