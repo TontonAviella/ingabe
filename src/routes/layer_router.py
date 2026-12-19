@@ -1021,6 +1021,21 @@ async def get_raster_xyz_tile(
     return await _raster_xyz_tile(layer, z, x, y, request, raster_display.PNG_TILE)
 
 
+@layer_router.get(
+    "/layer/{layer_id}/{z}/{x}/{y}.webp",
+    operation_id="get_raster_xyz_tile_webp",
+)
+async def get_raster_xyz_tile_webp(
+    z: int,
+    x: int,
+    y: int,
+    request: Request,
+    layer: MapLayer = Depends(get_layer),
+):
+    """The tile the map loads (`raster_display.tile_url`): the .png tile's picture as WebP, 5 to 11 times smaller."""
+    return await _raster_xyz_tile(layer, z, x, y, request, raster_display.WEBP_TILE)
+
+
 async def _raster_xyz_tile(
     layer: MapLayer,
     z: int,

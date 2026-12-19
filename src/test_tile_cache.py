@@ -132,22 +132,23 @@ class TestInvalidateLayer:
     @pytest.mark.asyncio
     async def test_deletes_matching_keys(self, cache, mock_redis):
         keys = [b"tile:L1:5:10:20", b"tile:L1:6:20:40"]
-        # scan is called twice: once for "tile:" prefix, once for "mvt:" prefix
+        # scan is called three times: once for each of the "tile:", "webp:" and "mvt:" prefixes
         mock_redis.scan.side_effect = [
             (0, keys),   # tile:L1:* → 2 keys
+            (0, []),     # webp:L1:* → 0 keys
             (0, []),     # mvt:L1:* → 0 keys
         ]
         mock_redis.delete.return_value = 2
 
         deleted = await cache.invalidate_layer("L1")
         assert deleted == 2
-        assert mock_redis.scan.await_count == 2
+        assert mock_redis.scan.await_count == 3
         mock_redis.delete.assert_awaited_once_with(*keys)
 
     @pytest.mark.asyncio
     async def test_no_matching_keys(self, cache, mock_redis):
-        # Both tile: and mvt: scans return nothing
-        mock_redis.scan.side_effect = [(0, []), (0, [])]
+        # The tile:, webp: and mvt: scans all return nothing
+        mock_redis.scan.side_effect = [(0, []), (0, []), (0, [])]
         deleted = await cache.invalidate_layer("L1")
         assert deleted == 0
         mock_redis.delete.assert_not_awaited()
@@ -160,14 +161,28 @@ class TestInvalidateLayer:
         mock_redis.scan.side_effect = [
             (42, batch1),  # tile: first call: cursor 42, 1 key
             (0, batch2),   # tile: second call: cursor 0, 1 key
+            (0, []),       # webp: scan returns nothing
             (0, []),       # mvt: scan returns nothing
         ]
         mock_redis.delete.return_value = 1
 
         deleted = await cache.invalidate_layer("L1")
         assert deleted == 2
-        assert mock_redis.scan.await_count == 3  # 2 for tile + 1 for mvt
+        assert mock_redis.scan.await_count == 4  # 2 for tile + 1 for webp + 1 for mvt
         assert mock_redis.delete.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_the_tiles_the_map_loads_go_with_the_layer(self, cache, mock_redis):
+        """A changed layer also loses its WebP tiles, or the map keeps showing the old picture for 7 days."""
+        found = {"tile:L1:*": [b"tile:L1:5:10:20"], "webp:L1:*": [b"webp:L1:5:10:20"], "mvt:L1:*": []}
+        mock_redis.scan.side_effect = lambda cursor, match, count: (0, found[match])
+        mock_redis.delete.side_effect = lambda *keys: len(keys)
+
+        deleted = await cache.invalidate_layer("L1")
+
+        assert deleted == 2
+        gone = [key for call in mock_redis.delete.await_args_list for key in call.args]
+        assert gone == [b"tile:L1:5:10:20", b"webp:L1:5:10:20"]
 
     @pytest.mark.asyncio
     async def test_redis_error_returns_zero(self, cache, mock_redis):

@@ -8,12 +8,15 @@ tiles (`tile_url`) as in a rendered picture of the map.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from typing import Any, Callable, NamedTuple, Optional
 
+from PIL import Image
+
 from src.services import raster_process
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
-from src.tile_cache import RASTER_FMT
+from src.tile_cache import RASTER_FMT, WEBP_FMT
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +42,32 @@ class TileFormat(NamedTuple):
         return await asyncio.to_thread(self.encode, png)
 
 
-PNG_TILE = TileFormat("png", "image/png", RASTER_FMT)
+# Quality of the map's WebP tiles, chosen 2026-12-19 on drone tiles of Murambi (0.3 cm a pixel) and Cyampirita
+# (3 cm) against the PNG drawn for them: at 90 a tile is 5 to 11 times smaller and, looked at 8 times enlarged,
+# keeps the grass and soil texture that 85 smooths.
+TILE_WEBP_QUALITY = 90
 
-# The format the map style asks for (`tile_url`) and the tile prewarm after an upload fills.
-MAP_TILE = PNG_TILE
+
+def tile_webp(png: bytes) -> bytes:
+    """The drawn tile `png` as the lossy WebP the map loads: the same picture, 5 to 11 times smaller.
+
+    Transparency is kept exactly (WebP keeps alpha without loss). A 16-bit grey tile is shown by its top 8 bits, as a
+    browser shows that PNG, not cut off at 255.
+    """
+    img = Image.open(io.BytesIO(png))
+    if img.mode == "I" or img.mode.startswith("I;16"):
+        img = img.convert("I").point(lambda v: v * (1 / 256)).convert("L")
+    out = io.BytesIO()
+    img.save(out, format="WEBP", quality=TILE_WEBP_QUALITY, method=4)
+    return out.getvalue()
+
+
+PNG_TILE = TileFormat("png", "image/png", RASTER_FMT)
+WEBP_TILE = TileFormat("webp", "image/webp", WEBP_FMT, tile_webp)
+
+# The format the map style asks for (`tile_url`) and the tile prewarm after an upload fills. WebP since
+# 2026-12-19: a screen of drone tiles was 5 to 7 MB as PNG and the wait for it was the download.
+MAP_TILE = WEBP_TILE
 
 
 def tile_url(layer_id: str) -> str:

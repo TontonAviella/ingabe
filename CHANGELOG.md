@@ -30,6 +30,7 @@ All notable changes to mundi.ai will be documented in this file.
 - WhatsApp and Telegram integrations: the two sender services, the inbound `/internal/inbox` route, the Kinyarwanda voice-note service, the proactive alert cron (`sage_alerts`, `cron_expr`) and the `render_map_snapshot` tool, which only delivered through them. A migration drops `user_channel_bindings`, `channel_bind_codes` and `alert_subscriptions` (downgrade restores the empty tables).
 
 ### Changed
+- The map loads drone and other stored raster layers as WebP tiles (`/api/layer/{id}/{z}/{x}/{y}.webp`, quality 90): the same picture as the PNG tiles, 5 to 11 times smaller (a screen of drone tiles was 5 to 7 MB). The tile engine still draws PNG; the app turns it into WebP once and keeps that in the Redis tile cache under `webp:`, which a layer change clears with the rest. The `.png` route is unchanged for anything else that asks for it.
 - Use 4-million-pixel direct FastSAM masks for building review and remove the low-precision color-only roof supplement; label candidate confidence as a heuristic screening score rather than a model probability.
 
 ### Fixed

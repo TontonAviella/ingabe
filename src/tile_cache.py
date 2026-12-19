@@ -1,7 +1,8 @@
 """Async Redis-backed raster tile cache.
 
-Stores rendered PNG tiles keyed by ``tile:{layer_id}:{z}:{x}:{y}`` with a
-configurable TTL (default 1 hour).  Uses ``redis.asyncio`` so that cache
+Stores rendered tiles keyed by ``{fmt}:{layer_id}:{z}:{x}:{y}`` (``tile:`` PNG as
+drawn, ``webp:`` as the map loads them, ``mvt:`` vector) with a configurable TTL
+(default 7 days).  Uses ``redis.asyncio`` so that cache
 operations do not block the event loop.
 
 The browser/CDN ``Cache-Control: public, max-age=3600`` header on tile
@@ -46,8 +47,9 @@ def _ttl() -> int:
 
 # Prefixes of the keys a map layer's own tiles are kept under; invalidate_layer clears each of them.
 RASTER_FMT = "tile"  # raster tiles as drawn (PNG); the default of get/put
+WEBP_FMT = "webp"  # the same raster tiles as the map loads them (WebP)
 MVT_FMT = "mvt"  # vector tiles
-LAYER_FMTS = (RASTER_FMT, MVT_FMT)
+LAYER_FMTS = (RASTER_FMT, WEBP_FMT, MVT_FMT)
 
 
 def _enabled() -> bool:
@@ -124,7 +126,7 @@ class TileCache:
             logger.error("Unexpected error in tile cache put: %s", e, exc_info=True)
 
     async def invalidate_layer(self, layer_id: str) -> int:
-        """Delete all cached tiles (raster + MVT) for *layer_id*.
+        """Delete all cached tiles (raster as PNG and WebP, and MVT) for *layer_id*.
 
         Uses ``SCAN`` + ``DELETE`` to avoid blocking Redis with a single
         large ``KEYS`` call.
