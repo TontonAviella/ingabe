@@ -16,7 +16,8 @@ many plants the markers found for each one seen, over the nine plots they marked
           -> 3 m tiles at 0.5 cm a pixel -> centres --+-> within 15 cm? -> crop plant, else other green
 
 What was measured, and on what: data/murambi_count/fast/PLAN.md and new3/PLAN.md (2026-12-17). Not measured: other
-farms, crops, light or pixel sizes. Plants under about 10 cm wide are often missed.
+farms, crops, light or pixel sizes. Plants under about 10 cm wide are mostly missed, and grass can be taken for a crop,
+so a plot whose green is mostly not known as crop plants gets no number (no_number; t90/PLAN.md, 2026-12-21).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 import cv2
 import numpy as np
@@ -46,6 +47,9 @@ SAME_PLANT_CM = 15
 SEEN_TO_STANDING = 1.2  # the mean over the nine marked plots (1.0 to 1.5 plot by plot)
 MEASURED_WITHIN = 0.25  # each plot's total lay this near the total corrected by careful markers
 METHOD = "sharp plants: crowns 1 cm + centre finder v1, one reading"
+UNKNOWN_GREEN_MAX = 0.5  # with a larger share of the green things not known as crop plants, a plot gets no number
+BARE_MIN = 0.9  # ground this bare under that unknown green: plants too small to know, rather than grass or weeds
+TOO_SMALL, OTHER_GREEN = "too_small", "other_green"
 
 FINDER_KEY = "models/sharp-plant-centres-v1.onnx"
 FINDER_SHA256 = "d33099d5d74b5097007c3bc0c185301a92c96f4daac00bcd97863235d557dee6"
@@ -89,6 +93,17 @@ def is_sharp(metres_per_px: float) -> bool:
 def standing(seen: int) -> int:
     """The plants standing in a plot, from the crop plants seen in it."""
     return int(round(seen * SEEN_TO_STANDING))
+
+
+def no_number(seen: int, other_green: int, bare_share: Optional[float]) -> Optional[str]:
+    """Why a plot gets no number (TOO_SMALL or OTHER_GREEN), or None when it gets one.
+
+    A count says how many plants the counter knew. Where it did not know most of the green, that is not how many stand
+    there: of plants under 10 cm wide it finds 7 in 100, and on ground with much grass it read 55% too many. The rule
+    only takes numbers away: it was chosen on the 17 plots of one farm and is not measured on another."""
+    if other_green <= UNKNOWN_GREEN_MAX * (seen + other_green):
+        return None
+    return TOO_SMALL if bare_share is not None and bare_share >= BARE_MIN else OTHER_GREEN
 
 
 def _read(ds: Any, x0: int, y0: int, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:

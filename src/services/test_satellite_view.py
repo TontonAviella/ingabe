@@ -444,7 +444,7 @@ def test_the_soil_sentences_place_the_reading_in_its_own_year_and_say_how_far_to
     assert facts["sentences"] == [
         "Soil moisture for 1-10 Nov (FAO WaPOR estimate, 100 m squares): the middle square reads 68%, from 62% to 76% "
         "across the photo.",
-        "At the photo's centre it reads 69%; over the year before it ran from 40% to 75%, so it is near the top of its "
+        "At the photo's centre soil moisture reads 69%; over the year before it ran from 40% to 75%, so it is near the top of its "
         "own year.",
         "This is FAO's first estimate; FAO replaces it with a steadier one about two months later.",
         "It follows Rwanda's wet and dry seasons but was not confirmed against rain week by week (tested 2026-11-23): "

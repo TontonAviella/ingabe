@@ -317,6 +317,14 @@ def _measure(ds: Any, outlines: list[Any]) -> list[tuple[Optional[float], Option
     return results
 
 
+def bare_share(ds: Any, outline_wgs84: Any) -> Optional[float]:
+    """The share of bare soil in one outline of an open photo, measured as a plot's own is; None where too little of
+    the outline can be read."""
+    to_photo = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform
+    bare = _measure(ds, [reproject(to_photo, outline_wgs84)])[0][1]
+    return None if bare is None else _kept_share(bare)
+
+
 def _photo_m_per_px(ds: Any) -> float:
     west, south, east, north = transform_bounds(ds.crs, "EPSG:4326", *ds.bounds)
     lat = (south + north) / 2

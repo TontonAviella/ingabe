@@ -54,6 +54,8 @@ from src.services import (
     plant_finder,
     reader_roles,
     satellite_view,
+    sharp_plants,
+    stand_count,
     wapor_service,
 )
 from src.services.card_status import (
@@ -489,11 +491,11 @@ _CARDS = [
                           "Where should the weeding team go this week?")),
     _CardDef("bare_ground", 1, ("Which fields are bare right now?", "How much land is not planted yet?")),
     _CardDef("fertilizer", 2, ("Which zones need more fertilizer?", "Where would fertilizer help most?")),
-    _CardDef("water", 3, ("Is water reaching every part of the field?", "Are the crops getting enough water?")),
+    _CardDef("water", 3, ("How much water is this land using?", "How much water did the crops use these last weeks?")),
     _CardDef("pests", 4, ("Where might pests or disease be starting?", "Is anything eating or killing the crop?")),
     _CardDef("field_outlines", 5, ("Where exactly are my plots, and how big is each?", "How many plots are there, and how big?")),
     _CardDef("growth", 6, ("Is the crop growing on schedule?", "Has the crop grown since the last flight?")),
-    _CardDef("plant_count", 7, ("How many plants came up?", "Did enough seeds come up?")),
+    _CardDef("plant_count", 7, ("How many plants came up?", "How many plants does each plot hold?")),
     _CardDef("yield", 8, ("How much will this field yield?", "What harvest can we expect?")),
     _CardDef("spray", 9, ("Where should we spray, and where not?", "Can we spray less and still protect the crop?")),
     _CardDef("history", 10, ("How did this field do in past seasons?", "Has this land been farmed well before?"),
@@ -518,8 +520,8 @@ _ROLE_WORDS: dict[str, dict[str, tuple[str, ...]]] = {
         "weak_spots": ("Which part of my field is falling behind?", "Is any corner of my farm doing worse?"),
         "bare_ground": ("Which of my fields are still empty?", "Is any of my land not planted yet?"),
         "weeds": ("Which of my plots need weeding first?", "Where are weeds taking over my crop?"),
-        "plant_count": ("Did my seeds come up well?", "How many plants do I have in a field?"),
-        "water": ("Is my crop getting enough water?", "Which part of my field is driest?"),
+        "plant_count": ("How many plants came up in each plot?", "How many plants do I have in a field?"),
+        "water": ("How much water is my land using?",),
         "pests": ("Is anything attacking my crop?", "Where should I look for pests?"),
         "crop_types": ("What is planted in each of my plots?",),
         "yield": ("How much harvest can I expect?",),
@@ -532,18 +534,18 @@ _ROLE_WORDS: dict[str, dict[str, tuple[str, ...]]] = {
         "bare_ground": ("Which plots are not planted yet?", "How much of our land is still bare?"),
         "plot_stage": ("Which plots were planted late?", "Which blocks are behind the others?"),
         "field_outlines": ("How many plots do we have, and how big is each?",),
-        "plant_count": ("Did enough seed come up on each plot?",),
+        "plant_count": ("How many plants came up on each plot?",),
         "spray": ("Where should the team spray, and where can we skip?",),
         "yield": ("How much will we harvest this season?",),
-        "water": ("Is water reaching every block?",),
+        "water": ("How much water is our land using?",),
     },
     "agronomist": {
         "plot_problems": ("What problems show from the air, and where?", "Where are gaps, yellowing or standing water?"),
         "plots_green": ("Which plots should I scout first?", "Which plots are paler than their neighbours?"),
         "plot_stage": ("Which plots are behind in growth stage?",),
-        "soil": ("What is this soil likely short of?", "What do the soil estimates say about this field?"),
+        "soil": ("What do the soil estimates say here?", "What is this soil likely short of?"),
         "fertilizer": ("Which zones would respond to fertilizer?",),
-        "water": ("Is water stress showing anywhere?",),
+        "water": ("How much water are the crop and the soil using?",),
         "pests": ("Where might pests or disease be starting?",),
         "weak_spots": ("Where is the canopy weakest?",),
         "learn_camera": ("What can this camera measure, and what not?",),
@@ -575,7 +577,7 @@ _ROLE_WORDS: dict[str, dict[str, tuple[str, ...]]] = {
         "growth": ("Is the season on track since the last photo?",),
         "history": ("What photos and records are kept of this area?",),
         "yield": ("What harvest can this area expect?",),
-        "water": ("Is water reaching every block?",),
+        "water": ("How much water is this area using?",),
     },
     "buyer": {
         "yield": ("How much will these fields produce?", "What harvest can we expect from here?"),
@@ -699,11 +701,11 @@ def _satellite_preview(analysis: PhotoAnalysis, here: Here) -> str:
     plants, soil = said["plants"], said["soil"]
     parts = []
     if plants:
-        parts.append(f"NDVI {plants['median']:.2f} in the middle square" + {
-            "rose": ", rising", "fell": ", falling", "steady": ", steady"}.get(plants["direction"] or "", ""))
+        parts.append(f"{_pct(_green_share(plants))} of this land is green with plants" + {
+            "rose": ", and rising", "fell": ", and falling", "steady": ", and steady"}.get(plants["direction"] or "", ""))
     if soil and seen.soil is not None:
         parts.append(f"soil moisture {soil['median']:.0f}% for {satellite_view.period_words(seen.soil.period, seen.today)}")
-    return "From the satellite: " + "; ".join(parts) + "."
+    return "; ".join(parts) + "."
 
 
 # Answers read off the photo's red and green: none is given for a photo taken in golden sun (grvi.warm_light).
@@ -724,11 +726,17 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
     if card_id in _LOOK_ONLY_CARDS and not here.vision_looks:
         return CANT_TELL
     if card_id in _SURVEY_CARDS:
-        return _survey_status(here)
+        status = _survey_status(here)
+        # with no crop named on any plot the card asks the reader to name some: that is not an answer yet
+        nameless = card_id == "crop_types" and here.survey is not None and all(
+            look.main_crop == "unsure" for look in here.survey.looks.values())
+        return PARTLY if status == READY and nameless else status
     if card_id == "soil" and farm_records.soil_samples(list(here.records)):
         return READY
     if card_id == "history" and farm_records.harvests(list(here.records)):
         return READY
+    if card_id == "history" and here.photos < 2:
+        return NEEDS_FLIGHT  # one photo and no harvest records: no past season to show
     if card_id in ("water", "history", "soil"):
         return PARTLY
     if card_id == "fertilizer":
@@ -752,6 +760,39 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
     if card_id == "learn_camera":
         return LEARN
     return TO_BUILD
+
+
+def _held_back(card_id: str, status: str, analysis: PhotoAnalysis, here: Here) -> Optional[str]:
+    """Why a question has no answer on this photo, in words that fit every question the same thing holds back; None
+    when it has one, or when Ingabe does not answer it anywhere yet (that is Ingabe's to do, not the photo's)."""
+    if status in (NEEDS_CAMERA, LEARN):
+        return "This camera sees colour, not what is inside a leaf."
+    if status == NEEDS_FLIGHT:
+        return "This is the only photo of this place, so there is nothing to compare it with."
+    if status != CANT_TELL:
+        return None
+    if card_id in _COLOUR_CARDS and analysis.look.warm_light:
+        return "The photo was taken in warm, low sun, so its colours cannot be judged."
+    if card_id in _LOOK_ONLY_CARDS and not here.vision_looks:
+        return "These need a close look at the plants in each plot, which is turned off."
+    if card_id == "satellite":
+        return _satellite_stopped(analysis, here)
+    if card_id == "plant_count" and not countable(analysis):
+        return "Ingabe's plant counters have not been tested on photos like this one."
+    if here.plots is None:
+        return _plot_job_words(here.plot_job)
+    return "The plots in this photo are too large to count plant by plant."
+
+
+def _later(cards: Sequence[dict[str, Any]], analysis: PhotoAnalysis, here: Here) -> list[dict[str, Any]]:
+    """The questions this photo cannot answer, under the reason, said once: seven cards that each read "Can't tell yet"
+    told a reader nothing (2026-12-21)."""
+    groups: dict[str, list[str]] = {}
+    for card in cards:
+        why = _held_back(card["id"], card["status"], analysis, here)
+        if why is not None:
+            groups.setdefault(why, []).append(card["id"])
+    return [{"why": why, "cards": ids} for why, ids in groups.items()]
 
 
 def _plot_job_words(job: Optional[background_jobs.Job]) -> str:
@@ -815,7 +856,7 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         return ("Needs a multispectral photo and soil tests per zone." if analysis.camera == "colour"
                 else "Zones inside each field, and a file for your agronomist.")
     if card_id == "water":
-        return "Satellite water use for this area; dry patches on the photo are coming."
+        return "The last six weeks, seen from the satellite."
     if card_id == "pests":
         return "Spots that look different, ranked; a leaf close-up names the cause."
     if card_id == "field_outlines" and plots is not None:
@@ -823,7 +864,7 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
             return f"{_count(plots.count, 'field')} you outlined, measured, {_ha(plots.total_ha)} in all."
         if plots.source != "found":
             return f"{plots.count} plots from your map {plots.source}, measured, {_ha(plots.total_ha)} in all."
-        return f"{plots.count} plots, numbered and measured, {_ha(plots.total_ha)} in all."
+        return _outlined_of_the_photo(analysis, plots)
     if card_id == "growth":
         return ("This is the only photo of this place, so there is nothing to compare it with yet."
                 if here.photos < 2 else "Height and greenness against the last flight.")
@@ -834,14 +875,14 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
             return "Plants are counted plot by plot, once the plots are found."
         if not _countable_plots(here):
             return f"Every plot here is larger than {plant_finder.MAX_PLOT_HA} ha; outline a smaller field to count."
+        if counted_by_itself(analysis):
+            return (stand_count.sentence(stand_count.of(here.fields), _thing(here.plots))
+                    or ("The plants of each plot are being counted now." if _running(here.count_job)
+                        else "The plants of each plot, counted from the photo."))
         counted = [f for f in here.fields if f.plants_said]
         if counted:
             return (f"{counted[0].name}: {counted[0].plants_said}"
-                    + (f", and {len(counted) - 1} more counted" if len(counted) > 1 else "")
-                    + (". Counted from the photo." if counted_by_itself(analysis) else ". An estimate you can check."))
-        if counted_by_itself(analysis):
-            return ("The plants of each plot are being counted now." if _running(here.count_job)
-                    else "The plants of each plot, counted from the photo.")
+                    + (f", and {len(counted) - 1} more counted" if len(counted) > 1 else "") + ". An estimate you can check.")
         return "An estimate, one field at a time, with a ring on each plant; you can check it yourself."
     if card_id == "yield":
         return "A harvest range for each field that narrows through the season."
@@ -857,7 +898,7 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         if samples:
             flagged = [s for _, s in samples if _soil_flags(s)]
             return f"Your lab report: {len(flagged)} of {len(samples)} samples need attention."
-        return "A first estimate of N, P and K here; lab tests decide."
+        return "A first estimate: how acid it is, and its nitrogen, phosphorus and potassium."
     return "Your camera sees colour, not health. See what a special camera adds."
 
 
@@ -969,6 +1010,8 @@ def build_deck(analysis: PhotoAnalysis, audience: Optional[str], here: Here) -> 
     learn = next(card for card in cards if card["status"] == LEARN)
     ranked = sorted((card for card in cards if card is not learn),
                     key=lambda card: _score(card, analysis, role, here), reverse=True)
+    steady = dataclasses.replace(here, seed=0, seen=frozenset())
+    in_order = sorted(cards, key=lambda card: _score(card, analysis, role, steady), reverse=True)
     look = analysis.look
     summary = [f"About {_ha(look.area_ha)}" if look.area_ha is not None else None, _camera_label(analysis),
                f"{look.resolution_cm:.1f} cm per pixel" if look.resolution_cm is not None else None]
@@ -990,6 +1033,10 @@ def build_deck(analysis: PhotoAnalysis, audience: Optional[str], here: Here) -> 
         "audiences": reader_roles.options("agriculture"),
         "moment": here.moment,
         "for_you": ranked[:FOR_YOU_COUNT - 1] + [learn],
+        # every question, best first, in an order that stays put: not shuffled by the day, and a question that was
+        # opened keeps its place (the drawer's list: a reader finds it where they left it)
+        "order": [card["id"] for card in in_order],
+        "later": _later(in_order, analysis, here),
         "ask_sage": _deck_asks(analysis, here),
         "seed": here.seed,
         # Where the plots come from, said on the list itself: with one field outlined, every plot card is about that
@@ -1010,15 +1057,16 @@ def _answer(card_id: str, analysis: PhotoAnalysis, here: Here, *, what: str, why
             overlay: Optional[dict[str, Any]] = None, facts: Optional[list[dict[str, str]]] = None,
             items: Optional[list[dict[str, Any]]] = None, downloads: Optional[list[dict[str, str]]] = None,
             progress: Optional[dict[str, Any]] = None, choices: Optional[dict[str, Any]] = None,
-            upload: Optional[dict[str, str]] = None, field_check: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+            upload: Optional[dict[str, str]] = None, field_check: Optional[dict[str, Any]] = None,
+            plot_list: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One answer. items: places to go, each with a point; progress: set while the answer is still being worked
     out; choices: options the reader can pick that change the answer (where the plots come from); field_check:
-    plots the reader can say the real crop of."""
+    plots the reader can say the real crop of; plot_list: the plots drawn on the photo as a list beside it."""
     card = _card(card_id, analysis, here)
     return {**card, "what": what, "why": why, "todo": todo, "how_sure": how_sure,
             "overlay": overlay, "facts": facts or [], "terms": _terms(terms, audience),
             "items": items or [], "downloads": downloads or [], "progress": progress, "choices": choices,
-            "upload": upload, "field_check": field_check}
+            "upload": upload, "field_check": field_check, "plot_list": plot_list}
 
 
 def _weak_spots(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -1094,6 +1142,17 @@ def _bare_ground(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
                    terms=["bare_ground", "hectare", "colour_camera"], audience=audience, overlay=overlay)
 
 
+def _soil_said(ph: dict[str, Any]) -> str:
+    """The estimate in words: whether the soil is acid when the whole likely range says so, else only what is given."""
+    where = "in the middle of this photo, in the top 20 cm"
+    value, likely = ph.get("value"), ph.get("likely_range")
+    if value is None or not likely:
+        return f"This is a first estimate of the soil {where}."
+    acid = "The soil here is probably acid" if likely[1] < SOIL_GUIDE["ph"] else (
+        "The soil here is probably not acid" if likely[0] >= SOIL_GUIDE["ph"] else "The soil here may be acid")
+    return f"{acid}: pH about {value:.1f}. This is a first estimate {where}; only a lab test says how much lime or fertilizer it needs."
+
+
 def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
     lon, lat = analysis.centre
     result = isdasoil_service.query_soil_point(
@@ -1112,7 +1171,7 @@ def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
             value += f" (likely {low:.{digits}f}-{high:.{digits}f})"
         facts.append({"label": entry["label"], "value": value})
     if facts:
-        what = "A first estimate for the soil in the middle of this photo, top 20 cm. The values are below."
+        what = _soil_said((props or {}).get("ph") or {})
     else:
         logger.warning("soil estimate unavailable for %s: %s", analysis.layer_id, result.get("error"))
         what = "The soil estimate could not be read right now. Try again in a moment."
@@ -1130,15 +1189,15 @@ def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
 
 def _water(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
     lon, lat = analysis.centre
-    today = date.today()
-    result = wapor_service.query_et(lat, lon, date_from=today - timedelta(days=45), date_to=today - timedelta(days=5))
+    start, end = (date.today() - timedelta(days=days) for days in (45, 5))
+    result = wapor_service.query_et(lat, lon, date_from=start, date_to=end)
     mean = (result.get("summary") or {}).get("mean_et_mm_per_day") if result.get("status") == "success" else None
     facts = []
     if mean is not None:
-        what = (f"Over the last weeks, the crops and soil in this area used about {mean} mm of water a day "
+        what = (f"Over the last weeks, the crops and soil in this area used about {mean:.1f} mm of water a day "
                 "(satellite estimate). Dry patches inside the photo are not measured yet.")
-        facts.append({"label": "Water use, satellite (100 m)", "value": f"{mean} mm a day"})
-        facts.append({"label": "Period", "value": str(result.get("date_range"))})
+        facts.append({"label": "Water use, satellite (100 m)", "value": f"{mean:.1f} mm a day"})
+        facts.append({"label": "Period", "value": f"{start.day} {start:%b} to {end.day} {end:%b %Y}"})
     else:
         logger.warning("water use unavailable for %s: %s", analysis.layer_id, result.get("error"))
         what = "There is no satellite reading of water use for this place yet."
@@ -1155,6 +1214,22 @@ def _water(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]
 
 
 SATELLITE_ON_MAP = "Show it on the map"  # the first question for Sage on the satellite card: it puts the two layers on
+
+
+def _green_share(plants: dict[str, Any]) -> float:
+    """The share of the photo whose satellite squares read as cropland or denser."""
+    return sum(c["share"] for c in plants["classes"] if c["key"] in ("moderate", "dense"))
+
+
+def _green_said(plants: Optional[dict[str, Any]]) -> Optional[str]:
+    """The satellite's greenness in one plain sentence, before the figures."""
+    if not plants:
+        return None
+    green = _green_share(plants)
+    if green >= 0.995:
+        return "Seen from the satellite, all of this land is green with crops or other plants."
+    return (f"Seen from the satellite, {_pct(green)} of this land is green with crops or other plants. On the "
+            "rest they are thin, or the soil is bare.")
 
 
 def _satellite(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -1178,7 +1253,7 @@ def _satellite(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, 
     said = satellite_view.words(seen)
     plants, soil = said["plants"], said["soil"]
     told = [plants["parts"].get(key) for key in ("greenness", "change")] if plants else []
-    what = " ".join(part for part in (*told, said["together"]) if part) or " ".join(said["missing"])
+    what = " ".join(part for part in (_green_said(plants), *told, said["together"]) if part) or " ".join(said["missing"])
     facts, because = [], []
     if plants and seen.plants is not None:
         facts.append({"label": f"Plants, satellite ({satellite_view.SQUARE_M} m squares)",
@@ -1269,14 +1344,22 @@ def _plot_source(plots: drone_plots.PlotSet) -> str:
             if plots.source == drone_plots.OUTLINED_FIELDS_NAME else f"Your own plot map: {plots.source}")
 
 
+def _outlined_of_the_photo(analysis: PhotoAnalysis, plots: drone_plots.PlotSet) -> str:
+    """How much of the photo the plots Ingabe found cover. On Murambi they were 0.86 of 2.9 ha, and "17 plots" alone
+    read as every plot there is (2026-12-21)."""
+    area = analysis.look.area_ha
+    return (f"{_count(plots.count, 'plot')} outlined, {_ha(plots.total_ha)} "
+            + (f"of the {_ha(area)} in this photo." if area is not None else "in all."))
+
+
 def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
     plots = here.plots
     if plots is None:
         return _plots_pending("field_outlines", analysis, audience, here)
     areas = sorted(p["area_ha"] for p in plots.plots())
     found = plots.source == "found"
-    what = (f"Ingabe found {plots.count} plots in this photo, {_ha(plots.total_ha)} in all, numbered from the "
-            "north-west." if found
+    what = (f"{_outlined_of_the_photo(analysis, plots)} The rest is homes, paths, trees and plots Ingabe missed."
+            if found
             else f"You outlined {plots.count} field{'s' if plots.count != 1 else ''} on this photo, "
                  f"{_ha(plots.total_ha)} in all. Each plot here is one of your fields, under its field number."
             if plots.source == drone_plots.OUTLINED_FIELDS_NAME
@@ -1290,7 +1373,13 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
         what += f" Half the plots are smaller than {_ha(median)}."
         facts += [{"label": "Middle plot size", "value": _ha(median)},
                   {"label": "Smallest and largest", "value": f"{_ha(areas[0])} and {_ha(areas[-1])}"}]
-    facts.append({"label": "Outlines", "value": _plot_source(plots)})
+    largest = max(areas, default=0.0)
+    by_number = {facts.number: (facts.area_said, field_facts.known(facts)) for facts in here.fields}
+    sizes = {"columns": ["", "Size"], "apart": [], "rows": [
+        {"number": p["number"], "name": _plot_label(p, plots), "share": round(p["area_ha"] / largest, 3) if largest else 0.0,
+         "rate": None, "value": size, "more": more}
+        for p in sorted(plots.plots(), key=lambda p: -p["area_ha"])
+        for size, more in [by_number.get(p["number"], (_ha(p["area_ha"]), ""))]]}
     told = {facts.number: field_facts.said(facts) for facts in here.fields}  # one line a field, as on every surface
     features = [{**f, "properties": {**f["properties"],
                                      "label": told.get(f["properties"]["number"])
@@ -1317,7 +1406,7 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
         terms=["hectare"], audience=audience, facts=facts, downloads=_plot_downloads(analysis),
         overlay={"kind": "plots", "legend": "Plots, numbered from the north-west" if found else f"Plots from {plots.source}",
                  "geojson": {"type": "FeatureCollection", "features": features}},
-        choices=_plot_choices(analysis, here))
+        choices=_plot_choices(analysis, here), plot_list=sizes)
 
 
 def _plots_green(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -2013,6 +2102,50 @@ def _fertilizer(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
                  if zoned else None))
 
 
+def _thing(plots: Optional[drone_plots.PlotSet]) -> str:
+    """What the reader calls the pieces of land on the photo: their own fields, or the plots Ingabe found."""
+    return "field" if field_facts.outlined(plots) else "plot"
+
+
+def _stand_count(analysis: PhotoAnalysis, audience: str, here: Here, plots: drone_plots.PlotSet) -> dict[str, Any]:
+    """The plants of every plot of a sharp photo, counted by itself: said in one sentence, listed, and on the land."""
+    stand, thing = stand_count.of(here.fields), _thing(plots)
+    small = {p["number"] for p in _countable_plots(here)}
+    waiting = [f for f in here.fields if f.number in small and not f.plants_said]
+    counting = _running(here.count_job)
+    parts = [stand_count.sentence(stand, thing) or f"No {thing} is counted yet."]
+    others = sum(len(without) for without in stand.without.values())
+    if stand.counted and others:
+        parts.append(f"{_count(others, f'other {thing}')} {'has' if others == 1 else 'have'} no number yet.")
+    if waiting and counting:
+        parts.append(f"{_count(len(waiting), thing)} {'is' if len(waiting) == 1 else 'are'} being counted now.")
+    thin = stand_count.fewest(stand)
+    todo = "Compare this with the seeds you sowed a square metre."
+    if thin:
+        todo += (f" {_names_said(thin)} {'holds' if len(thin) == 1 else 'hold'} the fewest: look there first. It can be "
+                 "gaps, wider rows or another crop.")
+    told = {f.number: field_facts.said(f) for f in here.fields}
+    return _answer(
+        "plant_count", analysis, here, what=" ".join(parts),
+        why="Knowing early how many plants came up tells you whether to fill the gaps while there is time.", todo=todo,
+        how_sure=_how_sure("medium", [
+            f"Counted from the photo. On one farm, nine plots came within {sharp_plants.MEASURED_WITHIN:.0%} of careful "
+            "counting by eye",
+            f"A {thing} gets a number only when at least half of its green is known to be crop plants",
+        ], "A count of a few rows on the ground."),
+        terms=["hectare"], audience=audience,
+        overlay={"kind": "plant_density", "legend": "Plants a square metre",
+                 "geojson": stand_count.on_the_photo(stand, plots.geojson["features"], told)},
+        plot_list=stand_count.plot_list(stand, [
+            ("being counted now" if counting else "not counted yet", waiting),
+            (f"larger than {plant_finder.MAX_PLOT_HA} ha, too large to count", [f for f in here.fields if f.number not in small])]))
+
+
+def _names_said(fields: list[field_facts.FieldFacts]) -> str:
+    names = [f.name for f in fields]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
     """Stand count as it exists today: every plot of a sharp photo, counted by itself; on a photo of about 3 cm a
     pixel an estimate for one field at a time, on request, that the reader can check."""
@@ -2039,20 +2172,12 @@ def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
             why="A count over a large area takes too long to answer while you wait, so it is given for small plots.",
             todo=f"Outline a field of up to {plant_finder.MAX_PLOT_HA} ha by tapping it, then ask Sage how many plants it holds.",
             how_sure=_how_sure("low", ["Not counted on this photo"], None), terms=["hectare"], audience=audience)
+    if counted_by_itself(analysis):
+        return _stand_count(analysis, audience, here, here.plots)
     counted = [f for f in here.fields if f.plants_said]
     facts = [{"label": f.name, "value": f.plants_said} for f in counted]
     facts += [{"label": f"{f.name}, checked by hand", "value": f.checked_said} for f in counted if f.checked_said]
     can, total = len(_countable_plots(here)), here.plots.count
-    if counted_by_itself(analysis):
-        done = (f"The plants of {_count(len(counted), 'plot')} of {total} are counted." if counted
-                else "No plot is counted yet.")
-        return _answer(
-            "plant_count", analysis, here,
-            what=done + (" The others are being counted now." if _running(here.count_job) else ""),
-            why="Knowing early how many plants came up tells you whether to fill the gaps while there is time.",
-            todo="Ask Sage to show the plants of a plot: each plant seen gets a ring on the map.",
-            how_sure=_how_sure("medium", ["Counted from the photo"], "A count of a few rows on the ground."),
-            terms=["hectare"], audience=audience, facts=facts)
     kind = "fields you outlined" if here.plots.source == drone_plots.OUTLINED_FIELDS_NAME else "plots"
     of_them = (f"All {total} {kind} here are small enough." if can == total and total > 1 else
                "The one here is small enough." if total == 1 else f"{can} of the {total} {kind} here are small enough.")
@@ -2381,12 +2506,16 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
                             f"{low.season or 'the last season'}. Using rain, satellite greenness and soil for this place, "
                             "what most likely held it back?")] + asks["history"]
     if card_id == "plant_count":  # asked of Sage only where a count can be given, and for a plot that can be counted
-        smallest = min(_countable_plots(here), key=lambda p: p["number"], default=None) if countable(analysis) else None
-        if smallest is None:
+        no_number = {f.number for f in here.fields if f.no_number}
+        first = (min((p for p in _countable_plots(here) if p["number"] not in no_number), key=lambda p: p["number"], default=None)
+                 if countable(analysis) else None)
+        if first is None:
             return []
-        named = field_facts.name(smallest["number"], field_facts.outlined(here.plots), field_facts.own_name(smallest))
-        asks["plant_count"] = [(f"How many plants are in {named}?",
-                                f"{ctx}: how many plants are in {named} (plot number {smallest['number']})?")]
+        named = field_facts.name(first["number"], field_facts.outlined(here.plots), field_facts.own_name(first))
+        asked = f"{ctx}: how many plants are in {named} (plot number {first['number']})?"
+        # a sharp photo's numbers are on the answer already: what Sage adds is each plant on the map
+        asks["plant_count"] = [(f"Show each plant counted in {named}", f"{asked} Show each one on the map.")
+                               if counted_by_itself(analysis) else (f"How many plants are in {named}?", asked)]
     chosen = asks.get(card_id) or [(f"Ask Sage: {_CARD_BY_ID[card_id].question.lower()}",
                                     f"{ctx}: {_CARD_BY_ID[card_id].question}")]
     return [{"label": label, "prompt": prompt} for label, prompt in chosen[:ASKS_PER_ANSWER]]

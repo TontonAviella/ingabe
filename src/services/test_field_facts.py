@@ -77,12 +77,12 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
                    (5, _square(30.02), 0.3, {}))
     three, four, five = await field_facts.of_plots(None, "b", "photo", "L1", plots)
     assert reads == ["counts"]  # one read for all the counts, whatever the number of plots
-    assert field_facts.said(three) == "Field 3 · 0.18 ha · green cover 62% · about 700 plants in the 86% of it that can be counted"
+    assert field_facts.said(three) == "Field 3 · 1,840 m² · green cover 62% · about 700 plants in the 86% of it that can be counted"
     assert three.kept_id == "a" and three.counted_share == 0.86 and "checked by hand" in three.checked_said
     # a figure from another rule than today's is not a figure; a field nobody counted has no count
     assert field_facts.said(four) == "Field 4 · 200 m²" and four.kept_id == "b" and four.checked_said is None
     # a plot where nothing could be counted has no count, and a plot that is no kept field has no cover
-    assert field_facts.said(five) == "Field 5 · 0.30 ha" and five.kept_id is None
+    assert field_facts.said(five) == "Field 5 · 3,000 m²" and five.kept_id is None
     # on a photo the green rule was not checked on, no cover is said anywhere
     checked["on"] = False
     assert (await field_facts.of_plots(None, "b", "photo", "L1", plots))[0].cover_said is None
@@ -118,7 +118,7 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
     monkeypatch.setattr(count_check, "summary", broken)
     assert (await field_facts.of_plots(None, "b", "photo", "L1", plots))[0].plants_said.startswith("about 700 plants")
     monkeypatch.setattr(plant_finder, "counted", broken)
-    assert field_facts.said((await field_facts.of_plots(None, "b", "photo", "L1", plots))[0]) == "Field 3 · 0.18 ha · green cover 62%"
+    assert field_facts.said((await field_facts.of_plots(None, "b", "photo", "L1", plots))[0]) == "Field 3 · 1,840 m² · green cover 62%"
 
 
 def test_a_field_the_reader_named_is_said_with_its_name_and_its_number():
@@ -139,3 +139,16 @@ async def test_a_fields_crops_are_said_the_same_to_sage_the_cards_and_the_panel(
     plots = _plots(drone_plots.OUTLINED_FIELDS_NAME, (3, _square(30.0), 0.184, {}), (4, _square(30.01), 0.2, {}))
     three, four = await field_facts.of_plots(None, "b", "photo", "L1", plots, crops={3: "beans and Irish potato"})
     assert field_facts.said(three) == "Field 3 · 0.18 ha · beans and Irish potato" and four.crops_said is None
+
+
+def test_the_plots_of_one_photo_are_all_said_in_one_unit():
+    """One list read "0.05 ha" beside "490 m²" on Murambi (2026-12-21): square metres when some plot is said so and none
+    reaches a hectare, else as each is."""
+    def said(*areas):
+        facts = [field_facts.FieldFacts(n, f"Plot {n}", a, field_facts.area_said(a)) for n, a in enumerate(areas, 1)]
+        return [f.area_said for f in field_facts._in_one_unit(facts)]
+
+    assert said(0.05, 0.049, 0.184) == ["500 m²", "490 m²", "1,840 m²"]
+    assert said(0.12, 0.35) == ["0.12 ha", "0.35 ha"]  # none is small enough for square metres
+    assert said(0.03, 1.6) == ["300 m²", "1.6 ha"]  # a plot of hectares is not turned into tens of thousands
+    assert said() == []

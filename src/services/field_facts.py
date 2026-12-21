@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
 from shapely.geometry import shape
 from shapely.validation import make_valid
 
-from src.services import count_check, drone_plots, field_flights, field_health, field_taps, plant_finder
+from src.services import count_check, drone_plots, field_flights, field_health, field_taps, plant_finder, sharp_plants
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +67,23 @@ def area_said(area_ha: float) -> str:
         return f"{area_ha:.1f} ha"
     if area_ha >= 0.05:
         return f"{area_ha:.2f} ha"
+    return _square_metres(area_ha)
+
+
+def _square_metres(area_ha: float) -> str:
     m2 = area_ha * 10_000
     if m2 < 10:
         return "under 10 m²"
     return f"{round(m2, -1) if m2 >= 100 else round(m2):,.0f} m²"
+
+
+def _in_one_unit(facts: list[FieldFacts]) -> list[FieldFacts]:
+    """The fields of one photo, their sizes in one unit so they can be compared: on Murambi "0.08 ha" stood above
+    "450 m²" (2026-12-21). Square metres, where some of them are said so and none reaches a hectare."""
+    small = [area_said(f.area_ha).endswith("m²") for f in facts]
+    if not any(small) or all(small) or max(f.area_ha for f in facts) >= 1:
+        return facts
+    return [replace(f, area_said=_square_metres(f.area_ha)) for f in facts]
 
 
 def about(count: int) -> int:
@@ -90,6 +103,27 @@ def plants_said(count: int, counted_share: Optional[float] = None) -> str:
     return f"about {about(count):,} plant{'' if about(count) == 1 else 's'}{part}"
 
 
+# What is said in place of a count where most of the green is not known as crop plants (sharp_plants.no_number). What the
+# other green is (grass, weeds, bushes, a crop the counter does not know) is not known, and not said.
+NO_NUMBER_SAID = {sharp_plants.TOO_SMALL: "plants too small to count yet",
+                  sharp_plants.OTHER_GREEN: "too much other green to count"}
+
+
+def no_number(count: dict[str, Any], bare_share: Optional[float] = None) -> Optional[str]:
+    """Why a count (a plot's answer, or its entry in the photo's record) is not given as a number, else None. The rule is
+    the sharp counter's own, so another count always gives its number. `bare_share`: the plot's own, for a count made
+    before the counter measured it."""
+    if count.get("seen") is None:
+        return None
+    return sharp_plants.no_number(count["seen"], count["other_green"],
+                                  bare_share if count.get("bare_share") is None else count["bare_share"])
+
+
+def rate_said(plants_per_m2: float) -> str:
+    """Plants a square metre as they are said: whole plants, and tenths under 3 (a count is not surer than that)."""
+    return f"{plants_per_m2:.0f}" if plants_per_m2 >= 3 else f"{plants_per_m2:.1f}"
+
+
 @dataclass(frozen=True)
 class FieldFacts:
     number: int
@@ -99,8 +133,10 @@ class FieldFacts:
     kept_id: Optional[str] = None  # the field's id on the field panel, when the reader outlined it
     green_cover: Optional[float] = None  # share of the field under green plants, where it was measured and checked
     cover_said: Optional[str] = None
-    plants_about: Optional[int] = None  # the plant finder's count, once someone asked for it
-    plants_said: Optional[str] = None
+    plants_about: Optional[int] = None  # the plant finder's count, when it gives one
+    plants_said: Optional[str] = None  # that count, or why the plot has none (NO_NUMBER_SAID); None: not counted yet
+    no_number: Optional[str] = None  # which of those reasons
+    plants_per_m2: Optional[float] = None  # of the part counted, on a photo whose plots are counted by themselves
     counted_share: Optional[float] = None  # the share of the field where plants could be counted
     crops_said: Optional[str] = None  # what a person said grows in it (field_checks): "beans and Irish potato"
     checked_said: Optional[str] = None  # a person's own check of that count, in parts the app chose
@@ -128,8 +164,13 @@ class FieldFacts:
 
 def said(facts: FieldFacts) -> str:
     """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · satellite NDVI 0.52 on 19 Nov"."""
-    parts = [facts.name, facts.area_said, facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said,
-             facts.temperature_said, facts.satellite_said]
+    return " · ".join(part for part in (facts.name, facts.area_said, known(facts)) if part)
+
+
+def known(facts: FieldFacts) -> str:
+    """That line after the field's name and size."""
+    parts = [facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said, facts.temperature_said,
+             facts.satellite_said]
     return " · ".join(part for part in parts if part)
 
 
@@ -144,9 +185,13 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
            health: Optional[field_health.FieldHealth] = None,
            flights: Optional[list[dict[str, Any]]] = None, this_photo: Optional[dict[str, Any]] = None,
            satellite: Optional[tuple[Optional[str], Optional[str]]] = None,
-           crops: Optional[dict[int, str]] = None) -> FieldFacts:
+           crops: Optional[dict[int, str]] = None, bare_share: Optional[float] = None) -> FieldFacts:
     cover_said = f"green cover {round(cover * 100)}%" if cover is not None else None
-    counted = plants_said(count["plants"], count.get("counted_share")) if count else None
+    why_none = no_number(count, bare_share) if count else None
+    given = None if why_none else count
+    counted = (NO_NUMBER_SAID[why_none] if why_none
+               else plants_said(given["plants"], given.get("counted_share")) if given else None)
+    per_ha = given.get("per_ha") if given and given.get("seen") is not None else None
     own = (field_flights.line(this_photo.get("name"), this_photo.get("metadata") or {}, this_photo.get("uploaded"),
                               [cover_said, counted,
                                *field_flights.facts_of(health, health.index_from if health else None,
@@ -163,8 +208,9 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
         number=number, name=label, area_ha=area_ha, area_said=area_said(area_ha),
         kept_id=row["id"] if row is not None else None,
         green_cover=cover, cover_said=cover_said,
-        plants_about=about(count["plants"]) if count else None, plants_said=counted,
-        counted_share=count.get("counted_share") if count else None,
+        plants_about=about(given["plants"]) if given else None, plants_said=counted, no_number=why_none,
+        plants_per_m2=per_ha / 10_000 if per_ha is not None else None,
+        counted_share=given.get("counted_share") if given else None,
         crops_said=(crops or {}).get(number),
         checked_said=check["said"] if check else None, records_said=tuple((records or {}).get(number, ())))
 
@@ -229,8 +275,9 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                           await _check(s3, bucket, photo_key, layer_id, row, count), records,
                           (health or {}).get(field_health.key_of(feature["geometry"])),
                           (flights or {}).get(field_health.key_of(feature["geometry"])), this_photo,
-                          (satellite or {}).get(field_health.key_of(feature["geometry"])), crops))
-    return out
+                          (satellite or {}).get(field_health.key_of(feature["geometry"])), crops,
+                          props.get("bare_share")))
+    return _in_one_unit(out)
 
 
 async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
@@ -253,4 +300,4 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
                                 (health or {}).get(field_health.key_of(row["geometry"])),
                                 (flights or {}).get(field_health.key_of(row["geometry"])), this_photo,
                                 (satellite or {}).get(field_health.key_of(row["geometry"])), crops)
-    return out
+    return dict(zip(out, _in_one_unit(list(out.values()))))

@@ -57,7 +57,7 @@ from shapely.geometry import Point, box, shape
 from shapely.ops import transform as reproject
 from shapely.prepared import prep
 
-from src.services import background_jobs, photo_bands, plant_counts, sharp_plants, stored_files
+from src.services import background_jobs, drone_plots, photo_bands, plant_counts, sharp_plants, stored_files
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 SQUARE_PX = 384  # one square of the photo's grid: 12.5 m at the pixels the finder was taught on
@@ -121,6 +121,7 @@ class PlantsFound:
     points: dict[str, Any]  # GeoJSON points, WGS84; properties.kind "plant" (kind_code 0) or "other_green" (1)
     # On a sharp photo `plants` is worked out from the plants seen (sharp_plants.SEEN_TO_STANDING): fewer points than plants.
     seen: Optional[int] = None
+    bare_share: Optional[float] = None  # the plot's bare soil on a sharp photo; not measured before 21 Dec 2026
 
 
 class Models:
@@ -209,7 +210,8 @@ HOW_SURE = {
              "green is not named: weed, grass and bush cannot be told apart by this. Not measured on other "
              "photos or crops. A count of a few rows on the ground is the way to an exact figure."),
     sharp_plants.METHOD: (f"An estimate, counted from the photo. Measured on one farm (nine plots): each plot's total came "
-                          f"within {sharp_plants.MEASURED_WITHIN:.0%} of careful marking by eye. Where leaves touch, two "
+                          f"within {sharp_plants.MEASURED_WITHIN:.0%} of careful marking by eye. A plot gets a number only "
+                          "when at least half of its green is known to be crop plants. Where leaves touch, two "
                           "plants can be seen as one, and the number allows for it, so there are fewer rings than plants. "
                           "Which crop the plants are is not known from the count. A count of a few rows on the ground is "
                           "the way to an exact figure."),
@@ -350,8 +352,7 @@ def find_sharp_plants(ds: Any, feature: dict[str, Any], finder: Any) -> PlantsFo
         squares_unreadable=found.pieces_unreadable, cm_per_px=round(metres_per_px * 100, 1), method=sharp_plants.METHOD,
         done_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         points=_as_points(ds, props["number"], found.plants, found.other_green),
-        seen=len(found.plants))
-
+        seen=len(found.plants), bare_share=drone_plots.bare_share(ds, outline_wgs84))
 
 
 _PLACE_DECIMALS = 7  # about 1 cm: the same outline read by two surfaces differs only in its last digits
@@ -403,13 +404,38 @@ def _index_key(photo_key: str) -> str:
 _index_locks: dict[str, asyncio.Lock] = {}
 
 
-async def counted(s3: Any, bucket: str, photo_key: str) -> dict[str, dict[str, Any]]:
-    """The plots counted on this photo by today's method: answer key -> {number, plants, counted_share,
-    squares_counted, geometry}. Empty when none, or when the record is not one."""
+# What of a plot's answer the record holds: the count, and what says whether it may be given (sharp_plants.no_number).
+_IN_RECORD = ("plants", "counted_share", "squares_counted", "method", "seen", "other_green", "per_ha", "bare_share")
+
+
+async def _record(s3: Any, bucket: str, photo_key: str) -> dict[str, dict[str, Any]]:
     record = await stored_files.load_json(s3, bucket, _index_key(photo_key))
     # an entry without a method was made by the first one, before there were two
     return ({key: entry for key, entry in record.items() if entry.get("method", METHOD) in METHODS}
             if isinstance(record, dict) else {})
+
+
+async def counted(s3: Any, bucket: str, photo_key: str) -> dict[str, dict[str, Any]]:
+    """The plots counted on this photo by today's method: answer key -> {number, geometry, and _IN_RECORD}. Empty when
+    none, or when the record is not one. An entry from before 21 Dec 2026 does not hold what was seen: it is filled in
+    once, from the plot's own answer; one whose answer is gone is left out, so the plot is counted again."""
+    def short(record: dict[str, dict[str, Any]]) -> list[str]:
+        return [name for name, entry in record.items() if "seen" not in entry]
+
+    record = await _record(s3, bucket, photo_key)
+    if not short(record):
+        return record
+    key = _index_key(photo_key)
+    async with _index_locks.setdefault(key, asyncio.Lock()):
+        record = await _record(s3, bucket, photo_key)
+        names = short(record)
+        answers = await asyncio.gather(*(stored_files.load_json(s3, bucket, name) for name in names))
+        for name, answer in zip(names, answers):
+            entry = record.pop(name)
+            if answer is not None:
+                record[name] = {**entry, **{part: answer.get(part) for part in _IN_RECORD}}
+        await s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(record).encode(), ContentType="application/json")
+    return record
 
 
 def answer_key(photo_key: str, feature: dict[str, Any]) -> str:
@@ -420,11 +446,10 @@ def answer_key(photo_key: str, feature: dict[str, Any]) -> str:
 async def note_counted(s3: Any, bucket: str, photo_key: str, feature: dict[str, Any], found: PlantsFound) -> None:
     """Write this plot's count into the photo's record of counts (also for a count kept before the record existed)."""
     key, name = _index_key(photo_key), _store_key(photo_key, feature)
-    entry = {"number": feature["properties"].get("number"), "plants": found.plants,
-             "counted_share": found.counted_share, "squares_counted": found.squares_counted,
-             "geometry": feature["geometry"], "method": found.method}
+    entry = {"number": feature["properties"].get("number"), "geometry": feature["geometry"],
+             **{part: getattr(found, part) for part in _IN_RECORD}}
     async with _index_locks.setdefault(key, asyncio.Lock()):
-        record = await counted(s3, bucket, photo_key)
+        record = await _record(s3, bucket, photo_key)
         if record.get(name) == entry:
             return
         record[name] = entry

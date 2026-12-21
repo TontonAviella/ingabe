@@ -1327,7 +1327,7 @@ def soil_facts(soil: Soil, today: date) -> dict[str, Any]:
     if position is not None:
         where = YEAR_PLACE_WORDS[position]
         short += f"; {where} of its own year"
-        parts["year"] = (f"At the photo's centre it reads {soil.centre:.0f}%; over the year before it ran from "
+        parts["year"] = (f"At the photo's centre soil moisture reads {soil.centre:.0f}%; over the year before it ran from "
                          f"{soil.year_low:.0f}% to {soil.year_high:.0f}%, so it is {where} of its own year.")
     if soil.first_estimate:
         parts["first"] = "This is FAO's first estimate; FAO replaces it with a steadier one about two months later."

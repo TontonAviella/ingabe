@@ -257,7 +257,10 @@ def test_a_map_that_cannot_be_read_is_said_so(photo):
 def test_field_outlines_count_and_measure_the_plots(photo):
     here = drone_cards.Here(photos=1, plots=_plot_set())
     answer = drone_cards.answer_card("field_outlines", _analysis(photo), "insurer", here)
-    assert answer["what"].startswith("Ingabe found 10 plots")
+    # how much of the photo the plots cover is said with them: "10 plots" alone reads as every plot there is
+    assert answer["what"].startswith("10 plots outlined, 7.9 ha of the 9.0 ha in this photo.")
+    assert answer["preview"] == "10 plots outlined, 7.9 ha of the 9.0 ha in this photo."
+    assert [row["value"] for row in answer["plot_list"]["rows"]] == ["0.79 ha"] * 10
     assert answer["overlay"]["kind"] == "plots"
     assert answer["overlay"]["geojson"]["features"][0]["properties"]["label"] == "Plot 1 · 0.79 ha"
 
@@ -719,7 +722,7 @@ def test_with_the_looks_off_and_nothing_named_the_crop_card_asks_for_names(photo
     plots = _plot_set()
     here = _no_looks(plots, fingerprinted=10)  # every plot fingerprinted, none checked: nothing to name them from
     answer = drone_cards.answer_card("crop_types", _analysis(photo), "farmer", here)
-    assert answer["status"] == drone_cards.READY and answer["progress"] is None
+    assert answer["status"] == drone_cards.PARTLY and answer["progress"] is None  # no crop named: not a whole answer
     assert answer["what"] == ("No crop is named yet in the 10 plots: Ingabe names a plot's crop from the plots people "
                               "check on the ground, and then the plots that look like them.")
     assert answer["how_sure"]["level"] == "low" and answer["how_sure"]["because"][0] == "No plot is checked on the ground yet"
@@ -974,7 +977,8 @@ def test_roles_read_in_their_voices():
 def _plots(*areas):
     features = [{"type": "Feature", "geometry": None, "properties": {"number": n + 1, "area_ha": area}}
                 for n, area in enumerate(areas)]
-    return types.SimpleNamespace(count=len(features), source="found", plots=lambda: [f["properties"] for f in features])
+    return types.SimpleNamespace(count=len(features), source="found", plots=lambda: [f["properties"] for f in features],
+                                 geojson={"type": "FeatureCollection", "features": features})
 
 
 def test_stand_count_is_offered_only_where_a_count_can_be_given(photo):
@@ -1008,23 +1012,35 @@ def test_a_sharp_photos_plots_are_counted_without_asking(photo):
     from src.services import background_jobs, field_facts
 
     sharp = dataclasses.replace(_analysis(photo), look=dataclasses.replace(_analysis(photo).look, resolution_cm=0.3))
-    fields = (field_facts.FieldFacts(number=1, name="Plot 1", area_ha=0.2, area_said="0.20 ha", plants_said="about 3,400 plants"),
+    fields = (field_facts.FieldFacts(number=1, name="Plot 1", area_ha=0.2, area_said="0.20 ha", plants_said="about 3,400 plants",
+                                     plants_about=3400, plants_per_m2=1.7),
               field_facts.FieldFacts(number=2, name="Plot 2", area_ha=0.4, area_said="0.40 ha"),
               field_facts.FieldFacts(number=3, name="Plot 3", area_ha=2.5, area_said="2.5 ha"))  # too large to count
     job = background_jobs.Job(state="running", parts_done=1, parts=2, started=0.0)
     counting = drone_cards.Here(plots=_plots(0.2, 0.4, 2.5), fields=fields, count_job=job)
     assert drone_cards.statuses(sharp, counting)["plant_count"] == drone_cards.WORKING
     answer = drone_cards.answer_card("plant_count", sharp, "farmer", counting)
-    assert answer["what"] == "The plants of 1 plot of 3 are counted. The others are being counted now."
-    assert answer["facts"] == [{"label": "Plot 1", "value": "about 3,400 plants"}]
-    assert answer["how_sure"]["because"] == ["Counted from the photo"]
+    assert answer["what"] == "Plot 1 holds about 1.7 plants a square metre. 1 plot is being counted now."
+    assert answer["overlay"]["kind"] == "plant_density"
+    assert [f["properties"]["said"] for f in answer["overlay"]["geojson"]["features"]] == ["3,400", "", ""]
+    assert [(a["label"], [p["number"] for p in a["plots"]]) for a in answer["plot_list"]["apart"]] == [
+        ("Being counted now", [2]), ("Larger than 0.5 ha, too large to count", [3])]
+    assert answer["how_sure"]["because"][0].startswith("Counted from the photo.")
     assert "Check the count" not in str(answer)  # that check reads photos of about 3 cm only
-    assert drone_cards._preview("plant_count", sharp, counting) == "Plot 1: about 3,400 plants. Counted from the photo."
+    assert drone_cards._preview("plant_count", sharp, counting) == "Plot 1 holds about 1.7 plants a square metre."
+    assert answer["ask_sage"][0]["label"] == "Show each plant counted in Plot 1"
     waiting = dataclasses.replace(counting, fields=(), count_job=None)
     assert drone_cards.statuses(sharp, waiting)["plant_count"] == drone_cards.PARTLY
     done = dataclasses.replace(counting, count_job=None, fields=(
-        fields[0], dataclasses.replace(fields[1], plants_said="about 9,000 plants"), fields[2]))
+        fields[0], dataclasses.replace(fields[1], plants_said="plants too small to count yet", no_number="too_small"), fields[2]))
+    # a plot that has its reason instead of a number is done with: nothing is left to count
     assert drone_cards.statuses(sharp, done)["plant_count"] == drone_cards.READY
+    assert drone_cards.answer_card("plant_count", sharp, "farmer", done)["what"] == (
+        "Plot 1 holds about 1.7 plants a square metre. 1 other plot has no number yet.")
+    # Sage is asked about a plot it can answer with a number, and about none when there is no such plot
+    none = dataclasses.replace(done, plots=_plots(0.4), fields=(dataclasses.replace(done.fields[1], number=1),))
+    assert drone_cards.answer_card("plant_count", sharp, "farmer", none)["ask_sage"] == []
+    assert drone_cards._preview("plant_count", sharp, none) == "The plants are too small to count yet."
 
 
 def test_the_cards_say_a_field_as_the_field_panel_and_sage_do(photo):
@@ -1189,9 +1205,11 @@ def test_the_satellite_card_says_the_views_own_sentences_and_links_to_the_layers
     answer = drone_cards.answer_card("satellite", analysis, "farmer", here)
     assert answer["status"] == drone_cards.READY and answer["progress"] is None
     # what is happening: greenness, its direction, and what the two show together, word for word as Sage says them
-    assert answer["what"] == " ".join([said["plants"]["parts"]["greenness"], said["plants"]["parts"]["change"], said["together"]])
+    # led by one plain sentence: "NDVI" is not the first thing a farmer should have to read
+    assert answer["what"] == " ".join(["Seen from the satellite, all of this land is green with crops or other plants.",
+                                       said["plants"]["parts"]["greenness"], said["plants"]["parts"]["change"], said["together"]])
     assert said["together"].startswith("Plants are filling in and the soil reads near the top of its year")
-    assert answer["preview"] == "From the satellite: NDVI 0.55 in the middle square, rising; soil moisture 69% for 1-10 Nov."
+    assert answer["preview"] == "100% of this land is green with plants, and rising; soil moisture 69% for 1-10 Nov."
     facts = {fact["label"]: fact["value"] for fact in answer["facts"]}
     assert facts == {"Plants, satellite (10 m squares)": "NDVI 0.55 in the middle square", "Seen": "100% on 19 Nov",
                      "Soil moisture, FAO estimate (100 m squares)": "69% (62% to 76%)", "For": "1-10 Nov, first estimate"}
@@ -1227,9 +1245,9 @@ def test_the_satellite_card_says_an_older_look_and_no_direction_plainly(photo):
     answer = drone_cards.answer_card("satellite", analysis, "agronomist", here)
     said = sv.words(here.satellite)
     assert said["together"] is None  # no direction: nothing is said of the two together
-    assert answer["what"] == " ".join([said["plants"]["parts"]["greenness"], said["soil"]["parts"]["year"]])
+    assert answer["what"].endswith(" ".join(["other plants.", said["plants"]["parts"]["greenness"], said["soil"]["parts"]["year"]]))
     assert any("holds an older look, drawn in grey" in reason for reason in answer["how_sure"]["because"])
-    assert answer["preview"] == "From the satellite: NDVI 0.55 in the middle square; soil moisture 69% for 1-10 Nov."
+    assert answer["preview"] == "100% of this land is green with plants; soil moisture 69% for 1-10 Nov."
     assert {f["label"]: f["value"] for f in answer["facts"]}["Seen"] == "67% on 19 Nov, 33% on 23 Oct"
 
 
@@ -1275,3 +1293,78 @@ def test_mixed_crops_a_person_named_are_on_the_map_and_in_the_answer(photo):
     badges = {f["properties"]["number"]: f["properties"].get("badge") for f in answer["overlay"]["geojson"]["features"]}
     assert badges[1] == "✓ Beans + Irish potato" and badges[3] == "✓ Beans"
     assert answer["field_check"]["max_crops"] == field_checks.MAX_CROPS
+
+
+def _warm(analysis):
+    return dataclasses.replace(analysis, look=dataclasses.replace(analysis.look, warm_light=True))
+
+
+def test_what_a_photo_cannot_tell_is_said_once_for_each_reason(photo):
+    """On Murambi seven cards each read "Can't tell yet", and some sent the reader to others that could not tell either
+    (Roger, 2026-12-21: how the app tells people things does not convince us)."""
+    here = drone_cards.Here(plots=_plot_set(), photos=1, vision_looks=False)
+    deck = drone_cards.build_deck(_warm(_analysis(photo)), "agronomist", here)
+    later = {group["why"]: set(group["cards"]) for group in deck["later"]}
+    assert later == {
+        "Ingabe's plant counters have not been tested on photos like this one.": {"plant_count"},
+        "The photo was taken in warm, low sun, so its colours cannot be judged.": {"plots_green", "weak_spots", "bare_ground"},
+        "These need a close look at the plants in each plot, which is turned off.": {"plot_problems", "plot_stage", "weeds"},
+        "This is the only photo of this place, so there is nothing to compare it with.": {"growth", "history"},
+        "This camera sees colour, not what is inside a leaf.": {"fertilizer", "learn_camera"},
+    }
+    # what Ingabe does not answer anywhere yet is not laid at the photo's door
+    held = set().union(*later.values())
+    assert held.isdisjoint({"pests", "yield", "spray"}) and set(deck["order"]) > held
+
+
+def test_a_second_photo_or_a_harvest_record_answers_the_past(photo):
+    analysis = _analysis(photo)
+    assert "history" in {c for g in drone_cards.build_deck(analysis, "farmer", drone_cards.Here(photos=1))["later"] for c in g["cards"]}
+    for here in (drone_cards.Here(photos=2), drone_cards.Here(photos=1, records=_records())):
+        later = {c for g in drone_cards.build_deck(analysis, "farmer", here)["later"] for c in g["cards"]}
+        assert "history" not in later
+
+
+def test_the_list_of_questions_keeps_its_order_while_the_days_set_changes(photo):
+    here = drone_cards.Here(plots=_plot_set())
+    decks = [drone_cards.build_deck(_analysis(photo), "farmer", dataclasses.replace(here, seed=s, seen=frozenset({"soil"})))
+             for s in range(1, 12)]
+    assert len({tuple(deck["order"]) for deck in decks}) == 1
+    assert len({tuple(card["id"] for card in deck["for_you"]) for deck in decks}) > 1
+    assert sorted(decks[0]["order"]) == sorted(card["id"] for s in decks[0]["services"] for card in s["cards"])
+
+
+def test_no_question_about_water_or_seeds_promises_more_than_its_answer():
+    """"Is water stress showing anywhere?" was answered with one figure for the whole area, and "Did enough seeds come up?"
+    with plants a square metre: only the reader knows what was sown."""
+    asked = [words for card in ("water", "plant_count")
+             for words in (*drone_cards._CARD_BY_ID[card].questions,
+                           *(q for role in drone_cards._ROLE_WORDS.values() for q in role.get(card, ())))]
+    assert len(asked) >= 9
+    assert all(words.startswith(("How much water", "How many plants")) for words in asked), asked
+
+
+def test_the_soil_estimate_is_said_before_its_figures(photo, monkeypatch):
+    def estimate(ph, low, high):
+        entry = {"label": "pH", "value": ph, "unit": None, "likely_range": (low, high)}
+        monkeypatch.setattr(drone_cards.isdasoil_service, "query_soil_point",
+                            lambda *a, **k: {"status": "success", "properties": {"ph": entry}})
+        return drone_cards.answer_card("soil", _analysis(photo), "farmer", drone_cards.Here())["what"]
+
+    # said to be acid only when the whole likely range lies below the guide
+    assert estimate(5.28, 5.11, 5.45).startswith("The soil here is probably acid: pH about 5.3.")
+    assert estimate(5.4, 5.1, 5.7).startswith("The soil here may be acid: pH about 5.4.")
+    assert estimate(6.2, 5.9, 6.4).startswith("The soil here is probably not acid: pH about 6.2.")
+
+
+def test_each_plot_of_the_outlines_brings_what_else_is_known_of_it(photo):
+    from src.services import field_facts
+
+    plots = _plot_set()
+    fields = tuple(field_facts.FieldFacts(n, f"Plot {n}", 0.05, "490 m²", plants_said=said)
+                   for n, said in ((1, "about 3,500 plants"), (2, "plants too small to count yet")))
+    rows = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer",
+                                   drone_cards.Here(plots=plots, fields=fields))["plot_list"]["rows"]
+    known = {row["number"]: (row["value"], row["more"]) for row in rows}
+    assert known[1] == ("490 m²", "about 3,500 plants") and known[2] == ("490 m²", "plants too small to count yet")
+    assert known[3][1] == ""  # nothing known of it but its size

@@ -30,6 +30,7 @@ from src.services import (
     plant_finder,
     record_links,
     satellite_view,
+    sharp_plants,
 )
 from src.structures import async_read_conn
 from src.tools.geojson_transport import geojson_layer_update
@@ -263,7 +264,8 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     covers when that is not all of it), never a longer one, and the field's size as `size` gives it. The
     map shows a ring around each plant counted; other green is drawn only with show_other_green, so set that
     when, and only when, the person asks where the weeds, grass or other green are; "remove the grass" or "show
-    only the plants" means call again without it.
+    only the plants" means call again without it. When `status` is "no_number", most of the green in the plot is not
+    known as crop plants: say `say_it_as` and `why`, and give no number, not even a rough one.
 
     WHEN TO USE: "how many plants are in plot 175", "count the maize in this plot", "where are the weeds in
     this plot", stand counts.
@@ -329,9 +331,15 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     # What a reader must get at a glance: one number, and a ring around each plant it counts, with the plant visible
     # inside its ring. Other green is drawn only when asked for: unasked, it buries the plants. The number is said
     # to two figures ("about 700"): the total was within 18% in the test, so "702" would claim what was not measured.
-    about = plants_about(found.plants)
+    why = field_facts.no_number(vars(found), feature["properties"].get("bare_share"))
+    if why and not args.show_other_green:
+        return {"status": "no_number", "plot": name, "same_number_other_land": other_meaning, "crop_seen": look,
+                "size": _size_told(feature["properties"]["area_ha"]), "say_it_as": field_facts.NO_NUMBER_SAID[why],
+                "why": NO_NUMBER_WHY[why]}
+    about = None if why else plants_about(found.plants)
     points = points_drawn(found.points, args.show_other_green)
-    said = field_facts.plants_said(found.plants, found.counted_share)  # the words every surface uses
+    said = (field_facts.NO_NUMBER_SAID[why] if why  # the words every surface uses
+            else field_facts.plants_said(found.plants, found.counted_share))
     by_itself = found.seen is not None  # a sharp photo: rings are the plants seen, fewer than the plants standing
     items = [{"label": "each ring is a plant seen in the photo" if by_itself else "each ring is one plant, found by its shape",
               "color": SPOT_COLOUR}]
@@ -339,7 +347,8 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
         items.append({"label": f"{found.other_green:,} other green (weed, grass or bush; which is not known)",
                       "color": OTHER_GREEN_COLOUR})
     # The map opens close enough to see each plant in its ring; zooming out shows the whole plot.
-    async with kue_ephemeral_action(meta.conversation_id, f"Drawing about {about:,} plants found in {name}",
+    drawing = f"Drawing about {about:,} plants found in {name}" if about is not None else f"Drawing the green seen in {name}"
+    async with kue_ephemeral_action(meta.conversation_id, drawing,
                                     bounds=_close_view(feature)) as payload:
         payload.updates["add_geojson_layer"] = geojson_layer_update(
             source_id=f"plants-{args.plot_number}-{uuid.uuid4().hex[:6]}",
@@ -359,7 +368,9 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
         "size": _size_told(feature["properties"]["area_ha"]),
         "other_green_spots": found.other_green,
         "counted_share_of_plot": found.counted_share,
-        "plants_per_ha_in_counted_part": field_facts.about(found.per_ha) if found.per_ha is not None else None,
+        "why_no_number": NO_NUMBER_WHY[why] if why else None,
+        "plants_per_ha_in_counted_part": (field_facts.about(found.per_ha)
+                                          if found.per_ha is not None and not why else None),
         "parts_refused": found.squares_refused,
         "parts_counted": found.squares_counted,
         # the person's own count in parts of this field the app chose (Check the count, on the field's panel); say it
@@ -373,6 +384,15 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
         "how_sure": plant_finder.HOW_SURE[found.method],
         "source": "Ingabe plant finder on the drone photo",
     }
+
+
+# Why a plot has no number (field_facts.no_number), for the person who asks: what was seen, and what is not known.
+NO_NUMBER_WHY = {
+    sharp_plants.TOO_SMALL: ("Most of the green here is not known to be crop plants, and nine tenths of the ground or more "
+                             "is bare: the plants are too small. The counter misses most plants under about 10 cm wide."),
+    sharp_plants.OTHER_GREEN: ("Most of the green here is not known to be crop plants. It can be grass, weeds, bushes or a "
+                               "crop the counter does not know; which one is not known."),
+}
 
 
 # How long Sage waits for a sharp photo's plot to be counted, so the number and its rings come in the same answer:

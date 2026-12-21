@@ -274,6 +274,7 @@ async def _with_facts(rows: list[dict[str, Any]], s3: Any, bucket: str, key: str
     except Exception:
         logger.exception("field taps: the facts of the kept fields could not be read")
     return [{**row, "facts": {"name": known[row["id"]].name, "area_said": known[row["id"]].area_said, "plants_said": known[row["id"]].plants_said,
+                              "no_number": known[row["id"]].no_number,
                               "crops_said": known[row["id"]].crops_said,
                               "crops": list(named[row["number"]].crops) if row["number"] in named else [],
                               "checked_said": known[row["id"]].checked_said,
