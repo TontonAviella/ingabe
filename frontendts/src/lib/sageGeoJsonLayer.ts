@@ -23,7 +23,7 @@ export function addSageGeoJsonLayer(map: MLMap, gl: GeoJsonLayerUpdate, data: un
   const strokeColour = style.stroke_color || '#1a1a1a';
   const metadata = style.legend ? { 'mundi:legend': style.legend } : undefined;
   if (style.geometry === 'point' && gl.source_id.startsWith('plants-')) {
-    // a count's plants (source ids of counts: src/tools/drone_photo_tools.py), drawn as the map's own rings are
+    // a count's plants (source ids of counts: src/tools/drone_photo_tools.py), drawn as rings (./plantRings.ts)
     map.addLayer({
       id: `${gl.source_id}-points`,
       type: 'circle',
