@@ -653,7 +653,7 @@ describe('outlining a field by tapping it', () => {
     // the panel asks again by itself until the count is there
     server.kept[0] = { ...server.kept[0], facts: { area_said: '0.18 ha', plants_said: 'about 3,400 plants', checked_said: null } };
     more.plants_counting = false;
-    await vi.waitFor(() => expect(card()?.Plants).toBe('about 3,400 plants | Counted from the photo'), 5_000);
+    await vi.waitFor(() => expect(card()?.Plants).toBe('about 3,400 | Counted from the photo'), 5_000);
     // a plot whose plants cannot be counted says so, and is not said to have been counted
     const none = { area_said: '0.18 ha', plants_said: 'plants too small to count yet', checked_said: null, no_number: 'too_small' };
     server.kept[0] = { ...server.kept[0], facts: none };
@@ -684,7 +684,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     m.clickOn('a');
     await vi.waitFor(() => expect(byButton('Check the count')).not.toBeNull());
-    expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'about 700 plants' });
+    expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'about 700' });
     click(byButton('Check the count') as HTMLButtonElement);
     const asks = 'The app ringed 3 plants in this part of Field 3. Is every ring on a plant, and every plant in a ring?';
     await vi.waitFor(() => expect(byText(asks)).not.toBeNull());

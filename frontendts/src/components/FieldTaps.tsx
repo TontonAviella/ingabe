@@ -23,6 +23,7 @@ import {
 } from '@/hooks/useFieldTaps';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
 import { outlineFill, useOutlines } from '@/hooks/useOutlines';
+import type { HandLine } from '@/lib/handLine';
 import { hectares as ha } from '@/lib/hectares';
 import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
@@ -114,7 +115,7 @@ function keptOnLand(kept: KeptOutline[], selected: string | null): GeoJSON.Featu
 
 /** The field being outlined: the outlines offered or the one picked, its own line once the reader moved or drew it (with a
  * dot on each corner while they do), and the taps that made it. */
-function outlining({ taps, outlines }: Step, pick: number | null, ring: Corner[] | null, moving: boolean): GeoJSON.Feature[] {
+function outlining({ taps, outlines }: Step, pick: number | null, ring: Corner[] | null, moving: HandLine | null): GeoJSON.Feature[] {
   const colour =
     CHOICE_COLOURS[
       Math.max(
@@ -129,7 +130,7 @@ function outlining({ taps, outlines }: Step, pick: number | null, ring: Corner[]
           : [],
       )
     : moving
-      ? movingLine(ring, colour)
+      ? movingLine(moving, colour)
       : [{ type: 'Feature', geometry: closed(ring), properties: { colour, width: 3 } }];
   return [
     ...lines,
@@ -261,7 +262,7 @@ export function FieldTaps({
     type: 'FeatureCollection',
     features: [
       ...keptOnLand(doing === 'line' ? kept.filter((k) => k.id !== selected?.id) : kept, selected?.id ?? null),
-      ...(step ? outlining(step, pick, ring, mode === 'move') : []),
+      ...(step ? outlining(step, pick, ring, mode === 'move' ? line.shape : null) : []),
     ],
   };
   useOutlines(map, SOURCE, prepared && !(answerOnPhoto && mode === 'off' && !selected) ? onLand : null);

@@ -33,7 +33,7 @@ _STORE_PREFIX = "plot_corrections/v1"
 # and both keep their lines.
 NEIGHBOUR = 0.05
 LEFT_OVER = 0.2  # of a plot, beside the outlines people drew on it: with less than this left, they drew that plot
-SLIVER_M = 0.5  # a strip of land narrower than twice this is two lines that do not meet, not land
+SLIVER_M = 1.0  # a strip narrower than twice this along a line a person drew is two lines that do not meet, not land
 
 LINE, OFF, NAME = "line", "off", "name"  # what a person can change of a plot
 

@@ -114,6 +114,15 @@ def test_a_field_drawn_over_a_whole_plot_stands_for_it(farm):
     assert left.taken_off == ()  # nobody said Plot 1 is no field, so nothing asks to be put back
 
 
+def test_a_thin_strip_beside_a_persons_line_is_not_kept_as_land_of_the_plot(farm):
+    """Murambi: Plot 13 kept a strip under 2 m wide around the end of Field 1, which was drawn inside its edge."""
+    farm.outline(_land(11.5, 8, 38, 72))  # in Plot 1, 1.5 m from its west edge
+    strip_gone = farm.by_name()["Plot 1"]["area_ha"]
+    assert strip_gone == pytest.approx(0.64 - 0.266 - 0.0105, abs=0.0015)
+    farm.outline(_land(13, 8, 37, 72))  # 3 m from it: a terrace can be that narrow, so it stays
+    assert farm.by_name()["Plot 1"]["area_ha"] == pytest.approx(0.64 - 0.259, abs=0.0015)
+
+
 def test_two_lines_along_one_edge_leave_both_plots_as_they_are(farm):
     farm.outline(_land(10, 189, 80, 40))  # south of Plot 4, drawn 1 m over its edge
     plots = farm.by_name()

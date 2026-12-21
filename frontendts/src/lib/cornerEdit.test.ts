@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { corners, fewCorners, grabbed, merged } from '@/lib/cornerEdit';
+import { corners, fewCorners, grabbed, onNeighbour } from '@/lib/cornerEdit';
 import type { Pixel } from '@/lib/traceEdge';
 
 // A 100 by 100 square whose sides are made of many small steps that wobble by `wobble`, as a model draws it.
@@ -80,11 +80,9 @@ describe('moving an outline by its corners', () => {
   });
 
   it('a corner let go on its neighbour is removed, but never the third last', () => {
-    const five = ['a', 'b', 'c', 'd', 'e'];
     const places = [...square.slice(0, 2), { x: 104, y: 3 }, ...square.slice(2)];
-    expect(merged(five, places, 2, 12)).toEqual(['a', 'b', 'd', 'e']); // on the corner before it
-    expect(merged(five, places, 4, 12)).toBe(five); // far from both neighbours
-    const three = ['a', 'b', 'c'];
-    expect(merged(three, [square[0], { x: 1, y: 1 }, square[2]], 1, 12)).toBe(three);
+    expect(onNeighbour(places, 2, 12)).toBe(true); // on the corner before it
+    expect(onNeighbour(places, 4, 12)).toBe(false); // far from both neighbours
+    expect(onNeighbour([square[0], { x: 1, y: 1 }, square[2]], 1, 12)).toBe(false);
   });
 });

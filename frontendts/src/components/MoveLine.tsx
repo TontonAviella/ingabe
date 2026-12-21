@@ -39,15 +39,15 @@ export function MoveLine({
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const measure = useMemo(() => (moved: Corner[]) => measureMovedLine(layerId, { was }, moved), [layerId, was]);
-  const { ring, area, canUndo, start, undoLast } = useLineMove({ map, on: !saving, measure, say: setProblem });
+  const { shape, ring, area, canUndo, start, undoLast } = useLineMove({ map, on: !saving, measure, say: setProblem });
   // biome-ignore lint/correctness/useExhaustiveDependencies: the line is taken hold of once
   useEffect(() => {
     start(was.coordinates[0].slice(0, -1) as Corner[], areaHa);
     showOutline(map, was, centre);
   }, []);
   const drawn = useMemo<GeoJSON.FeatureCollection | null>(
-    () => ring && { type: 'FeatureCollection', features: movingLine(ring, COLOUR) },
-    [ring],
+    () => shape && { type: 'FeatureCollection', features: movingLine(shape, COLOUR) },
+    [shape],
   );
   useOutlines(map, 'move-line', drawn);
 

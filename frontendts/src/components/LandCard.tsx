@@ -32,8 +32,8 @@ export function landFacts(
     { label: 'Size', value: more.size, note: more.sizeNote },
     {
       label: 'Plants',
-      // "plants too small to count yet" stands beside the word Plants here
-      value: facts?.plants_said?.replace(/^plants /, '') ?? (more.counting ? 'being counted…' : null),
+      // "about 700 plants" and "plants too small to count yet" stand beside the word Plants here
+      value: facts?.plants_said?.replace(/^plants | plants$/, '') ?? (more.counting ? 'being counted…' : null),
       note: more.countedByItself && facts?.plants_said && !facts.no_number ? 'Counted from the photo' : null,
     },
     { label: 'Crop', value: facts?.crops_said },

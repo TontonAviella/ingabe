@@ -18,7 +18,8 @@ not move the line of a field once it was kept, and could correct nothing in the 
 4. A field a person outlined (`field_taps`) is one more plot of the photo, said as "Field 7" everywhere. Inside a plot
    set it goes by `FIELDS_FROM` + its number, which no screen, file or question to Sage ever shows.
 5. No land is in two plots. A person's field takes its land out of every plot it lies on; a plot whose line a person
-   moved takes it out of the plots nobody touched. The largest piece left stays the plot. With under a fifth of it left,
+   moved takes it out of the plots nobody touched. The largest piece left stays the plot, without strips under 2 m wide
+   beside the person's line (`SLIVER_M`): those are two lines that do not meet. With under a fifth of it left,
    or under 100 m2 (`LEFT_OVER`, `drone_plots.MIN_PLOT_M2`), the person drew that plot: their outline stands for it.
 6. Two lines drawn along one edge never meet exactly. Outlines that share under 5% of the smaller one (`NEIGHBOUR`)
    are neighbours: both keep their lines.

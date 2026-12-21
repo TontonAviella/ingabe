@@ -272,7 +272,7 @@ describe('the plots Ingabe found, in Fields', () => {
 
     click(byButton(/^Plot 1/) as HTMLButtonElement);
     await vi.waitFor(() => expect(title()).toBe('Plot 1'));
-    expect(byText('about 900 plants')).not.toBeNull();
+    expect(byText('about 900')).not.toBeNull();
     expect(byButton(/^Plot 2/)).toBeNull(); // the list waits behind the card
     expect(m.picked()).toBe(1);
 
