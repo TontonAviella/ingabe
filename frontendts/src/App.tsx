@@ -152,7 +152,8 @@ function App() {
       <Provider>
         <OfflineBanner />
         <AppContent />
-        <Toaster />
+        {/* at the top: at the bottom of a map it lies on the question box */}
+        <Toaster position="top-center" />
       </Provider>
     </QueryClientProvider>
   );
