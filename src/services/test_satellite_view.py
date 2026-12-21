@@ -898,39 +898,28 @@ def test_a_field_takes_the_middle_of_the_whole_squares_inside_it_and_says_their_
     assert field is not None and (field.whole, field.squares) == (16, 16)
     assert field.ndvi == pytest.approx(0.60)  # the middle, so the one square reading 0.05 does not move it
     assert field.day == TODAY - timedelta(days=4) and field.older is False
-    short, sentences = sv.field_words(field, TODAY)
-    assert short == "satellite NDVI 0.60 on 19 Nov"
-    assert sentences is not None and sentences.startswith(
-        "From the satellite (Sentinel-2): NDVI 0.60 on 19 Nov, the middle of the 16 whole 10 m squares inside this field.")
+    assert sv.field_words(field, TODAY).ndvi == "satellite NDVI 0.60 on 19 Nov"
 
 
-def test_a_field_too_small_for_the_squares_gets_no_ndvi_and_is_told_why():
+def test_a_field_too_small_for_the_squares_gets_no_ndvi():
     seen = _view(_two_looks(), _soil_over_the_photo())
     field = sv.field_seen(seen, _field(103, 103, 25, 25))  # one square lies wholly inside
     assert field is not None and field.whole == 1 and field.ndvi is None
-    short, sentences = sv.field_words(field, TODAY)
-    assert short is None
-    assert sentences is not None and "holds 1 of the satellite's 10 m squares whole, too few for an NDVI of its own (it takes 4)" in sentences
+    assert sv.field_words(field, TODAY).ndvi is None
     nothing = sv.field_seen(seen, _field(303, 303, 12, 12))
-    assert nothing is not None and nothing.whole == 0
-    assert "holds none of the satellite's 10 m squares whole" in (sv.field_words(nothing, TODAY)[1] or "")
+    assert nothing is not None and nothing.whole == 0 and sv.field_words(nothing, TODAY).ndvi is None
 
 
 def test_a_field_under_an_older_look_says_so_and_one_across_two_looks_uses_one_day_only():
     seen = _view(_two_looks(), _soil_over_the_photo())
     old = sv.field_seen(seen, _field(1203, 103, 60, 60))
     assert old is not None and old.ndvi == pytest.approx(0.30) and old.older is True
-    short, sentences = sv.field_words(old, TODAY)
-    assert short == "satellite NDVI 0.30 on 14 Oct, an older look"
-    assert "That is weeks older than the look most of the photo has, so do not read it against fields seen later." in (sentences or "")
+    assert sv.field_words(old, TODAY).ndvi == "satellite NDVI 0.30 on 14 Oct, an older look"
     # 7 columns of fresh look and 4 of old inside it: the figure is the fresh squares alone, never a mix of two
     # crop moments
     across = sv.field_seen(seen, _field(923, 103, 120, 60))
     assert across is not None and across.ndvi == pytest.approx(0.60) and across.day == TODAY - timedelta(days=4)
     assert (across.squares, across.whole) == (35, 55)
-    # and it says how much of the field it rests on
-    assert "the middle of 35 of the 55 whole 10 m squares inside this field (the others had no clear look that day)" in (
-        sv.field_words(across, TODAY)[1] or "")
 
 
 def test_squares_seen_only_through_haze_are_left_out_of_a_fields_figure():
@@ -940,8 +929,7 @@ def test_squares_seen_only_through_haze_are_left_out_of_a_fields_figure():
     hazy = sv.Plants(plants.grid, plants.ndvi, plants.seen, haze, None, 3)
     field = sv.field_seen(_view(hazy, _soil_over_the_photo()), _field(3, 3, 64, 64))
     assert field is not None and field.whole == 25 and field.squares == 0 and field.ndvi is None
-    assert "no NDVI for this field yet; too few of its 10 m squares had a clear look on one day" in (
-        sv.field_words(field, TODAY)[1] or "")
+    assert sv.field_words(field, TODAY).ndvi is None
 
 
 def test_a_field_reads_the_soil_square_under_its_middle_as_the_seasons_level_not_its_own():
@@ -951,9 +939,8 @@ def test_a_field_reads_the_soil_square_under_its_middle_as_the_seasons_level_not
     assert west is not None and east is not None
     assert west.soil is not None and east.soil is not None and west.soil < east.soil  # wetter to the east
     assert west.period == "2026-11-D1"
-    sentences = sv.field_words(west, TODAY)[1] or ""
-    assert f"Soil moisture {west.soil:.0f}% for 1-10 Nov in the 100 m square under its middle (FAO estimate): the "\
-           "season's level, not this field's own reading." in sentences
+    assert sv.field_words(west, TODAY).soil == f"{west.soil:.0f}% for 1-10 Nov"
+    assert sv.SOIL_AROUND == "The 100 m around it, seen by satellite (FAO estimate)"  # never read as the field's own
     off_the_grid = {"type": "Polygon", "coordinates": [[[31.0, -1.0], [31.001, -1.0], [31.001, -1.001], [31.0, -1.001], [31.0, -1.0]]]}
     away = sv.field_seen(seen, off_the_grid)
     assert away is not None and away.soil is None and away.whole == 0
@@ -1034,13 +1021,11 @@ def test_a_field_under_a_newer_look_than_the_photos_main_one_says_so():
     seen = _view(_newer_beside_older_main(), _soil_over_the_photo())
     fresh = sv.field_seen(seen, _field(1203, 103, 60, 60))
     assert fresh is not None and fresh.ndvi == pytest.approx(0.60) and fresh.newer is True and fresh.older is False
-    short, sentences = sv.field_words(fresh, TODAY)
-    assert short == "satellite NDVI 0.60 on 19 Nov, a newer look"
-    assert "That is weeks newer than the look most of the photo has, so do not read it against fields seen earlier." in (sentences or "")
+    assert sv.field_words(fresh, TODAY).ndvi == "satellite NDVI 0.60 on 19 Nov, a newer look"
     # a field under the main look says neither
     main = sv.field_seen(seen, _field(203, 103, 60, 60))
     assert main is not None and not main.newer and not main.older
-    assert sv.field_words(main, TODAY)[0] == "satellite NDVI 0.35 on 23 Oct"
+    assert sv.field_words(main, TODAY).ndvi == "satellite NDVI 0.35 on 23 Oct"
 
 
 def test_whole_squares_are_found_by_exact_geometry_also_along_a_straight_edge_and_in_a_field_that_bends():

@@ -75,4 +75,15 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
       map.off('idle', apply);
     };
   }, [map, name, shown]);
+  // the outlines go with whatever drew them
+  useEffect(
+    () => () => {
+      try {
+        (map?.getSource(name) as GeoJSONSource | undefined)?.setData(EMPTY);
+      } catch {
+        /* the map went first */
+      }
+    },
+    [map, name],
+  );
 }

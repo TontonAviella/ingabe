@@ -157,7 +157,7 @@ import { panelPadding } from '@/components/CardAnswer';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
 import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
-import { FieldTaps } from '@/components/FieldTaps';
+import { FieldTaps, type FieldWork } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
@@ -329,13 +329,18 @@ export default function MapLibreMap({
   // Incremented each time the map is destroyed/recreated so dependent effects
   // (controls, basemap, click handler) re-attach to the new map instance.
   const [mapInstanceId, setMapInstanceId] = useState(0);
-  const [tappingField, setTappingField] = useState(false);
+  // the reader is at work on the photo itself: outlining a field, or moving the line of one or of a plot Ingabe found
+  const [fieldAtWork, setFieldAtWork] = useState<FieldWork>(null);
+  const [movingPlot, setMovingPlot] = useState(false);
+  const tappingField = fieldAtWork !== null || movingPlot;
   // an answer to a question is drawn on the photo: the close-look bubbles step off it, as while a field is outlined
   const [answerOnPhoto, setAnswerOnPhoto] = useState(false);
   const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
-  // a field is being outlined, or one is picked: the plots Ingabe found step off the land
-  const [fieldInUse, setFieldInUse] = useState(false);
+  const [fieldInUse, setFieldInUse] = useState(false); // a field is being outlined, or one is picked
+  // the land whose card is open in Fields, one of the reader's fields or a plot Ingabe found: the question box asks about it
   const [pickedField, setPickedField] = useState<{ name: string; about: string } | null>(null);
+  const [pickedPlot, setPickedPlot] = useState<{ name: string; about: string } | null>(null);
+  const picked = pickedField ?? pickedPlot;
   const [photoAsks, setPhotoAsks] = useState<AskSage[] | null>(null);
   const [place, setPlace] = useState<string[]>([]);
   const borders = useKeptSwitch('mundi.adminOutlines', true);
@@ -1828,7 +1833,7 @@ export default function MapLibreMap({
     const photo = (mapData?.layers ?? []).find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id));
     if (photo) rememberAsked(`/api/layer/${encodeURIComponent(photo.id)}`, question);
     leaveAskBox();
-    askSage(pickedField ? `${pickedField.about} ${question}` : question);
+    askSage(picked ? `${picked.about} ${question}` : question);
   };
 
   // Handle input submission
@@ -1919,6 +1924,9 @@ export default function MapLibreMap({
               onAskSage={askSage}
               onAnswerOnPhoto={setAnswerOnPhoto}
               fieldInUse={fieldInUse}
+              fieldAtWork={fieldAtWork}
+              onPlotPicked={setPickedPlot}
+              onPlotMoving={setMovingPlot}
               onAsks={setPhotoAsks}
               offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
             />
@@ -1988,17 +1996,19 @@ export default function MapLibreMap({
             map={mapRef.current}
             layers={mapData?.layers ?? []}
             hiddenLayerIDs={hiddenLayerIDs}
-            onTapping={setTappingField}
+            onTapping={setFieldAtWork}
             onBusy={onFieldInUse}
             onPicked={setPickedField}
             onAskSage={askSage}
             answerOnPhoto={answerOnPhoto}
+            plotPicked={pickedPlot !== null}
+            paused={movingPlot}
           />
         </ToolSlot>
         <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
         {oneDrawer && drawer.active !== 'sage' && !tappingField && (
           <AskBar
-            placeholder={`Ask about ${pickedField ? `${pickedField.name}…` : askAbout}`}
+            placeholder={`Ask about ${picked ? `${picked.name}…` : askAbout}`}
             value={inputValue}
             onChange={setInputValue}
             onAsk={askOwn}

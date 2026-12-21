@@ -1,0 +1,89 @@
+import type { Map as MLMap } from 'maplibre-gl';
+import { useEffect, useMemo, useState } from 'react';
+import { type Corner, measureMovedLine } from '@/hooks/useFieldTaps';
+import { movingLine, useLineMove } from '@/hooks/useLineMove';
+import { useOutlines } from '@/hooks/useOutlines';
+import { hectares } from '@/lib/hectares';
+import { PLAIN, STRONG } from '@/lib/landButtons';
+import type { ServerError } from '@/lib/serverError';
+import { showOutline } from '@/lib/showOutline';
+
+const COLOUR = '#f5a524'; // the picked land's, as in Fields
+
+/** The line of a field or a plot that is on the map, moved to its true edge: it carries a dot on each corner, the server
+ * measures it as it moves, and nothing changes until it is kept. */
+export function MoveLine({
+  map,
+  layerId,
+  name,
+  outline,
+  areaHa,
+  areaSaid,
+  centre,
+  onKeep,
+  onClose,
+}: {
+  map: MLMap | null;
+  layerId: string;
+  name: string;
+  outline: GeoJSON.Polygon;
+  areaHa: number;
+  /** Its size as the card says it; the moved line's is said in the same unit. */
+  areaSaid: string;
+  centre: [number, number];
+  /** Resolves once the line is kept and the map shows it; rejects with the server's reason. */
+  onKeep: (line: Corner[]) => Promise<unknown>;
+  onClose: () => void;
+}) {
+  const [was] = useState(outline); // the line as it was when the reader took hold of it, whatever is read meanwhile
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const measure = useMemo(() => (moved: Corner[]) => measureMovedLine(layerId, { was }, moved), [layerId, was]);
+  const { ring, area, canUndo, start, undoLast } = useLineMove({ map, on: !saving, measure, say: setProblem });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the line is taken hold of once
+  useEffect(() => {
+    start(was.coordinates[0].slice(0, -1) as Corner[], areaHa);
+    showOutline(map, was, centre);
+  }, []);
+  const drawn = useMemo<GeoJSON.FeatureCollection | null>(
+    () => ring && { type: 'FeatureCollection', features: movingLine(ring, COLOUR) },
+    [ring],
+  );
+  useOutlines(map, 'move-line', drawn);
+
+  const keep = () => {
+    if (!ring) return;
+    setSaving(true);
+    onKeep(ring).then(onClose, (error: ServerError) => {
+      setProblem(error.message);
+      setSaving(false);
+    });
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="m-0 flex items-baseline justify-between gap-3 text-[17px] leading-snug font-semibold">
+        {name}
+        <span className="shrink-0 text-[14px] text-fg-soft tabular-nums">{area === null ? '' : hectares(area, areaSaid)}</span>
+      </h3>
+      <p role="status" className="m-0 text-[14px] leading-snug">
+        {saving ? 'Keeping your line…' : 'Drag a dot to the true corner. Drag the line itself to add a corner.'}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={STRONG} disabled={saving || !canUndo || area === null} onClick={keep}>
+          Keep this line
+        </button>
+        <button type="button" className={PLAIN} disabled={saving || !canUndo} onClick={undoLast}>
+          Undo last
+        </button>
+        <button type="button" className={PLAIN} disabled={saving} onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+      {problem && (
+        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,247 @@
+import { ChevronLeft } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
+import type { LandFacts } from '@/hooks/useFieldTaps';
+import { PLAIN, STRONG } from '@/lib/landButtons';
+import type { ServerError } from '@/lib/serverError';
+import { type CropOption, CropPicker } from './CropPicker';
+import { useInDrawer } from './MapDrawer';
+
+// One card for a piece of land, whoever drew it: a field the reader outlined or a plot Ingabe found. The same facts in
+// the same places, and the same things a person who stands on it can put right: what grows there, its line, its name,
+// or that it is no field (Roger, 2026-12-22). Until then only the reader's own fields had a card.
+
+export interface LandFact {
+  label: string;
+  value?: string | null;
+  note?: string | null;
+}
+
+/** What is known of a piece of land, each thing on a line of its own; what is not known has none. */
+export function landFacts(
+  facts: LandFacts | undefined,
+  more: {
+    size: string;
+    sizeNote?: string | null;
+    /** The photo is sharp enough that its plants are counted without anyone asking; `counting` while that goes on. */
+    countedByItself?: boolean;
+    counting?: boolean;
+    cover?: { share: number | null; why_not: string | null };
+  },
+): LandFact[] {
+  return [
+    { label: 'Size', value: more.size, note: more.sizeNote },
+    {
+      label: 'Plants',
+      // "plants too small to count yet" stands beside the word Plants here
+      value: facts?.plants_said?.replace(/^plants /, '') ?? (more.counting ? 'being counted…' : null),
+      note: more.countedByItself && facts?.plants_said && !facts.no_number ? 'Counted from the photo' : null,
+    },
+    { label: 'Crop', value: facts?.crops_said },
+    {
+      label: 'Green cover',
+      value: typeof more.cover?.share === 'number' ? `${Math.round(more.cover.share * 100)}%` : null,
+      note: more.cover?.why_not,
+    },
+    { label: 'Health', value: facts?.health_said, note: facts?.health_note },
+    { label: 'Warmth', value: facts?.temperature_said, note: facts?.temperature_note },
+    { label: 'Satellite', value: facts?.satellite_said },
+    { label: 'Soil moisture', value: facts?.soil_said, note: facts?.soil_note },
+  ].filter((fact) => fact.value || fact.note);
+}
+
+export function LandCard({
+  name,
+  called,
+  known,
+  crops,
+  ownName,
+  nameNote,
+  off,
+  onBack,
+  onCrops,
+  onMoveLine,
+  onName,
+  onTakeOff,
+  onAsk,
+  children,
+}: {
+  /** "Nursery · field 7": the farm's own name for it and the number it always keeps. */
+  name: string;
+  /** What it is without that name: "Field 7", "Plot 12". */
+  called: string;
+  known: LandFact[];
+  /** What can be said to grow there; null where nothing can. */
+  crops: { options: CropOption[]; most: number; named: string[] } | null;
+  ownName: string | null;
+  /** What a name does, under the box it is typed in. */
+  nameNote: string;
+  /** Taking it off: its button and, where that cannot be undone, what is asked first and the button that does it. */
+  off: { button: string; sure?: { ask: string; yes: string } };
+  onBack?: () => void;
+  // Each resolves once the server has it, and rejects with the server's reason; without one the card has no such button.
+  onCrops?: (crops: string[]) => Promise<unknown>;
+  onMoveLine?: () => void;
+  onName?: (name: string) => Promise<unknown>;
+  onTakeOff?: () => Promise<unknown>;
+  /** Sends a question about this land to Sage. */
+  onAsk?: (question: string) => void;
+  /** What only some land has: its flights, its documents. */
+  children?: ReactNode;
+}) {
+  const inDrawer = useInDrawer();
+  const [step, setStep] = useState<'crops' | 'name' | 'off' | null>(null);
+  const [typed, setTyped] = useState('');
+  const [question, setQuestion] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const go = (next: typeof step) => {
+    setStep(next);
+    setProblem(null);
+  };
+  const save = (work: Promise<unknown>) => {
+    setSaving(true);
+    work
+      .then(
+        () => go(null),
+        (error: ServerError) => setProblem(error.message),
+      )
+      .finally(() => setSaving(false));
+  };
+  const cropsNamed = !!crops?.named.length;
+  return (
+    <div className="flex flex-col gap-3">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="-mb-2 -ml-1 inline-flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-full pr-3 text-[14px] font-semibold text-caramel hover:bg-white/5 sm:min-h-9"
+        >
+          <ChevronLeft className="size-5" aria-hidden="true" /> All fields
+        </button>
+      )}
+      <h3 className="m-0 text-[17px] leading-snug font-semibold">{name}</h3>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[14px] leading-snug">
+        {known.map(({ label, value, note }) => (
+          <div key={label} className="contents">
+            <dt className="text-fg-muted">{label}</dt>
+            <dd className="m-0">
+              {value && <span className="font-semibold">{value}</span>}
+              {note && <span className="block text-[12px] text-fg-muted">{note}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {step === null && (
+        <div className="flex flex-wrap gap-2">
+          {onCrops && !!crops?.options.length && (
+            <button type="button" className={PLAIN} onClick={() => go('crops')}>
+              {cropsNamed ? 'Change the crops' : 'What grows here?'}
+            </button>
+          )}
+          {onMoveLine && (
+            <button type="button" className={PLAIN} onClick={onMoveLine}>
+              Move its line
+            </button>
+          )}
+          {onName && (
+            <button
+              type="button"
+              className={PLAIN}
+              onClick={() => {
+                setTyped(ownName ?? '');
+                go('name');
+              }}
+            >
+              {ownName ? 'Rename it' : 'Name it'}
+            </button>
+          )}
+          {onTakeOff && (
+            <button type="button" className={PLAIN} disabled={saving} onClick={() => (off.sure ? go('off') : save(onTakeOff()))}>
+              {off.button}
+            </button>
+          )}
+        </div>
+      )}
+      {step === 'crops' && crops && onCrops && (
+        <div className="flex flex-col gap-2">
+          <p className="m-0 text-[13px]">What grows here? Where crops grow mixed, tap the main one first.</p>
+          <CropPicker
+            where={called}
+            options={crops.options}
+            most={crops.most}
+            named={crops.named}
+            saving={saving}
+            onCancel={() => go(null)}
+            onSave={(chosen) => save(onCrops(chosen))}
+          />
+        </div>
+      )}
+      {step === 'name' && onName && (
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!saving) save(onName(typed));
+          }}
+        >
+          <input
+            className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
+            placeholder="Your own name for it, e.g. Block A"
+            aria-label={`Your own name for ${called}`}
+            maxLength={40}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+          />
+          <button type="submit" className={STRONG} disabled={saving}>
+            Save
+          </button>
+          <button type="button" className={PLAIN} onClick={() => go(null)}>
+            Cancel
+          </button>
+          <span className="basis-full text-[12px] text-fg-muted">{nameNote}</span>
+        </form>
+      )}
+      {step === 'off' && onTakeOff && off.sure && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="basis-full text-[13px]">{off.sure.ask}</span>
+          <button type="button" className={PLAIN} disabled={saving} onClick={() => save(onTakeOff())}>
+            {off.sure.yes}
+          </button>
+          <button type="button" className={STRONG} onClick={() => go(null)}>
+            Keep
+          </button>
+        </div>
+      )}
+      {problem && (
+        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
+          {problem}
+        </p>
+      )}
+      {step !== 'off' && children}
+      {onAsk && (
+        // on a wide screen the map's own question box asks about the picked land; on a phone the drawer covers it
+        <form
+          className={`flex gap-2 ${inDrawer ? 'lg:hidden' : ''}`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const asked = question.trim();
+            if (!asked) return;
+            onAsk(asked);
+            setQuestion('');
+          }}
+        >
+          <input
+            className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
+            placeholder={`Ask Sage about ${called}…`}
+            aria-label={`Ask Sage about ${called}`}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+          <button type="submit" className={STRONG} disabled={!question.trim()}>
+            Ask
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}

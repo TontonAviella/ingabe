@@ -288,8 +288,8 @@ COVER_BATCH = 20  # fields measured between two writes of the record, in the bac
 COVER_RETRY_S = 300  # after a photo could not be read, wait this long before trying again
 COVER_KEEP_WAIT_S = 2.0  # a keep waits this long for its turn to read the photo; past it, the background job measures
 COVER_NOT_CHECKED = (
-    "Not measured on this photo yet: the colour rule was checked on one photo, and how green leaves look depends "
-    "on the camera and the day."
+    "Green cover is not measured on this photo yet: the colour rule was checked on one photo, and how green leaves look "
+    "depends on the camera and the day."
 )
 COVER_MEASURED = (
     "Green cover is the share of the field's ground under living green plants of any kind, crop and weeds alike: "
@@ -896,19 +896,18 @@ def shown(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def state(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: Optional[str] = None) -> dict[str, Any]:
-    """What the screen needs before the first tap. Reads only: on a photo the green rule was not checked on every
-    field says so and no stored figure is shown; on one it was, fields still without a figure are measured in the
+    """What the screen needs before the first tap. Reads only: on a photo the green rule was not checked on, no field
+    shows a figure and "cover_measured" says why, once; on one it was, fields still without a figure are measured in the
     background (with `cog_url`) and "cover_filling" says a job is running, so the screen asks again."""
     prepared = await grid(s3, bucket, photo_key)
     rows = await kept(s3, bucket, photo_key, layer_id) if prepared else []
-    filling = False
-    if rows and not await cover_checked(s3, bucket, photo_key):
-        rows = [{**row, "green_cover": _not_measured(COVER_NOT_CHECKED)} for row in rows]
-    elif rows:
-        missing = [row for row in rows if _cover_missing(row)]
-        rows = [{k: v for k, v in row.items() if k != "green_cover"} if _cover_missing(row) else row for row in rows]
-        filling = bool(missing) and cog_url is not None and _start_fill(s3, bucket, photo_key, layer_id, cog_url)
+    checked = prepared is not None and await cover_checked(s3, bucket, photo_key)
+    missing = checked and any(_cover_missing(row) for row in rows)
+    rows = [row if checked and not _cover_missing(row) else {k: v for k, v in row.items() if k != "green_cover"}
+            for row in rows]
+    filling = missing and cog_url is not None and _start_fill(s3, bucket, photo_key, layer_id, cog_url)
     return {"prepared": prepared is not None, "windows": len(prepared.windows) if prepared else 0,
-            "max_corrections": MAX_CORRECTIONS, "measured": MEASURED, "cover_measured": COVER_MEASURED,
+            "max_corrections": MAX_CORRECTIONS, "measured": MEASURED,
+            "cover_measured": COVER_MEASURED if checked else COVER_NOT_CHECKED,
             "kept": [shown(row) for row in rows], "cover_filling": filling,
             "turned_down": (await _turned_down_record(s3, bucket, photo_key, layer_id))[1] if prepared else 0}

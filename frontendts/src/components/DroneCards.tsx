@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft, ChevronRight, FileUp, LoaderCircle } from 'lucide-react';
 import type { ExpressionSpecification, GeoJSONSource, Map as MLMap } from 'maplibre-gl';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AskSageBox } from '@/components/AskSageBox';
 import {
@@ -17,9 +17,11 @@ import {
   useCollapsed,
 } from '@/components/CardAnswer';
 import { CropPicker } from '@/components/CropPicker';
+import type { FieldWork } from '@/components/FieldTaps';
+import { FoundLand, notOwn, onLand } from '@/components/FoundLand';
 import { ToolSlot, useActiveTool, useInDrawer, useOpenTool } from '@/components/MapDrawer';
 import { PhotoBandsForm } from '@/components/PhotoBands';
-import { BY_PLANTS, FoundPlots, PlotList } from '@/components/PlotList';
+import { BY_PLANTS, PlotList } from '@/components/PlotList';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
 import { ANSWER_FILL, ANSWER_SOURCE, ANSWER_SPOTS, useAnswerPlots } from '@/hooks/useAnswerPlots';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
@@ -807,6 +809,9 @@ export function DroneCards({
   onAskSage,
   onAnswerOnPhoto,
   fieldInUse = false,
+  fieldAtWork = null,
+  onPlotPicked,
+  onPlotMoving,
   onAsks,
   offer,
 }: {
@@ -821,8 +826,14 @@ export function DroneCards({
   onAskSage: (prompt: string) => void;
   /** An answer is drawn on the photo (true) or taken off it (false): whatever else lies on the photo steps aside. */
   onAnswerOnPhoto?: (drawn: boolean) => void;
-  /** One of the reader's own fields is picked or being outlined: the plots found step off the land. */
+  /** One of the reader's own fields is picked or being outlined: its card has the drawer, not the plots found. */
   fieldInUse?: boolean;
+  /** What the reader is doing with that field on the photo: while its line is there, the plots found step off the land. */
+  fieldAtWork?: FieldWork;
+  /** Told the plot whose card is open in Fields, for the map's question box, as FieldTaps tells the picked field. */
+  onPlotPicked?: (plot: { name: string; about: string } | null) => void;
+  /** Told true while that plot's line is being moved: whatever else is on the map steps aside. */
+  onPlotMoving?: (moving: boolean) => void;
   /** Told the questions for Sage on this photo, for Sage's own side; null when there are none to offer. */
   onAsks?: (asks: AskSage[] | null) => void;
   /** The map's question box: where it lists the questions this photo answers, what is typed in it, and what to do when
@@ -854,13 +865,38 @@ export function DroneCards({
   const source = deck.data?.choices?.options.find((option) => option.selected);
   const found = useDroneCardAnswer(
     layerId,
-    inFields && deck.data && !fieldInUse && source?.id !== OWN_FIELDS ? 'field_outlines' : null,
+    inFields && deck.data && fieldAtWork !== 'line' && source?.id !== OWN_FIELDS ? 'field_outlines' : null,
     audience,
     deck.data?.seed ?? 0,
   ).data;
-  const drawn = inFields ? (found ?? null) : collapsed ? null : (answer.data ?? null);
+  // The plot whose card is open there, and whether its line is being moved.
+  const [plot, setPlot] = useState<{ number: number | null; moving: boolean }>({ number: null, moving: false });
+  const pickPlot = useCallback((number: number | null) => setPlot({ number, moving: false }), []);
+  useEffect(() => {
+    if (fieldInUse) pickPlot(null); // one piece of land at a time
+  }, [fieldInUse, pickPlot]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another photo has other plots
+  useEffect(() => pickPlot(null), [layerId, pickPlot]);
+  const land = useMemo(() => onLand(found ?? null, plot.moving ? plot.number : null), [found, plot]);
+  const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
   useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
-  const plots = useAnswerPlots(map, drawn);
+  const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);
+  const open = inFields ? notOwn(found).find((row) => row.number === plot.number) : undefined;
+  const openName = open?.name ?? null;
+  const at = open && found?.overlay?.geojson.features.find((f) => f.properties?.number === open.number)?.properties;
+  const openAbout =
+    open && at && deck.data
+      ? `About Plot ${open.number}, a plot Ingabe found on the drone photo "${deck.data.photo.name}" (not a field I outlined; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
+      : null;
+  useEffect(() => {
+    onPlotPicked?.(openName && openAbout ? { name: openName, about: openAbout } : null);
+    return () => onPlotPicked?.(null);
+  }, [openName, openAbout, onPlotPicked]);
+  const movingPlot = Boolean(open && plot.moving);
+  useEffect(() => {
+    onPlotMoving?.(movingPlot);
+    return () => onPlotMoving?.(false);
+  }, [movingPlot, onPlotMoving]);
   // The one thing asked is what the photo shows: while an answer is drawn on it, the close-look bubbles are not.
   useAnswerOnPhoto(!inFields && Boolean(drawn?.overlay), onAnswerOnPhoto);
 
@@ -918,15 +954,21 @@ export function DroneCards({
   return (
     <>
       {offered}
-      {found && (
+      {found && !fieldInUse && (
         <ToolSlot tool="fields">
-          <FoundPlots
+          <FoundLand
+            map={map}
+            layerId={layerId}
+            found={found}
             title={source?.label ?? 'Found by Ingabe'}
-            said={found.what}
-            rows={found.plot_list?.rows ?? []}
             lit={plots.lit}
             onLight={plots.setLit}
+            picked={plot.number}
+            onPick={pickPlot}
             onOpen={plots.open}
+            moving={plot.moving}
+            onMoving={(moving) => setPlot({ number: plot.number, moving })}
+            onAsk={(question) => onAskSage(`${openAbout} ${question}`)}
           />
         </ToolSlot>
       )}

@@ -1,5 +1,6 @@
 import { apiFetch } from '@mundi/ee';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type Corner, type LandFacts, landChanged } from '@/hooks/useFieldTaps';
 import { getJson, sendJson } from '@/lib/apiJson';
 import type { AnswerDownload, AnswerTerm, AskSage, CardAnswerCore } from '@/lib/cardAnswer';
 import { type ServerError, serverError } from '@/lib/serverError';
@@ -61,6 +62,18 @@ export interface PlotListData {
     value: string;
     /** What else is known of the plot ("about 6,900 plants"). */
     more?: string;
+    /** What the plot's own card in Fields says (the list of every plot only). */
+    facts?: LandFacts;
+    /** The farm's own name for it. */
+    own_name?: string | null;
+    /** The reader's own field, which Fields shows and draws itself: its id there. */
+    field_id?: string | null;
+    /** Its plants are being counted now: none are known yet. */
+    counting?: boolean;
+    /** A person moved its line; Ingabe's own is kept. */
+    line_moved?: boolean;
+    /** Why its size is not the one Ingabe measured. */
+    size_note?: string | null;
   }[];
   /** Plots with no value, under the reason why. */
   apart: { label: string; plots: { number: number; name: string }[] }[];
@@ -104,6 +117,22 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
     href: string;
     checked: number;
   } | null;
+  /** What a person can put right in the plots Ingabe found; null for plots that are not Ingabe's. */
+  put_right?: PutRight | null;
+}
+
+export interface PutRight {
+  /** Where a correction is sent; it has a {number} slot. */
+  href: string;
+  /** Whether a plot's line can be moved here. */
+  lines: boolean;
+  crops: { id: string; label: string; alone?: boolean }[];
+  most_crops: number;
+  /** A sharp photo: its plots are counted without anyone asking; `counting` while that is going on. */
+  counted_by_itself: boolean;
+  counting: boolean;
+  /** Plots a person took off, which can be put back. */
+  taken_off: { number: number; name: string }[];
 }
 
 /** What the server read in an added document. */
@@ -147,7 +176,7 @@ export function useDroneCardAnswer(layerId: string | null, cardId: string | null
     enabled: !!layerId && !!cardId,
     staleTime: 10 * 60 * 1000,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.progress ? WORKING_REFRESH_MS : false),
+    refetchInterval: (query) => (query.state.data?.progress || query.state.data?.put_right?.counting ? WORKING_REFRESH_MS : false),
   });
 }
 
@@ -178,11 +207,7 @@ export function useAddFarmRecord(layerId: string | null) {
       return res.json();
     },
     onSuccess: () => {
-      // a new document's rows are offered on the field panel too, to be linked to their fields
-      queryClient.invalidateQueries({ queryKey: ['field-records', layerId] });
-      queryClient.invalidateQueries({ queryKey: ['field-taps', layerId] });
-      queryClient.invalidateQueries({ queryKey: ['drone-cards', layerId] });
-      queryClient.invalidateQueries({ queryKey: ['drone-card-answer', layerId] });
+      void landChanged(queryClient, layerId); // its rows are offered on the field panel too, to be linked to their fields
     },
   });
 }
@@ -200,8 +225,7 @@ export function useRemoveFarmRecord(layerId: string | null) {
     },
     // also after a refusal: "no such document" means the list on screen is old
     onSettled: () => {
-      for (const key of ['field-records', 'field-taps', 'drone-cards', 'drone-card-answer'])
-        queryClient.invalidateQueries({ queryKey: [key, layerId] });
+      void landChanged(queryClient, layerId);
     },
   });
 }
@@ -213,10 +237,18 @@ export function useCheckPlot(layerId: string | null) {
     mutationFn: async ({ href, number, crops: [crop, ...also] }) => {
       await sendJson(href.replace('{number}', String(number)), 'POST', { crop, also });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['drone-cards', layerId] });
-      queryClient.invalidateQueries({ queryKey: ['drone-card-answer', layerId] });
-      queryClient.invalidateQueries({ queryKey: ['field-taps', layerId] }); // the Fields panel says the same crops
+    onSuccess: () => landChanged(queryClient, layerId, 'drone-card-answer'),
+  });
+}
+
+/** Put a plot Ingabe found right: its line, its name, or that it is no field. Only what is given changes; null (or false)
+ * takes a correction back. Every answer, Sage and the downloads then follow. */
+export function usePutRight(layerId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation<void, ServerError, { href: string; number: number; line?: Corner[] | null; off?: boolean; name?: string | null }>({
+    mutationFn: async ({ href, number, ...right }) => {
+      await sendJson(href.replace('{number}', String(number)), 'PATCH', right);
     },
+    onSuccess: () => landChanged(queryClient, layerId, 'drone-card-answer'),
   });
 }

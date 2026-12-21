@@ -24,6 +24,18 @@ export function handles(ring: Corner[]): Corner[] {
   return fewCorners(metres, CORNER_TOLERANCE_M, MOST_HANDLES).map((m) => ring[m.i]);
 }
 
+/** A line being moved, as useOutlines draws it: the outline and a dot on each of its corners. */
+export function movingLine(ring: Corner[], colour: string): GeoJSON.Feature[] {
+  return [
+    { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]]] }, properties: { colour, width: 5 } },
+    ...handles(ring).map((corner) => ({
+      type: 'Feature' as const,
+      geometry: { type: 'Point' as const, coordinates: corner },
+      properties: { kind: 'corner', colour },
+    })),
+  ];
+}
+
 export interface LineMove {
   /** The corners of the line; null: no line is being moved. */
   ring: Corner[] | null;
@@ -31,8 +43,8 @@ export interface LineMove {
   area: number | null;
   /** Something was dragged that "Undo last" can take back. */
   canUndo: boolean;
-  /** Starts from this outline, whose size is known. */
-  start: (ring: Corner[], area: number) => void;
+  /** Starts from this outline, with its size when that is known. */
+  start: (ring: Corner[], area: number | null) => void;
   undoLast: () => void;
   /** Lets go of the line and of everything dragged. */
   drop: () => void;
@@ -84,7 +96,7 @@ export function useLineMove({
     [measure, say],
   );
 
-  const start = useCallback((from: Corner[], itsArea: number) => {
+  const start = useCallback((from: Corner[], itsArea: number | null) => {
     setRing(from);
     setArea(itsArea);
     setUndo([]);

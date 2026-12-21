@@ -266,8 +266,10 @@ def test_field_outlines_count_and_measure_the_plots(photo):
 
 
 def _with_own_field(plots, greenness=0.01):
-    """The test plots after a person outlined Field 1 (the palest of all), moved Plot 2's line and took Plot 9 off."""
-    features = [{**f, "properties": {**f["properties"], **({"line": "yours"} if f["properties"]["number"] == 2 else {})}}
+    """The test plots after a person outlined Field 1 (the palest of all) inside Plot 4, moved Plot 2's line and took
+    Plot 9 off."""
+    put_right = {2: {"line": "yours"}, 4: {"gave_to": ["Field 1"]}}
+    features = [{**f, "properties": {**f["properties"], **put_right.get(f["properties"]["number"], {})}}
                 for f in plots.geojson["features"] if f["properties"]["number"] != 9]
     own = {"number": drone_plots.FIELDS_FROM + 1, "field": 1, "kept_id": "f1", "line": "yours", "area_ha": 0.2,
            "greenness": greenness, "bare_share": 0.0, "group": drone_plots.LEAST_GREEN, "lon": 29.966, "lat": -1.7175}
@@ -283,6 +285,9 @@ def test_a_field_a_person_outlined_is_in_the_answers_under_its_own_name(photo):
     rows = {row["name"]: row for row in outlines["plot_list"]["rows"]}
     assert rows["Field 1"]["field_id"] == "f1" and rows["Field 1"]["facts"]["area_said"] == "0.20 ha"
     assert rows["Plot 2"]["line_moved"] is True and rows["Plot 1"]["line_moved"] is False and "Plot 9" not in rows
+    # a size that is not what Ingabe measured says why
+    assert [rows[name]["size_note"] for name in ("Plot 1", "Plot 2", "Plot 4", "Field 1")] == [
+        None, "Your line", "Without the land in Field 1", None]
     # what a person can put right goes with the plots, and what they took off can be put back
     assert outlines["put_right"]["href"] == "/api/layer/Ltest/plots/{number}"
     assert outlines["put_right"]["taken_off"] == [{"number": 9, "name": "Plot 9"}]
@@ -1306,6 +1311,11 @@ def test_the_satellite_card_counts_the_fields_with_a_figure_of_their_own_and_is_
     here = drone_cards.Here(photos=1, satellite=_satellite_view_over(analysis), fields=fields)
     answer = drone_cards.answer_card("satellite", analysis, "farmer", here)
     assert {f["label"]: f["value"] for f in answer["facts"]}["Plots with a satellite NDVI of their own"] == "1 of 2"
+    # the reason the other has none is said here, once, and not again on every small plot's card
+    why = "A plot has an NDVI of its own when 4 whole squares fit inside it; a square on its edge takes in the neighbours"
+    assert why in answer["how_sure"]["because"]
+    every = dataclasses.replace(here, fields=fields[:1])
+    assert not any("whole squares" in b for b in drone_cards._satellite(analysis, "farmer", every)["how_sure"]["because"])
     outlined = types.SimpleNamespace(source=drone_plots.OUTLINED_FIELDS_NAME)
     by_reader = drone_cards._satellite(analysis, "farmer", dataclasses.replace(here, plots=outlined))
     assert {f["label"]: f["value"] for f in by_reader["facts"]}["Fields with a satellite NDVI of their own"] == "1 of 2"
@@ -1414,3 +1424,23 @@ def test_each_plot_of_the_outlines_brings_what_else_is_known_of_it(photo):
     known = {row["number"]: (row["value"], row["more"]) for row in rows}
     assert known[1] == ("490 m²", "about 3,500 plants") and known[2] == ("490 m²", "plants too small to count yet")
     assert known[3][1] == ""  # nothing known of it but its size
+
+
+def test_a_plot_whose_plants_are_being_counted_says_so_and_one_that_has_them_does_not(photo):
+    """22 Dec 2026: a plot whose line was just moved stood in the list with a blank under its name."""
+    from src.services import field_facts
+
+    plots = _plot_set()
+    for f in plots.geojson["features"]:  # the counter takes no plot as big as Plot 4: it waits for nothing
+        f["properties"]["area_ha"] = drone_cards.plant_finder.MAX_PLOT_HA + 1 if f["properties"]["number"] == 4 else 0.2
+    counted = (field_facts.FieldFacts(1, "Plot 1", 0.05, "490 m²", plants_said="about 3,500 plants"),)
+
+    def rows(state):
+        here = drone_cards.Here(photos=1, plots=plots, fields=counted, count_job=types.SimpleNamespace(state=state, parts_done=0, parts=1))
+        listed = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", here)["plot_list"]["rows"]
+        return {row["number"]: (row["counting"], row["more"]) for row in listed}
+
+    assert rows("running")[1] == (False, "about 3,500 plants")
+    assert rows("running")[2] == (True, "plants being counted…")
+    assert rows("running")[4] == (False, "")
+    assert rows("failed")[2] == (False, "")

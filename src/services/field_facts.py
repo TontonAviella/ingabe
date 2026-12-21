@@ -19,7 +19,16 @@ from typing import Any, Optional, Sequence
 from shapely.geometry import shape
 from shapely.validation import make_valid
 
-from src.services import count_check, drone_plots, field_flights, field_health, field_taps, plant_finder, sharp_plants
+from src.services import (
+    count_check,
+    drone_plots,
+    field_flights,
+    field_health,
+    field_taps,
+    plant_finder,
+    satellite_view,
+    sharp_plants,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +84,7 @@ def kept_field(rows: Sequence[dict[str, Any]], feature: dict[str, Any]) -> Optio
 
 def area_said(area_ha: float) -> str:
     """A field's size as it is said everywhere: whole hectares from 10 ha, a decimal from 1 ha, two from 0.05 ha,
-    and square metres below that (the frontend's `ha` in FieldTaps.tsx words an outline being drawn the same way)."""
+    and square metres below that (frontendts/src/lib/hectares.ts words an outline being drawn the same way)."""
     if area_ha >= 10:
         return f"{area_ha:.0f} ha"
     if area_ha >= 1:
@@ -168,10 +177,9 @@ class FieldFacts:
     # them (field_flights); () when this photo is the only one of the place
     flights: tuple[dict[str, Any], ...] = ()
     # from the satellite view kept for the photo (satellite_view.of_fields): the field's own NDVI where it holds enough
-    # whole 10 m squares ("satellite NDVI 0.52 on 19 Nov"), and the sentences that say it with the soil moisture of
-    # the 100 m square it sits in, or why the field has no figure of its own. None while no view is kept
+    # whole 10 m squares ("satellite NDVI 0.52 on 19 Nov"), and the soil moisture of the 100 m square it sits in
     satellite_said: Optional[str] = None
-    satellite_note: Optional[str] = None
+    soil_said: Optional[str] = None
 
     def shown(self) -> dict[str, Any]:
         return asdict(self)
@@ -186,7 +194,9 @@ def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
             "health_note": field_health.health_note(facts.health_from) if facts.health_said else None,
             "temperature_said": facts.temperature_said,
             "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
-            "satellite_note": facts.satellite_note, "flights": list(facts.flights), "records_said": list(facts.records_said)}
+            "satellite_said": facts.satellite_said and facts.satellite_said.removeprefix("satellite "),
+            "soil_said": facts.soil_said, "soil_note": satellite_view.SOIL_AROUND if facts.soil_said else None,
+            "flights": list(facts.flights), "records_said": list(facts.records_said)}
 
 
 def said(facts: FieldFacts) -> str:
@@ -211,7 +221,7 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
            records: Optional[dict[int, list[str]]] = None,
            health: Optional[field_health.FieldHealth] = None,
            flights: Optional[list[dict[str, Any]]] = None, this_photo: Optional[dict[str, Any]] = None,
-           satellite: Optional[tuple[Optional[str], Optional[str]]] = None,
+           satellite: Optional[satellite_view.FieldWords] = None,
            crops: Optional[dict[int, str]] = None, bare_share: Optional[float] = None) -> FieldFacts:
     cover_said = f"green cover {round(cover * 100)}%" if cover is not None else None
     why_none = no_number(count, bare_share) if count else None
@@ -226,7 +236,7 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
                               this=True, nothing="nothing measured on this photo yet")
            if flights and this_photo else None)
     return FieldFacts(
-        satellite_said=satellite[0] if satellite else None, satellite_note=satellite[1] if satellite else None,
+        satellite_said=satellite.ndvi if satellite else None, soil_said=satellite.soil if satellite else None,
         flights=field_flights.with_this(own, flights or []),
         health_said=health.said if health else None, ndvi=health.ndvi if health else None,
         ndre=health.ndre if health else None, temperature_said=health.temperature_said if health else None,
@@ -285,7 +295,7 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                    health: Optional[dict[str, field_health.FieldHealth]] = None,
                    flights: Optional[dict[str, list[dict[str, Any]]]] = None,
                    this_photo: Optional[dict[str, Any]] = None,
-                   satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
+                   satellite: Optional[dict[str, satellite_view.FieldWords]] = None,
                    crops: Optional[dict[int, str]] = None) -> list[FieldFacts]:
     """The facts of every plot in a plot set, in the set's order. The reader's kept fields bring green cover and
     checks; a plot bears them only when it is that field (same number, same outline). `records`: what the farm's
@@ -314,7 +324,7 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
                   health: Optional[dict[str, field_health.FieldHealth]] = None,
                   flights: Optional[dict[str, list[dict[str, Any]]]] = None,
                   this_photo: Optional[dict[str, Any]] = None,
-                  satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
+                  satellite: Optional[dict[str, satellite_view.FieldWords]] = None,
                   crops: Optional[dict[int, str]] = None) -> dict[str, FieldFacts]:
     """The facts of the reader's kept fields, by field id, for the field panel: read from the fields themselves and
     the photo's record of counts, so nothing is measured and no plot set is built. A count is the field's when it

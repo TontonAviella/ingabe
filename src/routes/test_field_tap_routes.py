@@ -158,10 +158,10 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     assert kept.json()["area_ha"] == corrected.json()["outlines"][0]["area_ha"] and kept.json()["corrections"] == 1
     # who kept it stays in the record: the answer to the keep is what the screen is shown, as in the state
     assert "kept_by" not in kept.json()
-    # this photo is not marked as one the green rule was checked on: the field says so, and nothing is measured
+    # this photo is not marked as one the green rule was checked on: that is said once, and nothing is measured
     shown = (await client.get(base)).json()
-    assert shown["cover_measured"] == field_taps.COVER_MEASURED and shown["cover_filling"] is False
-    assert shown["kept"][0]["green_cover"] == {"share": None, "why_not": field_taps.COVER_NOT_CHECKED}
+    assert shown["cover_measured"] == field_taps.COVER_NOT_CHECKED and shown["cover_filling"] is False
+    assert "green_cover" not in shown["kept"][0]
     assert [k["id"] for k in (await client.get(base)).json()["kept"]] == [kept.json()["id"]]
 
     square = [[t.lon, t.lat] for t in (_tap(50, 0), _tap(72, 0), _tap(72, 20), _tap(50, 20))]

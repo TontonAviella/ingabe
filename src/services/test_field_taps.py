@@ -675,23 +675,25 @@ def test_green_cover_is_only_given_on_a_photo_the_rule_was_checked_on_and_nothin
 
     monkeypatch.setattr(field_taps, "green_cover", fake_cover)
     monkeypatch.setattr(field_taps, "green_covers", lambda url, fields: {i: fake_cover(url, g, a) for i, g, a in fields})
-    not_checked = {"share": None, "why_not": field_taps.COVER_NOT_CHECKED}
     row = asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-1", [_tap(60, 10)], 0, "user-1", cog_url="photo-url"))
     assert "green_cover" not in row and read == []  # the photo is not even read
     stored = dict(s3.objects)
     first, later = asyncio.run(_state_after_filling(s3, "photo-url"))
-    assert [k["green_cover"] for k in later["kept"]] == [not_checked] and first["cover_filling"] is False
+    # no field shows a figure, and why is said once for the photo, not on every field
+    assert "green_cover" not in later["kept"][0] and later["cover_measured"] == field_taps.COVER_NOT_CHECKED
+    assert first["cover_filling"] is False
     assert s3.objects == stored and read == []  # opening an unchecked photo reads no photo and writes nothing
     # once the photo is marked as checked, the next visit measures it
     _mark_checked(s3)
     _, later = asyncio.run(_state_after_filling(s3, "photo-url"))
     assert [k["green_cover"] for k in later["kept"]] == [MEASURED_42] and len(read) == 1
+    assert later["cover_measured"] == field_taps.COVER_MEASURED
     # a mark that is not this rule's is no mark: a figure already kept is no longer shown
     for record in ({**field_taps.cover_rule_record("x"), "threshold": 0.05}, {**field_taps.cover_rule_record("x"), "version": 2},
                    {}, ["not a record"]):
         s3.objects[field_taps.cover_rule_key("photo.tif")] = json.dumps(record).encode()
         _, later = asyncio.run(_state_after_filling(s3, "photo-url"))
-        assert [k["green_cover"] for k in later["kept"]] == [not_checked] and len(read) == 1
+        assert "green_cover" not in later["kept"][0] and len(read) == 1
     # a figure from another threshold than today's is measured again, not shown
     _mark_checked(s3)
     monkeypatch.setattr(field_taps, "GREEN_THRESHOLD", 0.2)

@@ -1,0 +1,184 @@
+import type { Map as MLMap } from 'maplibre-gl';
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { type DroneCardAnswer, type PlotListData, type PutRight, useCheckPlot, usePutRight } from '@/hooks/useDroneCards';
+import { TEXT_BUTTON } from '@/lib/landButtons';
+import type { ServerError } from '@/lib/serverError';
+import { LandCard, landFacts } from './LandCard';
+import { MoveLine } from './MoveLine';
+import { FoundPlots } from './PlotList';
+
+// The plots Ingabe found, in Fields: their list, the card of the one picked, and its line while a person moves it. What a
+// person puts right here wins over what Ingabe drew, in every answer (docs/rules/PLOT_CORRECTIONS_RULES.md).
+
+type Row = PlotListData['rows'][number];
+
+/** The plots that are Ingabe's to show here: the reader's own fields among them have their place above, in "Your fields". */
+export const notOwn = (found: DroneCardAnswer | null | undefined): Row[] => (found?.plot_list?.rows ?? []).filter((row) => !row.field_id);
+
+/** The found plots as the land shows them in Fields: without the reader's own fields, which that panel draws itself, and
+ * without the plot whose line is being moved. */
+export function onLand(found: DroneCardAnswer | null, moving: number | null): DroneCardAnswer | null {
+  if (!found?.overlay) return found;
+  const shown = new Set(notOwn(found).map((row) => row.number));
+  if (moving !== null) shown.delete(moving);
+  const { geojson } = found.overlay;
+  return {
+    ...found,
+    overlay: { ...found.overlay, geojson: { ...geojson, features: geojson.features.filter((f) => shown.has(f.properties?.number)) } },
+  };
+}
+
+function TakenOff({ layerId, right }: { layerId: string; right: PutRight }) {
+  const put = usePutRight(layerId);
+  if (!right.taken_off.length) return null;
+  return (
+    <div className="flex flex-col">
+      <span className="text-[13px] text-fg-muted">Taken off, in no answer:</span>
+      {right.taken_off.map(({ number, name }) => (
+        <span key={number} className="flex items-center justify-between gap-3 text-[14px]">
+          {name}
+          <button
+            type="button"
+            className={TEXT_BUTTON}
+            disabled={put.isPending}
+            onClick={() => put.mutate({ href: right.href, number, off: false })}
+          >
+            Put it back
+          </button>
+        </span>
+      ))}
+      {put.error && (
+        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
+          {put.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The way back to the line Ingabe drew, kept under the person's. */
+function IngabesLine({ onUse }: { onUse: () => Promise<unknown> }) {
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <div>
+      <button
+        type="button"
+        className={`${TEXT_BUTTON} -ml-2`}
+        disabled={saving}
+        onClick={() => {
+          setSaving(true);
+          onUse()
+            .then(
+              () => setProblem(null),
+              (error: ServerError) => setProblem(error.message),
+            )
+            .finally(() => setSaving(false));
+        }}
+      >
+        Use Ingabe's line again
+      </button>
+      {problem && (
+        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function FoundLand({
+  map,
+  layerId,
+  found,
+  title,
+  lit,
+  onLight,
+  picked,
+  onPick,
+  onOpen,
+  moving,
+  onMoving,
+  onAsk,
+}: {
+  map: MLMap | null;
+  layerId: string;
+  found: DroneCardAnswer;
+  /** Whose plots these are: "Found by Ingabe", or the reader's own map by its name. */
+  title: string;
+  lit: number | null;
+  onLight: (number: number | null) => void;
+  /** The plot whose card is open. */
+  picked: number | null;
+  onPick: (number: number | null) => void;
+  /** Goes to a plot of the list and picks it. */
+  onOpen: (number: number) => void;
+  /** The picked plot's line is being moved. */
+  moving: boolean;
+  onMoving: (moving: boolean) => void;
+  onAsk: (question: string) => void;
+}) {
+  const put = usePutRight(layerId);
+  const check = useCheckPlot(layerId);
+  const right = found.put_right ?? null;
+  const rows = notOwn(found);
+  const plot = rows.find((row) => row.number === picked) ?? null;
+  const land = plot && found.overlay?.geojson.features.find((f) => f.properties?.number === plot.number);
+  if (!plot || !land)
+    return (
+      <FoundPlots title={title} said={found.what} rows={rows} lit={lit} onLight={onLight} onOpen={onOpen}>
+        {right && <TakenOff layerId={layerId} right={right} />}
+      </FoundPlots>
+    );
+  const { number } = plot;
+  const called = `Plot ${number}`;
+  // done at a tap and as easily undone, so nothing is asked first
+  const takeOff = async ({ href }: PutRight) => {
+    await put.mutateAsync({ href, number, off: true });
+    onPick(null);
+    const putBack = () => put.mutateAsync({ href, number, off: false }).catch((error: ServerError) => toast.error(error.message));
+    toast(`${called} is out of every answer now.`, { action: { label: 'Put it back', onClick: putBack } });
+  };
+  return (
+    <section aria-label={plot.name} className="order-first mx-1 flex flex-col text-fg">
+      {moving && land.geometry.type === 'Polygon' ? (
+        <MoveLine
+          map={map}
+          layerId={layerId}
+          name={plot.name}
+          outline={land.geometry}
+          areaHa={land.properties?.area_ha}
+          areaSaid={plot.value}
+          centre={[land.properties?.lon, land.properties?.lat]}
+          onKeep={(line) => put.mutateAsync({ href: right?.href ?? '', number, line })}
+          onClose={() => onMoving(false)}
+        />
+      ) : (
+        <LandCard
+          key={number}
+          name={plot.name}
+          called={called}
+          known={landFacts(plot.facts, {
+            size: plot.value,
+            sizeNote: plot.size_note,
+            countedByItself: right?.counted_by_itself,
+            counting: plot.counting,
+          })}
+          crops={right && { options: right.crops, most: right.most_crops, named: plot.facts?.crops ?? [] }}
+          ownName={plot.own_name ?? null}
+          nameNote={`It stays ${called} too.`}
+          off={{ button: 'Not a field' }}
+          onBack={() => onPick(null)}
+          onCrops={right ? (crops) => check.mutateAsync({ href: `${right.href}/check`, number, crops }) : undefined}
+          onMoveLine={right?.lines ? () => onMoving(true) : undefined}
+          onName={right ? (name) => put.mutateAsync({ href: right.href, number, name }) : undefined}
+          onTakeOff={right ? () => takeOff(right) : undefined}
+          onAsk={onAsk}
+        >
+          {right && plot.line_moved && <IngabesLine onUse={() => put.mutateAsync({ href: right.href, number, line: null })} />}
+        </LandCard>
+      )}
+    </section>
+  );
+}

@@ -57,6 +57,8 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    (`PLOT_CORRECTIONS_RULES.md`, rule 7).
 9b. Where the model gives no outline, or none that is right, the person draws the field: a square opens around their
    tap in the same tool, and they pull it to the edges. Kept with no pick, it is `by_hand` and has no model outline.
+   Its tap counts as one the model did not serve (rule 10: `none_of_these`, or `no_outline`); leaving the drawing is
+   not a second refusal of that tap.
 10. Every answered tap that ends without a kept outline is recorded with its reason (`none_of_these`,
    `started_again`, `closed`, `no_outline`), so the share of taps that are kept can be counted. Kept outlines
    that were later removed are not turned-down taps.
@@ -93,8 +95,9 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    was measured: on a photo marked as checked (`scripts/mark_cover_checked.py`, run only after a pre-registered
    test of the rule on that photo passed; the mark names the test and the threshold, and a mark for another
    threshold counts as none), for fields of 0.007 to 0.7 ha no wider than 150 m, on photos in metres with 2.5 to
-   4.5 cm pixels. Elsewhere the field says why not and shows no figure. Shown in whole per cent. Cyampirita is the
-   one photo checked (Tests 77 and 78). What it means is said by the server (`COVER_MEASURED`).
+   4.5 cm pixels. Elsewhere there is no figure: a field too large, too small or too narrow says so on its card; on a
+   photo that was not checked no field does, and the panel says why once (`cover_measured`). Shown in whole per cent.
+   Cyampirita is the one photo checked (Tests 77 and 78). What it means is said by the server (`COVER_MEASURED`).
 18. Opening a photo only reads. A field's cover is measured when it is kept (one read at a time); fields still
    without a figure are measured in the background, one job per photo layer, 20 fields between two writes, the
    photo opened once a batch with the network timeouts every photo read uses. The state says `cover_filling` while

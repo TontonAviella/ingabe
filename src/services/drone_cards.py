@@ -49,6 +49,7 @@ from src.services import (
     field_checks,
     field_facts,
     field_health,
+    field_taps,
     ground_area,
     isdasoil_service,
     plant_finder,
@@ -1288,6 +1289,9 @@ def _satellite(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, 
     if here.fields:
         kind = "Fields" if field_facts.outlined(here.plots) else "Plots"  # a plot is too small for one more often than not
         facts.append({"label": f"{kind} with a satellite NDVI of their own", "value": f"{with_figure} of {len(here.fields)}"})
+        if with_figure < len(here.fields):
+            because.append(f"A {kind[:-1].lower()} has an NDVI of its own when {satellite_view.FIELD_SQUARES} whole squares "
+                           "fit inside it; a square on its edge takes in the neighbours")
     because.append("Not checked on the ground")
     technical = _tone(audience) == "technical"
     why = ("NDVI tracks canopy cover and vigour between flights; soil moisture places a change in the season's water."
@@ -1377,21 +1381,38 @@ def _plot_rows(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) 
     rows = []
     for p in sorted(plots.plots(), key=lambda p: -p["area_ha"]):
         known = facts.get(p["number"]) or field_facts.FieldFacts(p["number"], _plot_label(p, plots), p["area_ha"], _ha(p["area_ha"]))
+        counting = _running(here.count_job) and known.plants_said is None and p["area_ha"] <= plant_finder.MAX_PLOT_HA
+        more = [field_facts.known(known), "plants being counted…" if counting else ""]
         rows.append({
             "number": p["number"], "name": _plot_label(p, plots), "share": round(p["area_ha"] / largest, 3) if largest else 0.0,
-            "rate": None, "value": known.area_said, "more": field_facts.known(known),
+            "rate": None, "value": known.area_said, "more": " · ".join(part for part in more if part), "counting": counting,
             "facts": field_facts.for_card(known, here.crops_named.get(p["number"], ())),
             "own_name": field_facts.own_name(p), "field_id": p.get("kept_id"),
-            "line_moved": p.get("line") == "yours" and not p.get("field"), "gave_to": p.get("gave_to", [])})
+            "line_moved": _line_moved(p), "size_note": _size_note(p)})
     return rows
+
+
+def _line_moved(plot: dict[str, Any]) -> bool:
+    """A person moved the line of this plot Ingabe found; their own field has their line from the start."""
+    return plot.get("line") == "yours" and not plot.get("field")
+
+
+def _size_note(plot: dict[str, Any]) -> Optional[str]:
+    """What a person's hand has done to a plot's size, for its card: the line is theirs, or some of its land is in another."""
+    said = ["your line"] if _line_moved(plot) else []
+    if plot.get("gave_to"):
+        said.append(f"without the land in {_listed(plot['gave_to'])}")
+    note = ", ".join(said)
+    return note[0].upper() + note[1:] if note else None
 
 
 def _put_right(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) -> Optional[dict[str, Any]]:
     """What a person can put right in the plots Ingabe found, and where it is sent (plot_corrections)."""
     if plots.source != "found":
         return None
-    return {"href": f"/api/layer/{analysis.layer_id}/plots/{{number}}", "crops": field_checks.options(),
-            "most_crops": field_checks.MAX_CROPS, "counted_by_itself": counted_by_itself(analysis),
+    return {"href": f"/api/layer/{analysis.layer_id}/plots/{{number}}", "lines": field_taps.enabled(),
+            "crops": field_checks.options(), "most_crops": field_checks.MAX_CROPS,
+            "counted_by_itself": counted_by_itself(analysis),
             "counting": _running(here.count_job),
             "taken_off": [{"number": n, "name": field_facts.name(n, False)} for n in plots.taken_off]}
 

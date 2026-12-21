@@ -1,5 +1,5 @@
 import type { ExpressionSpecification } from 'maplibre-gl';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import type { PlotListData } from '@/hooks/useDroneCards';
 
 // The plots of an answer as a list beside the map. The list is the legend: a row's bar has the colour its plot has on
@@ -132,6 +132,7 @@ export function FoundPlots({
   lit,
   onLight,
   onOpen,
+  children,
 }: {
   title: string;
   /** How many, how much of the photo they cover, and what they leave out. */
@@ -140,6 +141,8 @@ export function FoundPlots({
   lit: number | null;
   onLight: (number: number | null) => void;
   onOpen: (number: number) => void;
+  /** Under the list: what a person took off it. */
+  children?: ReactNode;
 }) {
   const [all, setAll] = useState(false);
   const byNumber = [...rows].sort((a, b) => a.number - b.number);
@@ -167,6 +170,7 @@ export function FoundPlots({
       <div className="-mx-2 flex flex-col">
         <AllPlots all={all} count={rows.length} onChange={setAll} />
       </div>
+      {children}
     </section>
   );
 }

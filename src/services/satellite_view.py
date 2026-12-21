@@ -58,7 +58,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 import h3
 import h3.api.basic_int as h3_numbers  # hexagons as numbers: thousands of squares are placed and sorted without strings
@@ -1140,44 +1140,34 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
                      newer=newer)
 
 
-def field_words(field: FieldSeen, today: date, plants_held: bool = True) -> tuple[Optional[str], Optional[str]]:
-    """(the field's short part, its sentences) as every surface says them: "satellite NDVI 0.52 on 19 Nov" for the
-    one line a field has, and the sentences for where there is room. The short part is None when the field has no
-    figure of its own; the sentences then say why. plants_held: whether the view holds a plants picture at all."""
-    short, sentences = None, []
+class FieldWords(NamedTuple):
+    """What the satellite says of one field, each part None when it says nothing of that."""
+
+    ndvi: Optional[str]  # its own figure and the day of it: "satellite NDVI 0.52 on 19 Nov"
+    soil: Optional[str]  # the moisture of the 100 m square under its middle: "74% for 1-10 Dec"
+
+
+# Said wherever a field's soil moisture is: the square is far larger than most fields.
+SOIL_AROUND = f"The {SOIL_SQUARE_M} m around it, seen by satellite (FAO estimate)"
+
+
+def field_words(field: FieldSeen, today: date) -> FieldWords:
+    """A field's figures as every surface says them. A field that holds too few whole squares has no figure of its own;
+    the satellite question says how many it takes."""
+    ndvi = None
     if field.ndvi is not None and field.day is not None:
-        when = _day_words(field.day, today)
-        short = f"satellite NDVI {field.ndvi:.2f} on {when}" + (
+        ndvi = f"satellite NDVI {field.ndvi:.2f} on {_day_words(field.day, today)}" + (
             ", an older look" if field.older else ", a newer look" if field.newer else "")
-        made_of = (f"the {field.squares} whole {SQUARE_M} m squares inside this field" if field.squares == field.whole
-                   else f"{field.squares} of the {field.whole} whole {SQUARE_M} m squares inside this field (the others "
-                        "had no clear look that day)")
-        sentences.append(
-            f"From the satellite (Sentinel-2): NDVI {field.ndvi:.2f} on {when}, the middle of {made_of}."
-            + (" That is weeks older than the look most of the photo has, so do not read it against fields seen later."
-               if field.older else
-               " That is weeks newer than the look most of the photo has, so do not read it against fields seen earlier."
-               if field.newer else ""))
-    elif plants_held and field.whole < FIELD_SQUARES:
-        holds = "none" if field.whole == 0 else str(field.whole)
-        sentences.append(f"From the satellite: this field holds {holds} of the satellite's {SQUARE_M} m squares whole, "
-                         f"too few for an NDVI of its own (it takes {FIELD_SQUARES}); a square on its edge takes in "
-                         "the neighbours.")
-    elif plants_held:
-        sentences.append(f"From the satellite: no NDVI for this field yet; too few of its {SQUARE_M} m squares had a "
-                         "clear look on one day.")
-    if field.soil is not None and field.period is not None:
-        sentences.append(f"Soil moisture {field.soil:.0f}% for {period_words(field.period, today)} in the "
-                         f"{SOIL_SQUARE_M} m square under its middle (FAO estimate): the season's level, not this "
-                         "field's own reading.")
-    return short, " ".join(sentences) or None
+    soil = (f"{field.soil:.0f}% for {period_words(field.period, today)}"
+            if field.soil is not None and field.period is not None else None)
+    return FieldWords(ndvi, soil)
 
 
-_fields_said: dict[tuple[float, ...], tuple[float, dict[str, Optional[tuple[Optional[str], Optional[str]]]]]] = {}
+_fields_said: dict[tuple[float, ...], tuple[float, dict[str, Optional[FieldWords]]]] = {}
 
 
-def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dict[str, tuple[Optional[str], Optional[str]]]:
-    """key -> (short part, sentences) for each field outline of the photo at bbox, from the view already kept.
+def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dict[str, FieldWords]:
+    """key -> what is said of each field outline of the photo at bbox, from the view already kept.
     {} when no fresh view is kept: nothing is read from a satellite here, and nothing waits. What was said of an
     outline is remembered for as long as the same view is held (445 plots took 0.56 s in the local container,
     2026-11-23, and a photo's cards ask on every open); keys must name the outline (field_health.key_of)."""
@@ -1195,13 +1185,12 @@ def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dic
     said = remembered[1]
     to_grid = (Transformer.from_crs("EPSG:4326", seen.plants.grid.crs, always_xy=True).transform
                if seen.plants is not None else None)
-    out: dict[str, tuple[Optional[str], Optional[str]]] = {}
+    out: dict[str, FieldWords] = {}
     for name, geometry in outlines.items():
         if name not in said:
             try:
                 field = field_seen(seen, geometry, to_grid)
-                said[name] = (field_words(field, seen.today, plants_held=seen.plants is not None)
-                              if field is not None else None)
+                said[name] = field_words(field, seen.today) if field is not None else None
             except Exception:  # noqa: BLE001 - one outline that cannot be worked out loses its own words, not every field's
                 logger.warning("satellite view: a field's figure could not be worked out", exc_info=True)
                 said[name] = None

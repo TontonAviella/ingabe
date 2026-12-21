@@ -204,8 +204,7 @@ def satellite_job_key(layer_id: str) -> str:
     return f"satellite-view:{layer_id}"
 
 
-async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]
-                              ) -> dict[str, tuple[Optional[str], Optional[str]]]:
+async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> dict[str, satellite_view.FieldWords]:
     """What the photo's kept satellite view says of each field outline, by field_health.key_of; {} when no view is
     kept yet or it cannot be read (the fields are then said without it). Reads no satellite and starts no work."""
     if not bounds or not features:

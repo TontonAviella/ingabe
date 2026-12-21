@@ -32,5 +32,8 @@ not move the line of a field once it was kept, and could correct nothing in the 
     in it; the next reading measures it.
 11. Who corrected a plot, and when, is kept with the correction and not sent to the screen.
 12. A correction starts no new paid survey (`drone_vision.survey_key`): the looks already paid for stay.
+13. In Fields every piece of land, found or outlined, opens the same card, from the list or from the land, with the
+    same things a person can put right. Taking a found plot off asks nothing first: one tap does it, and the message it
+    leaves, or the list under the plots, puts it back. Removing a person's own field cannot be undone, so that asks.
 
 The limits in rules 5 to 7 are choices, not measurements.
