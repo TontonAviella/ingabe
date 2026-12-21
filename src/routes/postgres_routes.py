@@ -76,6 +76,7 @@ from src.services.raster_zoom import default_raster_maxzoom, raster_source_minzo
 from src.services import (
     drone_first_look,
     industry,
+    layer_service,
     photo_content,
     photo_context,
     photo_inspections,
@@ -2384,18 +2385,22 @@ async def add_layer_to_map(
         if layer_industry is None or layer_industry != await industry.industry_of_map(conn, map.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found")
 
-        # Update the map to include the layer_id in its layers array (and drop NULLs earlier calls left behind)
-        updated_map = await conn.fetchrow(
-            """
-            UPDATE user_mundiai_maps
-            SET layers = array_append(array_remove(COALESCE(layers, '{}'), NULL), $1),
-                last_edited = CURRENT_TIMESTAMP
-            WHERE id = $2
-            RETURNING id
-            """,
-            layer.layer_id,
-            map.id,
-        )
+        async with conn.transaction():
+            now = await conn.fetchrow(
+                """
+                SELECT m.layers, b.layers AS before
+                FROM user_mundiai_maps m LEFT JOIN user_mundiai_maps b ON b.id = m.parent_map_id
+                WHERE m.id = $1 FOR UPDATE OF m
+                """,
+                map.id,
+            )
+            updated_map = now and await conn.fetchrow(
+                """
+                UPDATE user_mundiai_maps SET layers = $1, last_edited = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id
+                """,
+                layer_service.put_on(now["layers"] or [], layer.layer_id, now["before"]),
+                map.id,
+            )
 
         if not updated_map:
             raise HTTPException(

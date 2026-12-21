@@ -1,5 +1,5 @@
 import { apiFetch } from '@mundi/ee';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FileText, Map as MapIcon, Mountain, Plus, SignalLow, Upload } from 'lucide-react';
 import { Map as MLMap } from 'maplibre-gl';
 import React, { useState } from 'react';
@@ -14,6 +14,7 @@ import { ShareProject } from '@/components/ShareProject';
 import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { sendJson } from '@/lib/apiJson';
 import { useMayEdit } from '@/lib/mayEdit';
 import { serverError } from '@/lib/serverError';
 import type { PaintOverrides } from '../hooks/useLayerPaintOverrides';
@@ -136,6 +137,18 @@ const LayerList: React.FC<LayerListProps> = ({
     return <div className="w-4 h-4 rounded-sm bg-fg-subtle opacity-60 flex-shrink-0" title="Shapes" />;
   };
   const [showUploadDocDialog, setShowUploadDocDialog] = useState(false);
+
+  const client = useQueryClient();
+  const putBack = async (mapId: string, layerId: string) => {
+    try {
+      await sendJson(`/api/maps/${mapId}/layer/${layerId}`, 'PUT', {});
+      await client.invalidateQueries({ queryKey: ['project', project.id, 'map', mapId] });
+      await client.invalidateQueries({ queryKey: ['mapStyle', mapId] });
+    } catch (err) {
+      console.error('Error putting a layer back:', err);
+      toast.error("Couldn't put the layer back. Try again.", { action: { label: 'Try again', onClick: () => putBack(mapId, layerId) } });
+    }
+  };
 
   const renameMutation = useMutation({
     mutationFn: async ({ layerId, newName }: { layerId: string; newName: string }) => {
@@ -319,16 +332,12 @@ const LayerList: React.FC<LayerListProps> = ({
                                 }
                               })
                               .then((data) => {
-                                toast.success('Layer removed');
-                                // Navigate to the new child map if dag_child_map_id is present
-                                if (data.dag_child_map_id) {
-                                  setTimeout(() => {
-                                    navigate(`/project/${project.id}/${data.dag_child_map_id}`);
-                                  }, 1000);
-                                } else {
-                                  // Fallback: reload the page
-                                  window.location.reload();
-                                }
+                                // the map without it is a new version of this map; the one before still holds the layer
+                                navigate(`/project/${project.id}/${data.dag_child_map_id}`);
+                                toast(`${data.layer_name} is off this map`, {
+                                  duration: 12_000,
+                                  action: { label: 'Put it back', onClick: () => putBack(data.dag_child_map_id, layerId) },
+                                });
                               })
                               .catch((err) => {
                                 console.error('Error deleting layer:', err);

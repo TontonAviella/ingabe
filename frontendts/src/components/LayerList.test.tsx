@@ -1,13 +1,15 @@
 import { apiFetch } from '@mundi/ee';
 import { createRef } from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { type ExternalToast, toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import LayerList from '@/components/LayerList';
 import { MayEdit } from '@/lib/mayEdit';
 import type { MapData, MapLayer, MapProject } from '@/lib/types';
-import { byButton, byText, findText, mount, unmountAll } from '@/test/dom';
+import { byButton, byText, click, findButton, findRole, findText, mount, unmountAll } from '@/test/dom';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 const fetchMock = vi.mocked(apiFetch);
 
 afterEach(() => {
@@ -63,6 +65,23 @@ describe('the layers of a map', () => {
     await findText('Flown 30 November 2026');
     const asked = fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('flown-on'));
     expect(asked).toEqual(['/api/layer/photo/field-taps/flown-on']);
+  });
+
+  it('takes a layer off at once and offers to put it back', async () => {
+    const sent: string[] = [];
+    fetchMock.mockImplementation(async (input, init) => {
+      if (init?.method) sent.push(`${init.method} ${String(input)}`);
+      return new Response(JSON.stringify(init?.method === 'DELETE' ? { dag_child_map_id: 'M2', layer_name: '172 photos' } : {}));
+    });
+    show([photo, places]);
+    const options = await findButton('Options for 172 photos');
+    options.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    click(await findRole('menuitem', 'Remove from this map'));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('172 photos is off this map', expect.anything()));
+    const back = (vi.mocked(toast).mock.calls[0][1] as ExternalToast).action as { label: string; onClick: () => void };
+    expect(back.label).toBe('Put it back');
+    back.onClick();
+    await vi.waitFor(() => expect(sent).toEqual(['DELETE /api/maps/M1/layer/places', 'PUT /api/maps/M2/layer/places']));
   });
 
   it('lets a person who may only look switch layers on and off, and change none', async () => {

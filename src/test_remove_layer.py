@@ -87,6 +87,32 @@ async def test_remove_layer_from_map(test_setup, auth_client):
 
 
 @pytest.mark.anyio
+async def test_a_layer_taken_off_is_put_back_where_it_was(test_setup, auth_client):
+    """The page offers "Put it back" after a removal; until 2026-12-22 one tap took a farm's photo off for good."""
+    map_id, layers = test_setup["map_id"], []
+    file_path = Path(__file__).parent.parent / "test_fixtures" / "airports.fgb"
+    for name in ("Under", "Over"):
+        with open(file_path, "rb") as f:
+            uploaded = (await auth_client.post(
+                f"/api/maps/{map_id}/layers",
+                files={"file": (file_path.name, f, "application/octet-stream")}, data={"layer_name": name},
+            )).json()
+        map_id = uploaded["dag_child_map_id"]
+        layers.append(uploaded["id"])
+
+    async def order(of: str) -> list[str]:
+        return [layer["id"] for layer in (await auth_client.get(f"/api/maps/{of}/layers")).json()["layers"]]
+
+    as_it_was = await order(map_id)
+    assert sorted(as_it_was) == sorted(layers)
+    removed = (await auth_client.delete(f"/api/maps/{map_id}/layer/{layers[0]}")).json()
+    assert await order(removed["dag_child_map_id"]) == [layers[1]]
+    back = await auth_client.put(f"/api/maps/{removed['dag_child_map_id']}/layer/{layers[0]}", json={})
+    assert back.status_code == 200, back.text
+    assert await order(removed["dag_child_map_id"]) == as_it_was
+
+
+@pytest.mark.anyio
 async def test_remove_nonexistent_layer(test_setup, auth_client):
     map_id = test_setup["map_id"]
     fake_layer_id = "nonexistentid123"
