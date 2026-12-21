@@ -342,6 +342,11 @@ def plot_groups(measures: list[tuple[Optional[float], Optional[float]]]) -> list
     return [group(g, bare) for g, bare in measures]
 
 
+def _tag(name: Optional[str], number: int) -> str:
+    """What is written on a plot on the photo: its own short name, else its number."""
+    return name if name and len(name) <= TAG_CHARS else str(number)
+
+
 def _plot_set(ds: Any, found: list[_Outline], source: str, seconds: float) -> PlotSet:
     """Measure, number and describe outlines given in the photo's CRS."""
     to_wgs84 = Transformer.from_crs(ds.crs, "EPSG:4326", always_xy=True).transform
@@ -360,7 +365,7 @@ def _plot_set(ds: Any, found: list[_Outline], source: str, seconds: float) -> Pl
         props: dict[str, Any] = {
             "number": number,
             "name": outline.name,
-            "tag": outline.name if outline.name and len(outline.name) <= TAG_CHARS else str(number),
+            "tag": _tag(outline.name, number),
             "area_ha": round(ground_area.area_ha(wgs84), 3),
             "greenness": None if greenness is None else round(greenness, 4),
             "bare_share": None if bare is None else _kept_share(bare),
@@ -551,6 +556,11 @@ def _from_json(raw: bytes) -> Optional[PlotSet]:
     data = json.loads(raw)
     if not data["geojson"]["features"] and data.get("reader", 1) < _READER:
         return None  # found again; plots that were found keep their outlines and numbers
+    for feature in data["geojson"]["features"]:
+        # Worked out again from the number, never read back: plots renumbered by hand on 17 Dec 2026 kept the old number
+        # as their tag, and for four days 7 of 17 plots of the Murambi map were drawn with another plot's number.
+        props = feature["properties"]
+        props["tag"] = _tag(props.get("name"), props["number"])
     return PlotSet(geojson=data["geojson"], found_at=data["found_at"], seconds=data["seconds"],
                    source=data["source"], read_m_per_px=data["read_m_per_px"])
 
