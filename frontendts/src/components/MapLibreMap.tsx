@@ -353,7 +353,6 @@ export default function MapLibreMap({
     },
     [oneDrawer, openTool],
   );
-  // hasZoomed is tracked via hasZoomedRef (line ~1087) to avoid triggering setStyle re-runs
   const [layerSymbols, setLayerSymbols] = useState<{
     [layerId: string]: JSX.Element;
   }>({});
@@ -1451,7 +1450,7 @@ export default function MapLibreMap({
 
   // Track whether initial zoom has been performed — using a ref avoids
   // re-triggering the setStyle effect when this flag changes.
-  const hasZoomedRef = useRef(false);
+  const openedRef = useRef<MLMap | null>(null); // the map that was put on its farm
 
   // The hidden layers, for code that must read them without running again when they change.
   const hiddenLayerIDsRef = useRef(hiddenLayerIDs);
@@ -1534,11 +1533,12 @@ export default function MapLibreMap({
     }
   }, [styleData, addError, mapId, project.id]); // Only re-run when actual style data changes
 
-  // Open on the farm, once, when the map's style and its layers are both here (see openingView).
+  // Open on the farm when the map's style and its layers are both here (see openingView): once for each map, as adding a
+  // point cloud makes the map anew.
   useEffect(() => {
     const map = localMapRef.current;
-    if (!map || !styleData || !mapData || hasZoomedRef.current) return;
-    hasZoomedRef.current = true;
+    if (!map || !styleData || !mapData || openedRef.current === map) return;
+    openedRef.current = map;
     const box = openingBox(mapData.layers ?? []);
     const view = { pitch: styleData.pitch || 0, bearing: styleData.bearing || 0 };
     if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, animate: false, ...view });
