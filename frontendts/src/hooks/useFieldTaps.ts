@@ -124,11 +124,6 @@ export interface FieldTapState {
   /** What can be said to grow in a field, and how many crops one field can hold. */
   crop_options?: { id: string; label: string; alone?: boolean }[];
   max_crops?: number;
-  /** The day this photo was flown, as the reader gave it (ISO); null until given. */
-  flown_on?: string | null;
-  /** What the photo's own file says of its day, in the server's words, while the reader has given none: `day` (ISO)
-   * is offered for the reader to take as the flight day; null `day` is a sentence only (a month, or no date at all). */
-  file_day?: { day: string | null; said: string } | null;
   /** How the flights of a field are to be read, written by the server. */
   flights_note?: string;
   /** Photos of this place added the same day as this one, with no flight day given: not known to be other flights. */
@@ -338,15 +333,6 @@ export function useMoveFieldLine(layerId: string | null) {
   const client = useQueryClient();
   return useMutation<KeptOutline, ServerError, { id: string; moved: Corner[] }>({
     mutationFn: ({ id, moved }) => sendJson<KeptOutline>(`${url(layerId as string)}/kept/${id}/line`, 'PUT', { moved }),
-    onSuccess: () => landChanged(client, layerId),
-  });
-}
-
-/** Say the day this photo was flown (null: take it off). A field's flights are put in order by it everywhere. */
-export function useSayFlownOn(layerId: string | null) {
-  const client = useQueryClient();
-  return useMutation<{ flown_on: string | null }, ServerError, string | null>({
-    mutationFn: (day) => sendJson(`${url(layerId as string)}/flown-on`, 'PUT', { day }),
     onSuccess: () => landChanged(client, layerId),
   });
 }

@@ -3,6 +3,7 @@ picture of the ground, each flight said by its own day and by what its own pictu
 
 from __future__ import annotations
 
+import types
 from datetime import date, datetime, timezone
 
 import pytest
@@ -226,19 +227,19 @@ def test_a_day_in_a_name_is_read_only_when_it_can_be_read_one_way():
 def test_the_files_day_is_offered_in_words_that_say_what_it_is_the_day_of():
     today = date(2026, 11, 22)
     taken = field_flights.file_day_offered((date(2026, 3, 14), field_flights.TAKEN), ["a.tif"], today)
-    assert taken == {"day": "2026-03-14", "said": "The file says its pictures were taken on 14 March 2026."}
+    assert taken == {"day": "2026-03-14", "said": "Flown on 14 March 2026? The file says its pictures were taken that day."}
     made = field_flights.file_day_offered((date(2026, 3, 16), field_flights.MADE), ["farm.tif"], today)
-    assert made["day"] == "2026-03-16" and made["said"].startswith("The file says it was made on 16 March 2026.")
-    assert "days after the flight" in made["said"]  # a photo map is put together after the flight
+    assert made["day"] == "2026-03-16" and made["said"].startswith("Flown on 16 March 2026? The file was made that day,")
+    assert "some days later" in made["said"]  # a photo map is put together after the flight
     # a day someone wrote in the name is the flight's; the day the file was written comes after it, the pictures' before
     assert field_flights.file_day_offered((date(2026, 3, 16), field_flights.MADE), ["farm_2026-03-14.tif"], today) == {
-        "day": "2026-03-14", "said": "The file's name says 14 March 2026."}
+        "day": "2026-03-14", "said": "Flown on 14 March 2026? The file's name says so."}
     assert field_flights.file_day_offered((date(2026, 3, 13), field_flights.TAKEN), ["farm_2026-03-14.tif"],
                                           today)["day"] == "2026-03-13"
     assert field_flights.file_day_offered((date(2026, 3, 16), field_flights.MADE), ["Kaber1_Jan2026.tif"],
                                           today)["day"] == "2026-03-16"  # a month in the name is no day
     named = field_flights.file_day_offered(None, [None, "farm_2026-03-14.tif"], today)
-    assert named == {"day": "2026-03-14", "said": "The file's name says 14 March 2026."}
+    assert named == {"day": "2026-03-14", "said": "Flown on 14 March 2026? The file's name says so."}
     month = field_flights.file_day_offered(None, ["Kaber1_Jan2019prj.tif", "Kaber1"], today)
     assert month == {"day": None, "said": "The file's name says January 2019."}  # said, with no day to take
     nothing = field_flights.file_day_offered(None, ["Cyampirita_Orthophoto.tif"], today)
@@ -250,6 +251,38 @@ def test_the_files_day_is_offered_in_words_that_say_what_it_is_the_day_of():
     wrong = field_flights.file_day_offered((date(1999, 12, 31), field_flights.TAKEN), ["x_2026-03-14.tif"], today)
     assert wrong["day"] == "2026-03-14"
     assert field_flights.file_day_offered((date(2027, 1, 1), field_flights.MADE), ["x.tif"], today)["day"] is None
+
+
+def _over(lon=29.52, lat=-2.03, taken="2026-11-30T09:12:44", pitch=-90.0):
+    return types.SimpleNamespace(lon=lon, lat=lat, taken_at=taken, gimbal_pitch=pitch)
+
+
+def test_the_day_of_the_drones_own_photos_over_the_place_is_offered_when_they_agree():
+    """Murambi, 22 Dec 2026: "This file does not say when it was flown", beside its own 172 photos of 30 November."""
+    box, photos = (29.51, -2.04, 29.53, -2.02), [_over()] * 12
+    assert field_flights.day_of_photos([photos], box) == (date(2026, 11, 30), 12)
+    # the set is said whole, with what was taken where the drone turned beyond the map, and what looked sideways
+    flight = [*photos, _over(lon=29.505), _over(pitch=-45.0), _over(taken=None)]
+    assert field_flights.day_of_photos([flight], box) == (date(2026, 11, 30), 14)
+    # photos of somewhere else, or not known to look down, say nothing of this place, and nothing against its day
+    elsewhere, sideways = [_over(lon=29.6, taken="2026-12-05T10:00:00")] * 12, [_over(taken="2026-12-05T10:00:00", pitch=None)] * 12
+    assert field_flights.day_of_photos([flight, elsewhere, sideways], box) == (date(2026, 11, 30), 14)
+    # two days, in one set or in two: no telling which one this map is of; a handful of photos: no flight
+    another = _over(taken="2026-12-05T10:00:00")
+    assert field_flights.day_of_photos([[*photos, another]], box) is None
+    assert field_flights.day_of_photos([photos, [another] * 12], box) is None
+    assert field_flights.day_of_photos([photos[:9]], box) is None and field_flights.day_of_photos([photos], None) is None
+    assert field_flights.day_of_photos([], box) is None
+
+    today, taken = date(2026, 12, 22), (date(2026, 11, 30), 172)
+    offered = field_flights.file_day_offered(None, ["murambi_final_v6.tif"], today, photos=taken)
+    assert offered == {"day": "2026-11-30",
+                       "said": "Flown on 30 November 2026? The 172 drone photos of this place were taken that day."}
+    # what the file itself says its pictures are of comes first; the day it was written, or a name, after
+    inside = field_flights.file_day_offered((date(2026, 11, 29), field_flights.TAKEN), [], today, photos=taken)
+    assert inside["day"] == "2026-11-29"
+    made = field_flights.file_day_offered((date(2026, 12, 19), field_flights.MADE), ["x_2026-12-17.tif"], today, photos=taken)
+    assert made["day"] == "2026-11-30"
 
 
 @pytest.mark.anyio

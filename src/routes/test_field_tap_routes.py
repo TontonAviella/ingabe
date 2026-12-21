@@ -608,16 +608,15 @@ async def test_the_photos_own_file_is_asked_for_its_day_and_the_reader_decides(c
             ds.write(np.zeros((1, 4, 4), dtype="uint8"))
             ds.update_tags(TIFFTAG_DATETIME="2026:03:16 08:30:00")
         get_s3_client().put_object(Bucket=get_bucket_name(), Key=ids["key"], Body=memory.read())
-    base = f"/api/layer/{ids['layer']}/field-taps"
+    asked = f"/api/layer/{ids['layer']}/field-taps/flown-on"
     _as(ids["owner"])
-    state = (await client.get(base)).json()
+    state = (await client.get(asked)).json()
     # the day the file was written is offered in those words, and is not taken as the flight day
-    assert state["file_day"]["day"] == "2026-03-16" and "it was made on 16 March 2026" in state["file_day"]["said"]
-    assert state["flown_on"] is None
-    assert (await client.put(f"{base}/flown-on", json={"day": state["file_day"]["day"]})).json() == {
-        "flown_on": "2026-03-16"}
-    after = (await client.get(base)).json()
-    assert after["flown_on"] == "2026-03-16" and after["file_day"] is None  # the reader's word now; nothing offered
+    assert state["file_day"]["day"] == "2026-03-16" and "Flown on 16 March 2026? The file was made that day" in state["file_day"]["said"]
+    assert state["flown_on"] is None and state["said"] is None
+    assert (await client.put(asked, json={"day": state["file_day"]["day"]})).json() == {"flown_on": "2026-03-16"}
+    # the reader's word now; nothing offered
+    assert (await client.get(asked)).json() == {"flown_on": "2026-03-16", "said": "16 March 2026", "file_day": None}
     # what the file said is kept by the photo's key, which other tests reuse: it is taken away again
     get_s3_client().delete_object(Bucket=get_bucket_name(), Key=field_flights.file_day_key(ids["key"]))
 
@@ -646,19 +645,51 @@ async def test_the_file_as_it_was_added_is_read_before_the_apps_copy_and_a_failu
         await conn.execute("UPDATE map_layers SET s3_key = $2 WHERE layer_id = $1", ids["layer"], added_as)
     finally:
         await conn.close()
-    base = f"/api/layer/{ids['layer']}/field-taps"
+    asked = f"/api/layer/{ids['layer']}/field-taps/flown-on"
     _as(ids["owner"])
-    state = (await client.get(base)).json()
+    state = (await client.get(asked)).json()
     # the app's copy holds no day; the file as it was added does, and it is the one read
-    assert state["file_day"] == {"day": "2026-03-14", "said": "The file says its pictures were taken on 14 March 2026."}
+    assert state["file_day"] == {"day": "2026-03-14", "said": "Flown on 14 March 2026? The file says its pictures were taken that day."}
     store.delete_object(Bucket=bucket, Key=field_flights.file_day_key(ids["key"]))
 
     async def storage_down(*args, **kwargs):
         raise OSError("storage is down")
 
     monkeypatch.setattr(field_flights, "day_in_file", storage_down)
-    again = await client.get(base)
-    assert again.status_code == 200 and again.json()["file_day"] is None and "kept" in again.json()
+    again = await client.get(asked)
+    assert again.status_code == 200 and again.json() == {"flown_on": None, "said": None, "file_day": None}
+
+
+@pytest.mark.anyio
+async def test_the_day_of_the_drones_photos_on_the_same_map_is_offered(client, photo, taps_on):
+    """Murambi, 22 Dec 2026: the map said it did not know its day while its 172 photos lay on it, all of one day."""
+    from src.services import photo_inspections
+    from src.utils import get_async_s3_client
+
+    ids = await photo()
+    photos_id = f"LP{RUN_TAG}{uuid.uuid4().hex[:4]}"[:12]
+    prefix = photo_inspections.storage_prefix(ids["project"], photos_id)
+    conn = await _admin()
+    try:
+        west, south, east, north = 29.51, -2.04, 29.53, -2.02
+        await conn.execute("UPDATE map_layers SET bounds = $2 WHERE layer_id = $1", ids["layer"], [west, south, east, north])
+        facts = [photo_inspections.PhotoFacts(
+            sha256=f"{n:064x}", filename=f"DJI_{n:04d}.JPG", width=10, height=10, taken_at=f"2026-11-30T09:{n:02d}:00",
+            lat=(south + north) / 2, lon=(west + east) / 2, altitude_m=None, relative_altitude_m=None,
+            gimbal_pitch=-90.0, gimbal_yaw=None, flight_yaw=None, make=None, model=None) for n in range(12)]
+        await photo_inspections.save_facts(await get_async_s3_client(), get_bucket_name(), prefix, facts)
+        await conn.execute(
+            "INSERT INTO map_layers (layer_id, owner_uuid, name, type, metadata, bounds, source_map_id) "
+            "VALUES ($1, $2::uuid, '12 photos', 'vector', $3::jsonb, $4, $5)", photos_id, ids["owner"],
+            json.dumps({"photo_inspection": {"storage_prefix": prefix}}), [west, south, east, north], ids["map"])
+        await conn.execute("UPDATE user_mundiai_maps SET layers = layers || $2::text[] WHERE id = $1", ids["map"], [photos_id])
+        _as(ids["owner"])
+        state = (await client.get(f"/api/layer/{ids['layer']}/field-taps/flown-on")).json()
+        assert state == {"flown_on": None, "said": None, "file_day": {
+            "day": "2026-11-30", "said": "Flown on 30 November 2026? The 12 drone photos of this place were taken that day."}}
+    finally:
+        await conn.execute("DELETE FROM map_layers WHERE layer_id = $1", photos_id)
+        await conn.close()
 
 
 @pytest.mark.anyio
@@ -671,14 +702,15 @@ async def test_a_field_is_followed_on_the_other_flights_of_its_place_by_the_day_
     _as(ids["owner"])
     kept = (await client.post(f"{base}/kept", json=_json(_tap(60, 10), pick=0))).json()
     first = (await client.get(base)).json()
-    assert first["flown_on"] is None and first["kept"][0]["facts"]["flights"] == []  # one photo: nothing about flights
+    assert first["kept"][0]["facts"]["flights"] == []  # one photo: nothing about flights
     # this test photo has no file in storage: it could not be read, so it is not said to hold no date
-    assert first["file_day"] is None
+    assert (await client.get(f"{base}/flown-on")).json() == {"flown_on": None, "said": None, "file_day": None}
     # the day of the flight is the reader's to give; not a day to come, and not a viewer's to give
     assert (await client.put(f"{base}/flown-on", json={"day": "2999-01-01"})).status_code == 422
     assert (await client.put(f"{base}/flown-on", json={"day": "soon"})).status_code == 422
     assert (await client.put(f"{base}/flown-on", json={"day": "2026-04-02"})).json() == {"flown_on": "2026-04-02"}
-    assert (await client.get(base)).json()["file_day"] is None  # the reader's word stands: nothing more is offered
+    # the reader's word stands: nothing more is offered
+    assert (await client.get(f"{base}/flown-on")).json() == {"flown_on": "2026-04-02", "said": "2 April 2026", "file_day": None}
     _as(VIEWER)
     assert (await client.put(f"{base}/flown-on", json={"day": "2026-04-03"})).status_code == 403
     _as(ids["owner"])
@@ -706,7 +738,7 @@ async def test_a_field_is_followed_on_the_other_flights_of_its_place_by_the_day_
 
         monkeypatch.setattr(field_health, "asked", asked)
         state = (await client.get(base)).json()
-        assert state["flown_on"] == "2026-04-02" and state["flights_measuring"] is False and state["flights_note"]
+        assert state["flights_measuring"] is False and state["flights_note"]
         assert state["photos_not_told_apart"] == 0
         flights = state["kept"][0]["facts"]["flights"]
         assert [(f["day_said"], f["this"], f["photo"]) for f in flights] == [

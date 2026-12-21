@@ -232,6 +232,12 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     that uses the same name is offered for the field (rule 26), never linked by the name. Names are laid over
     the measured plots when they are read (`photo_plots._with_field_names`, `properties.field_name`) and are no
     part of them: naming a field measures nothing again, so fingerprints, looks, counts, cover and checks stay.
+28. The day a photo was flown is a fact of the photo, not of a field: it is asked, said and changed under the photo's
+    name in Layers (`PhotoDay.tsx`, `GET`/`PUT .../field-taps/flown-on`), and a field's card only sets the field's
+    flights side by side by it. Until a person gives a day, the one its file holds, the drone's own photos of the
+    place agree on (`field_flights.day_of_photos`: a set with 10 or more photos taken straight down over the map, all
+    of one day) or its name says is offered as a question with where it comes from, and is taken only by a "Yes":
+    a camera's clock can be wrong. Two days among the photos offer nothing. A layer that is no farm photo says nothing.
 
 ## What was measured (plans/PLAN_RWANDA_CROPS.md, 2026-11-12)
 

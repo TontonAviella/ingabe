@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { BackgroundPicker } from '@/components/BackgroundPicker';
 import EditableTitle from '@/components/EditableTitle';
 import { LayerListItem } from '@/components/LayerListItem';
+import { PhotoDay } from '@/components/PhotoDay';
 import { ShareProject } from '@/components/ShareProject';
 import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -334,7 +335,12 @@ const LayerList: React.FC<LayerListProps> = ({
                         },
                       },
                     }}
-                  />
+                  >
+                    {/* a file of one value a pixel (heights, a health index) is no picture of a day */}
+                    {layerDetails.type === 'raster' && !layerDetails.metadata?.raster_value_stats_b1 && (
+                      <PhotoDay layerId={layerDetails.id} name={layerDetails.name} />
+                    )}
+                  </LayerListItem>
                 </li>
               );
             })}

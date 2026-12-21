@@ -487,10 +487,7 @@ export function FieldTaps({
           onAsk={onAskSage && ((asked) => onAskSage(`${pickedAbout} ${asked}`))}
         >
           <FieldFlights
-            layerId={layerId}
             flights={selected.facts?.flights ?? []}
-            flownOn={state.data?.flown_on ?? null}
-            fileDay={state.data?.file_day ?? null}
             note={state.data?.flights_note}
             notToldApart={state.data?.photos_not_told_apart}
           />

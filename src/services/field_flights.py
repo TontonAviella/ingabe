@@ -12,11 +12,11 @@ as well as in the crop, and no cut-off for a real change has been tested.
 The day of a flight is the day the reader gave (layer metadata "flown_on"). A photo with no day given is said by
 the day it was added, in those words, so an upload day is never passed off as a flight day.
 
-A day the photo's own file gives (a date kept inside it, or in its name) is offered to the reader beside the place
-where the day is asked, and is never taken as the flight day on its own: a photo map is often put together days
-after the flight, a camera's clock can be wrong, and most programs that make photo maps write no date at all (of
-the 8 photos kept on 2026-11-22, all from Pix4D, none had one). It becomes the flight day only when the reader
-says so, and is then their word like any other day they give.
+A day the photo's own file gives (a date kept inside it, or in its name), or the drone's own photos of the place when
+the project has them, is offered to the reader beside the place where the day is asked, and is never taken as the
+flight day on its own: a photo map is often put together days after the flight, a camera's clock can be wrong, and
+most programs that make photo maps write no date at all (of the 8 photos kept on 2026-11-22, all from Pix4D, none had
+one). It becomes the flight day only when the reader says so, and is then their word like any other day they give.
 """
 
 from __future__ import annotations
@@ -29,14 +29,15 @@ import re
 import time
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
-from typing import Any, Awaitable, Callable, Iterable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional, Sequence
 
 import rasterio
 from shapely.errors import ShapelyError
 from shapely.geometry import box, shape
 
-from src.services import field_health, photo_plots, raster_process, stored_files
+from src.services import answer_levels, field_health, photo_inspections, photo_plots, raster_process, stored_files
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
+from src.services.photo_inspections import PhotoFacts
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ FILE_DAY_METHOD = "file-day-1"  # change when what is read from a file changes: 
 FILE_DAY_RETRY_SECONDS = 600  # a file that could not be read is not opened again sooner than this
 FILE_DAY_WAIT_SECONDS = 4.0  # a request waits this long for a file's first reading; a slower one is said on a later ask
 NO_FILE_DAY = "This file does not say when it was flown."
+ENOUGH_PHOTOS = 10  # fewer photos over a place are no flight a map was made from
 # Tags that say when the pictures were taken, then tags that only say when the file was written (GDAL's names).
 _TAKEN_TAGS = ("ACQUISITIONDATETIME", "EXIF_DateTimeOriginal", "EXIF_DateTimeDigitized")
 _MADE_TAGS = ("TIFFTAG_DATETIME", "EXIF_DateTime")
@@ -179,27 +181,50 @@ def _could_be(day: date, today: date) -> bool:
     return True
 
 
+def day_of_photos(sets: Iterable[Sequence[PhotoFacts]], bounds: Any) -> Optional[tuple[date, int]]:
+    """(the day, how many photos) of the sets of drone photos of this place, when all of them are of one day. A set is
+    of this place when ENOUGH_PHOTOS of it look straight down from over it; it is then said whole, because a drone
+    turns beyond the edge of the map its photos make. None when no set is, or when they hold two days."""
+    if not bounds or len(bounds) != 4:
+        return None
+    west, south, east, north = bounds
+
+    def over_it(photo: PhotoFacts) -> bool:
+        return (photo.lon is not None and photo.lat is not None and west <= photo.lon <= east
+                and south <= photo.lat <= north and photo_inspections.view_of(photo) == answer_levels.NADIR)
+
+    days = [_tag_day(photo.taken_at) for photos in sets if sum(map(over_it, photos)) >= ENOUGH_PHOTOS
+            for photo in photos if photo.taken_at]
+    if not days or days[0] is None or set(days) != {days[0]}:
+        return None
+    return days[0], len(days)
+
+
 def file_day_offered(in_file: Optional[tuple[date, str]], names: Iterable[Optional[str]], today: date,
-                     file_read: bool = True) -> Optional[dict[str, Optional[str]]]:
-    """What the photo's file says of its day, as the reader is told it: {"day": the day offered (ISO) or None,
-    "said": the sentence}. The day the pictures were taken comes first; then a whole day in the file's name (someone
-    wrote it there for the flight); then the day the file was written (often days later); then a month in the name.
+                     file_read: bool = True, photos: Optional[tuple[date, int]] = None) -> Optional[dict[str, Optional[str]]]:
+    """What the photo's file says of its day, as the reader is asked: {"day": the day offered (ISO) or None, "said":
+    the question a "Yes" answers and what the day comes from, or with no day a sentence}. The day the pictures were
+    taken comes first; then the day of the drone's own photos of the place (`photos`, day_of_photos); then a whole day
+    in the file's name (someone wrote it there for the flight); then the day the file was written (often days later);
+    then a month in the name.
     A day that cannot be a flight is not offered. None when the name tells nothing and the file could not be read:
     it is not said to hold no date."""
+    def asked(day: date, because: str) -> dict[str, Optional[str]]:
+        return {"day": day.isoformat(), "said": f"Flown on {day_said(day, True)}? {because}"}
+
     inside = in_file if in_file is not None and _could_be(in_file[0], today) else None
     if inside is not None and inside[1] == TAKEN:
-        return {"day": inside[0].isoformat(),
-                "said": f"The file says its pictures were taken on {day_said(inside[0], True)}."}
+        return asked(inside[0], "The file says its pictures were taken that day.")
+    if photos is not None and _could_be(photos[0], today):
+        return asked(photos[0], f"The {photos[1]} drone photos of this place were taken that day.")
     month: Optional[tuple[int, int]] = None
     for name in names:
         day, in_month = day_in_name(name or "")
         if day is not None and _could_be(day, today):
-            return {"day": day.isoformat(), "said": f"The file's name says {day_said(day, True)}."}
+            return asked(day, "The file's name says so.")
         month = month or in_month
     if inside is not None:
-        return {"day": inside[0].isoformat(),
-                "said": (f"The file says it was made on {day_said(inside[0], True)}. "
-                         "A photo map is often put together some days after the flight.")}
+        return asked(inside[0], "The file was made that day, though a photo map is often put together some days later.")
     if month is not None and _could_be(date(month[0], month[1], 1), today):
         return {"day": None, "said": f"The file's name says {date(month[0], month[1], 1).strftime('%B %Y')}."}
     return {"day": None, "said": NO_FILE_DAY} if file_read else None

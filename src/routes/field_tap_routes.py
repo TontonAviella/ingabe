@@ -28,6 +28,7 @@ from src.services import (
     industry,
     my_crop,
     photo_context,
+    photo_inspections,
     photo_plots,
     plant_finder,
     record_links,
@@ -154,25 +155,6 @@ async def get_field_taps(layer: MapLayer = Depends(get_layer),
         s3, bucket, key, metadata, cog_url, [row for row in state["kept"] if not (row.get("facts") or {}).get("plants_said")])
     # photos of this place added the same day with no flight day given: not known to be other flights
     state["photos_not_told_apart"] = unsure
-    given = field_flights.flown_on(layer.metadata_dict or {})
-    state["flown_on"] = given.isoformat() if given else None
-    # what the photo's own file says of its day, offered to a reader who has not given one (never taken for them)
-    state["file_day"] = None
-    if given is None:
-        added_as, name = cast(Optional[str], layer.s3_key), cast(Optional[str], layer.name)
-        names = ((layer.metadata_dict or {}).get("original_filename"), name)
-        try:
-            copies = [cog_url] if cog_url else []
-            if added_as and added_as != key:  # the file as it was added comes before the app's copy of it
-                copies.insert(0, await s3.generate_presigned_url(
-                    "get_object", Params={"Bucket": bucket, "Key": added_as}, ExpiresIn=900))
-            read, in_file = await field_flights.day_in_file(s3, bucket, key, copies)
-        except Exception as why:  # noqa: BLE001 - the fields are still shown, and the day is asked as before
-            # no traceback: a storage error's words can hold a signed link
-            logger.warning("field taps: the photo's file could not be asked for its day (%s)", type(why).__name__)
-            read, in_file = False, None
-        state["file_day"] = field_flights.file_day_offered(
-            in_file, names, datetime.now(timezone.utc).date() + timedelta(days=1), file_read=read)
     state["crop_options"], state["max_crops"] = field_checks.options(), field_checks.MAX_CROPS
     state["flights_note"] = field_flights.NOTE
     state["flights_measuring"] = any(entry["said"] == field_flights.NOT_YET
@@ -192,6 +174,53 @@ async def _plant_count(s3: Any, bucket: str, key: str, metadata: dict[str, Any],
     except Exception:  # the fields are still shown, without a count
         logger.exception("field taps: the plants of the kept fields could not be counted")
         return False, False
+
+
+async def _day_in_file(s3: Any, bucket: str, layer: MapLayer, key: str) -> tuple[bool, Optional[tuple[date, str]]]:
+    """field_flights.day_in_file for this photo: the file as it was added is asked before the app's copy of it."""
+    added_as = cast(Optional[str], layer.s3_key)
+    try:
+        copies = [await photo_context.cog_url(s3, bucket, layer.metadata_dict or {})]
+        if added_as and added_as != key:
+            copies.insert(0, await s3.generate_presigned_url(
+                "get_object", Params={"Bucket": bucket, "Key": added_as}, ExpiresIn=900))
+        return await field_flights.day_in_file(s3, bucket, key, copies)
+    except Exception as why:  # noqa: BLE001 - the day is then asked without an offer from the file
+        # no traceback: a storage error's words can hold a signed link
+        logger.warning("flight day: the photo's file could not be asked for its day (%s)", type(why).__name__)
+        return False, None
+
+
+async def _day_of_drone_photos(s3: Any, bucket: str, layer: MapLayer, user_id: str) -> Optional[tuple[date, int]]:
+    """The day of the photos a drone took of this place, when the project has them (field_flights.day_of_photos)."""
+    try:
+        async with async_read_conn("field_taps.drone_photos", user_id=user_id) as conn:
+            project_id = await photo_context.project_of(conn, layer.layer_id)
+            sets = await photo_inspections.on_shown_maps(conn, project_id) if project_id else []
+        photos = [await photo_inspections.load_facts(s3, bucket, prefix) or [] for _, _, prefix in sets]
+        return field_flights.day_of_photos(photos, layer.bounds)
+    except Exception:  # the day is then asked without an offer from the photos
+        logger.exception("flight day: the drone's photos of layer %s's place could not be asked for it", layer.layer_id)
+        return None
+
+
+@router.get("/layer/{layer_id}/field-taps/flown-on", operation_id="get_photo_flight_day")
+async def get_photo_flight_day(layer: MapLayer = Depends(get_layer),
+                               session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """The day this photo was flown as a person gave it, and in words; until one is given, the day its own file or
+    the drone's photos of the place say, which is offered and never taken by itself."""
+    key = await _photo_key(layer)
+    given = field_flights.flown_on(layer.metadata_dict or {})
+    if given is not None:
+        return {"flown_on": given.isoformat(), "said": field_flights.day_said(given, True), "file_day": None}
+    s3, bucket = await get_async_s3_client(), get_bucket_name()
+    (read, in_file), photos = await asyncio.gather(
+        _day_in_file(s3, bucket, layer, key), _day_of_drone_photos(s3, bucket, layer, session.get_user_id()))
+    names = ((layer.metadata_dict or {}).get("original_filename"), cast(Optional[str], layer.name))
+    # a day ahead of the server's clock by a time zone is still today somewhere
+    offered = field_flights.file_day_offered(in_file, names, datetime.now(timezone.utc).date() + timedelta(days=1),
+                                             file_read=read, photos=photos)
+    return {"flown_on": None, "said": None, "file_day": offered}
 
 
 class FlownIn(BaseModel):

@@ -30,6 +30,8 @@ interface LayerListItemProps {
   /** The colour a person chose for the layer (hex). */
   currentColor?: string;
   onColorChange?: (layerId: string, color: string) => void;
+  /** A line about the layer, under its name. */
+  children?: React.ReactNode;
 }
 
 const ICON_BUTTON =
@@ -54,6 +56,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
   onOpacityChange,
   currentColor,
   onColorChange,
+  children,
 }) => {
   const colorInputRef = useRef<HTMLInputElement>(null);
   const [nameValue, setNameValue] = useState(name);
@@ -169,6 +172,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
           )}
         </div>
       </div>
+      {children}
       {/* The browser's own colour picker, opened from the menu */}
       {onColorChange && (
         <input
