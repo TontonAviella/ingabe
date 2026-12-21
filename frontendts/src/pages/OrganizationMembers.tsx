@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { roleLabel, useWorkOSSession } from '@/components/auth/WorkOSSession';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { dayMonthYear } from '@/lib/dates';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 
 // The people of the active WorkOS organization. Admins invite people by email,
@@ -41,7 +42,7 @@ export function ago(iso: string | null, now: Date = new Date()): string | null {
   if (days <= 0) return 'today';
   if (days === 1) return 'yesterday';
   if (days < 14) return `${days} days ago`;
-  return `on ${when.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  return `on ${dayMonthYear(when)}`;
 }
 
 /** The message an admin sends the invited person (by WhatsApp or SMS): where to go and which address to use. */

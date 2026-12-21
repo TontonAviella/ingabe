@@ -21,6 +21,7 @@ import {
   useTowerCardAnswer,
   useTrace,
 } from '@/hooks/useTowers';
+import { dayMonthYear } from '@/lib/dates';
 import {
   countedInside,
   countedWords,
@@ -93,8 +94,8 @@ const PILL: Record<string, string> = {
 function takenLine(photo: InspectionPhoto): string | null {
   if (!photo.taken_at) return null;
   const when = new Date(photo.taken_at);
-  // Day month year (6 Oct 2020): "10/6/2020" reads as June in Rwanda; the time of day adds nothing here.
-  return `Taken ${Number.isNaN(when.getTime()) ? photo.taken_at : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  // the time of day adds nothing here
+  return `Taken ${Number.isNaN(when.getTime()) ? photo.taken_at : dayMonthYear(when)}`;
 }
 
 function Pill({ status, label }: { status: string; label: string }) {

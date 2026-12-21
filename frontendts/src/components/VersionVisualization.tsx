@@ -34,6 +34,7 @@ import { ToolSlot, useInDrawer } from '@/components/MapDrawer';
 import { ReportAudienceSelect } from '@/components/ReportAudienceSelect';
 import { Answer, AnswerRating, Sources } from '@/components/SageReply';
 import type { AskSage } from '@/lib/cardAnswer';
+import { dayAndTime } from '@/lib/dates';
 import { splitSources } from '@/lib/sageReplyText';
 import {
   Conversation,
@@ -351,7 +352,7 @@ export default function VersionVisualization({
       <div
         key={`edit-${node.map_id}`}
         className={`grid grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-[8px] px-2.5 py-1.5 text-[13px] ${here ? 'text-fg' : 'text-fg-muted'}`}
-        title={new Date(node.created_on).toLocaleString()}
+        title={dayAndTime(new Date(node.created_on))}
       >
         <span className="text-fg-subtle">{icon}</span>
         <span className="truncate">

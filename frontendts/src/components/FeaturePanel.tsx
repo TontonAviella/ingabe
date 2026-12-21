@@ -1,6 +1,8 @@
 import { X, ZoomIn } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { featureFieldRows, featureReading } from '@/lib/featureFields';
+import { photoRows } from '@/lib/inspectionPhoto';
 
 // What was tapped on the map, in one quiet card. A hexagon of the satellite view leads with its reading (the
 // figure, what it means, the day it is for) and keeps the rest small under it; anything else is a short list of
@@ -25,7 +27,21 @@ export function FeaturePanel({
   onClose: () => void;
 }) {
   const reading = properties ? featureReading(properties) : null;
-  const rows = properties ? featureFieldRows(properties).filter((row) => !reading?.said.includes(row.key)) : [];
+  const rows = !properties
+    ? []
+    : photoUrl
+      ? photoRows(properties)
+      : featureFieldRows(properties).filter((row) => !reading?.said.includes(row.key));
+  // the Escape key closes it, unless it is meant for something being typed
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !(e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) close.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const button =
     'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
   return (
@@ -36,7 +52,7 @@ export function FeaturePanel({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={layerName}>
-          {layerName ?? 'On the map'}
+          {photoUrl ? 'Photo' : (layerName ?? 'On the map')}
         </span>
         <span className="-my-1 -mr-1 flex">
           <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>

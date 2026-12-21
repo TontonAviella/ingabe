@@ -1,5 +1,6 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { dayMonth, dayMonthYear } from '@/lib/dates';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -30,7 +31,7 @@ export function formatRelativeTime(isoString: string | undefined): string {
   } else if (diffDays < 7) {
     return `${diffDays} day${diffDays !== 1 ? 's' : ''} ago`;
   } else {
-    return date.toLocaleDateString();
+    return dayMonthYear(date);
   }
 }
 
@@ -59,6 +60,6 @@ export function formatShortRelativeTime(isoString: string | undefined): string {
   } else if (diffDays < 7) {
     return `${diffDays} days`;
   } else {
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return dayMonth(date);
   }
 }
