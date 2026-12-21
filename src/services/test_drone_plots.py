@@ -98,7 +98,7 @@ def test_own_plot_names_and_columns_are_kept(plots):
     assert by_number[6]["tag"] == "6"  # a long name shows as the plot's number on the photo
     assert by_number[1]["attributes"] == {"Farmer": "Farmer 0"}
     rows = list(openpyxl.load_workbook(io.BytesIO(drone_plots.to_xlsx(plots, "Test photo")))["Plots"].values)
-    assert rows[0][1] == "Name on your map" and rows[0][-1] == "Farmer"
+    assert rows[0][1] == "Name" and rows[0][-1] == "Farmer"
     assert rows[1][1] == "A-01" and rows[1][-1] == "Farmer 0"
 
 

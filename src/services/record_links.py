@@ -224,7 +224,7 @@ def _size_note(row: Row, props: dict[str, Any]) -> Optional[str]:
 def _by_name(row: Row, fields: list[tuple[int, Any, dict[str, Any]]]) -> Optional[tuple[int, str]]:
     keys = {name_key(n) for n in row.names} - {""}
     hits = [(number, props) for number, _, props in fields
-            if keys & {name_key(own_name(props)), name_key(str(number))} - {""}]
+            if keys & {name_key(own_name(props)), name_key(str(props.get("field") or number))} - {""}]
     if len(hits) != 1:
         return None
     number, props = hits[0]

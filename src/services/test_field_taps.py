@@ -320,6 +320,84 @@ def test_a_kept_hand_moved_line_is_marked_and_keeps_the_models_outline_beside_it
     assert len(asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1"))) == 2
 
 
+def test_a_kept_fields_line_is_moved_to_its_true_edge_and_the_field_stays_itself(monkeypatch):
+    s3, _ = _prepared_store(monkeypatch)
+    plain = asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-1", [_tap(60, 10)], 0, "user-1"))
+    plain = json.loads(json.dumps(plain))  # as it is kept: corners as lists
+    asyncio.run(field_taps.name_field(s3, "b", "photo.tif", "layer-1", plain["id"], "Block A"))
+    rows = asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1"))
+    rows[0]["green_cover"] = {"share": 0.6, "threshold": field_taps.GREEN_THRESHOLD}
+    asyncio.run(field_taps._store_kept(s3, "b", "photo.tif", "layer-1", rows, 2))
+
+    # the first tap (60, 10) is no longer inside: the person draws the field in to the part that is really it
+    east = [_corner(62, 0), _corner(80, 0), _corner(80, 20), _corner(62, 20)]
+    moved = asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", plain["id"], east, "user-2"))
+    assert (moved["id"], moved["number"], moved["name"]) == (plain["id"], 1, "Block A")
+    assert moved["area_ha"] == pytest.approx(0.036, rel=0.03) and moved["by_hand"] is True
+    assert moved["centre"][0] > plain["centre"][0]  # its number is written where the field now is
+    assert moved["model_geometry"] == plain["geometry"] and 0 < moved["model_overlap"] < 1
+    assert "green_cover" not in moved  # what was read inside the old line is not the field's
+    assert moved["moved_by"] == "user-2" and "moved_by" not in field_taps.shown(moved)
+
+    # moved again, the model's own outline is still the one the model gave
+    wider = [_corner(60, 0), *east[1:3], _corner(60, 20)]
+    again = asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", plain["id"], wider, "user-2"))
+    assert again["model_geometry"] == plain["geometry"]
+    assert asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1")) == json.loads(json.dumps([again]))
+    with pytest.raises(field_taps.TapError, match="no longer touches"):
+        asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", plain["id"],
+                                         [_corner(100, 60), _corner(110, 60), _corner(110, 70)], "user-2"))
+    assert asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", "gone", wider, "user-2")) is None
+
+
+def test_a_cover_read_inside_a_line_that_moved_meanwhile_is_not_kept(monkeypatch):
+    s3, _ = _prepared_store(monkeypatch)
+    row = asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-1", [_tap(60, 10)], 0, "user-1"))
+    moved = [_corner(50, 0), _corner(72, 0), _corner(72, 20), _corner(50, 20)]
+    reads: list[float] = []
+
+    def covers(url, fields):
+        if not reads:  # the person moves the line while the photo is read
+            asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", row["id"], moved, "user-1"))
+        reads.append(fields[0][2])
+        return {fields[0][0]: {"share": fields[0][2]}}
+
+    monkeypatch.setattr(field_taps, "green_covers", covers)
+    monkeypatch.setattr(field_taps, "_record_locks", {})
+    asyncio.run(field_taps._fill_green_cover(s3, "b", "photo.tif", "layer-1", "photo.tif"))
+    kept = asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1"))[0]
+    assert len(reads) == 2 and kept["green_cover"]["share"] == kept["area_ha"] == reads[1] != reads[0]
+
+
+def test_an_outline_on_the_map_can_be_drawn_in_to_either_of_the_fields_it_joins():
+    two = {"type": "Polygon", "coordinates": [[_corner(0, 0), _corner(80, 0), _corner(80, 20), _corner(0, 20), _corner(0, 0)]]}
+    left, right = ([_corner(x, 0), _corner(x + 38, 0), _corner(x + 38, 20), _corner(x, 20)] for x in (0, 42))
+    for half in (left, right):
+        assert field_taps.redrawn_line(half, two)["area_ha"] == pytest.approx(0.076, rel=0.02)
+    # another field inside the outline is no part of the size a person reads while they move the line
+    hole = [_corner(10, 5), _corner(30, 5), _corner(30, 15), _corner(10, 15), _corner(10, 5)]
+    around = {**two, "coordinates": [two["coordinates"][0], hole]}
+    whole = field_taps.redrawn_line(two["coordinates"][0], around)
+    assert whole["area_ha"] == pytest.approx(0.16 - 0.02, rel=0.02) and len(whole["geometry"]["coordinates"]) == 1
+    # a large plot may keep its size and grow to twice it; past that a slip of the hand is refused
+    side = 160
+    large = {"type": "Polygon", "coordinates": [[_corner(0, 0), _corner(side, 0), _corner(side, side), _corner(0, side), _corner(0, 0)]]}
+    assert field_taps.redrawn_line(large["coordinates"][0], large)["area_ha"] == pytest.approx(2.56, rel=0.02)
+    with pytest.raises(field_taps.TapError, match="at most 5.1 ha"):
+        field_taps.redrawn_line([_corner(0, 0), _corner(side, 0), _corner(side, 400), _corner(0, 400)], large)
+
+
+def test_a_field_the_model_does_not_see_is_drawn_by_the_person(monkeypatch):
+    s3, model = _prepared_store(monkeypatch)
+    square = [_corner(50, 0), _corner(70, 0), _corner(70, 20), _corner(50, 20)]
+    row = asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-1", [_tap(60, 10)], None, "user-1", moved=square))
+    assert model.asked == []  # no outline of the model's is asked for, and none is said to be
+    assert row["by_hand"] is True and row["pick"] is None and "model_geometry" not in row and "model_overlap" not in row
+    assert (row["number"], row["area_ha"]) == (1, pytest.approx(0.04, rel=0.03))
+    with pytest.raises(field_taps.TapError, match="Pick one"):
+        asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-1", [_tap(60, 10)], None, "user-1"))
+
+
 def test_a_hand_moved_corner_must_be_a_real_place_near_the_tap():
     square = [_corner(50, 0), _corner(70, 0), _corner(70, 20), _corner(50, 20)]
     for bad in (float("nan"), float("inf"), 400.0):

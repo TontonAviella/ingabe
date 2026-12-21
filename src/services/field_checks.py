@@ -65,8 +65,8 @@ def plot_set_id(photo_key: str, plots: Any) -> str:
 def checks_set_id(photo_key: str, plots: Any, layer_id: Optional[str] = None) -> str:
     """The plot set a person's checks and crop examples belong to. For plots Ingabe found or read from a map this is
     plot_set_id: a new search gives new polygons under the old numbers. The fields a reader outlined are different:
-    a kept field never changes shape and its number is never given to another field, so its checks stay with it
-    when other fields are kept or removed (otherwise every new field would make the reader's checks vanish)."""
+    a field's number is never given to another field, so its checks stay with it, whatever its line, when other fields
+    are kept or removed (otherwise every new field would make the reader's checks vanish)."""
     if plots.source == drone_plots.OUTLINED_FIELDS_NAME:
         # the fields belong to one photo layer: a copy of the photo has its own fields under the same numbers
         if not layer_id:
@@ -78,6 +78,14 @@ def checks_set_id(photo_key: str, plots: Any, layer_id: Optional[str] = None) ->
 def outlined_set_id(photo_key: str, layer_id: str) -> str:
     """The plot set of the fields a reader outlined on one photo layer (checks_set_id of those plots)."""
     return f"{photo_key}|{drone_plots.OUTLINED_FIELDS_NAME}|{layer_id}"
+
+
+def kept_under(photo_key: str, plots: Any, layer_id: str, props: dict[str, Any]) -> tuple[str, int]:
+    """(the plot set, the number) this plot's checks are kept under. A field a person outlined that joined the plots
+    Ingabe found (plot_corrections) keeps its own: the field panel and the cards read the same check."""
+    if props.get("field"):
+        return outlined_set_id(photo_key, layer_id), props["field"]
+    return checks_set_id(photo_key, plots, layer_id), props["number"]
 
 
 def _key(project_id: str, plot_set: str) -> str:
@@ -101,6 +109,22 @@ async def load_checks(s3: Any, bucket: str, project_id: Optional[str], plot_set:
             for item in data.get("checks", [])}
 
 
+async def of_plots(s3: Any, bucket: str, project_id: Optional[str], photo_key: str, plots: Any,
+                   layer_id: Optional[str]) -> dict[int, Check]:
+    """This project's checks on the plots of a set, each by the number its plot has in the set (kept_under)."""
+    checks = await load_checks(s3, bucket, project_id, checks_set_id(photo_key, plots, layer_id))
+    joined = {props["field"]: props["number"] for props in plots.plots() if props.get("field")}
+    if joined and layer_id:
+        own = await load_checks(s3, bucket, project_id, outlined_set_id(photo_key, layer_id))
+        checks |= {joined[n]: dataclasses.replace(check, number=joined[n]) for n, check in own.items() if n in joined}
+    return checks
+
+
+def said_of(checks: dict[int, Check]) -> dict[int, str]:
+    """The crops people named, plot by plot, in the words every surface uses."""
+    return {number: said(check.crops) for number, check in checks.items()}
+
+
 def _valid(crops: Sequence[str]) -> tuple[str, ...]:
     """The crops named, each once, in the order given (the main crop first)."""
     named = tuple(dict.fromkeys(crops))
@@ -116,7 +140,7 @@ def _valid(crops: Sequence[str]) -> tuple[str, ...]:
 
 async def said_by_plot(s3: Any, bucket: str, project_id: Optional[str], plot_set: str) -> dict[int, str]:
     """The crops a person named in each plot of a set, in the words every surface uses."""
-    return {n: said(check.crops) for n, check in (await load_checks(s3, bucket, project_id, plot_set)).items()}
+    return said_of(await load_checks(s3, bucket, project_id, plot_set))
 
 
 async def _store(s3: Any, bucket: str, project_id: str, plot_set: str, checks: dict[int, Check]) -> None:

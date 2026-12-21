@@ -11,8 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Optional
 
 from src.services import (
     background_jobs,
@@ -299,7 +299,8 @@ async def _fingerprints(s3: Any, bucket: str, metadata: dict[str, Any], plots: d
     prints = await crop_fingerprints.load(s3, bucket, key)
     job = crop_fingerprints.job(key)
     if start and prints is None and (job is None or (retry_failed and job.state == "failed")):
-        job = crop_fingerprints.start(s3, bucket, key, metadata["cog_key"], plots)
+        job = crop_fingerprints.start(s3, bucket, key, metadata["cog_key"], plots, await crop_fingerprints.still_true(
+            s3, bucket, photo_plots.photo_key(metadata), plots))
     return prints, (None if prints is not None else job)
 
 
@@ -332,6 +333,7 @@ class PlotLooks:
     survey: Optional[drone_vision.Survey] = None  # with crop calls and checks applied; None until plots are looked at
     survey_job: Optional[background_jobs.Job] = None
     checked: frozenset[int] = frozenset()  # plots whose crop someone checked on the ground
+    crops_named: Mapping[int, tuple[str, ...]] = field(default_factory=dict)  # the crops they named there, by plot number
     record: Optional[field_checks.Record] = None  # how the calls did on the checked plots
     picture_record: Optional[field_checks.Record] = None  # how they agree with the plots named from the pictures
     # Plots with a kept fingerprint (None: none kept yet; 0: kept, but no plot holds a whole square), and the job
@@ -353,7 +355,7 @@ async def plot_looks(s3: Any, bucket: str, metadata: dict[str, Any], plots: dron
     else:
         survey, survey_job = drone_vision.no_looks(plots), None
     plot_set = field_checks.checks_set_id(photo_plots.photo_key(metadata), plots, layer_id)
-    checks = await field_checks.load_checks(s3, bucket, project_id, plot_set)
+    checks = await field_checks.of_plots(s3, bucket, project_id, photo_plots.photo_key(metadata), plots, layer_id)
     # The crop of each plot comes from its fingerprint and the checked plots when there are any; the looks
     # keep stage, weeds and problems. Checks then override both, and the record compares the calls (each made
     # with its own check hidden) with the checks.
@@ -362,6 +364,7 @@ async def plot_looks(s3: Any, bucket: str, metadata: dict[str, Any], plots: dron
     taught = {**{n: c for n, c in examples.items() if n not in checks}, **field_checks.examples(checks)}
     looked = crop_fingerprints.looked(survey, prints, taught)
     return PlotLooks(survey=field_checks.apply(looked, checks), survey_job=survey_job, checked=frozenset(checks),
+                     crops_named={number: check.crops for number, check in checks.items()},
                      record=field_checks.model_record(looked, checks) if checks else None,
                      picture_record=_picture_record(looked, examples, checks) if prints else None,
                      fingerprinted=None if prints is None else len(prints), fingerprint_job=fingerprint_job)
@@ -400,6 +403,8 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
     plot_job = None
     if plots is None:
         plots, plot_job = await _found_plots(s3, bucket, metadata, start=start_jobs, retry_failed=retry_failed)
+        if plots is not None:
+            plots = await photo_plots.found_plots(s3, bucket, layer_id, metadata, url, plots)
     looks = (await plot_looks(s3, bucket, metadata, plots, project_id, place=analysis.look.place,
                               scope=drone_vision.reference_scope(org_id, user_id), start=start_jobs,
                               retry_failed=retry_failed, layer_id=layer_id)
@@ -453,12 +458,10 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
             fields = await field_facts.of_plots(s3, bucket, photo_plots.photo_key(metadata), layer_id, plots,
                                                 record_links.by_field(linked), health, flights, this_photo,
                                                 await satellite_of_fields(bounds, plots.geojson["features"]),
-                                                await field_checks.said_by_plot(
-                                                    s3, bucket, project_id, field_checks.checks_set_id(
-                                                        photo_plots.photo_key(metadata), plots, layer_id)))
+                                                {n: field_checks.said(crops) for n, crops in looks.crops_named.items()})
             of_outlined = field_facts.outlined(plots)
             zoned = [(f["properties"]["number"],
-                      field_facts.name(f["properties"]["number"], of_outlined, field_facts.own_name(f["properties"])),
+                      field_facts.name_of(f["properties"], of_outlined),
                       health[field_health.key_of(f["geometry"])])
                      for f in plots.geojson["features"] if field_health.key_of(f["geometry"]) in health]
             if any(h.zones is not None for _, _, h in zoned):
@@ -485,7 +488,8 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
                             plot_maps=tuple(m for m, _ in maps), plot_map=plot_map, plot_map_error=map_error,
                             survey=looks.survey, survey_job=looks.survey_job,
                             vision_looks=drone_vision.survey_enabled(), seed=seed,
-                            records=tuple(records), linked=tuple(linked), checked=looks.checked, record=looks.record,
+                            records=tuple(records), linked=tuple(linked), checked=looks.checked,
+                            crops_named=looks.crops_named, record=looks.record,
                             picture_record=looks.picture_record, fingerprinted=looks.fingerprinted,
                             fingerprint_job=looks.fingerprint_job, count_job=count_job)
     return PhotoContext(analysis=analysis, here=here, reader=reader)

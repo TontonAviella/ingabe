@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from shapely.geometry import shape
 from shapely.validation import make_valid
@@ -53,9 +53,24 @@ def name(number: int, of_outlined: bool, own: Optional[str] = None) -> str:
 
 
 def own_name(props: dict[str, Any]) -> Optional[str]:
-    """The reader's own name for a plot: from their map ("name"), or given to a field they outlined
-    ("field_name", laid over the plots when read: photo_plots)."""
+    """The reader's own name for a plot: from their map ("name"), or given to it here ("field_name", laid over the plots
+    when read: photo_plots, plot_corrections)."""
     return props.get("name") or props.get("field_name")
+
+
+def name_of(props: dict[str, Any], of_outlined: bool = False) -> str:
+    """What a plot of a set is called (`name`). A field a person outlined is "Field 7" among the plots Ingabe found too,
+    where it has joined them under a number of its own (plot_corrections)."""
+    field = props.get("field")
+    return name(field or props["number"], of_outlined or field is not None, own_name(props))
+
+
+def kept_field(rows: Sequence[dict[str, Any]], feature: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The field a person outlined that this plot is (same number, same line), among `rows`; None for any other plot."""
+    props = feature["properties"]
+    number = props.get("field") or props["number"]
+    row = next((r for r in rows if r["number"] == number), None)
+    return row if row is not None and same_field(row["geometry"], feature["geometry"]) else None
 
 
 def area_said(area_ha: float) -> str:
@@ -162,6 +177,18 @@ class FieldFacts:
         return asdict(self)
 
 
+def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
+    """What a plot's or a field's card shows, in the words every surface uses. `crops`: the ids of the crops a person
+    named in it."""
+    return {"name": facts.name, "area_said": facts.area_said, "plants_said": facts.plants_said, "no_number": facts.no_number,
+            "crops_said": facts.crops_said, "crops": list(crops), "checked_said": facts.checked_said,
+            "health_said": facts.health_said,
+            "health_note": field_health.health_note(facts.health_from) if facts.health_said else None,
+            "temperature_said": facts.temperature_said,
+            "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
+            "satellite_note": facts.satellite_note, "flights": list(facts.flights), "records_said": list(facts.records_said)}
+
+
 def said(facts: FieldFacts) -> str:
     """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · satellite NDVI 0.52 on 19 Nov"."""
     return " · ".join(part for part in (facts.name, facts.area_said, known(facts)) if part)
@@ -241,11 +268,16 @@ async def _kept_and_counts(s3: Any, bucket: str, photo_key: str,
     return rows, covered, counts
 
 
-def _count_of(counts: dict[str, dict[str, Any]], number: int, geometry: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """The photo's count of one field: made on its own outline (same number, same line), on whichever surface."""
+def _count_of(counts: dict[str, dict[str, Any]], numbers: Sequence[int], geometry: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The photo's count of one plot: made on its own outline (a number it goes by, the same line), on whichever
+    surface. A field a person outlined goes by its own number, and by another among the plots Ingabe found."""
     return next((_counted(entry) for entry in counts.values()
-                 if entry.get("number") == number and isinstance(entry.get("geometry"), dict)
+                 if entry.get("number") in numbers and isinstance(entry.get("geometry"), dict)
                  and same_field(entry["geometry"], geometry)), None)
+
+
+def _numbers_of(props: dict[str, Any]) -> tuple[int, ...]:
+    return (props["number"], props["field"]) if props.get("field") else (props["number"],)
 
 
 async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: Any,
@@ -262,15 +294,12 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
     said grows in each plot of this set (field_checks.said_by_plot)."""
     rows, covered, counts = await _kept_and_counts(s3, bucket, photo_key, layer_id)
     of_outlined = outlined(plots)
-    by_number = {row["number"]: row for row in rows}
     out: list[FieldFacts] = []
     for feature in plots.geojson["features"]:
         props = feature["properties"]
-        row = by_number.get(props["number"])
-        if row is not None and not same_field(row["geometry"], feature["geometry"]):
-            row = None
-        count = _count_of(counts, props["number"], feature["geometry"])
-        out.append(_facts(props["number"], name(props["number"], of_outlined, own_name(props)), props["area_ha"], row,
+        row = kept_field(rows, feature)
+        count = _count_of(counts, _numbers_of(props), feature["geometry"])
+        out.append(_facts(props["number"], name_of(props, of_outlined), props["area_ha"], row,
                           field_taps.cover_share(row) if row is not None and covered else None, count,
                           await _check(s3, bucket, photo_key, layer_id, row, count), records,
                           (health or {}).get(field_health.key_of(feature["geometry"])),
@@ -293,7 +322,7 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
     rows, covered, counts = await _kept_and_counts(s3, bucket, photo_key, layer_id)
     out: dict[str, FieldFacts] = {}
     for row in rows:
-        count = _count_of(counts, row["number"], row["geometry"])
+        count = _count_of(counts, (row["number"], drone_plots.FIELDS_FROM + row["number"]), row["geometry"])
         out[row["id"]] = _facts(row["number"], name(row["number"], True, row.get("name")), row.get("area_ha") or 0.0, row,
                                 field_taps.cover_share(row) if covered else None, count,
                                 await _check(s3, bucket, photo_key, layer_id, row, count), records,

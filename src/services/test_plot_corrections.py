@@ -1,0 +1,211 @@
+"""The plots Ingabe found, put right by the people who know the land, on the synthetic photo of test_drone_plots: six plots
+of 80 m by 80 m (0.64 ha) in two rows of three, 20 m apart."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import io
+import json
+
+import geopandas
+import openpyxl
+import pytest
+from pyproj import Transformer
+from shapely.geometry import box, mapping, shape
+from shapely.ops import transform as reproject
+
+from src.services import drone_plots, field_facts, field_taps, ground_area, plot_corrections
+from src.services.test_drone_plots import X0, Y0, _outlines_wgs84, photo  # noqa: F401  (photo is a fixture)
+from src.services.test_farm_records import _FakeS3
+
+_TO_WGS84 = Transformer.from_crs("EPSG:32735", "EPSG:4326", always_xy=True).transform
+KEY, LAYER = "photo.tif", "L1"
+
+
+def _land(east: float, south: float, wide: float, high: float):
+    """A rectangle in metres from the photo's north-west corner."""
+    return reproject(_TO_WGS84, box(X0 + east, Y0 - south - high, X0 + east + wide, Y0 - south))
+
+
+def _ring(land) -> list[tuple[float, float]]:
+    return [(x, y) for x, y in land.exterior.coords]
+
+
+class _Farm:
+    """One photo layer with its plots found, and what people did to them."""
+
+    def __init__(self, photo, monkeypatch, layer: str = LAYER):  # noqa: F811
+        self.s3, self.url, self.layer = _FakeS3(), str(photo), layer
+        self.found = drone_plots.measure_own_plots(self.url, [drone_plots.MapPlot(g) for g in _outlines_wgs84()], "found")
+        self.s3.objects[drone_plots._store_key(KEY)] = drone_plots._to_json(self.found)
+        self.measured: list[int] = []  # how many outlines each reading of the photo measured
+        measure = drone_plots._measure
+        monkeypatch.setattr(drone_plots, "_measure", lambda ds, outlines: (self.measured.append(len(outlines)), measure(ds, outlines))[1])
+        monkeypatch.setattr(drone_plots, "_results", {})
+        monkeypatch.setattr(plot_corrections, "_in_use", {})
+        monkeypatch.setattr(field_taps, "enabled", lambda: True)
+
+    def say(self, number: int, **said) -> bool:
+        return asyncio.run(plot_corrections.put_right(self.s3, "b", KEY, self.layer, self.url, number, said, "roger"))
+
+    def outline(self, *lands, names=()) -> None:
+        rows = [{"id": f"f{n}", "number": n, "geometry": mapping(land), "area_ha": 0.1,
+                 **({"name": names[n - 1]} if n <= len(names) else {})} for n, land in enumerate(lands, start=1)]
+        asyncio.run(field_taps._store_kept(self.s3, "b", KEY, self.layer, rows, len(rows) + 1))
+
+    def plots(self, url: str | None = None) -> drone_plots.PlotSet:
+        return asyncio.run(plot_corrections.as_left(self.s3, "b", KEY, self.layer, self.found, url or self.url))
+
+    def by_name(self) -> dict[str, dict]:
+        return {field_facts.name_of(p): p for p in self.plots().plots()}
+
+
+@pytest.fixture
+def farm(photo, monkeypatch):  # noqa: F811
+    return _Farm(photo, monkeypatch)
+
+
+def test_plots_nobody_touched_are_the_ones_ingabe_found(farm):
+    kept = dict(farm.s3.objects)
+    assert farm.plots() is farm.found and farm.s3.objects == kept and farm.measured == []
+
+
+def test_a_moved_line_is_the_plots_line_and_only_that_plot_is_measured_again(farm):
+    before = {p["number"]: p for p in farm.found.plots()}
+    assert farm.say(3, line=_ring(_land(210, 10, 40, 80)))  # the west half of Plot 3, which is bare
+    after = {p["number"]: p for p in farm.plots().plots()}
+    assert after[3]["area_ha"] == pytest.approx(0.32, rel=0.02) and after[3]["line"] == "yours" and after[3]["tag"] == "3"
+    assert after[3]["bare_share"] > 0.9 and after[3]["group"] == drone_plots.MOSTLY_SOIL  # measured inside the new line
+    assert {n: after[n] for n in (1, 2, 4, 5, 6)} == {n: before[n] for n in (1, 2, 4, 5, 6)}
+    assert farm.measured == [1] and farm.plots() and farm.measured == [1]  # one outline, once; then it is kept
+    assert {p["number"]: p for p in farm.found.plots()} == before  # what Ingabe found is as it was
+
+    assert farm.say(3, line=None)  # and the person can take their line back
+    assert farm.plots() is farm.found
+
+
+def test_a_plot_that_is_no_field_is_taken_off_and_can_be_put_back(farm):
+    assert farm.say(2, off=True)
+    left = farm.plots()
+    assert [p["number"] for p in left.plots()] == [1, 3, 4, 5, 6] and left.taken_off == (2,)
+    assert farm.say(2, off=False)
+    assert farm.plots() is farm.found
+
+
+def test_a_field_a_person_outlined_joins_the_plots_and_takes_its_land_from_them(farm):
+    farm.outline(_land(30, 30, 40, 40))  # inside Plot 1, touching none of its edges
+    plots = farm.by_name()
+    assert list(plots) == ["Plot 1", "Plot 2", "Plot 3", "Plot 4", "Plot 5", "Plot 6", "Field 1"]
+    assert plots["Field 1"]["area_ha"] == pytest.approx(0.16, rel=0.02) and plots["Field 1"]["tag"] == "Field 1"
+    assert plots["Plot 1"]["area_ha"] == pytest.approx(0.64 - 0.16, rel=0.02)  # no square metre is in both
+    assert plots["Plot 1"]["gave_to"] == ["Field 1"] and "gave_to" not in plots["Plot 2"]
+    assert farm.plots().total_ha == pytest.approx(farm.found.total_ha, rel=0.001)
+    outlines = {p["number"]: shape(f["geometry"]) for f, p in zip(farm.plots().geojson["features"], farm.plots().plots())}
+    assert ground_area.area_ha(outlines[1].intersection(outlines[drone_plots.FIELDS_FROM + 1])) < 1e-6
+    # the groups compare the plots of the photo with each other, the field among them
+    assert plots["Field 1"]["group"] == plots["Plot 1"]["group"] == drone_plots.LEAST_GREEN
+
+
+def test_a_field_drawn_over_a_whole_plot_stands_for_it(farm):
+    farm.outline(_land(8, 8, 84, 84))  # Plot 1, drawn a little outside its line
+    left = farm.plots()
+    assert [field_facts.name_of(p) for p in left.plots()] == ["Plot 2", "Plot 3", "Plot 4", "Plot 5", "Plot 6", "Field 1"]
+    assert left.taken_off == ()  # nobody said Plot 1 is no field, so nothing asks to be put back
+
+
+def test_two_lines_along_one_edge_leave_both_plots_as_they_are(farm):
+    farm.outline(_land(10, 189, 80, 40))  # south of Plot 4, drawn 1 m over its edge
+    plots = farm.by_name()
+    assert plots["Plot 4"]["area_ha"] == farm.found.plots()[3]["area_ha"] and "gave_to" not in plots["Plot 4"]
+    assert plots["Field 1"]["area_ha"] == pytest.approx(0.32, rel=0.02)
+
+
+def test_a_moved_line_takes_land_from_a_plot_nobody_touched_but_never_from_a_persons_field(farm):
+    farm.say(1, line=_ring(_land(10, 10, 140, 80)))  # over the gap and the west half of Plot 2
+    plots = farm.by_name()
+    assert plots["Plot 1"]["area_ha"] == pytest.approx(1.12, rel=0.02)
+    assert plots["Plot 2"]["area_ha"] == pytest.approx(0.32, rel=0.02) and plots["Plot 2"]["gave_to"] == ["Plot 1"]
+    farm.outline(_land(95, 10, 55, 80))
+    plots = farm.by_name()
+    assert plots["Field 1"]["area_ha"] == pytest.approx(0.44, rel=0.02)
+    assert plots["Plot 1"]["area_ha"] == pytest.approx(0.68, rel=0.02) and plots["Plot 1"]["line"] == "yours"
+
+
+def test_a_name_is_said_everywhere_and_measures_nothing_again(farm):
+    assert farm.say(4, name="  Kwa Mama ")
+    farm.outline(_land(230, 130, 40, 40), names=("Nursery",))
+    named = farm.plots()
+    assert {field_facts.name_of(p) for p in named.plots()} >= {"Kwa Mama · plot 4", "Nursery · field 1"}
+    assert farm.measured == [2]  # the field, and the plot it took its land from
+    farm.say(5, name="Hilltop")
+    assert farm.plots().version == named.version and farm.measured == [2]
+    with pytest.raises(field_taps.TapError, match="Plot 4 already has this name"):
+        farm.say(6, name="kwa mama")
+    with pytest.raises(field_taps.TapError, match="Field 1 already has this name"):
+        farm.say(6, name="Nursery")
+    assert farm.say(4, name="")
+    assert "Plot 4" in farm.by_name()
+
+
+def test_a_plot_keeps_what_was_said_of_it_when_another_thing_is_said(farm):
+    farm.say(6, name="Kwa Mama", line=_ring(_land(210, 110, 40, 80)))
+    farm.say(6, off=True)
+    assert "Kwa Mama · plot 6" not in farm.by_name()
+    farm.say(6, off=False)
+    assert farm.by_name()["Kwa Mama · plot 6"]["area_ha"] == pytest.approx(0.32, rel=0.02)
+    record = json.loads(farm.s3.objects[plot_corrections._key(KEY, LAYER, farm.found.found_at)])
+    assert record["6"]["line"]["by"] == "roger" and record["6"]["line"]["at"] and "off" not in record["6"]
+
+
+def test_what_cannot_be_a_correction_is_refused_and_changes_nothing(farm):
+    assert farm.say(40, off=True) is False
+    with pytest.raises(field_taps.TapError, match="no longer touches"):
+        farm.say(1, line=_ring(_land(200, 200, 30, 30)))
+    with pytest.raises(field_taps.TapError, match="field's number"):
+        farm.say(1, name="Plot 9")
+    assert farm.plots() is farm.found
+
+
+def test_corrections_stay_with_their_layer_and_their_search(farm, photo, monkeypatch):  # noqa: F811
+    farm.say(1, off=True)
+    other = _Farm(photo, monkeypatch, layer="L2")  # a copy of the photo in another project
+    other.s3 = farm.s3
+    assert other.plots() is other.found
+    farm.found = dataclasses.replace(farm.found, found_at="2026-12-23T08:00:00+00:00")  # searched again: other outlines
+    assert farm.plots() is farm.found
+
+
+def test_when_the_photo_cannot_be_read_the_persons_line_holds_and_is_measured_later(farm):
+    farm.say(1, line=_ring(_land(10, 10, 40, 80)))
+    unread = {p["number"]: p for p in farm.plots(url="/nowhere.tif").plots()}
+    assert unread[1]["area_ha"] == pytest.approx(0.32, rel=0.02) and unread[1]["greenness"] is None
+    assert unread[1]["group"] == drone_plots.UNKNOWN and unread[2]["group"] != drone_plots.UNKNOWN
+    assert farm.by_name()["Plot 1"]["greenness"] is not None  # the next reading finds the photo
+
+
+def test_a_version_nobody_reads_any_more_is_not_kept(farm):
+    farm.say(1, off=True)
+    farm.plots()
+    first = {k for k in farm.s3.objects if k.startswith(drone_plots._STORE_PREFIX)}
+    farm.say(2, off=True)
+    farm.plots()
+    assert len({k for k in farm.s3.objects if k.startswith(drone_plots._STORE_PREFIX)}) == len(first) == 2  # found, and as left
+
+
+def test_the_downloads_say_whose_each_outline_is_and_use_the_numbers_people_use(farm, tmp_path):
+    farm.outline(_land(30, 30, 40, 40), names=("Nursery",))  # takes land from Plot 1
+    farm.say(2, line=_ring(_land(110, 10, 40, 80)))
+    plots = farm.plots()
+    rows = list(openpyxl.load_workbook(io.BytesIO(drone_plots.to_xlsx(plots, "Test photo")))["Plots"].values)
+    outline = rows[0].index("Outline")
+    assert [(row[0], row[1], row[outline]) for row in rows[1:]] == [
+        (1, None, "Ingabe's, beside yours"), (2, None, "Yours"), (3, None, "Ingabe's"), (4, None, "Ingabe's"),
+        (5, None, "Ingabe's"), (6, None, "Ingabe's"), ("Field 1", "Nursery", "Yours")]
+
+    path = tmp_path / "plots.zip"
+    path.write_bytes(drone_plots.to_shapefile_zip(plots, "plots"))
+    assert list(geopandas.read_file(f"zip://{path}")["plot"]) == ["1", "2", "3", "4", "5", "6", "Field 1"]
+
+    field = json.loads(drone_plots.to_geojson(plots))["features"][-1]["properties"]
+    assert field["field"] == 1 and field["field_name"] == "Nursery" and "number" not in field and "kept_id" not in field

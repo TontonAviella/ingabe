@@ -111,6 +111,19 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
     assert kept_with_view["a"].satellite_said == "satellite NDVI 0.52 on 19 Nov" and kept_with_view["b"].satellite_said is None
     assert kept_facts["a"].satellite_said is None  # and with no view kept, nothing is said
 
+    # the field among the plots Ingabe found is the same field: its name, cover, check and count, whichever of its two
+    # numbers it was counted under, and the field panel finds a count made under the other one too
+    inner = drone_plots.FIELDS_FROM + 3
+    joined = _plots("found", (3, _square(31.0), 0.184, {}), (inner, _square(30.0), 0.184, {"field": 3, "field_name": "Block A"}))
+    for number in (3, inner):
+        counts["k3"]["number"] = number
+        plot, own_field = await field_facts.of_plots(None, "b", "photo", "L1", joined)
+        assert plot.name == "Plot 3" and plot.plants_said == "about 95 plants" and plot.kept_id is None
+        assert own_field.name == "Block A · field 3" and own_field.number == inner and own_field.kept_id == "a"
+        assert own_field.plants_about == 700 and own_field.cover_said == "green cover 62%" and own_field.checked_said
+        assert (await field_facts.of_kept(None, "b", "photo", "L1"))["a"].plants_about == 700
+    counts["k3"]["number"] = 3
+
     # one check that cannot be read loses that check, not the field; a counts record that cannot be read, the counts
     async def broken(*_):
         raise RuntimeError("storage is down")

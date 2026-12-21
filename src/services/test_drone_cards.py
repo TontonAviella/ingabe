@@ -258,11 +258,57 @@ def test_field_outlines_count_and_measure_the_plots(photo):
     here = drone_cards.Here(photos=1, plots=_plot_set())
     answer = drone_cards.answer_card("field_outlines", _analysis(photo), "insurer", here)
     # how much of the photo the plots cover is said with them: "10 plots" alone reads as every plot there is
-    assert answer["what"].startswith("10 plots outlined, 7.9 ha of the 9.0 ha in this photo.")
-    assert answer["preview"] == "10 plots outlined, 7.9 ha of the 9.0 ha in this photo."
+    assert answer["what"].startswith("10 plots Ingabe found: 7.9 ha of the 9.0 ha in this photo.")
+    assert answer["preview"] == "10 plots Ingabe found: 7.9 ha of the 9.0 ha in this photo."
     assert [row["value"] for row in answer["plot_list"]["rows"]] == ["0.79 ha"] * 10
     assert answer["overlay"]["kind"] == "plots"
     assert answer["overlay"]["geojson"]["features"][0]["properties"]["label"] == "Plot 1 · 0.79 ha"
+
+
+def _with_own_field(plots, greenness=0.01):
+    """The test plots after a person outlined Field 1 (the palest of all), moved Plot 2's line and took Plot 9 off."""
+    features = [{**f, "properties": {**f["properties"], **({"line": "yours"} if f["properties"]["number"] == 2 else {})}}
+                for f in plots.geojson["features"] if f["properties"]["number"] != 9]
+    own = {"number": drone_plots.FIELDS_FROM + 1, "field": 1, "kept_id": "f1", "line": "yours", "area_ha": 0.2,
+           "greenness": greenness, "bare_share": 0.0, "group": drone_plots.LEAST_GREEN, "lon": 29.966, "lat": -1.7175}
+    features.append({"type": "Feature", "geometry": features[0]["geometry"], "properties": own})
+    return dataclasses.replace(plots, geojson={"type": "FeatureCollection", "features": features}, version="v1", taken_off=(9,))
+
+
+def test_a_field_a_person_outlined_is_in_the_answers_under_its_own_name(photo):
+    """Until 22 Dec 2026 Roger's own field was in its own list alone, and its land in no answer or in two."""
+    here = drone_cards.Here(photos=1, plots=_with_own_field(_plot_set()))
+    outlines = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", here)
+    assert outlines["what"].startswith("9 plots Ingabe found and 1 field you outlined: ")
+    rows = {row["name"]: row for row in outlines["plot_list"]["rows"]}
+    assert rows["Field 1"]["field_id"] == "f1" and rows["Field 1"]["facts"]["area_said"] == "0.20 ha"
+    assert rows["Plot 2"]["line_moved"] is True and rows["Plot 1"]["line_moved"] is False and "Plot 9" not in rows
+    # what a person can put right goes with the plots, and what they took off can be put back
+    assert outlines["put_right"]["href"] == "/api/layer/Ltest/plots/{number}"
+    assert outlines["put_right"]["taken_off"] == [{"number": 9, "name": "Plot 9"}]
+    green = drone_cards.answer_card("plots_green", _analysis(photo), "farmer", here)
+    # a list with a field in it says each in full: "plots 1 and 3" and "Field 1" are different land
+    assert "Least green first: Field 1, plot 3 and plot 1." in green["what"]
+    assert green["items"][0]["title"] == "Field 1"
+    ask = green["ask_sage"][0]
+    assert ask["label"] == "Why are Field 1, plot 3 and plot 1 paler?"
+    assert str(drone_plots.FIELDS_FROM + 1) not in json.dumps([green["what"], green["todo"], green["ask_sage"], outlines["what"]])
+
+
+def test_only_the_plots_ingabe_found_can_be_put_right(photo):
+    fields = dataclasses.replace(_plot_set(), source=drone_plots.OUTLINED_FIELDS_NAME)
+    assert drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", drone_cards.Here(plots=fields))["put_right"] is None
+    assert drone_cards.answer_card("water", _analysis(photo), "farmer", drone_cards.Here(plots=_plot_set()))["put_right"] is None
+
+
+def test_sage_is_asked_about_a_persons_field_by_its_own_number(photo):
+    """Field 1 and Plot 1 are different land: the question says whose number it is, and never the one inside Ingabe."""
+    own = _with_own_field(_plot_set()).geojson["features"][-1]["properties"]
+    assert drone_cards._sage_finds(own) == "a field I outlined, number 1"
+    assert drone_cards._sage_finds({"number": 7}) == "plot number 7"
+    assert drone_cards._plots_said([{"number": 7}]) == "plot 7"
+    assert drone_cards._plots_said([{"number": 7}, {"number": 2, "field_name": "Kwa Mama"}]) == "plots 7 and Kwa Mama"
+    assert drone_cards._plots_said([own]) == "Field 1"
 
 
 def test_plots_that_are_the_readers_outlined_fields_are_called_that(photo):

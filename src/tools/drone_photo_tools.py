@@ -163,6 +163,7 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
     findings = await asyncio.to_thread(lambda: [finding(c) for c in cards])
     look = analysis.look
     own_fields = await _own_fields_apart(row, meta, here)
+    fields = sorted(here.fields, key=lambda f: f.kept_id is None)  # the person's own first: a long list is cut
     return {
         "status": "success",
         "photo": {"name": row["name"], "place": look.place,
@@ -172,12 +173,15 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
         "plots": here.plots.count if here.plots else None,
         "sizes": _sizes(here.fields),  # say the largest and the smallest from here, never from the list
         "plant_counts": _plant_counts(analysis),
-        # the fields the person outlined themselves, when the plots above are not those fields: "Field 7" is one of
-        # these, "Plot 7" one of the plots; the same number is a different piece of land
+        # the fields the person outlined themselves, when they are not among `fields`: "Field 7" is one of these, "Plot
+        # 7" one of the plots; the same number is a different piece of land
         "fields_the_person_outlined": own_fields,
         "fields_the_person_outlined_note": (
-            "These are the person's own fields ('Field N'). The plots in this answer ('Plot N') were found by Ingabe "
-            "and are numbered apart: Field N is not Plot N." if own_fields else None),
+            "'Field N' is a field the person outlined themselves; 'Plot N' is a plot Ingabe found. They are numbered "
+            "apart: Field N is not Plot N." if own_fields or (here.plots and here.plots.yours) else None),
+        # the person's word on the plots Ingabe found: these are no fields, so they are in no answer
+        "plots_the_person_took_off": ([field_facts.name(n, False) for n in here.plots.taken_off] or None
+                                      if here.plots else None),
         # each field's own facts, the same ones the cards and the field panel show, in the same words
         "fields": [{k: v for k, v in {"field": facts.name, "size": _size_told(facts.area_ha),
                                       # what a person said grows there, the main crop first: say it as theirs
@@ -194,10 +198,10 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
                                                          if n < MAX_FIELDS_ACROSS_FLIGHTS else None),
                                       # rows of the farm's documents that belong to this field, joined by place
                                       "records": list(facts.records_said) or None}.items() if v is not None}
-                   for n, facts in enumerate(here.fields[:MAX_FIELDS_TOLD])],
+                   for n, facts in enumerate(fields[:MAX_FIELDS_TOLD])],
         # how many more fields have other flights that are not listed here, to keep the answer short
-        "fields_with_flights_not_listed": sum(1 for f in here.fields[MAX_FIELDS_ACROSS_FLIGHTS:] if f.flights) or None,
-        "fields_left_out": max(0, len(here.fields) - MAX_FIELDS_TOLD),
+        "fields_with_flights_not_listed": sum(1 for f in fields[MAX_FIELDS_ACROSS_FLIGHTS:] if f.flights) or None,
+        "fields_left_out": max(0, len(fields) - MAX_FIELDS_TOLD),
         # how to read "health_index": no verdict, and what else makes it low
         "health_index_note": field_health.NOTE if any(f.health_said for f in here.fields) else None,
         # how to read "from_satellite": the satellite's figure, not the drone photo's, and only for larger fields
@@ -223,9 +227,9 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
 
 async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
                             here: drone_cards.Here) -> Optional[list[str]]:
-    """The fields the person outlined, one line each as every surface says them, when the cards' plots are not
-    those fields (then `fields` already holds them). None when they outlined none. Never fails the answer."""
-    if field_facts.outlined(here.plots):
+    """The fields the person outlined, one line each as every surface says them, when they are not among the cards'
+    plots (else `fields` already holds them). None when they outlined none. Never fails the answer."""
+    if field_facts.outlined(here.plots) or (here.plots is not None and here.plots.yours):
         return None
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
@@ -293,7 +297,11 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
             numbers = ", ".join(str(f["properties"]["number"]) for f in plots.geojson["features"][:20])
             return {"status": "error",
                     "error": f"The person outlined no Field {args.plot_number} on this photo (their fields: {numbers})."}
-        return {"status": "error", "error": f"No plot {args.plot_number} on this photo (plots 1-{plots.count})."}
+        if args.plot_number in plots.taken_off:
+            return {"status": "error", "error": (f"Plot {args.plot_number} is taken off: a person said it is no field. "
+                                                 "It can be put back in Fields.")}
+        last = max((p["number"] for p in plots.plots() if not p.get("field")), default=0)
+        return {"status": "error", "error": f"No plot {args.plot_number} on this photo (plots 1-{last})."}
     # The same number can name two pieces of land: a plot Ingabe found and a field the person outlined.
     other_meaning = None
     if (not field_facts.outlined(plots) and own is not None
@@ -317,7 +325,7 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
             return {"status": "error", "error": str(why)}
     else:  # a count kept before the photo had its record of counts joins it now, so every surface shows it
         await plant_finder.note_counted(s3, bucket, key, feature, found)
-    name = field_facts.name(args.plot_number, field_facts.outlined(plots), field_facts.own_name(feature["properties"]))
+    name = field_facts.name_of(feature["properties"], field_facts.outlined(plots))
     if found.squares_counted == 0:
         return {"status": "error",
                 "error": (f"Plants cannot be counted in {name}: in every part of it the picture check found ground "
@@ -441,11 +449,9 @@ async def _checked_by_a_person(s3: Any, bucket: str, photo_key: str, layer_id: s
     if not field_taps.enabled():
         return None
     try:
-        for row in await field_taps.kept(s3, bucket, photo_key, layer_id):
-            if row["number"] == feature["properties"]["number"] and field_facts.same_field(row["geometry"],
-                                                                                           feature["geometry"]):
-                summary = await count_check.summary(s3, bucket, photo_key, layer_id, row)
-                return summary["said"] if summary else None
+        row = field_facts.kept_field(await field_taps.kept(s3, bucket, photo_key, layer_id), feature)
+        summary = await count_check.summary(s3, bucket, photo_key, layer_id, row) if row is not None else None
+        return summary["said"] if summary else None
     except Exception:  # the check is an extra: the count is still given when the check cannot be read
         logger.exception("count check of plot %s could not be read", feature["properties"].get("number"))
     return None

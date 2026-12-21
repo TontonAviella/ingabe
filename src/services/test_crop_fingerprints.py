@@ -12,7 +12,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from src.services import crop_fingerprints as cf
-from src.services import drone_vision
+from src.services import drone_plots, drone_vision
 from src.services.test_farm_records import _FakeS3
 
 X0, Y0, PIXEL_M = 830000, 9810000, 0.05
@@ -126,6 +126,22 @@ def test_kept_fingerprints_round_trip():
     back = asyncio.run(cf.load(s3, "b", key))
     assert sorted(back) == sorted(prints) and all(np.allclose(back[n], prints[n]) for n in prints)
     assert asyncio.run(cf.load(s3, "b", key + "x")) is None
+
+
+def test_after_a_correction_only_the_changed_plots_are_looked_at_again():
+    def plots(version="", **changed):
+        return drone_plots.PlotSet(geojson={"features": [{"properties": {"number": n, **changed.get(f"p{n}", {})}} for n in (1, 2, 3, 4)]},
+                                   found_at="t", seconds=0, source="found", read_m_per_px=0.5, version=version)
+
+    prints, _ = _field()
+    s3, as_found = _FakeS3(), plots()
+    corrected = plots("v1", p2={"line": "yours"}, p3={"gave_to": ["Field 1"]})
+    assert cf.store_key("cog/x.tif", as_found) != cf.store_key("cog/x.tif", corrected)
+    asyncio.run(s3.put_object(Bucket="b", Key=cf._object_key(cf.store_key("cog/x.tif", as_found)),
+                              Body=cf._to_bytes({n: prints[n] for n in (1, 2, 3, 4)}), ContentType="x"))
+    cf._kept.clear()
+    assert asyncio.run(cf.still_true(s3, "b", "cog/x.tif", as_found)) == {}
+    assert sorted(asyncio.run(cf.still_true(s3, "b", "cog/x.tif", corrected))) == [1, 4]
 
 
 def test_the_model_file_is_used_only_when_its_sha256_matches(tmp_path, monkeypatch):

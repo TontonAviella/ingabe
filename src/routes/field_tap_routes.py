@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated, Any, Optional, cast
+from typing import Annotated, Any, Literal, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -52,17 +52,29 @@ class TapsIn(BaseModel):
 
 
 Corner = tuple[Annotated[float, Field(allow_inf_nan=False)], Annotated[float, Field(allow_inf_nan=False)]]
+# An outline's corners as (longitude, latitude), as a person drew them or moved them by hand.
+HandLine = Annotated[list[Corner], Field(min_length=3, max_length=field_taps.MAX_LINE_POINTS + 1)]
 
 
 class KeepIn(TapsIn):
-    moved: Optional[list[Corner]] = Field(
-        default=None, min_length=3, max_length=field_taps.MAX_LINE_POINTS + 1,
-        description="the outline's corners as (longitude, latitude) after the reader moved its line by hand")
+    moved: Optional[HandLine] = None  # with no pick: the reader drew the field themselves around their tap
+
+
+class OutlineIn(BaseModel):
+    """An outline as the map holds it (a GeoJSON polygon: its line first, then the fields inside it)."""
+
+    type: Literal["Polygon"]
+    coordinates: list[list[Corner]] = Field(min_length=1, max_length=50)
 
 
 class MovedLineIn(BaseModel):
-    first_tap: TapIn
-    moved: list[Corner] = Field(min_length=3, max_length=field_taps.MAX_LINE_POINTS + 1)
+    first_tap: Optional[TapIn] = None  # the first tap of an outline that is not kept yet
+    was: Optional[OutlineIn] = None  # or the outline before, for a field or a plot that is on the map
+    moved: HandLine
+
+
+class LineIn(BaseModel):
+    moved: HandLine
 
 
 class PlaceIn(BaseModel):
@@ -273,21 +285,8 @@ async def _with_facts(rows: list[dict[str, Any]], s3: Any, bucket: str, key: str
                                           {n: field_checks.said(check.crops) for n, check in named.items()})
     except Exception:
         logger.exception("field taps: the facts of the kept fields could not be read")
-    return [{**row, "facts": {"name": known[row["id"]].name, "area_said": known[row["id"]].area_said, "plants_said": known[row["id"]].plants_said,
-                              "no_number": known[row["id"]].no_number,
-                              "crops_said": known[row["id"]].crops_said,
-                              "crops": list(named[row["number"]].crops) if row["number"] in named else [],
-                              "checked_said": known[row["id"]].checked_said,
-                              "health_said": known[row["id"]].health_said,
-                              "health_note": (field_health.health_note(known[row["id"]].health_from)
-                                              if known[row["id"]].health_said else None),
-                              "temperature_said": known[row["id"]].temperature_said,
-                              "temperature_note": (field_health.temperature_note(known[row["id"]].temperature_from)
-                                                   if known[row["id"]].temperature_said else None),
-                              "satellite_note": known[row["id"]].satellite_note,
-                              "flights": list(known[row["id"]].flights),
-                              "records_said": list(known[row["id"]].records_said)}} if row["id"] in known else row
-            for row in rows]
+    return [{**row, "facts": field_facts.for_card(known[row["id"]], named[row["number"]].crops if row["number"] in named else ())}
+            if row["id"] in known else row for row in rows]
 
 
 class LinkIn(BaseModel):
@@ -357,10 +356,8 @@ async def outline_field_from_taps(body: TapsIn, layer: MapLayer = Depends(get_la
 async def keep_field_outline(body: KeepIn, layer: MapLayer = Depends(edit_layer),
                              session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """Keep the outline these taps and this pick give. The outline is computed again here, never taken from the
-    browser."""
+    browser, unless the reader moved its line by hand or, with no pick, drew the field themselves."""
     key = await _photo_key(layer)
-    if body.pick is None:
-        raise HTTPException(422, "Pick one of the outlines before keeping it.")
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         row = await field_taps.keep(s3, bucket, key, layer.layer_id, _taps(body), body.pick, session.get_user_id(),
@@ -375,11 +372,31 @@ async def measure_moved_field_line(body: MovedLineIn, layer: MapLayer = Depends(
                                    session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """The area of an outline whose line the reader moved by hand, or why it cannot be an outline."""
     await _photo_key(layer)
-    tap = field_taps.Tap(lon=body.first_tap.lon, lat=body.first_tap.lat, add=True)
     try:
+        if body.was is not None:
+            return await asyncio.to_thread(field_taps.redrawn_line, body.moved, body.was.model_dump())
+        if body.first_tap is None:
+            raise HTTPException(422, "Say which outline was moved: its first tap, or its line before.")
+        tap = field_taps.Tap(lon=body.first_tap.lon, lat=body.first_tap.lat, add=True)
         return await asyncio.to_thread(field_taps.moved_line, body.moved, tap)
     except field_taps.TapError as e:
         raise HTTPException(422, str(e)) from None
+
+
+@router.put("/layer/{layer_id}/field-taps/kept/{outline_id}/line", operation_id="move_field_line")
+async def move_field_line(outline_id: str, body: LineIn, layer: MapLayer = Depends(edit_layer),
+                          session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """Move a kept field's line by hand to its true edge. The field keeps its number, name and crop; its size and its
+    plant count follow the new line."""
+    key = await _photo_key(layer)
+    try:
+        row = await field_taps.move_line(await get_async_s3_client(), get_bucket_name(), key, layer.layer_id, outline_id,
+                                         body.moved, session.get_user_id())
+    except field_taps.TapError as e:
+        raise HTTPException(422, str(e)) from None
+    if row is None:
+        raise HTTPException(404, "No such kept outline on this photo")
+    return field_taps.shown(row)
 
 
 @router.post("/layer/{layer_id}/field-taps/turned-down", operation_id="turn_down_field_outlines")

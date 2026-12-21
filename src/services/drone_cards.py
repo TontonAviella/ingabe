@@ -23,9 +23,9 @@ import logging
 import random
 import zlib
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import numpy as np
 import rasterio
@@ -201,6 +201,7 @@ class Here:
     # each row of those documents with the plot it belongs to, joined by place and never by a matching number
     linked: tuple[record_links.Linked, ...] = ()
     checked: frozenset[int] = frozenset()  # plots whose crop someone checked on the ground (already in `survey`)
+    crops_named: Mapping[int, tuple[str, ...]] = field(default_factory=dict)  # the crops they named there, by plot number
     record: Optional[field_checks.Record] = None  # how the model did on those plots
     # How the crop calls agree with the plots people named from the drone pictures (each with its own name hidden):
     # agreement with people's reading of the pictures, not a check in the field.
@@ -836,7 +837,7 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         least = _least_green(plots)
         if not least:
             return f"{_count(plots.count, 'plot')} found; too few with a crop to compare."
-        return f"Of the plots with a crop, {_plot_names(least[:3])} are the least green."
+        return f"Of the plots with a crop, {_plots_said(least[:3])} {'is' if len(least) == 1 else 'are'} the least green."
     if card_id == "weak_spots":
         hot = look.green.hotspots
         if hot:
@@ -969,13 +970,22 @@ def _least_green(plots: drone_plots.PlotSet) -> list[dict[str, Any]]:
 
 
 def _plot_name(plot: dict[str, Any]) -> str:
-    """The reader's own name for a plot when their map gives one, else Ingabe's number."""
-    return plot.get("name") or str(plot["number"])
+    """A plot in a list of plots ("plots 3, 5 and 9"): the reader's own name for it when it has one, else its number, or
+    "Field 7" for a field they outlined among the plots Ingabe found."""
+    return field_facts.own_name(plot) or (f"Field {plot['field']}" if plot.get("field") else str(plot["number"]))
 
 
-def _plot_names(plots: list[dict[str, Any]]) -> str:
+def _plots_said(plots: Sequence[dict[str, Any]]) -> str:
+    """Plots as a sentence names them: "plots 5, 3 and 1", "plot 5"; and each in full, "plot 5, Field 1 and plot 3", when
+    a field a person outlined is among them."""
     names = [_plot_name(p) for p in plots]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    if any(p.get("field") for p in plots):
+        return _listed([f"plot {name}" if name.isdigit() else name for name in names])
+    return ("plot " if len(names) == 1 else "plots ") + _listed(names)
+
+
+def _listed(names: Sequence[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _plot_label(plot: dict[str, Any], plots: Optional[drone_plots.PlotSet] = None) -> str:
@@ -983,7 +993,7 @@ def _plot_label(plot: dict[str, Any], plots: Optional[drone_plots.PlotSet] = Non
     field the reader outlined is "Field 7" everywhere."""
     if plot.get("_label"):
         return plot["_label"]
-    return field_facts.name(plot["number"], field_facts.outlined(plots), field_facts.own_name(plot))
+    return field_facts.name_of(plot, field_facts.outlined(plots))
 
 
 def _named(plot: dict[str, Any], plots: Optional[drone_plots.PlotSet]) -> dict[str, Any]:
@@ -1058,15 +1068,16 @@ def _answer(card_id: str, analysis: PhotoAnalysis, here: Here, *, what: str, why
             items: Optional[list[dict[str, Any]]] = None, downloads: Optional[list[dict[str, str]]] = None,
             progress: Optional[dict[str, Any]] = None, choices: Optional[dict[str, Any]] = None,
             upload: Optional[dict[str, str]] = None, field_check: Optional[dict[str, Any]] = None,
-            plot_list: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+            plot_list: Optional[dict[str, Any]] = None, put_right: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One answer. items: places to go, each with a point; progress: set while the answer is still being worked
     out; choices: options the reader can pick that change the answer (where the plots come from); field_check:
-    plots the reader can say the real crop of; plot_list: the plots drawn on the photo as a list beside it."""
+    plots the reader can say the real crop of; plot_list: the plots drawn on the photo as a list beside it; put_right:
+    what a person can correct in those plots."""
     card = _card(card_id, analysis, here)
     return {**card, "what": what, "why": why, "todo": todo, "how_sure": how_sure,
             "overlay": overlay, "facts": facts or [], "terms": _terms(terms, audience),
             "items": items or [], "downloads": downloads or [], "progress": progress, "choices": choices,
-            "upload": upload, "field_check": field_check, "plot_list": plot_list}
+            "upload": upload, "field_check": field_check, "plot_list": plot_list, "put_right": put_right}
 
 
 def _weak_spots(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -1301,8 +1312,8 @@ def _plot_choices(analysis: PhotoAnalysis, here: Here) -> Optional[dict[str, Any
     """Where the plots come from: the plots Ingabe found, or one of the reader's maps that cover the photo."""
     if not here.plot_maps:
         return None
-    found_detail = (f"{here.plots.count} plots outlined from the photo" if here.plots is not None and here.plot_map is None
-                    else "Outlined from the photo")
+    found_detail = (_found_and_yours(here.plots) if here.plots is not None and here.plot_map is None
+                    else "Outlined from the photo, with the fields you outlined")
     options = [{"id": "found", "label": "Found by Ingabe", "detail": found_detail, "selected": here.plot_map is None}]
     options += [{"id": m.layer_id, "label": m.name,
                  "detail": (f"Outlined by you on this photo · {m.shapes} field{'s' if m.shapes != 1 else ''}"
@@ -1344,12 +1355,45 @@ def _plot_source(plots: drone_plots.PlotSet) -> str:
             if plots.source == drone_plots.OUTLINED_FIELDS_NAME else f"Your own plot map: {plots.source}")
 
 
+def _found_and_yours(plots: drone_plots.PlotSet) -> str:
+    """How many plots Ingabe found, and how many fields people outlined beside them (plot_corrections)."""
+    return (f"{_count(plots.count - plots.yours, 'plot')} Ingabe found"
+            + (f" and {_count(plots.yours, 'field')} you outlined" if plots.yours else ""))
+
+
 def _outlined_of_the_photo(analysis: PhotoAnalysis, plots: drone_plots.PlotSet) -> str:
-    """How much of the photo the plots Ingabe found cover. On Murambi they were 0.86 of 2.9 ha, and "17 plots" alone
-    read as every plot there is (2026-12-21)."""
+    """How much of the photo the plots cover. On Murambi they were 0.86 of 2.9 ha, and "17 plots" alone read as every
+    plot there is (2026-12-21)."""
     area = analysis.look.area_ha
-    return (f"{_count(plots.count, 'plot')} outlined, {_ha(plots.total_ha)} "
+    return (f"{_found_and_yours(plots)}: {_ha(plots.total_ha)} "
             + (f"of the {_ha(area)} in this photo." if area is not None else "in all."))
+
+
+def _plot_rows(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) -> list[dict[str, Any]]:
+    """The plots as the list beside the map shows them, the largest first: each with its size, what else is known of it,
+    and, for a plot Ingabe found, what a person can put right."""
+    largest = max((p["area_ha"] for p in plots.plots()), default=0.0)
+    facts = {f.number: f for f in here.fields}
+    rows = []
+    for p in sorted(plots.plots(), key=lambda p: -p["area_ha"]):
+        known = facts.get(p["number"]) or field_facts.FieldFacts(p["number"], _plot_label(p, plots), p["area_ha"], _ha(p["area_ha"]))
+        rows.append({
+            "number": p["number"], "name": _plot_label(p, plots), "share": round(p["area_ha"] / largest, 3) if largest else 0.0,
+            "rate": None, "value": known.area_said, "more": field_facts.known(known),
+            "facts": field_facts.for_card(known, here.crops_named.get(p["number"], ())),
+            "own_name": field_facts.own_name(p), "field_id": p.get("kept_id"),
+            "line_moved": p.get("line") == "yours" and not p.get("field"), "gave_to": p.get("gave_to", [])})
+    return rows
+
+
+def _put_right(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) -> Optional[dict[str, Any]]:
+    """What a person can put right in the plots Ingabe found, and where it is sent (plot_corrections)."""
+    if plots.source != "found":
+        return None
+    return {"href": f"/api/layer/{analysis.layer_id}/plots/{{number}}", "crops": field_checks.options(),
+            "most_crops": field_checks.MAX_CROPS, "counted_by_itself": counted_by_itself(analysis),
+            "counting": _running(here.count_job),
+            "taken_off": [{"number": n, "name": field_facts.name(n, False)} for n in plots.taken_off]}
 
 
 def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -1373,13 +1417,7 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
         what += f" Half the plots are smaller than {_ha(median)}."
         facts += [{"label": "Middle plot size", "value": _ha(median)},
                   {"label": "Smallest and largest", "value": f"{_ha(areas[0])} and {_ha(areas[-1])}"}]
-    largest = max(areas, default=0.0)
-    by_number = {facts.number: (facts.area_said, field_facts.known(facts)) for facts in here.fields}
-    sizes = {"columns": ["", "Size"], "apart": [], "rows": [
-        {"number": p["number"], "name": _plot_label(p, plots), "share": round(p["area_ha"] / largest, 3) if largest else 0.0,
-         "rate": None, "value": size, "more": more}
-        for p in sorted(plots.plots(), key=lambda p: -p["area_ha"])
-        for size, more in [by_number.get(p["number"], (_ha(p["area_ha"]), ""))]]}
+    sizes = {"columns": ["", "Size"], "apart": [], "rows": _plot_rows(analysis, here, plots)}
     told = {facts.number: field_facts.said(facts) for facts in here.fields}  # one line a field, as on every surface
     features = [{**f, "properties": {**f["properties"],
                                      "label": told.get(f["properties"]["number"])
@@ -1395,7 +1433,9 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
         why = "Every measurement can then be given per plot, with its own area, and joined to your records by number."
     else:
         why = "Every answer can then be given plot by plot, each with its own size."
-    todo = "Tap a plot to see its name and size. Check the outlines of plots you know, then download the table or the map."
+    todo = ("Check the outlines of plots you know. Where one is not right, open Fields and pick the plot: you can move its "
+            "line, or take it off when it is no field. Every answer then follows you." if found else
+            "Tap a plot to see its name and size. Check them, then download the table or the map.")
     if found and not here.plot_maps:
         todo += (" Have your own map of the plots? Add it with Add data (Shapefile, KML, GeoJSON or GeoPackage) "
                  "and choose it here: Ingabe will use your plots and their names.")
@@ -1406,7 +1446,7 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
         terms=["hectare"], audience=audience, facts=facts, downloads=_plot_downloads(analysis),
         overlay={"kind": "plots", "legend": "Plots, numbered from the north-west" if found else f"Plots from {plots.source}",
                  "geojson": {"type": "FeatureCollection", "features": features}},
-        choices=_plot_choices(analysis, here), plot_list=sizes)
+        choices=_plot_choices(analysis, here), plot_list=sizes, put_right=_put_right(analysis, here, plots))
 
 
 def _plots_green(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -1445,7 +1485,7 @@ def _plots_green(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
     first = least[:3]
     least_ha = sum(p["area_ha"] for p in least)
     what = (f"Of the {len(with_crop)} plots with a crop, {len(least)} are the least green ({_ha(least_ha)}), "
-            f"filled on the photo. Least green first: plots {_plot_names(least[:5])}.")
+            f"filled on the photo. Least green first: {_plots_said(least[:5])}.")
     if soil:
         what += (f" {len(soil)} more plots show mostly bare soil (just prepared, planted or harvested) and are "
                  "shaded lightly; the bare-ground question covers them.")
@@ -1456,17 +1496,17 @@ def _plots_green(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
     if audience == "insurance":
         why = ("Least green can be damage, but also a crop planted later or just harvested. One photo cannot "
                "tell them apart.")
-        todo = (f"Before judging a claim on plots {_plot_names(first)}, compare with an earlier flight or the "
+        todo = (f"Before judging a claim on {_plots_said(first)}, compare with an earlier flight or the "
                 "planting dates.")
     elif technical:
         why = ("Low greenness can mean water or nutrient stress, gaps, weeds cleared, or a later stage. It is "
                f"relative to the other plots with a crop in this photo (under {round(drone_plots.MOSTLY_BARE * 100)}% "
                "bare soil).")
-        todo = f"Scout plots {_plot_names(first)} first: check the stage, gaps, water, nutrients and pests."
+        todo = f"Scout {_plots_said(first)} first: check the stage, gaps, water, nutrients and pests."
     else:
         why = ("Less green can mean plants short of water or food, missing plants, or weeds cleared. A crop "
                "planted later than its neighbours is also less green, so look before acting.")
-        todo = f"Walk to plots {_plot_names(first)} first and look at the plants and the soil. Tap a plot to see its name."
+        todo = f"Walk to {_plots_said(first)} first and look at the plants and the soil. Tap a plot to see its name."
     items = [_plot_item(analysis, _named(p, here.plots), f"{_ha(p['area_ha'])}" + (f" · {_plot_bare(p)} bare soil" if p["bare_share"] else ""))
              for p in least[:5]]
     facts = [{"label": "Plots with a crop", "value": str(len(with_crop))},
@@ -1480,7 +1520,7 @@ def _plots_green(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
             "Greenness from a colour camera, not health",
             "Compared only with the other plots with a crop in this photo",
             "Not checked on the ground",
-        ], f"Look at plots {_plot_names(first)} on foot and note what you find."),
+        ], f"Look at {_plots_said(first)} on foot and note what you find."),
         terms=["greenness", "colour_camera"], audience=audience, overlay=overlay, facts=facts, items=items,
         downloads=_plot_downloads(analysis), choices=_plot_choices(analysis, here))
 
@@ -1880,8 +1920,8 @@ def _plot_problems(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[s
     if seen:
         what = (f"The AI vision model saw possible problems in {len(seen)} of {len(pairs)} plots: "
                 + ", ".join(f"{drone_vision.PROBLEM_LABELS[k]} in {n}" for k, n in sorted(counts.items(), key=lambda kv: -kv[1]))
-                + f". First to look at: plots {_plot_names([p for p, _ in seen[:WEEDY_FIRST]])}.")
-        todo = (f"Walk to plots {_plot_names([p for p, _ in seen[:WEEDY_FIRST]])} and look closely: what shows from the "
+                + f". First to look at: {_plots_said([p for p, _ in seen[:WEEDY_FIRST]])}.")
+        todo = (f"Walk to {_plots_said([p for p, _ in seen[:WEEDY_FIRST]])} and look closely: what shows from the "
                 "air needs a check on the ground. A phone close-up of a leaf can name a pest or disease.")
     else:
         what = f"The AI vision model saw no problems from the air in the {len(pairs)} plots it looked at."
@@ -1931,8 +1971,8 @@ def _weeds(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]
     weedy_ha = sum(p["area_ha"] for p, _ in weedy)
     if weedy:
         what = (f"{len(weedy)} of {len(cropped)} plots with a crop look weedy ({_ha(weedy_ha)}), filled on the photo; "
-                f"{some} more have a few weeds. Largest first: plots {_plot_names([p for p, _ in weedy[:WEEDY_FIRST]])}.")
-        todo = (f"Weed plots {_plot_names([p for p, _ in weedy[:WEEDY_FIRST]])} first. Weeding before fertilizer "
+                f"{some} more have a few weeds. Largest first: {_plots_said([p for p, _ in weedy[:WEEDY_FIRST]])}.")
+        todo = (f"Weed {_plots_said([p for p, _ in weedy[:WEEDY_FIRST]])} first. Weeding before fertilizer "
                 "means the crop, not the weeds, gets it.")
     else:
         what = f"No plot with a crop looks very weedy; {some} of {len(cropped)} have a few weeds."
@@ -1966,8 +2006,9 @@ def _plot_stage(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str,
         todo = "Check the crop question first: once more plots have a named crop, they can be compared."
     elif behind:
         what = (f"Of {compared} plots compared within their crop, {len(behind)} look younger than most of the "
-                f"same crop: plots {_plot_names([p for p, _, _ in behind[:WEEDY_FIRST]])} first.")
-        todo = (f"Ask when plots {_plot_names([p for p, _, _ in behind[:WEEDY_FIRST]])} were planted. If on time, "
+                f"same crop: {_plots_said([p for p, _, _ in behind[:WEEDY_FIRST]])} first.")
+        todo = (f"Ask when {_plots_said([p for p, _, _ in behind[:WEEDY_FIRST]])} "
+                f"{'was' if len(behind) == 1 else 'were'} planted. If on time, "
                 "look for a cause: water, soil, seed or pests.")
     else:
         what = f"The {compared} plots compared look at a similar stage to the rest of their crop."
@@ -2429,30 +2470,35 @@ def _main_crop(here: Here) -> Optional[str]:
     return _crop_words(named[0]) if named else None
 
 
+def _sage_finds(plot: dict[str, Any]) -> str:
+    """The number Sage finds a plot by. A field the person outlined and a plot Ingabe found can carry the same one: the
+    question says whose it is (CountPlantsArgs.outlined_field)."""
+    return f"a field I outlined, number {plot['field']}" if plot.get("field") else f"plot number {plot['number']}"
+
+
 def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[str, Any]]) -> list[dict[str, str]]:
     """Follow-up questions for Sage, written from what this answer found, with the photo and place named.
 
     Sage can then bring in what a drone photo cannot show: rain, satellite history, soil, the season."""
     ctx = _context(analysis)
     crop = _main_crop(here) or "the crop"
-    # Items are plots: their id is the plot number, their title "<name> · plot <n>" or "Plot <n>".
-    # A field the reader outlined is asked about by its number, also once it has a name: Sage finds a plot by number.
-    by_number = field_facts.outlined(here.plots)
-    shown = [{"number": i["id"], "name": i["title"].split(" · ")[0] if " · " in i["title"] and not by_number else None}
-             for i in items[:3]]
-    names = _plot_names(shown) if shown else None
-    first = (f"Field {items[0]['id']}" if by_number else items[0]["title"].split(" · ")[0]) if items else None
+    # Items are plots, by number. A name given in Ingabe is left out here: Sage finds a plot by its number.
+    by_id = {str(p["number"]): {**p, "field_name": None} for p in here.plots.plots()} if here.plots is not None else {}
+    shown = [by_id[item["id"]] for item in items[:3] if item["id"] in by_id]
+    said = _plots_said(shown) if shown else None
+    first = _plot_label(shown[0], here.plots).split(" · ")[0] if shown else None
+    are = "is" if len(shown) == 1 else "are"
     rain = ("Has it rained enough here?", f"{ctx}: how much rain fell here in the last 30 days compared with "
                                           f"normal for this season, and is {crop} short of water?")
     asks: dict[str, list[tuple[str, str]]] = {
-        "plots_green": ([(f"Why are plots {names} paler?", f"{ctx}, plots {names} are the least green of the plots "
+        "plots_green": ([(f"Why {are} {said} paler?", f"{ctx}, {said} {are} the least green of the plots "
                          "with a crop. What could explain it here (rain, soil, planting date, pests), and what should "
-                         "be checked first?")] if names else []) + [rain],
+                         "be checked first?")] if said else []) + [rain],
         "weak_spots": [("What could hold this crop back?", f"{ctx}: some parts look less green. What could hold "
                         f"{crop} back here this season, and what should a farmer check?"), rain],
         "plot_problems": ([(f"What could cause this in {first}?", f"{ctx}, {first} shows {items[0]['detail'].split(' · ')[0]} "
                             f"from the air. What are the likely causes for {crop} in this area and season, and what "
-                            "should the farmer check on the ground?")] if items else [])
+                            "should the farmer check on the ground?")] if first else [])
         + [(f"Which pests threaten {crop} now?", f"{ctx}: which pests or diseases are a risk for {crop} in this "
             "district at this time of the season, and what are the first signs to look for?")],
         # with no crop named yet there is no "most plots grow ...": Sage is not told a finding nobody made
@@ -2462,9 +2508,9 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
                         "and risks?"),
                        ("Which crop suits this soil best?", f"{ctx}: what does the soil here suit best, and what is it "
                         "short of?")],
-        "plot_stage": ([(f"Why are plots {names} behind?", f"{ctx}, plots {names} look younger than most plots of the "
-                         "same crop. Did the rains start late or unevenly here this season? What can still be done?")]
-                       if names else []) + [rain],
+        "plot_stage": ([(f"Why {are} {said} behind?", f"{ctx}, {said} {'looks' if len(shown) == 1 else 'look'} younger "
+                         "than most plots of the same crop. Did the rains start late or unevenly here this season? What "
+                         "can still be done?")] if said else []) + [rain],
         "weeds": [(f"When should {crop} be weeded?", f"{ctx}: when and how should {crop} be weeded at this stage, and "
                    "which herbicide, if any, is safe for it?")],
         # worded so that Sage answers it from the satellite view with no model (sage_routing.build_project_fast_tool_call:
@@ -2490,7 +2536,7 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
             plot = _plot_of(here, link)
             short = (_plot_label(plot, here.plots) if plot is not None
                      else f"sample {worst.sample or worst.place or 'with the lowest pH'} of my lab report")
-            where = f"{short} (plot number {plot['number']})" if plot is not None else f"{short}, {not_here}"
+            where = f"{short} ({_sage_finds(plot)})" if plot is not None else f"{short}, {not_here}"
             asks["soil"] = [(f"How much lime for pH {worst.ph:.1f} in {short}?",
                              f"{ctx}: my lab report shows pH {worst.ph:.1f}, phosphorus {_num(worst.phosphorus_mg_kg, 1)} "
                              f"mg/kg and potassium {_num(worst.potassium_cmol_kg, 2)} cmol/kg in {where}. How much lime and "
@@ -2500,7 +2546,7 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
         low, link = min(harvested, key=lambda t: t[0].tonnes_per_ha or 0)
         plot = _plot_of(here, link)
         short = _plot_label(plot, here.plots) if plot is not None else f'"{low.plot}" in my harvest record'
-        where = f"{short} (plot number {plot['number']})" if plot is not None else f"{short}, {not_here},"
+        where = f"{short} ({_sage_finds(plot)})" if plot is not None else f"{short}, {not_here},"
         asks["history"] = [(f"Why did {short} harvest only {low.tonnes_per_ha:.1f} t/ha?",
                             f"{ctx}: {where} harvested {low.tonnes_per_ha:.1f} t/ha of {low.crop or 'the crop'} in "
                             f"{low.season or 'the last season'}. Using rain, satellite greenness and soil for this place, "
@@ -2511,8 +2557,8 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
                  if countable(analysis) else None)
         if first is None:
             return []
-        named = field_facts.name(first["number"], field_facts.outlined(here.plots), field_facts.own_name(first))
-        asked = f"{ctx}: how many plants are in {named} (plot number {first['number']})?"
+        named = field_facts.name_of(first, field_facts.outlined(here.plots))
+        asked = f"{ctx}: how many plants are in {named} ({_sage_finds(first)})?"
         # a sharp photo's numbers are on the answer already: what Sage adds is each plant on the map
         asks["plant_count"] = [(f"Show each plant counted in {named}", f"{asked} Show each one on the map.")
                                if counted_by_itself(analysis) else (f"How many plants are in {named}?", asked)]

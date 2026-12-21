@@ -516,7 +516,8 @@ _surveys: dict[str, Survey] = {}
 
 def survey_key(photo_key: str, plots: drone_plots.PlotSet, scope: str) -> str:
     """One survey per photo, plot set, model, way of looking (the store prefix's version) and reference scope:
-    the second look is judged against the scope's references, so partners never share a survey run on another's."""
+    the second look is judged against the scope's references, so partners never share a survey run on another's. An
+    outline a person corrected (plots.version) starts no new survey: every look is paid for."""
     how = "".join(f"|{json.dumps(part, sort_keys=True)}" for part in _how(_endpoint().base_url))
     return f"{_STORE_PREFIX}|{photo_key}|{plots.source}|{plots.found_at}|{_model()}{how}|{scope}"
 

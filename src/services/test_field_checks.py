@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from src.services import drone_vision, field_checks
+from src.services import drone_plots, drone_vision, field_checks
 from src.services.test_farm_records import _FakeS3
 
 
@@ -44,6 +44,24 @@ def test_checks_never_cross_projects_partners_or_plot_sets():
     assert asyncio.run(field_checks.load_checks(s3, "b", None, found)) == {}  # no project, no checks
     with pytest.raises(ValueError):
         asyncio.run(field_checks.add_check(s3, "b", "", found, 1, "maize"))
+
+
+def test_a_persons_field_keeps_its_crop_among_the_plots_it_joined():
+    """Field 1 joined the plots Ingabe found (plot_corrections): what grows there is read and kept where the field panel
+    keeps it, so both always say the same, and Plot 1 is other land."""
+    s3 = _FakeS3()
+    plots = drone_plots.PlotSet(geojson={"features": [{"properties": {"number": 1}},
+                                                      {"properties": {"number": drone_plots.FIELDS_FROM + 1, "field": 1}}]},
+                                found_at="t", seconds=0, source="found", read_m_per_px=0.5)
+    own, found = field_checks.outlined_set_id("cog/a.tif", "L1"), field_checks.plot_set_id("cog/a.tif", plots)
+    asyncio.run(field_checks.add_check(s3, "b", "P", own, 1, "beans"))  # as the field panel keeps it
+    asyncio.run(field_checks.add_check(s3, "b", "P", found, 1, "maize"))
+    read = asyncio.run(field_checks.of_plots(s3, "b", "P", "cog/a.tif", plots, "L1"))
+    assert field_checks.said_of(read) == {1: "maize", drone_plots.FIELDS_FROM + 1: "beans"}
+    assert read[drone_plots.FIELDS_FROM + 1].number == drone_plots.FIELDS_FROM + 1
+    plot, field = plots.plots()
+    assert field_checks.kept_under("cog/a.tif", plots, "L1", plot) == (found, 1)
+    assert field_checks.kept_under("cog/a.tif", plots, "L1", field) == (own, 1)
 
 
 def test_the_model_is_scored_only_where_it_named_a_crop():

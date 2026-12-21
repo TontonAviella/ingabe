@@ -157,3 +157,38 @@ async def test_sage_gives_no_number_where_most_of_the_green_is_not_known_to_be_c
     assert said["status"] == "success" and said["plants_about"] is None and said["plants_per_ha_in_counted_part"] is None
     words, layer = drawn[0]
     assert words == "Drawing the green seen in Plot 6" and "plants too small to count yet" in str(layer)
+
+
+@pytest.mark.anyio
+async def test_sage_follows_the_person_on_which_plots_there_are(monkeypatch):
+    """A plot the person took off is no plot, and their own fields, once among the plots, are not told a second time."""
+    from src.services import drone_plots, photo_context, photo_plots
+
+    def feature(number, **more):
+        return {"type": "Feature", "geometry": None, "properties": {"number": number, "area_ha": 0.1, **more}}
+
+    plots = drone_plots.PlotSet(
+        geojson={"features": [feature(1), feature(3), feature(drone_plots.FIELDS_FROM + 1, field=1)]}, found_at="t",
+        seconds=0, source="found", read_m_per_px=0.5, version="v1", taken_off=(2,))
+
+    def answers(value):
+        async def answer(*_, **__):
+            return value
+        return answer
+
+    monkeypatch.setattr(tools, "_photo", answers(({"metadata": {"cog_key": "cog"}, "layer_id": "L1", "bounds": None}, None)))
+    monkeypatch.setattr(tools, "get_async_s3_client", answers(None))
+    monkeypatch.setattr(tools, "get_bucket_name", lambda: "b")
+    monkeypatch.setattr(photo_context, "cog_url", answers("url"))
+    monkeypatch.setattr(photo_plots, "outlined_plots", answers(None))
+    monkeypatch.setattr(photo_plots, "current_plots", answers(plots))
+    meta = types.SimpleNamespace(user_uuid="u", session=None, project_id="P", conversation_id=1)
+
+    async def asked(number):
+        return (await tools.count_plants_in_plot(
+            tools.CountPlantsArgs(layer_id="L1", plot_number=number, outlined_field=False, show_other_green=False), meta))["error"]
+
+    assert await asked(2) == "Plot 2 is taken off: a person said it is no field. It can be put back in Fields."
+    assert await asked(9) == "No plot 9 on this photo (plots 1-3)."  # never the number a joined field has inside Ingabe
+    here = types.SimpleNamespace(plots=plots)
+    assert await tools._own_fields_apart({"metadata": {}, "layer_id": "L1"}, meta, here) is None
