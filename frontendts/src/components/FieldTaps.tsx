@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import type { GeoJSONSource, MapMouseEvent, MapTouchEvent, Map as MLMap } from 'maplibre-gl';
+import type { MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Corner,
@@ -19,10 +19,10 @@ import {
   useNameField,
   useRemoveOutline,
 } from '@/hooks/useFieldTaps';
-import { fewCorners, grabbed, merged } from '@/lib/cornerEdit';
+import { handles, useLineMove } from '@/hooks/useLineMove';
+import { outlineFill, useOutlines } from '@/hooks/useOutlines';
 import { boundsOf } from '@/lib/outlineBounds';
 import type { ServerError } from '@/lib/serverError';
-import { inside, type Pixel } from '@/lib/traceEdge';
 import type { MapLayer } from '@/lib/types';
 import { CountCheck } from './CountCheck';
 import { CropPicker } from './CropPicker';
@@ -36,19 +36,10 @@ import { MyCrop } from './MyCrop';
 // area and limit comes from the server; this component draws them and sends taps.
 
 const SOURCE = 'field-taps';
-const LAYERS = {
-  fill: 'field-taps-fill',
-  casing: 'field-taps-casing',
-  line: 'field-taps-line',
-  taps: 'field-taps-taps',
-  label: 'field-taps-label',
-};
 const CHOICE_COLOURS = ['#f5a524', '#38bdf8', '#f472b6'];
 const KEPT_COLOUR = '#ffffff';
 const SELECTED_COLOUR = '#f5a524';
-const LABEL_FONT = ['Open Sans Semibold'];
 const CHOICE_NAMES = ['A', 'B', 'C'];
-const EMPTY: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 const FOLDED_KEY = 'ingabe.fieldTapsFolded';
 
 /** One step of the work on a field: the taps so far and what the server drew for them. */
@@ -83,24 +74,7 @@ const link = 'inline-flex min-h-11 cursor-pointer items-center px-2 text-[12.5px
 
 const closed = (ring: Corner[]): GeoJSON.Polygon => ({ type: 'Polygon', coordinates: [[...ring, ring[0]]] });
 
-// Moving the line: the outline shows a dot on each of its corners; the reader drags a dot (a press within GRAB_PX
-// of it) to the true corner and lets go anywhere, and the sides that meet there stay straight. A press on a side
-// away from the dots makes a corner there (lib/cornerEdit).
-const GRAB_PX = 28; // a finger is wide: a press this close to a dot or the line takes hold of it
-const PULL_START_PX = 3; // a press that moves less than this is not a pull
-const MERGE_PX = 12; // a corner let go this close to its neighbour is removed
 const FIELD_MAX_ZOOM = 20; // a small field tapped in the list is shown this close at most
-const MOST_HANDLES = 24; // an outline to drag by hand has no more corners than this
-const CORNER_TOLERANCE_M = 1.0; // a point this close to a straight side is not a corner
-
-/** The outline's corners to drag: the model draws hundreds of small steps, a field has a handful of corners. An
- * outline that already has few (one the reader has moved) is its own corners. The corners are the ring's own. */
-function handles(ring: Corner[]): Corner[] {
-  if (ring.length <= MOST_HANDLES) return ring;
-  const east = 111_320 * Math.cos((ring[0][1] * Math.PI) / 180);
-  const metres = ring.map((c, i) => ({ x: c[0] * east, y: c[1] * 110_540, i }));
-  return fewCorners(metres, CORNER_TOLERANCE_M, MOST_HANDLES).map((m) => ring[m.i]);
-}
 
 function features(
   steps: Step[],
@@ -152,70 +126,6 @@ function features(
     }
   }
   return { type: 'FeatureCollection', features: out };
-}
-
-function useDrawn(map: MLMap | null, data: GeoJSON.FeatureCollection) {
-  useEffect(() => {
-    if (!map) return;
-    const apply = () => {
-      const added = !map.getSource(SOURCE);
-      if (added) {
-        map.addSource(SOURCE, { type: 'geojson', data: EMPTY });
-        map.addLayer({
-          id: LAYERS.fill,
-          type: 'fill',
-          source: SOURCE,
-          filter: ['==', ['geometry-type'], 'Polygon'],
-          paint: { 'fill-color': ['get', 'colour'], 'fill-opacity': 0.12 },
-        });
-        map.addLayer({
-          // a dark edge under every outline, so a pale line still shows on pale soil
-          id: LAYERS.casing,
-          type: 'line',
-          source: SOURCE,
-          filter: ['==', ['geometry-type'], 'Polygon'],
-          paint: { 'line-color': '#0B0908', 'line-opacity': 0.7, 'line-width': ['+', ['get', 'width'], 3] },
-        });
-        map.addLayer({
-          id: LAYERS.line,
-          type: 'line',
-          source: SOURCE,
-          filter: ['==', ['geometry-type'], 'Polygon'],
-          paint: { 'line-color': ['get', 'colour'], 'line-width': ['get', 'width'] },
-        });
-        map.addLayer({
-          id: LAYERS.taps,
-          type: 'circle',
-          source: SOURCE,
-          // the taps, and the corner dots of a line being moved (larger: they are what the reader takes hold of)
-          filter: ['in', ['get', 'kind'], ['literal', ['tap', 'corner']]],
-          paint: {
-            'circle-radius': ['case', ['==', ['get', 'kind'], 'corner'], 8, 6],
-            'circle-color': ['case', ['==', ['get', 'kind'], 'corner'], '#ffffff', ['get', 'colour']],
-            'circle-stroke-color': ['case', ['==', ['get', 'kind'], 'corner'], ['get', 'colour'], '#ffffff'],
-            'circle-stroke-width': ['case', ['==', ['get', 'kind'], 'corner'], 3, 2],
-          },
-        });
-      }
-      (map.getSource(SOURCE) as GeoJSONSource).setData(data);
-      if (!added) return;
-      map.addLayer({
-        id: LAYERS.label,
-        type: 'symbol',
-        source: SOURCE,
-        filter: ['==', ['get', 'kind'], 'label'],
-        layout: { 'text-field': ['get', 'label'], 'text-font': LABEL_FONT, 'text-size': 13, 'text-allow-overlap': true },
-        paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
-      });
-    };
-    if (map.isStyleLoaded()) apply();
-    else map.once('idle', apply);
-    map.on('style.load', apply);
-    return () => {
-      map.off('style.load', apply);
-      map.off('idle', apply);
-    };
-  }, [map, data]);
 }
 
 /** The photo is being made ready for outlines: the server does it by itself, so the reader only needs to know how far. */
@@ -296,13 +206,6 @@ export function FieldTaps({
   const [cropping, setCropping] = useState(false); // the reader is tapping their crop in the picked field
   const [checking, setChecking] = useState(false); // the reader is checking the plant count in the picked field
   const [slow, setSlow] = useState(false); // an answer is taking over a second: say what is happening
-  // The picked outline's corners once the reader starts moving its line, and the area the server gives for them
-  // (null while a moved line is not a valid outline).
-  const [ring, setRing] = useState<Corner[] | null>(null);
-  const [ringArea, setRingArea] = useState<number | null>(null);
-  const ringRef = useRef<Corner[] | null>(null);
-  ringRef.current = ring;
-  const [undo, setUndo] = useState<Corner[][]>([]); // the outline before each pull, latest last
   // The panel folded to its one line of buttons, so it covers less of the photo; the reader's choice is remembered.
   const [folded, setFoldedState] = useState(() => {
     try {
@@ -321,7 +224,6 @@ export function FieldTaps({
   };
   // Each start-again makes earlier answers stale: one that arrives late is dropped, not shown.
   const round = useRef(0);
-  const measuring = useRef(0); // the latest request to measure a moved line
 
   const prepared = !!state.data?.prepared;
   const kept = state.data?.kept ?? [];
@@ -330,21 +232,29 @@ export function FieldTaps({
   const selected = mode === 'off' ? (kept.find((k) => k.id === selectedId) ?? null) : null;
   const checked = useCountChecked(layerId, selected?.id ?? null);
   const client = useQueryClient();
+  // The picked outline's line, once the reader starts moving it; the spot first tapped stays inside.
+  const firstTap = step?.taps[0] ?? null;
+  const measure = useMemo(
+    () => (layerId && firstTap ? (corners: Corner[]) => measureMovedLine(layerId, firstTap, corners) : null),
+    [layerId, firstTap],
+  );
+  const line = useLineMove({ map, on: mode === 'move', keep: firstTap, measure, say: setProblem });
+  const { ring, area: ringArea, drop: dropLine } = line;
   const shown =
     mode === 'off' ? features([], null, kept, null, false, selected?.id ?? null) : features(steps, pick, kept, ring, mode === 'move');
-  useDrawn(map, prepared && !(answerOnPhoto && mode === 'off' && !selected) ? shown : EMPTY);
+  useOutlines(map, SOURCE, prepared && !(answerOnPhoto && mode === 'off' && !selected) ? shown : null);
 
-  const startAgain = useCallback((next: Mode) => {
-    round.current += 1;
-    measuring.current += 1;
-    setSteps([]);
-    setPick(null);
-    setProblem(null);
-    setRing(null);
-    setRingArea(null);
-    setUndo([]);
-    setMode(next);
-  }, []);
+  const startAgain = useCallback(
+    (next: Mode) => {
+      round.current += 1;
+      dropLine();
+      setSteps([]);
+      setPick(null);
+      setProblem(null);
+      setMode(next);
+    },
+    [dropLine],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new photo starts from nothing
   useEffect(() => startAgain('off'), [layerId, startAgain]);
@@ -411,7 +321,7 @@ export function FieldTaps({
   useEffect(() => {
     if (!map || mode !== 'off' || !prepared || cropping || checking) return; // while the crop is tapped, a click is a tap
     const onClick = (e: MapMouseEvent) => {
-      const hit = map.queryRenderedFeatures(e.point, { layers: [LAYERS.fill] }).find((f) => f.properties?.id);
+      const hit = map.queryRenderedFeatures(e.point, { layers: [outlineFill(SOURCE)] }).find((f) => f.properties?.id);
       setSelectedId(hit ? String(hit.properties.id) : null);
       setQuestion('');
       setRemoving(false);
@@ -423,142 +333,6 @@ export function FieldTaps({
       map.off('click', onClick);
     };
   }, [map, mode, prepared, cropping, checking]);
-
-  // The server says what area a hand-drawn line has, or why it is no longer an outline.
-  const firstTap = step?.taps[0] ?? null;
-  const measure = useCallback(
-    (corners: Corner[]) => {
-      if (!layerId || !firstTap) return;
-      setRingArea(null); // not measured yet: Keep waits for the server's answer on this line
-      const asked = ++measuring.current; // an answer for an earlier line, arriving late, is not this line's
-      measureMovedLine(layerId, firstTap, corners)
-        .then((answer) => {
-          if (asked !== measuring.current) return;
-          // a pull can slip the line a hair past itself at a tight bend; the server cuts such loops away and the
-          // tidied line is the one shown and kept. The reader is never asked to repair a crossing.
-          if (answer.tidied) setRing(answer.geometry.coordinates[0].slice(0, -1) as Corner[]);
-          setRingArea(answer.area_ha);
-          setProblem(null);
-        })
-        .catch((error: ServerError) => {
-          if (asked !== measuring.current) return;
-          setRingArea(null);
-          setProblem(error.message);
-        });
-    },
-    [layerId, firstTap],
-  );
-
-  // Moving the picked outline by its corners. The corners live here while the reader drags one.
-  useEffect(() => {
-    if (!map || mode !== 'move' || !layerId || !firstTap || !ringRef.current) return;
-    let pull: {
-      before: Corner[]; // the outline as it was, for Undo
-      shape: Corner[]; // its corners, with the new one when the press made one
-      base: Pixel[]; // their places on the screen at the press
-      index: number; // the corner held
-      grab: Pixel;
-      keep: Pixel;
-      now: Corner[] | null;
-      nowAt: Pixel | null;
-    } | null = null;
-    const several = (e: MapMouseEvent | MapTouchEvent) => 'points' in e && e.points.length > 1;
-    const onDown = (e: MapMouseEvent | MapTouchEvent) => {
-      const before = ringRef.current;
-      if (!before || several(e)) return; // two fingers zoom the map
-      const corners = handles(before);
-      const held = grabbed(
-        corners.map((c) => map.project(c) as Pixel),
-        e.point,
-        GRAB_PX,
-      );
-      if (!held) return; // not on the line: the map pans as usual
-      e.preventDefault(); // the map stays still while a corner is dragged
-      setProblem(null);
-      const shape = [...corners];
-      if (held.added) {
-        const { lng, lat } = map.unproject([held.ring[held.index].x, held.ring[held.index].y]);
-        shape.splice(held.index, 0, [lng, lat]);
-      }
-      pull = {
-        before,
-        shape,
-        base: held.ring,
-        index: held.index,
-        grab: { x: e.point.x, y: e.point.y },
-        keep: map.project([firstTap.lon, firstTap.lat]),
-        now: null,
-        nowAt: null,
-      };
-    };
-    const end = () => {
-      if (!pull) return;
-      const { before, now, nowAt, base, index } = pull;
-      pull = null;
-      if (!now || !nowAt) return; // a press with no drag changes nothing
-      const places = base.map((p, i) => (i === index ? nowAt : p));
-      const line = merged(now, places, index, MERGE_PX);
-      setUndo((earlier) => [...earlier, before]);
-      if (line !== now) setRing(line);
-      measure(line);
-    };
-    const onMove = (e: MapMouseEvent | MapTouchEvent) => {
-      if (!pull) return;
-      if (several(e)) {
-        // a second finger came down: the drag is dropped and the outline is as it was
-        setRing(pull.before);
-        pull = null;
-        return;
-      }
-      if (e.originalEvent && 'buttons' in e.originalEvent && e.originalEvent.buttons === 0) {
-        end(); // the button was let go somewhere the map did not see (over a panel, outside the window)
-        return;
-      }
-      if (Math.hypot(e.point.x - pull.grab.x, e.point.y - pull.grab.y) < PULL_START_PX) return; // a press, not yet a drag
-      const { base, index, shape } = pull;
-      // the corner goes as far as the finger went: it does not jump to the finger
-      const to = { x: base[index].x + e.point.x - pull.grab.x, y: base[index].y + e.point.y - pull.grab.y };
-      const places = base.map((p, i) => (i === index ? to : p));
-      if (!inside(places, pull.keep)) return; // this far would leave the tapped spot outside: the last good line stays
-      const { lng, lat } = map.unproject([to.x, to.y]);
-      // every other corner keeps its own place, to the last digit
-      pull.now = shape.map((c, i) => (i === index ? ([lng, lat] as Corner) : c));
-      pull.nowAt = to;
-      setRing(pull.now);
-    };
-    // the view changed under a pull (a wheel or pinch zoom, a rotated phone): its screen places are stale, so the
-    // pull is dropped and the outline is as it was
-    const onView = () => {
-      if (!pull) return;
-      setRing(pull.before);
-      pull = null;
-    };
-    map.on('movestart', onView);
-    map.on('mousedown', onDown);
-    map.on('touchstart', onDown);
-    map.on('mousemove', onMove);
-    map.on('touchmove', onMove);
-    map.on('mouseup', end);
-    map.on('touchend', end);
-    // a release anywhere ends the pull, also over a panel or outside the map
-    window.addEventListener('mouseup', end);
-    window.addEventListener('touchend', end);
-    window.addEventListener('touchcancel', end);
-    window.addEventListener('blur', end);
-    return () => {
-      map.off('movestart', onView);
-      map.off('mousedown', onDown);
-      map.off('touchstart', onDown);
-      map.off('mousemove', onMove);
-      map.off('touchmove', onMove);
-      map.off('mouseup', end);
-      map.off('touchend', end);
-      window.removeEventListener('mouseup', end);
-      window.removeEventListener('touchend', end);
-      window.removeEventListener('touchcancel', end);
-      window.removeEventListener('blur', end);
-    };
-  }, [map, mode, layerId, firstTap, measure]);
 
   const open = mode !== 'off' && !!layerId && prepared;
   const counting = (cropping || checking) && !!selected;
@@ -599,11 +373,8 @@ export function FieldTaps({
   const back = () => {
     setProblem(null);
     if (ring) {
-      measuring.current += 1; // an area still on its way belongs to the line being dropped
       // the hand-moved line goes first: back to the outline as the model drew it
-      setRing(null);
-      setRingArea(null);
-      setUndo([]);
+      dropLine();
       setMode('review');
       return;
     }
@@ -935,17 +706,7 @@ export function FieldTaps({
               <button type="button" className={strong} onClick={() => setMode('review')}>
                 Done
               </button>
-              <button
-                type="button"
-                className={plain}
-                disabled={undo.length === 0}
-                onClick={() => {
-                  const earlier = undo[undo.length - 1];
-                  setUndo(undo.slice(0, -1));
-                  setRing(earlier);
-                  measure(earlier);
-                }}
-              >
+              <button type="button" className={plain} disabled={!line.canUndo} onClick={line.undoLast}>
                 Undo last
               </button>
               <button type="button" className={plain} onClick={back}>
@@ -967,10 +728,7 @@ export function FieldTaps({
                 className={plain}
                 disabled={busy || !picked}
                 onClick={() => {
-                  if (!ring && picked) {
-                    setRing(picked.geometry.coordinates[0].slice(0, -1) as Corner[]);
-                    setRingArea(picked.area_ha);
-                  }
+                  if (!ring && picked) line.start(picked.geometry.coordinates[0].slice(0, -1) as Corner[], picked.area_ha);
                   setMode('move');
                 }}
               >

@@ -30,7 +30,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    surface is larger (6% at 20 degrees); the caveat text says so.
 8. The text about what was measured comes from `field_taps.MEASURED`; screens do not write their own.
 9. The reader may move the line of the picked outline by its corners ("Move the line"): the outline shows a dot
-   on each corner (`FieldTaps.handles`: points within 1 m of a straight side are not corners; at most 24). A press
+   on each corner (`useLineMove.handles`: points within 1 m of a straight side are not corners; at most 24). A press
    on a dot (within 28 px, a finger's width) takes hold of that corner, the drag moves it by as far as the finger
    goes, and letting go anywhere ends the drag; the two sides that meet there stay straight. A press on a side away
    from the dots makes a corner there and drags it. A corner let go on its neighbour (within 12 px) is removed.

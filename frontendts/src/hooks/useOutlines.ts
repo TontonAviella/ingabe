@@ -1,0 +1,78 @@
+import type { GeoJSONSource, Map as MLMap } from 'maplibre-gl';
+import { useEffect } from 'react';
+
+// Outlines drawn on the photo, for the reader's own fields and for a line being moved: each a line with a dark edge
+// under it, the dots on it to take hold of, the taps that made it and its name. What is drawn is all in the features:
+// `colour` and `width` of an outline; `kind` "tap", "corner" or "label" of a point, and a label's `label`.
+
+const EMPTY: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+const LABEL_FONT = ['Open Sans Semibold'];
+
+/** The layer that takes the taps on outlines drawn under this name. */
+export const outlineFill = (name: string) => `${name}-fill`;
+
+/** Keeps `data` drawn on the map under `name`; null draws nothing. */
+export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.FeatureCollection | null) {
+  const shown = data ?? EMPTY;
+  useEffect(() => {
+    if (!map) return;
+    const apply = () => {
+      const added = !map.getSource(name);
+      if (added) {
+        map.addSource(name, { type: 'geojson', data: EMPTY });
+        map.addLayer({
+          id: outlineFill(name),
+          type: 'fill',
+          source: name,
+          filter: ['==', ['geometry-type'], 'Polygon'],
+          paint: { 'fill-color': ['get', 'colour'], 'fill-opacity': 0.12 },
+        });
+        map.addLayer({
+          // a dark edge under every outline, so a pale line still shows on pale soil
+          id: `${name}-casing`,
+          type: 'line',
+          source: name,
+          filter: ['==', ['geometry-type'], 'Polygon'],
+          paint: { 'line-color': '#0B0908', 'line-opacity': 0.7, 'line-width': ['+', ['get', 'width'], 3] },
+        });
+        map.addLayer({
+          id: `${name}-line`,
+          type: 'line',
+          source: name,
+          filter: ['==', ['geometry-type'], 'Polygon'],
+          paint: { 'line-color': ['get', 'colour'], 'line-width': ['get', 'width'] },
+        });
+        map.addLayer({
+          id: `${name}-taps`,
+          type: 'circle',
+          source: name,
+          // the taps, and the corner dots of a line being moved (larger: they are what the reader takes hold of)
+          filter: ['in', ['get', 'kind'], ['literal', ['tap', 'corner']]],
+          paint: {
+            'circle-radius': ['case', ['==', ['get', 'kind'], 'corner'], 8, 6],
+            'circle-color': ['case', ['==', ['get', 'kind'], 'corner'], '#ffffff', ['get', 'colour']],
+            'circle-stroke-color': ['case', ['==', ['get', 'kind'], 'corner'], ['get', 'colour'], '#ffffff'],
+            'circle-stroke-width': ['case', ['==', ['get', 'kind'], 'corner'], 3, 2],
+          },
+        });
+      }
+      (map.getSource(name) as GeoJSONSource).setData(shown);
+      if (!added) return;
+      map.addLayer({
+        id: `${name}-label`,
+        type: 'symbol',
+        source: name,
+        filter: ['==', ['get', 'kind'], 'label'],
+        layout: { 'text-field': ['get', 'label'], 'text-font': LABEL_FONT, 'text-size': 13, 'text-allow-overlap': true },
+        paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
+      });
+    };
+    if (map.isStyleLoaded()) apply();
+    else map.once('idle', apply);
+    map.on('style.load', apply);
+    return () => {
+      map.off('style.load', apply);
+      map.off('idle', apply);
+    };
+  }, [map, name, shown]);
+}
