@@ -21,17 +21,16 @@ import asyncio
 import hashlib
 import json
 import logging
-import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
 from shapely.geometry import Point, shape
-from shapely.ops import transform, unary_union
+from shapely.ops import unary_union
 from shapely.validation import make_valid
 
-from src.services import farm_records
+from src.services import farm_records, ground_area
 from src.services.field_facts import area_said, own_name
 
 logger = logging.getLogger(__name__)
@@ -174,11 +173,6 @@ def name_key(name: Optional[str]) -> str:
     return "".join(p.lstrip("0") or "0" if p.isdigit() else p for p in parts)
 
 
-def _in_metres(geometry: Any, lat: float) -> Any:
-    east = 111_320 * math.cos(math.radians(lat))
-    return transform(lambda x, y, *_: (x * east, y * 110_540), geometry)
-
-
 def _area_of(geometry: dict[str, Any]) -> Any:
     """An outline's area alone: repairing a broken outline can leave stray lines and points, which hold nothing."""
     valid = make_valid(shape(geometry))
@@ -202,14 +196,14 @@ def _around(point: tuple[float, float], fields: list[tuple[int, Any, dict[str, A
             clear_m: float) -> tuple[list[int], list[int]]:
     """(fields the point is inside and at least `clear_m` from the edge, fields whose edge is nearer than that)."""
     lon, lat = point
-    spot = _in_metres(Point(lon, lat), lat)
+    spot = ground_area.in_metres(Point(lon, lat), lat)
     reach = clear_m / 100_000  # degrees, generously
     inside, near = [], []
     for number, outline, _ in fields:
         minx, miny, maxx, maxy = outline.bounds
         if not (minx - reach <= lon <= maxx + reach and miny - reach <= lat <= maxy + reach):
             continue
-        metres = _in_metres(outline, lat)
+        metres = ground_area.in_metres(outline, lat)
         if metres.boundary.distance(spot) < clear_m:
             near.append(number)
         elif metres.contains(spot):
