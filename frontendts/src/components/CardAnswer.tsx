@@ -15,6 +15,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { drawerPadding, useInDrawer } from '@/components/MapDrawer';
 import type { AnswerDownload, AnswerItem, AnswerProgress, AnswerTerm, AskSage, CardAnswerCore } from '@/lib/cardAnswer';
+import { useMayEdit } from '@/lib/mayEdit';
 
 // The pieces every card panel over the map shares: the drone photo cards (DroneCards.tsx) and the tower cards
 // (towers/TowerCards.tsx). Everything shown comes from the server; these only lay it out.
@@ -101,7 +102,8 @@ function SureBars({ bars }: { bars: number }) {
 }
 
 export function AskSageChips({ asks, onAsk, label }: { asks: AskSage[]; onAsk: (prompt: string) => void; label: string }) {
-  if (asks.length === 0) return null;
+  const mayEdit = useMayEdit();
+  if (asks.length === 0 || !mayEdit) return null;
   return (
     <div className="flex flex-col gap-2">
       <span className="text-[13px] font-semibold text-fg-muted">{label}</span>

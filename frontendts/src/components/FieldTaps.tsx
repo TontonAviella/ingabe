@@ -26,6 +26,7 @@ import { outlineFill, useOutlines } from '@/hooks/useOutlines';
 import type { HandLine } from '@/lib/handLine';
 import { hectares as ha } from '@/lib/hectares';
 import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/landButtons';
+import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { showOutline } from '@/lib/showOutline';
 import type { MapLayer } from '@/lib/types';
@@ -204,6 +205,7 @@ export function FieldTaps({
   paused?: boolean;
 }) {
   const inDrawer = useInDrawer();
+  const mayEdit = useMayEdit();
   const photo = useMemo(() => layers.find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id)) ?? null, [layers, hiddenLayerIDs]);
   const layerId = photo?.id ?? null;
   const state = useFieldTapState(layerId);
@@ -467,7 +469,7 @@ export function FieldTaps({
           called={`Field ${selected.number}`}
           known={landFacts(selected.facts, {
             size: sizeOf(selected),
-            sizeNote: selected.by_hand ? 'Your line' : null,
+            sizeNote: selected.by_hand ? 'Line drawn by hand' : null,
             countedByItself: state.data?.counts_by_itself,
             counting: state.data?.plants_counting,
             cover: selected.green_cover,
@@ -481,11 +483,13 @@ export function FieldTaps({
           nameNote={`It stays Field ${selected.number} too. A document that uses this name is offered for this field, not linked by itself.`}
           off={{ button: 'Remove', sure: { ask: `Remove Field ${selected.number}? Its number will not be used again.`, yes: 'Remove' } }}
           onBack={inDrawer ? () => setSelectedId(null) : undefined}
-          onCrops={(crops) => nameCrops.mutateAsync({ id: selected.id, crops })}
-          onMoveLine={() => setDoing('line')}
-          onName={(name) => rename.mutateAsync({ id: selected.id, name })}
-          onTakeOff={() => remove.mutateAsync(selected.id).then(() => setSelectedId(null))}
-          onAsk={onAskSage && ((asked) => onAskSage(`${pickedAbout} ${asked}`))}
+          {...(mayEdit && {
+            onCrops: (crops) => nameCrops.mutateAsync({ id: selected.id, crops }),
+            onMoveLine: () => setDoing('line'),
+            onName: (name) => rename.mutateAsync({ id: selected.id, name }),
+            onTakeOff: () => remove.mutateAsync(selected.id).then(() => setSelectedId(null)),
+            onAsk: onAskSage && ((asked) => onAskSage(`${pickedAbout} ${asked}`)),
+          })}
         >
           <FieldFlights
             flights={selected.facts?.flights ?? []}
@@ -494,7 +498,7 @@ export function FieldTaps({
           />
           {checked.data?.checked && <p className="m-0 text-[12.5px] text-fg-soft">{checked.data.checked.said}</p>}
           <FieldRecords layerId={layerId} field={selected} />
-          {!state.data?.counts_by_itself && (
+          {mayEdit && !state.data?.counts_by_itself && (
             <div className="flex flex-wrap gap-2">
               <button type="button" className={plain} onClick={() => setDoing('crop')}>
                 Count my crop
@@ -506,10 +510,10 @@ export function FieldTaps({
           )}
         </LandCard>
       )}
-      {onItsLand || (inDrawer && selected) ? null : mode === 'off' ? (
+      {onItsLand || (inDrawer && selected) || (!mayEdit && !kept.length) ? null : mode === 'off' ? (
         <div className="flex items-center justify-between gap-3">
           {inDrawer ? (
-            <h3 className="m-0 text-[15px] font-semibold">Your fields</h3>
+            <h3 className="m-0 text-[15px] font-semibold">Outlined by hand</h3>
           ) : kept.length ? (
             <button
               type="button"
@@ -521,9 +525,11 @@ export function FieldTaps({
           ) : (
             <span className="text-[13px] text-fg-soft">Outline a field by tapping it</span>
           )}
-          <button type="button" className={strong} onClick={() => startAgain('first')}>
-            Outline a field
-          </button>
+          {mayEdit && (
+            <button type="button" className={strong} onClick={() => startAgain('first')}>
+              Outline a field
+            </button>
+          )}
         </div>
       ) : (
         <>

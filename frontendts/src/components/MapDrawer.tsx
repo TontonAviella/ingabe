@@ -3,6 +3,7 @@ import { type ComponentType, createContext, type ReactNode, useCallback, useCont
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { IngabeIcon } from '@/components/Brand';
+import { useMayEdit } from '@/lib/mayEdit';
 
 // One drawer for the map's tools, so nothing lies on the photo.
 //
@@ -117,20 +118,22 @@ export function hasMapRail(pathname: string): boolean {
 
 export function useMapDrawer(): Drawer {
   const on = WANTED;
-  const [active, setActiveState] = useState<Tool | null>(() => {
+  const mayEdit = useMayEdit();
+  const [kept, setKept] = useState<Tool | null>(() => {
     // the first time, what the photo tells shows beside it; on a phone the farm is seen first, whole
     const first = window.innerWidth >= WIDE_PX ? 'questions' : null;
     try {
-      const kept = localStorage.getItem(TOOL_KEY); // "none" is a drawer the reader closed
-      return kept === 'none' ? null : (TOOLS.find((t) => t.id === kept)?.id ?? first);
+      const last = localStorage.getItem(TOOL_KEY); // "none" is a drawer the reader closed
+      return last === 'none' ? null : (TOOLS.find((t) => t.id === last)?.id ?? first);
     } catch {
       return first;
     }
   });
+  const active = kept === 'sage' && !mayEdit ? 'questions' : kept; // a viewer has no Ask Sage (MapDrawer)
   openNow = on && active !== null;
   const [slots, setSlots] = useState<Partial<Record<Tool, HTMLElement>>>({});
   const setActive = useCallback((tool: Tool | null) => {
-    setActiveState(tool);
+    setKept(tool);
     try {
       localStorage.setItem(TOOL_KEY, tool ?? 'none');
     } catch {
@@ -145,19 +148,7 @@ export function useMapDrawer(): Drawer {
   }, []);
   const open = useCallback((tool: Tool) => setActive(tool), [setActive]);
   const close = useCallback(() => setActive(null), [setActive]);
-  const toggle = useCallback(
-    (tool: Tool) =>
-      setActiveState((now) => {
-        const next = now === tool ? null : tool;
-        try {
-          localStorage.setItem(TOOL_KEY, next ?? 'none');
-        } catch {
-          // as above
-        }
-        return next;
-      }),
-    [],
-  );
+  const toggle = useCallback((tool: Tool) => setActive(active === tool ? null : tool), [setActive, active]);
   return useMemo(() => ({ on, active, open, toggle, close, slots, setSlot }), [on, active, open, toggle, close, slots, setSlot]);
 }
 
@@ -180,7 +171,9 @@ const tab =
 /** The rail of tools and the one drawer beside the map. Wide screens: a column left of the map. Phones and upright tablets: a bar of
  * the same tools along the bottom and the drawer as a sheet above it, at most half the screen. */
 export function MapDrawer({ drawer }: { drawer: Drawer }) {
-  const shown = TOOLS.find((t) => t.id === drawer.active) ?? null;
+  const mayEdit = useMayEdit();
+  const tools = TOOLS.filter((t) => mayEdit || t.id !== 'sage'); // Sage answers those who work on the map
+  const shown = tools.find((t) => t.id === drawer.active) ?? null;
   const rail = useRef<HTMLElement>(null);
   return (
     <div
@@ -196,7 +189,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
           <IngabeIcon className="size-6" />
           Home
         </Link>
-        {TOOLS.map(({ id, label, icon: Icon }) => (
+        {tools.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             type="button"
@@ -231,7 +224,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
             <X className="size-4" aria-hidden="true" />
           </button>
         </div>
-        {TOOLS.map(({ id, nothing }) => (
+        {tools.map(({ id, nothing }) => (
           <div
             key={id}
             ref={(element) => drawer.setSlot(id, element)}

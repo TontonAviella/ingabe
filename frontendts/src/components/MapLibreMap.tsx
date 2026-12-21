@@ -1,6 +1,7 @@
 import { apiFetch } from '@mundi/ee';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import legendSymbol, { type RenderElement } from 'legend-symbol-ts';
+import { useMayEdit } from '@/lib/mayEdit';
 import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
 import { chosenBackground, keepBackground } from '../lib/background';
 import { StyleBridge } from '../lib/StyleBridge';
@@ -349,6 +350,7 @@ export default function MapLibreMap({
   // The one drawer beside the map (components/MapDrawer.tsx), when this device asked for it: the tools then live
   // in it and nothing is placed over the photo.
   const drawer = useMapDrawer();
+  const mayEdit = useMayEdit();
   const narrowScreen = useIsMobile();
   const { on: oneDrawer, open: openTool } = drawer;
   const onFieldInUse = useCallback(
@@ -2006,7 +2008,7 @@ export default function MapLibreMap({
           />
         </ToolSlot>
         <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
-        {oneDrawer && drawer.active !== 'sage' && !tappingField && (
+        {oneDrawer && mayEdit && drawer.active !== 'sage' && !tappingField && (
           <AskBar
             placeholder={`Ask about ${picked ? `${picked.name}…` : askAbout}`}
             value={inputValue}

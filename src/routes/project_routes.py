@@ -53,7 +53,7 @@ from src.dependencies.postgres_connection import (
     PostgresConnectionURIError,
     PostgresConfigurationError,
 )
-from src.dependencies.dag import get_project, edit_project
+from src.dependencies.dag import edit_project, get_project, may_edit
 from src.services import industry, project_people, workos_auth
 from src.services.map_service import (
     generate_id,
@@ -105,6 +105,8 @@ class ProjectResponse(BaseModel):
     industry: str = "agriculture"
     # The signed-in user owns it (only the owner deletes or shares it); None where a response does not say.
     is_owner: Optional[bool] = None
+    # The signed-in user may change it (its owner and its editors); a viewer's screen then has no editing buttons.
+    can_edit: Optional[bool] = None
 
 
 class OtherIndustry(BaseModel):
@@ -365,6 +367,7 @@ async def list_project_sources(
 )
 async def get_project_route(
     project: MundiProject = Depends(get_project),
+    session: UserContext = Depends(verify_session_required),
 ):
     async with get_async_db_connection() as conn:
         created_on_str = project.created_on.isoformat()
@@ -402,6 +405,7 @@ async def get_project_route(
             created_on=created_on_str,
             most_recent_version=most_recent_map_details,
             industry=project.industry,
+            can_edit=may_edit(project, session),
         )
 
 

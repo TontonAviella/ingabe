@@ -5,6 +5,7 @@ import { type ExternalToast, toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DroneCards } from '@/components/DroneCards';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import { MayEdit } from '@/lib/mayEdit';
 import type { MapLayer } from '@/lib/types';
 import { byButton, byText, click, findButton, mount, unmountAll } from '@/test/dom';
 
@@ -54,7 +55,7 @@ function fakeServer({ ownMap = false } = {}) {
     preview: '',
     status: 'ready',
     status_label: 'Ready',
-    what: `${plots.size - 1} plots Ingabe found and 1 field you outlined.`,
+    what: `${plots.size - 1} plots Ingabe found and 1 field outlined by hand.`,
     why: '',
     todo: '',
     how_sure: { level: 'medium', label: 'Medium', bars: 2, because: [], surer: null },
@@ -94,7 +95,7 @@ function fakeServer({ ownMap = false } = {}) {
         own_name: plot.name ?? null,
         field_id: plot.field ? 'f1' : null,
         line_moved: Boolean(plot.moved),
-        size_note: plot.moved ? 'Your line' : null,
+        size_note: plot.moved ? 'Line drawn by hand' : null,
       })),
     },
     put_right: ownMap
@@ -265,7 +266,7 @@ describe('the plots Ingabe found, in Fields', () => {
     const m = fakeMap();
     const told: (string | undefined)[] = [];
     mount(<Screen map={m.map} onPlotPicked={(plot) => told.push(plot?.name)} />);
-    // the reader's own field is among the plots, but its place is "Your fields", which lists and draws it
+    // the reader's own field is among the plots, but its place is "Outlined by hand", which lists and draws it
     await vi.waitFor(() => expect(m.plots()).toEqual([1, 2]));
     expect(byButton(/^Plot 1/)).not.toBeNull();
     expect(byButton(/^Field 1/)).toBeNull();
@@ -283,6 +284,29 @@ describe('the plots Ingabe found, in Fields', () => {
     m.tap([30.9, -1.95]); // beside every plot: none is picked
     await vi.waitFor(() => expect(byButton(/^Plot 2/)).not.toBeNull());
     expect(told.at(-1)).toBeUndefined();
+  });
+
+  it('show a person who may only look what is known, and no button the server would refuse', async () => {
+    localStorage.setItem('ingabe.oneDrawer.tool', 'sage'); // from when they could edit: what the photo tells shows instead
+    fakeServer();
+    const m = fakeMap();
+    mount(
+      <MayEdit.Provider value={false}>
+        <Screen map={m.map} />
+      </MayEdit.Provider>,
+    );
+    const tabs = () =>
+      [...document.querySelectorAll('[data-tab]')].map(
+        (b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? ' (open)' : ''}`,
+      );
+    await vi.waitFor(() => expect(tabs()).toEqual(['Answers (open)', 'Fields', 'Layers'])); // no Ask Sage
+    click(byButton('Fields') as HTMLButtonElement);
+    click(await findButton(/^Plot 1/));
+    await vi.waitFor(() => expect(title()).toBe('Plot 1'));
+    expect(byText('about 900')).not.toBeNull();
+    const card = document.querySelector('section[aria-label="Plot 1"]') as HTMLElement;
+    expect([...card.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['All fields']);
+    expect(tabs()).toEqual(['Answers', 'Fields (open)', 'Layers']);
   });
 
   it('take the name and the crop a person gives, and say why one is refused', async () => {
@@ -358,7 +382,7 @@ describe('the plots Ingabe found, in Fields', () => {
     await vi.waitFor(() => expect(byText('0.31 ha')).not.toBeNull());
     click(await findButton('Keep this line'));
     await vi.waitFor(() => expect(title()).toBe('Plot 2'));
-    expect(byText('Your line')).not.toBeNull();
+    expect(byText('Line drawn by hand')).not.toBeNull();
     expect(m.plots()).toEqual([1, 2]);
     expect(moving.at(-1)).toBe(false);
     const [where, what] = server.sent[0] as [string, { line: Ring }];

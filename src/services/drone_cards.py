@@ -863,7 +863,7 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         return "Spots that look different, ranked; a leaf close-up names the cause."
     if card_id == "field_outlines" and plots is not None:
         if plots.source == drone_plots.OUTLINED_FIELDS_NAME:
-            return f"{_count(plots.count, 'field')} you outlined, measured, {_ha(plots.total_ha)} in all."
+            return f"{_count(plots.count, 'field')} outlined by hand, measured, {_ha(plots.total_ha)} in all."
         if plots.source != "found":
             return f"{plots.count} plots from your map {plots.source}, measured, {_ha(plots.total_ha)} in all."
         return _outlined_of_the_photo(analysis, plots)
@@ -1317,10 +1317,10 @@ def _plot_choices(analysis: PhotoAnalysis, here: Here) -> Optional[dict[str, Any
     if not here.plot_maps:
         return None
     found_detail = (_found_and_yours(here.plots) if here.plots is not None and here.plot_map is None
-                    else "Outlined from the photo, with the fields you outlined")
+                    else "Outlined from the photo, with the fields outlined by hand")
     options = [{"id": "found", "label": "Found by Ingabe", "detail": found_detail, "selected": here.plot_map is None}]
     options += [{"id": m.layer_id, "label": m.name,
-                 "detail": (f"Outlined by you on this photo · {m.shapes} field{'s' if m.shapes != 1 else ''}"
+                 "detail": (f"Outlined by hand on this photo · {m.shapes} field{'s' if m.shapes != 1 else ''}"
                             if m.layer_id == drone_plots.OUTLINED_FIELDS
                             else f"Your map · {m.shapes} shape{'s' if m.shapes != 1 else ''}" if m.shapes
                             else "Your map"),
@@ -1355,14 +1355,14 @@ def _plot_downloads(analysis: PhotoAnalysis) -> list[dict[str, str]]:
 def _plot_source(plots: drone_plots.PlotSet) -> str:
     return (f"Outlined by {drone_plots.FIELD_MODEL_NAME}, a field-outlining model, at {plots.read_m_per_px:g} m "
             "per pixel" if plots.source == "found"
-            else "Fields you outlined on this photo by tapping; a line moved by hand is yours, not the model's"
+            else "Fields outlined on this photo by a person's taps; a line moved by hand is that person's, not the model's"
             if plots.source == drone_plots.OUTLINED_FIELDS_NAME else f"Your own plot map: {plots.source}")
 
 
 def _found_and_yours(plots: drone_plots.PlotSet) -> str:
     """How many plots Ingabe found, and how many fields people outlined beside them (plot_corrections)."""
     return (f"{_count(plots.count - plots.yours, 'plot')} Ingabe found"
-            + (f" and {_count(plots.yours, 'field')} you outlined" if plots.yours else ""))
+            + (f" and {_count(plots.yours, 'field')} outlined by hand" if plots.yours else ""))
 
 
 def _outlined_of_the_photo(analysis: PhotoAnalysis, plots: drone_plots.PlotSet) -> str:
@@ -1399,7 +1399,7 @@ def _line_moved(plot: dict[str, Any]) -> bool:
 
 def _size_note(plot: dict[str, Any]) -> Optional[str]:
     """What a person's hand has done to a plot's size, for its card: the line is theirs, or some of its land is in another."""
-    said = ["your line"] if _line_moved(plot) else []
+    said = ["line drawn by hand"] if _line_moved(plot) else []
     if plot.get("gave_to"):
         said.append(f"without the land in {_listed(plot['gave_to'])}")
     note = ", ".join(said)
@@ -2240,7 +2240,7 @@ def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
     facts = [{"label": f.name, "value": f.plants_said} for f in counted]
     facts += [{"label": f"{f.name}, checked by hand", "value": f.checked_said} for f in counted if f.checked_said]
     can, total = len(_countable_plots(here)), here.plots.count
-    kind = "fields you outlined" if here.plots.source == drone_plots.OUTLINED_FIELDS_NAME else "plots"
+    kind = "fields outlined by hand" if here.plots.source == drone_plots.OUTLINED_FIELDS_NAME else "plots"
     of_them = (f"All {total} {kind} here are small enough." if can == total and total > 1 else
                "The one here is small enough." if total == 1 else f"{can} of the {total} {kind} here are small enough.")
     return _answer(

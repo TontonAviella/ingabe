@@ -10,6 +10,7 @@ from src.dependencies.session import (
     verify_session_required,
 )
 from src.dag import ForkReason
+from src.services.project_people import can_work_on_project
 from src.utils import generate_id
 
 logger = logging.getLogger(__name__)
@@ -35,10 +36,7 @@ def _can_access_project(project_row, user_id: str) -> bool:
 
 def _can_edit_project(project_row, user_id: str) -> bool:
     """Check if user can edit a project (owner or editor)."""
-    if str(project_row["owner_uuid"]) == user_id:
-        return True
-    editors = project_row.get("editor_uuids") or []
-    return user_id in [str(u) for u in editors]
+    return can_work_on_project(project_row["owner_uuid"], project_row.get("editor_uuids"), user_id)
 
 
 async def forked_map(
@@ -227,6 +225,11 @@ def _editing_allowed() -> bool:
     if external_auth_enabled():
         return True  # real sign-in: user is authenticated, editing allowed
     return (os.environ.get("MUNDI_AUTH_MODE") or "edit").lower() == "edit"
+
+
+def may_edit(project: MundiProject, session: UserContext) -> bool:
+    """Whether the guards below let this user change the project: the page shows its editing buttons by it."""
+    return _editing_allowed() and can_work_on_project(project.owner_uuid, project.editor_uuids, session.get_user_id())
 
 
 async def edit_project(

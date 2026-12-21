@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { usePhotoDay, useSayPhotoDay } from '@/hooks/usePhotoDay';
 import { TEXT_BUTTON } from '@/lib/landButtons';
+import { useMayEdit } from '@/lib/mayEdit';
 
 /** Which day a photo shows, under its name in Layers. Until 2026-12-22 the day was asked on the card of a field a person
  * had outlined, where nobody looks for it. The day the file or the drone's own photos give is offered, and becomes the
  * photo's day only when a person takes it. */
 export function PhotoDay({ layerId, name }: { layerId: string; name: string }) {
+  const mayEdit = useMayEdit();
   const { data } = usePhotoDay(layerId);
   const say = useSayPhotoDay(layerId);
   const [typed, setTyped] = useState<string | null>(null); // null: nobody is changing the day
-  if (!data) return null;
+  if (!data || (!mayEdit && !data.said)) return null;
   // the reader's own day, not the server's: just after midnight in Kigali it is still yesterday in UTC
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -25,14 +27,16 @@ export function PhotoDay({ layerId, name }: { layerId: string; name: string }) {
               Yes
             </button>
           )}
-          <button
-            type="button"
-            className={TEXT_BUTTON}
-            aria-label={`${data.said ? 'Change' : 'Say'} the day ${name} was flown`}
-            onClick={() => setTyped(data.flown_on ?? '')}
-          >
-            {data.said ? 'Change' : offered ? 'Another day' : 'Say the day'}
-          </button>
+          {mayEdit && (
+            <button
+              type="button"
+              className={TEXT_BUTTON}
+              aria-label={`${data.said ? 'Change' : 'Say'} the day ${name} was flown`}
+              onClick={() => setTyped(data.flown_on ?? '')}
+            >
+              {data.said ? 'Change' : offered ? 'Another day' : 'Say the day'}
+            </button>
+          )}
         </>
       ) : (
         <form

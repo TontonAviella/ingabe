@@ -39,6 +39,7 @@ import {
 import { usePhotoBands } from '@/hooks/usePhotoBands';
 import type { AskSage } from '@/lib/cardAnswer';
 import { deckQuestions, suggested } from '@/lib/deckQuestions';
+import { useMayEdit } from '@/lib/mayEdit';
 import { OPENING_MAX_ZOOM } from '@/lib/openingView';
 import type { MapLayer } from '@/lib/types';
 
@@ -405,8 +406,10 @@ const PICK = 'min-h-9 min-w-0 flex-1 cursor-pointer rounded-[10px] border border
 /** Where the plots come from, when there is more than one source: on the list of questions and on every plot answer,
  * since with one field outlined all of them are about that field alone. */
 function Choices({ layerId, choices }: { layerId: string; choices: NonNullable<DroneCardAnswer['choices']> }) {
+  const mayEdit = useMayEdit();
   const choose = useChoosePlotSource(layerId);
   const chosen = choices.options.find((option) => option.selected);
+  if (!mayEdit) return null; // it is chosen for everyone who opens the map
   return (
     <div className="flex flex-col gap-1">
       <label className="flex items-center gap-3 text-[13px] text-fg-muted">
@@ -447,6 +450,7 @@ function AnswerView({
   onGoTo: (lon: number, lat: number) => void;
   onAskSage: (prompt: string) => void;
 }) {
+  const mayEdit = useMayEdit();
   const list = answer.plot_list; // it is the legend too
   const style = answer.overlay && !list ? OVERLAY_STYLE[answer.overlay.kind] : null;
   return (
@@ -517,9 +521,9 @@ function AnswerView({
         )}
       </AnswerBody>
 
-      {answer.field_check && <FieldCheck layerId={layerId} check={answer.field_check} onGoTo={onGoTo} />}
+      {mayEdit && answer.field_check && <FieldCheck layerId={layerId} check={answer.field_check} onGoTo={onGoTo} />}
 
-      {answer.upload && <AddDocument layerId={layerId} upload={answer.upload} />}
+      {mayEdit && answer.upload && <AddDocument layerId={layerId} upload={answer.upload} />}
       {answer.documents && answer.documents.length > 0 && <Documents layerId={layerId} documents={answer.documents} />}
 
       <AskSageChips asks={answer.ask_sage} onAsk={onAskSage} label="Ask Sage for more" />

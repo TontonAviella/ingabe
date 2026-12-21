@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
+import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
 import { createTurns, sendPiece, stoppedWaiting, waitForOutcome } from '@/lib/uploadTransfer';
 import { fileAnalytics, track, trackDuration, trackError } from '../lib/analytics';
@@ -1176,6 +1177,7 @@ export default function ProjectView() {
     [projectId, versionId, uploadFile],
   );
 
+  const mayEdit = project?.can_edit !== false;
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     onDrop,
     onDropRejected: (fileRejections) => {
@@ -1185,6 +1187,7 @@ export default function ProjectView() {
     },
     noClick: true, // Prevent opening the file dialog when clicking
     accept: DROPZONE_ACCEPT,
+    noDrag: !mayEdit,
   });
 
   const farm = (project?.industry ?? 'agriculture') === 'agriculture';
@@ -1235,38 +1238,40 @@ export default function ProjectView() {
   }
 
   return (
-    <div {...getRootProps()} className={`flex grow ${isDragActive ? 'file-drag-active' : ''}`}>
-      {/* Dropzone */}
-      <input {...getInputProps()} />
+    <MayEdit.Provider value={mayEdit}>
+      <div {...getRootProps()} className={`flex grow ${isDragActive ? 'file-drag-active' : ''}`}>
+        {/* Dropzone */}
+        <input {...getInputProps()} />
 
-      {/* Interactive Map Section */}
-      <MapLibreMap
-        mapId={loadState.versionId}
-        height="100%"
-        project={loadState.project}
-        mapData={mapData}
-        mapTree={mapTree || null}
-        conversationId={effectiveConversationId}
-        conversations={conversations || []}
-        conversationsEnabled={conversationsEnabled}
-        setConversationId={setConversationId}
-        readyState={readyState}
-        openDropzone={open}
-        uploadingFiles={uploadingFiles}
-        hiddenLayerIDs={hiddenLayerIDs}
-        layersSwitchedOff={layersSwitchedOff}
-        toggleLayerVisibility={toggleLayerVisibility}
-        mapRef={mapRef}
-        replayEphemeralLayers={replayEphemeralLayers}
-        activeActions={activeActions}
-        setActiveActions={setActiveActions}
-        streamingText={streamingText}
-        addError={addError}
-        dismissError={dismissError}
-        errors={errors}
-        invalidateProjectData={invalidateProjectData}
-        invalidateMapData={invalidateMapData}
-      />
-    </div>
+        {/* Interactive Map Section */}
+        <MapLibreMap
+          mapId={loadState.versionId}
+          height="100%"
+          project={loadState.project}
+          mapData={mapData}
+          mapTree={mapTree || null}
+          conversationId={effectiveConversationId}
+          conversations={conversations || []}
+          conversationsEnabled={conversationsEnabled}
+          setConversationId={setConversationId}
+          readyState={readyState}
+          openDropzone={open}
+          uploadingFiles={uploadingFiles}
+          hiddenLayerIDs={hiddenLayerIDs}
+          layersSwitchedOff={layersSwitchedOff}
+          toggleLayerVisibility={toggleLayerVisibility}
+          mapRef={mapRef}
+          replayEphemeralLayers={replayEphemeralLayers}
+          activeActions={activeActions}
+          setActiveActions={setActiveActions}
+          streamingText={streamingText}
+          addError={addError}
+          dismissError={dismissError}
+          errors={errors}
+          invalidateProjectData={invalidateProjectData}
+          invalidateMapData={invalidateMapData}
+        />
+      </div>
+    </MayEdit.Provider>
   );
 }

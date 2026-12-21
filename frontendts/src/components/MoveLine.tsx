@@ -66,7 +66,7 @@ export function MoveLine({
         <span className="shrink-0 text-[14px] text-fg-soft tabular-nums">{area === null ? '' : hectares(area, areaSaid)}</span>
       </h3>
       <p role="status" className="m-0 text-[14px] leading-snug">
-        {saving ? 'Keeping your line…' : 'Drag a dot to the true corner. Drag the line itself to add a corner.'}
+        {saving ? 'Keeping the line…' : 'Drag a dot to the true corner. Drag the line itself to add a corner.'}
       </p>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={STRONG} disabled={saving || !canUndo || area === null} onClick={keep}>

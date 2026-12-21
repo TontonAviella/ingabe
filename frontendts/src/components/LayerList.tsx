@@ -6,7 +6,6 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ReadyState } from 'react-use-websocket';
 import { toast } from 'sonner';
-
 import { BackgroundPicker } from '@/components/BackgroundPicker';
 import EditableTitle from '@/components/EditableTitle';
 import { LayerListItem } from '@/components/LayerListItem';
@@ -15,6 +14,7 @@ import { ShareProject } from '@/components/ShareProject';
 import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { useMayEdit } from '@/lib/mayEdit';
 import { serverError } from '@/lib/serverError';
 import type { PaintOverrides } from '../hooks/useLayerPaintOverrides';
 import type { ErrorEntry } from '../lib/frontend-types';
@@ -164,6 +164,7 @@ const LayerList: React.FC<LayerListProps> = ({
   });
 
   const inDrawer = useInDrawer();
+  const mayEdit = useMayEdit();
   return (
     <Card
       className={
@@ -238,15 +239,15 @@ const LayerList: React.FC<LayerListProps> = ({
                     isVisible={!hiddenLayerIDs.includes(layerDetails.id)}
                     title={errorTitle}
                     opacity={paintOverrides?.[layerDetails.id]?.opacity}
-                    onOpacityChange={onLayerOpacityChange}
+                    onOpacityChange={mayEdit ? onLayerOpacityChange : undefined}
                     currentColor={paintOverrides?.[layerDetails.id]?.color}
-                    onColorChange={layerDetails.type === 'vector' || layerDetails.type === 'postgis' ? onLayerColorChange : undefined}
+                    onColorChange={
+                      mayEdit && (layerDetails.type === 'vector' || layerDetails.type === 'postgis') ? onLayerColorChange : undefined
+                    }
                     onToggleVisibility={(layerId) => {
                       toggleLayerVisibility(layerId);
                     }}
-                    onRename={(layerId, newName) => {
-                      renameMutation.mutate({ layerId, newName });
-                    }}
+                    onRename={mayEdit ? (layerId, newName) => renameMutation.mutate({ layerId, newName }) : undefined}
                     dropdownActions={{
                       'zoom-to-layer': {
                         label: 'Go to this layer',
@@ -302,38 +303,40 @@ const LayerList: React.FC<LayerListProps> = ({
                             },
                           },
                         }),
-                      'delete-layer': {
-                        label: 'Remove from this map',
-                        action: (layerId) => {
-                          apiFetch(`/api/maps/${currentMapData.map_id}/layer/${layerId}`, {
-                            method: 'DELETE',
-                            headers: { 'Content-Type': 'application/json' },
-                          })
-                            .then((response) => {
-                              if (response.ok) {
-                                return response.json();
-                              } else {
-                                throw new Error(`Failed to delete layer: ${response.statusText}`);
-                              }
+                      ...(mayEdit && {
+                        'delete-layer': {
+                          label: 'Remove from this map',
+                          action: (layerId) => {
+                            apiFetch(`/api/maps/${currentMapData.map_id}/layer/${layerId}`, {
+                              method: 'DELETE',
+                              headers: { 'Content-Type': 'application/json' },
                             })
-                            .then((data) => {
-                              toast.success('Layer removed');
-                              // Navigate to the new child map if dag_child_map_id is present
-                              if (data.dag_child_map_id) {
-                                setTimeout(() => {
-                                  navigate(`/project/${project.id}/${data.dag_child_map_id}`);
-                                }, 1000);
-                              } else {
-                                // Fallback: reload the page
-                                window.location.reload();
-                              }
-                            })
-                            .catch((err) => {
-                              console.error('Error deleting layer:', err);
-                              toast.error("Couldn't remove the layer. Try again.");
-                            });
+                              .then((response) => {
+                                if (response.ok) {
+                                  return response.json();
+                                } else {
+                                  throw new Error(`Failed to delete layer: ${response.statusText}`);
+                                }
+                              })
+                              .then((data) => {
+                                toast.success('Layer removed');
+                                // Navigate to the new child map if dag_child_map_id is present
+                                if (data.dag_child_map_id) {
+                                  setTimeout(() => {
+                                    navigate(`/project/${project.id}/${data.dag_child_map_id}`);
+                                  }, 1000);
+                                } else {
+                                  // Fallback: reload the page
+                                  window.location.reload();
+                                }
+                              })
+                              .catch((err) => {
+                                console.error('Error deleting layer:', err);
+                                toast.error("Couldn't remove the layer. Try again.");
+                              });
+                          },
                         },
-                      },
+                      }),
                     }}
                   >
                     {/* a file of one value a pixel (heights, a health index) is no picture of a day */}
@@ -382,39 +385,41 @@ const LayerList: React.FC<LayerListProps> = ({
             </ul>
           </>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2 text-left text-[14px] font-medium text-caramel hover:bg-white/[0.06] hover:text-caramel-hi"
-            >
-              <span className="flex size-5 items-center justify-center">
-                <Plus className="size-4" aria-hidden="true" />
-              </span>
-              Add a photo or file
-            </button>
-          </DropdownMenuTrigger>
-          {/* MVP (Roger, 2026-10-05): drone files first, plus documents for Sage. Satellite data
-                  comes through Sage; connectors for GIS teams (WFS, ESRI, PostGIS, Sheets) are not offered. */}
-          <DropdownMenuContent align="start" className="w-72">
-            <DropdownMenuItem onClick={openDropzone} className="cursor-pointer items-start">
-              <Upload className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
-              <span>
-                <span className="block">Upload drone or map files</span>
-                <span className="block text-xs text-muted-foreground">
-                  Orthophoto (GeoTIFF), field shapes (KML, GeoJSON, zipped Shapefile) or points (CSV)
+        {mayEdit && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2 text-left text-[14px] font-medium text-caramel hover:bg-white/[0.06] hover:text-caramel-hi"
+              >
+                <span className="flex size-5 items-center justify-center">
+                  <Plus className="size-4" aria-hidden="true" />
                 </span>
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setShowUploadDocDialog(true)} className="cursor-pointer items-start">
-              <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
-              <span>
-                <span className="block">Add documents for Sage</span>
-                <span className="block text-xs text-muted-foreground">PDF, Word, Excel, PowerPoint, text or CSV</span>
-              </span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+                Add a photo or file
+              </button>
+            </DropdownMenuTrigger>
+            {/* MVP (Roger, 2026-10-05): drone files first, plus documents for Sage. Satellite data
+                  comes through Sage; connectors for GIS teams (WFS, ESRI, PostGIS, Sheets) are not offered. */}
+            <DropdownMenuContent align="start" className="w-72">
+              <DropdownMenuItem onClick={openDropzone} className="cursor-pointer items-start">
+                <Upload className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
+                <span>
+                  <span className="block">Upload drone or map files</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Orthophoto (GeoTIFF), field shapes (KML, GeoJSON, zipped Shapefile) or points (CSV)
+                  </span>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setShowUploadDocDialog(true)} className="cursor-pointer items-start">
+                <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
+                <span>
+                  <span className="block">Add documents for Sage</span>
+                  <span className="block text-xs text-muted-foreground">PDF, Word, Excel, PowerPoint, text or CSV</span>
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
 
         <UploadDocument isOpen={showUploadDocDialog} onClose={() => setShowUploadDocDialog(false)} projectId={project?.id} />
 

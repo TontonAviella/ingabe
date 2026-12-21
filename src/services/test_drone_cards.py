@@ -281,13 +281,13 @@ def test_a_field_a_person_outlined_is_in_the_answers_under_its_own_name(photo):
     """Until 22 Dec 2026 Roger's own field was in its own list alone, and its land in no answer or in two."""
     here = drone_cards.Here(photos=1, plots=_with_own_field(_plot_set()))
     outlines = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", here)
-    assert outlines["what"].startswith("9 plots Ingabe found and 1 field you outlined: ")
+    assert outlines["what"].startswith("9 plots Ingabe found and 1 field outlined by hand: ")
     rows = {row["name"]: row for row in outlines["plot_list"]["rows"]}
     assert rows["Field 1"]["field_id"] == "f1" and rows["Field 1"]["facts"]["area_said"] == "0.20 ha"
     assert rows["Plot 2"]["line_moved"] is True and rows["Plot 1"]["line_moved"] is False and "Plot 9" not in rows
     # a size that is not what Ingabe measured says why
     assert [rows[name]["size_note"] for name in ("Plot 1", "Plot 2", "Plot 4", "Field 1")] == [
-        None, "Your line", "Without the land in Field 1", None]
+        None, "Line drawn by hand", "Without the land in Field 1", None]
     # what a person can put right goes with the plots, and what they took off can be put back
     assert outlines["put_right"]["href"] == "/api/layer/Ltest/plots/{number}"
     assert outlines["put_right"]["taken_off"] == [{"number": 9, "name": "Plot 9"}]
@@ -323,10 +323,10 @@ def test_plots_that_are_the_readers_outlined_fields_are_called_that(photo):
     answer = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", here)
     assert answer["what"].startswith("You outlined 10 fields on this photo")
     text = json.dumps(answer)
-    assert "Your map" not in text and "Fields you outlined on this photo by tapping" in text
+    assert "Your map" not in text and "Fields outlined on this photo by a person's taps" in text
     options = {o["id"]: o for o in answer["choices"]["options"]}
     assert options[drone_plots.OUTLINED_FIELDS]["selected"] is True and options["found"]["selected"] is False
-    assert options[drone_plots.OUTLINED_FIELDS]["detail"] == "Outlined by you on this photo · 10 fields"
+    assert options[drone_plots.OUTLINED_FIELDS]["detail"] == "Outlined by hand on this photo · 10 fields"
 
 
 def test_the_list_of_questions_says_where_the_plots_come_from_with_the_way_back(photo):
@@ -338,7 +338,7 @@ def test_the_list_of_questions_says_where_the_plots_come_from_with_the_way_back(
     deck = drone_cards.build_deck(_analysis(photo), "farmer", here)
     options = {o["id"]: o for o in deck["choices"]["options"]}
     assert options[drone_plots.OUTLINED_FIELDS]["selected"] is True and options["found"]["selected"] is False
-    assert options[drone_plots.OUTLINED_FIELDS]["detail"] == "Outlined by you on this photo · 1 field"
+    assert options[drone_plots.OUTLINED_FIELDS]["detail"] == "Outlined by hand on this photo · 1 field"
     assert deck["choices"]["href"].endswith("/plots/source")
     # a photo with no other source of plots offers no choice
     assert drone_cards.build_deck(_analysis(photo), "farmer", drone_cards.Here(photos=1, plots=_plot_set()))["choices"] is None

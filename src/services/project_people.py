@@ -55,11 +55,17 @@ def owns(owner_uuid: Any, user_id: str) -> bool:
     return str(owner_uuid) == user_id
 
 
+def can_work_on_project(owner_uuid: Any, editor_uuids: Any, user_id: str) -> bool:
+    """The one rule for changing a project and what lies on its maps: its owner and its editors may, a viewer only
+    looks."""
+    return owns(owner_uuid, user_id) or user_id in [str(u) for u in editor_uuids or []]
+
+
 def can_work_on_map(map_row: Any, user_id: str) -> bool:
     """Whether a user may work on a map, Sage included: its owner, or the owner or an editor of its project.
     `map_row` carries MAP_WORK_COLUMNS."""
-    editors = [str(u) for u in (map_row["editor_uuids"] or [])]
-    return owns(map_row["owner_uuid"], user_id) or owns(map_row["project_owner_uuid"], user_id) or user_id in editors
+    return (owns(map_row["owner_uuid"], user_id)
+            or can_work_on_project(map_row["project_owner_uuid"], map_row["editor_uuids"], user_id))
 
 
 # The columns can_work_on_map reads, for a query on user_mundiai_maps m joined to user_mundiai_projects p.

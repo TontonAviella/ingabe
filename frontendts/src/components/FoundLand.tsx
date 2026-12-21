@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { type DroneCardAnswer, type PlotListData, type PutRight, useCheckPlot, usePutRight } from '@/hooks/useDroneCards';
 import { TEXT_BUTTON } from '@/lib/landButtons';
+import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { LandCard, landFacts } from './LandCard';
 import { MoveLine } from './MoveLine';
@@ -13,7 +14,7 @@ import { FoundPlots } from './PlotList';
 
 type Row = PlotListData['rows'][number];
 
-/** The plots that are Ingabe's to show here: the reader's own fields among them have their place above, in "Your fields". */
+/** The plots that are Ingabe's to show here: the fields among them have their place above, in "Outlined by hand". */
 export const notOwn = (found: DroneCardAnswer | null | undefined): Row[] => (found?.plot_list?.rows ?? []).filter((row) => !row.field_id);
 
 /** The found plots as the land shows them in Fields: without the reader's own fields, which that panel draws itself, and
@@ -121,7 +122,8 @@ export function FoundLand({
 }) {
   const put = usePutRight(layerId);
   const check = useCheckPlot(layerId);
-  const right = found.put_right ?? null;
+  const mayEdit = useMayEdit();
+  const right = (mayEdit && found.put_right) || null;
   const rows = notOwn(found);
   const plot = rows.find((row) => row.number === picked) ?? null;
   const land = plot && found.overlay?.geojson.features.find((f) => f.properties?.number === plot.number);
@@ -174,7 +176,7 @@ export function FoundLand({
           onMoveLine={right?.lines ? () => onMoving(true) : undefined}
           onName={right ? (name) => put.mutateAsync({ href: right.href, number, name }) : undefined}
           onTakeOff={right ? () => takeOff(right) : undefined}
-          onAsk={onAsk}
+          onAsk={mayEdit ? onAsk : undefined}
         >
           {right && plot.line_moved && <IngabesLine onUse={() => put.mutateAsync({ href: right.href, number, line: null })} />}
         </LandCard>

@@ -56,3 +56,15 @@ async def test_an_editor_can_neither_share_nor_delete(client, team, signed_in_as
 
     signed_in_as("owner")
     assert (await client.delete(f"/api/projects/{project}")).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_a_map_says_whether_this_person_may_change_it(client, team, signed_in_as):  # noqa: F811
+    """Until 2026-12-22 a viewer's screen had every editing button, each refused by the server when it was pressed."""
+    project, email = team["project"], team["email"]
+    for role, may in (("editor", True), ("viewer", False)):
+        signed_in_as("owner")
+        assert (await client.get(f"/api/projects/{project}")).json()["can_edit"] is True
+        await client.put(f"/api/projects/{project}/people", json={"email": email["colleague"], "role": role})
+        signed_in_as("colleague")
+        assert (await client.get(f"/api/projects/{project}")).json()["can_edit"] is may

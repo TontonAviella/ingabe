@@ -2,6 +2,7 @@ import { apiFetch } from '@mundi/ee';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PhotoDay } from '@/components/PhotoDay';
 import type { PhotoDay as Day } from '@/hooks/usePhotoDay';
+import { MayEdit } from '@/lib/mayEdit';
 import { byButton, byText, click, findButton, findText, mount, unmountAll } from '@/test/dom';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
@@ -80,6 +81,24 @@ describe('the day a photo was flown, under its name in Layers', () => {
     click(await findButton('Save'));
     await findText(REFUSED);
     expect(server.said).toEqual([]);
+  });
+
+  it('tells a person who may only look the day, and asks them nothing', async () => {
+    const look = (
+      <MayEdit.Provider value={false}>
+        <PhotoDay layerId="L1" name="Murambi" />
+      </MayEdit.Provider>
+    );
+    fakeServer(null, '2026-11-30', false);
+    mount(look);
+    await findText('Flown 30 November 2026');
+    expect(document.querySelector('button')).toBeNull();
+    unmountAll();
+    fakeServer({ day: '2026-11-30', said: 'Flown on 30 November 2026? The file says so.' });
+    const host = mount(look);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(host.textContent).toBe('');
   });
 
   it('says nothing under a layer that is no photo of a farm', async () => {

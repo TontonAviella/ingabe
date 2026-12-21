@@ -778,7 +778,7 @@ def _row(props: dict[str, Any], source: str) -> list[Any]:
     yours = source != "found" or props.get("line") == "yours"
     said = {**props, "said_number": f"Field {props['field']}" if props.get("field") else props["number"],
             "own_name": props.get("name") or props.get("field_name"), "group": GROUP_LABELS[props["group"]],
-            "outline": "Yours" if yours else "Ingabe's, beside yours" if props.get("gave_to") else "Ingabe's"}
+            "outline": "By hand" if yours else "Ingabe's, beside one by hand" if props.get("gave_to") else "Ingabe's"}
     return [said.get(key) for _, key, _ in _COLUMNS]
 
 
@@ -804,15 +804,15 @@ def to_xlsx(plots: PlotSet, photo_name: str) -> bytes:
     about = book.add_worksheet("How it was made")
     lines = [
         ("Photo", photo_name),
-        ("Plots", "found in the photo by Ingabe, as you left them" if plots.version
+        ("Plots", "found in the photo by Ingabe, with what people corrected" if plots.version
                   else "found in the photo by Ingabe" if plots.source == "found"
-                  else "the fields you outlined on the photo, each under its field number"
+                  else "the fields outlined by hand on the photo, each under its field number"
                   if plots.source == OUTLINED_FIELDS_NAME
                   else f"from your map: {plots.source}. Columns after 'Longitude' are your map's own."),
         ("Found on", plots.found_at),
         ("Outlines", f"{FIELD_MODEL_NAME}, a field-outlining model, reading the photo at {plots.read_m_per_px} m "
                      "per pixel. Checked by eye, not against surveyed edges: some plots are missed or joined."
-                     + (" The outlines marked 'Yours' are the ones you drew or moved." if plots.version else "")
+                     + (" The outlines marked 'By hand' are the ones a person drew or moved." if plots.version else "")
                      if plots.source == "found" else "your own outlines"),
         ("Area", "measured on the ellipsoid from each outline"),
         ("Greenness", f"mean GRVI = (green - red) / (green + red), read at {STATS_M_PER_PX} m per pixel. "

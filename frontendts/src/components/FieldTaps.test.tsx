@@ -414,7 +414,7 @@ describe('outlining a field by tapping it', () => {
     expect(has((server.kept[0] as KeptOutline & { moved: number[][] }).moved, 30.5, -0.8)).toBe(true);
     click(await findButton(/^1 field outlined · show$/));
     click(await findButton(/^Field 1\s?0\.42 ha$/));
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 1', Size: '0.42 ha | Your line' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 1', Size: '0.42 ha | Line drawn by hand' }));
   });
 
   it('keeps a drag wherever it is let go, ignores a press with no drag, and ends a drag when the button is let go off the map', async () => {
@@ -529,7 +529,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(labels()).toEqual(['Field 3', 'Field 7']));
 
     m.clickOn('b');
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 7', Size: '200 m² | Your line' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 7', Size: '200 m² | Line drawn by hand' }));
     const box = document.querySelector('input[aria-label="Ask Sage about Field 7"]') as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set as (v: string) => void;
     setValue.call(box, 'what is planted here?');
@@ -1105,7 +1105,7 @@ describe('outlining a field by tapping it', () => {
     m.draw([31, -1.5], [31.2, -1.5]);
     await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
     click(byButton('Keep this line') as HTMLButtonElement);
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.42 ha | Your line' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.42 ha | Line drawn by hand' }));
     const line = (outlines()[0].geometry as GeoJSON.Polygon).coordinates[0];
     expect(Math.max(...line.map((c) => c[0]))).toBeCloseTo(31.2, 6);
     expect(m.lineMoved()).toEqual([]);

@@ -209,8 +209,8 @@ def test_the_downloads_say_whose_each_outline_is_and_use_the_numbers_people_use(
     rows = list(openpyxl.load_workbook(io.BytesIO(drone_plots.to_xlsx(plots, "Test photo")))["Plots"].values)
     outline = rows[0].index("Outline")
     assert [(row[0], row[1], row[outline]) for row in rows[1:]] == [
-        (1, None, "Ingabe's, beside yours"), (2, None, "Yours"), (3, None, "Ingabe's"), (4, None, "Ingabe's"),
-        (5, None, "Ingabe's"), (6, None, "Ingabe's"), ("Field 1", "Nursery", "Yours")]
+        (1, None, "Ingabe's, beside one by hand"), (2, None, "By hand"), (3, None, "Ingabe's"), (4, None, "Ingabe's"),
+        (5, None, "Ingabe's"), (6, None, "Ingabe's"), ("Field 1", "Nursery", "By hand")]
 
     path = tmp_path / "plots.zip"
     path.write_bytes(drone_plots.to_shapefile_zip(plots, "plots"))
