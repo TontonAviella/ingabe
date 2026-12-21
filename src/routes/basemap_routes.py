@@ -58,6 +58,10 @@ async def get_basemap_style(
     return style
 
 
+# What the small pictures of the backgrounds show: Kigali and the hills around it, the country the maps are of.
+_PREVIEW_BBOX = "29.96,-2.04,30.16,-1.84"
+
+
 @basemap_router.get("/render.png", operation_id="render_basemap")
 async def render_basemap(
     basemap: str = Query(...),
@@ -70,7 +74,7 @@ async def render_basemap(
             detail=f"Invalid basemap '{basemap}'. Available options: {available_basemaps}",
         )
 
-    s3_key = f"basemap-previews/{basemap}.png"
+    s3_key = f"basemap-previews/kigali/{basemap}.png"
     s3 = await get_async_s3_client()
     bucket = get_bucket_name()
 
@@ -100,7 +104,7 @@ async def render_basemap(
     try:
         response, _ = await render_map_internal(
             map_id=f"basemap_{basemap}",
-            bbox="-10,29.75,30,70",
+            bbox=_PREVIEW_BBOX,
             width=256,
             height=256,
             renderer="mbgl",

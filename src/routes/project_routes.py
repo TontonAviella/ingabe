@@ -132,6 +132,18 @@ _LISTABLE = """(p.owner_uuid = $1 OR $2 = ANY(p.editor_uuids) OR $3 = ANY(p.view
 _SHOWN = f"{_LISTABLE}\n    AND ($5::text IS NULL OR p.industry = $5::text)"
 
 
+# What the app calls a map until somebody names it (frontendts/src/contexts/ProjectsContext.tsx).
+UNNAMED_MAP = "New Map"
+# The name of the newest drone photo on a map, for a row of user_mundiai_maps called m.
+_NEWEST_PHOTO = """(SELECT l.name FROM map_layers l WHERE l.layer_id = ANY(m.layers) AND l.type = 'raster'
+    ORDER BY l.created_on DESC LIMIT 1) AS newest_photo"""
+
+
+def shown_title(title: Optional[str], newest_photo: Optional[str]) -> Optional[str]:
+    """A map nobody has named goes by its newest drone photo: a home full of maps called "New Map" tells none apart."""
+    return newest_photo if newest_photo and (not title or title == UNNAMED_MAP) else title
+
+
 @project_router.get(
     "/", response_model=UserProjectsResponse, operation_id="list_user_projects"
 )
@@ -196,16 +208,18 @@ async def list_user_projects(
         ]
 
         map_details_by_id: dict = {}
+        photo_by_map: dict[str, Optional[str]] = {}
         if map_ids_to_fetch:
             map_rows = await conn.fetch(
-                """
-                SELECT id, title, description, last_edited
-                FROM user_mundiai_maps
-                WHERE id = ANY($1) AND soft_deleted_at IS NULL
+                f"""
+                SELECT m.id, m.title, m.description, m.last_edited, {_NEWEST_PHOTO}
+                FROM user_mundiai_maps m
+                WHERE m.id = ANY($1) AND m.soft_deleted_at IS NULL
                 """,
                 map_ids_to_fetch,
             )
             for row in map_rows:
+                photo_by_map[row["id"]] = row["newest_photo"]
                 last_edited_str = (
                     row["last_edited"].isoformat()
                     if isinstance(row["last_edited"], datetime)
@@ -233,7 +247,7 @@ async def list_user_projects(
             projects_response.append(
                 ProjectResponse(
                     id=project_data["id"],
-                    title=project_data["title"],
+                    title=shown_title(project_data["title"], photo_by_map.get((project_data["maps"] or [""])[-1])),
                     maps=project_data["maps"],
                     created_on=created_on_str,
                     most_recent_version=most_recent_map_details,
@@ -355,19 +369,21 @@ async def get_project_route(
     async with get_async_db_connection() as conn:
         created_on_str = project.created_on.isoformat()
         most_recent_map_details = None
+        newest_photo = None
 
         maps_value = cast(Sequence[str] | None, project.maps)
         if maps_value and len(maps_value) > 0:
             most_recent_map_id = maps_value[-1]
             map_details = await conn.fetchrow(
-                """
-                SELECT title, description, last_edited
-                FROM user_mundiai_maps
-                WHERE id = $1 AND soft_deleted_at IS NULL
+                f"""
+                SELECT m.title, m.description, m.last_edited, {_NEWEST_PHOTO}
+                FROM user_mundiai_maps m
+                WHERE m.id = $1 AND m.soft_deleted_at IS NULL
                 """,
                 most_recent_map_id,
             )
             if map_details:
+                newest_photo = map_details["newest_photo"]
                 last_edited_str = (
                     map_details["last_edited"].isoformat()
                     if isinstance(map_details["last_edited"], datetime)
@@ -381,7 +397,7 @@ async def get_project_route(
 
         return ProjectResponse(
             id=project.id,
-            title=project.title,
+            title=shown_title(project.title, newest_photo),
             maps=project.maps,
             created_on=created_on_str,
             most_recent_version=most_recent_map_details,

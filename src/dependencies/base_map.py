@@ -68,24 +68,6 @@ class OpenStreetMapProvider(BaseMapProvider):
             "attribution": "&copy; Esri, HERE, Garmin, OpenStreetMap contributors",
             "maxzoom": 19,
         },
-        "carto_dark": {
-            "name": "Dark Matter",
-            "tiles": [
-                "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"
-            ],
-            "tileSize": 256,
-            "attribution": "&copy; OpenStreetMap contributors &copy; CARTO",
-            "maxzoom": 20,
-        },
-        "carto_voyager": {
-            "name": "Voyager",
-            "tiles": [
-                "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png"
-            ],
-            "tileSize": 256,
-            "attribution": "&copy; OpenStreetMap contributors &copy; CARTO",
-            "maxzoom": 20,
-        },
     }
 
     async def get_base_style(self, name: Optional[str] = None) -> Dict[str, Any]:
@@ -94,8 +76,9 @@ class OpenStreetMapProvider(BaseMapProvider):
         Args:
             name: Basemap name (default: 'openstreetmap').
                   Supports raster basemaps (openstreetmap, esri_satellite,
-                  esri_topo, carto_dark, carto_voyager) and the vector
-                  basemap 'openfreemap'.
+                  esri_topo) and the vector basemap 'openfreemap'. Any other name shows openstreetmap: also
+                  "carto_dark" and "carto_voyager", two street maps offered until 2026-12-21, when their maker
+                  began to stamp "API KEY REQUIRED" on every tile.
         """
         basemap_name = name or "esri_satellite"
 
@@ -162,8 +145,6 @@ class OpenStreetMapProvider(BaseMapProvider):
             "openstreetmap",
             "openfreemap",
             "esri_topo",
-            "carto_dark",
-            "carto_voyager",
         ]
 
     def get_csp_policies(self) -> Dict[str, List[str]]:
@@ -175,7 +156,6 @@ class OpenStreetMapProvider(BaseMapProvider):
                 "https://demotiles.maplibre.org",
                 "https://server.arcgisonline.com",
                 "https://ibasemaps-api.arcgis.com",
-                "https://basemaps.cartocdn.com",
             ],
             "img-src": [
                 "https://tile.openstreetmap.org",
@@ -183,7 +163,6 @@ class OpenStreetMapProvider(BaseMapProvider):
                 "https://demotiles.maplibre.org",
                 "https://server.arcgisonline.com",
                 "https://ibasemaps-api.arcgis.com",
-                "https://basemaps.cartocdn.com",
             ],
             "font-src": [
                 "https://demotiles.maplibre.org",
@@ -194,12 +173,10 @@ class OpenStreetMapProvider(BaseMapProvider):
     def get_style_display_names(self) -> Dict[str, str]:
         """Return mapping of style names to human-readable display names."""
         return {
-            "openstreetmap": "OpenStreetMap",
-            "openfreemap": "OpenFreeMap",
             "esri_satellite": "Satellite",
-            "esri_topo": "Topographic",
-            "carto_dark": "Dark Matter",
-            "carto_voyager": "Voyager",
+            "openstreetmap": "Streets",
+            "openfreemap": "Light streets",
+            "esri_topo": "Terrain",
         }
 
     def get_default_preview_path(self) -> str:
