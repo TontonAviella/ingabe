@@ -1,14 +1,16 @@
-import type { GeoJSONSource, IControl, MapGeoJSONFeature, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
+import type { GeoJSONSource, MapGeoJSONFeature, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useState } from 'react';
-import { AdminLevelLadder } from '@/components/AdminLevelLadder';
 import { AdminUnitTooltip } from '@/components/AdminUnitTooltip';
+import { MapPlace } from '@/components/MapPlace';
 import { type AdminLevel, useAdminOutlines, useDistrictNdviMap } from '@/hooks/useRwandaApi';
 import { levelForZoom, viewBbox } from '@/lib/adminLevels';
+import type { Box } from '@/lib/openingView';
 
 // Rwanda's admin outlines on the project map: districts, then sectors, cells
 // and villages as you zoom in. Outlines only (no fill), so the user's own
-// layers stay visible; hovering names the unit and gives its district's
-// latest NDVI, saying when that value is shared by every finer unit.
+// layers stay visible. The place in the middle of the map is named whether the
+// lines show or not; with them, hovering names any other unit, and a district with
+// its latest NDVI. Over a farm photo the pointer names nothing: there it is on the crops.
 
 const DISTRICT_SRC = 'rw-admin-districts';
 const UNIT_SRC = 'rw-admin-units';
@@ -21,24 +23,8 @@ const LAYERS = {
   districtCasing: 'rw-admin-district-casing',
   unitHover: 'rw-admin-unit-hover',
 };
+const LINES = [LAYERS.unitCasing, LAYERS.unitLine, LAYERS.districtCasing, LAYERS.districtLine, LAYERS.unitHover];
 const EMPTY: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
-const STORAGE_KEY = 'mundi.adminOutlines';
-
-function readEnabled(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
-
-function writeEnabled(on: boolean) {
-  try {
-    localStorage.setItem(STORAGE_KEY, on ? 'on' : 'off');
-  } catch {
-    /* private window: the toggle still works for this session */
-  }
-}
 
 /** Adds the sources and layers if a style reload removed them. */
 function ensureLayers(map: MLMap) {
@@ -79,88 +65,47 @@ function ensureLayers(map: MLMap) {
   });
 }
 
-function removeLayers(map: MLMap) {
-  for (const id of Object.values(LAYERS)) if (map.getLayer(id)) map.removeLayer(id);
-  for (const id of [DISTRICT_SRC, UNIT_SRC]) if (map.getSource(id)) map.removeSource(id);
+const inside = (boxes: readonly Box[], { lng, lat }: { lng: number; lat: number }) =>
+  boxes.some(([west, south, east, north]) => lng >= west && lng <= east && lat >= south && lat <= north);
+
+/** The names from the district down to the unit under a point of the map. */
+function placeNames(district: Record<string, unknown> | undefined, unit: Record<string, unknown> | undefined): string[] {
+  return [district?.district, unit?.sector, unit?.cell, unit?.name].filter(
+    (name): name is string => typeof name === 'string' && name !== '',
+  );
 }
 
-class AdminOutlinesControl implements IControl {
-  private _button: HTMLButtonElement | undefined;
-  constructor(
-    private _on: boolean,
-    private _onToggle: () => void,
-  ) {}
-  onAdd(): HTMLElement {
-    const container = document.createElement('div');
-    container.className = 'maplibregl-ctrl maplibregl-ctrl-group';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.style.display = 'flex';
-    button.style.alignItems = 'center';
-    button.style.justifyContent = 'center';
-    button.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
-      <path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/></svg>`;
-    button.addEventListener('click', () => this._onToggle());
-    this._button = button;
-    this.setOn(this._on);
-    container.appendChild(button);
-    return container;
-  }
-  onRemove(): void {
-    this._button?.parentElement?.remove();
-  }
-  setOn(on: boolean) {
-    this._on = on;
-    if (!this._button) return;
-    const label = on ? 'Hide district, sector, cell and village outlines' : 'Show district, sector, cell and village outlines';
-    this._button.title = label;
-    this._button.setAttribute('aria-label', label);
-    this._button.setAttribute('aria-pressed', String(on));
-    this._button.style.background = on ? 'var(--color-caramel)' : 'transparent';
-  }
-}
+const NO_PHOTOS: readonly Box[] = [];
 
 export function AdminLevelsOverlay({
   map,
   projectId,
+  photos = NO_PHOTOS,
   quiet = false,
+  lines,
+  onPlace,
 }: {
   map: MLMap | null;
   projectId?: string;
+  /** Whether the borders are drawn (Layers). */
+  lines: boolean;
+  /** Told the names of the place in the middle of the map; without it, they are shown at the top of the map. */
+  onPlace?: (names: string[]) => void;
+  /** Where the map's farm photos lie. */
+  photos?: readonly Box[];
   /** No hover card: another tool is using the pointer (tapping a field), and the card would cover it. */
   quiet?: boolean;
 }) {
-  const [enabled, setEnabled] = useState(readEnabled);
   const [view, setView] = useState<{ level: AdminLevel; bbox: string | null }>({ level: 'district', bbox: null });
   const [hover, setHover] = useState<{ district: MapGeoJSONFeature; unit?: MapGeoJSONFeature; x: number; y: number } | null>(null);
   const { data: districts } = useDistrictNdviMap(projectId);
-  const outlines = useAdminOutlines(view.level, enabled ? view.bbox : null);
-  const units = enabled && view.level !== 'district' && outlines.data?.level === view.level ? outlines.data : null;
-
-  // Toggle button beside the zoom and basemap controls.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the control keeps its own on/off state after mount
-  useEffect(() => {
-    if (!map) return;
-    const control = new AdminOutlinesControl(enabled, () =>
-      setEnabled((on) => {
-        writeEnabled(!on);
-        control.setOn(!on);
-        return !on;
-      }),
-    );
-    map.addControl(control, 'top-right');
-    return () => {
-      try {
-        map.removeControl(control);
-      } catch {
-        /* map already destroyed */
-      }
-    };
-  }, [map]);
+  const outlines = useAdminOutlines(view.level, view.bbox);
+  const [place, setPlace] = useState<string[]>([]);
+  const units = view.level !== 'district' && outlines.data?.level === view.level ? outlines.data : null;
 
   // Level and view follow the camera.
   useEffect(() => {
-    if (!map || !enabled) return;
+    if (!map) return;
     const onMove = () => {
       const level = levelForZoom(map.getZoom());
       setView({ level, bbox: level === 'district' ? null : viewBbox(map) });
@@ -170,26 +115,18 @@ export function AdminLevelsOverlay({
     return () => {
       map.off('moveend', onMove);
     };
-  }, [map, enabled]);
+  }, [map]);
 
   // Layers: added now and again after every style reload (Sage and the
   // basemap switcher call setStyle, which drops layers added directly).
   useEffect(() => {
     if (!map) return;
-    if (!enabled) {
-      try {
-        removeLayers(map);
-      } catch {
-        /* style mid-reload: nothing of ours is on it */
-      }
-      setHover(null);
-      return;
-    }
     // isStyleLoaded() is false while tiles load, so try now and retry once the
     // map is idle if the style itself is not ready yet.
     const apply = () => {
       try {
         ensureLayers(map);
+        for (const id of LINES) map.setLayoutProperty(id, 'visibility', lines ? 'visible' : 'none');
       } catch {
         map.once('idle', apply);
         return;
@@ -203,13 +140,35 @@ export function AdminLevelsOverlay({
       map.off('style.load', apply);
       map.off('idle', apply);
     };
-  }, [map, enabled, districts, units]);
+  }, [map, lines, districts, units]);
+
+  // The place in the middle of the map, once it has come to rest.
+  useEffect(() => {
+    if (!map) return;
+    const read = () => {
+      if (!map.getLayer(LAYERS.districtHit) || !map.getLayer(LAYERS.unitHit)) return;
+      const middle = map.project(map.getCenter());
+      const under = (layer: string) => map.queryRenderedFeatures(middle, { layers: [layer] })[0]?.properties;
+      const names = placeNames(under(LAYERS.districtHit), under(LAYERS.unitHit));
+      setPlace((shown) => (shown.join() === names.join() ? shown : names));
+    };
+    map.on('idle', read);
+    return () => {
+      map.off('idle', read);
+    };
+  }, [map]);
+  useEffect(() => onPlace?.(place), [place, onPlace]);
 
   // Hover card.
   useEffect(() => {
-    if (!map || !enabled) return;
+    if (!map || !lines) return;
     const onMouseMove = (e: MapMouseEvent) => {
       if (!map.getLayer(LAYERS.districtHit)) return;
+      if (inside(photos, e.lngLat)) {
+        if (map.getLayer(LAYERS.unitHover)) map.setFilter(LAYERS.unitHover, ['==', ['get', 'id'], '']);
+        setHover(null);
+        return;
+      }
       const district = map.queryRenderedFeatures(e.point, { layers: [LAYERS.districtHit] })[0];
       const unit = map.getLayer(LAYERS.unitHit) ? map.queryRenderedFeatures(e.point, { layers: [LAYERS.unitHit] })[0] : undefined;
       if (map.getLayer(LAYERS.unitHover)) map.setFilter(LAYERS.unitHover, ['==', ['get', 'id'], unit?.properties?.id ?? '']);
@@ -221,23 +180,21 @@ export function AdminLevelsOverlay({
     return () => {
       map.off('mousemove', onMouseMove);
       map.getCanvas().removeEventListener('mouseleave', onLeave);
+      setHover(null);
     };
-  }, [map, enabled]);
+  }, [map, lines, photos]);
 
-  if (!enabled || !districts) return null;
+  if (!districts) return null;
   return (
     <>
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-1 pointer-events-none">
-        <AdminLevelLadder levels={districts.levels} current={view.level} />
-        {view.level !== 'district' && !units && outlines.isFetching && (
-          <div className="bg-white/95 dark:bg-gray-800/95 text-gray-900 dark:text-gray-100 px-2 py-1 rounded-md shadow text-[11px]">
-            Loading {view.level} outlines…
-          </div>
-        )}
-        {units?.truncated && (
-          <div className="bg-white/95 dark:bg-gray-800/95 text-gray-900 dark:text-gray-100 px-2 py-1 rounded-md shadow text-[11px]">
-            Zoom in to see every {view.level}.
-          </div>
+      <div
+        className={`pointer-events-none absolute top-3 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center gap-1 ${onPlace ? 'max-lg:top-20' : ''}`}
+      >
+        {!onPlace && <MapPlace names={place} className="rounded-full border border-line bg-panel/90 px-3.5 py-1.5 shadow-md" />}
+        {lines && units?.truncated && (
+          <p className="m-0 rounded-full border border-line bg-panel/90 px-3 py-1 text-[12px] text-fg-soft shadow-md">
+            Zoom in to see every {view.level}
+          </p>
         )}
       </div>
       {hover && !quiet && (

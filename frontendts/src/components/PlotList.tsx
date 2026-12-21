@@ -1,0 +1,172 @@
+import type { ExpressionSpecification } from 'maplibre-gl';
+import { useState } from 'react';
+import type { PlotListData } from '@/hooks/useDroneCards';
+
+// The plots of an answer as a list beside the map. The list is the legend: a row's bar has the colour its plot has on
+// the land, a row and its plot light up together, and a tap on either opens the plot's card.
+
+// From few plants a square metre to many, one colour going darker, on a photo that is green and brown. A plot's colour
+// is its plants against the fullest plot's (the server's `share`), so the scale fits any crop.
+const STEPS = [0.45, 0.6, 0.75, 0.95];
+const COLOURS = ['#cfe9ec', '#8fcbd2', '#4aa5b0', '#177f8c', '#0a5a66'];
+
+function plantColour(share: number): string {
+  return COLOURS[STEPS.filter((step) => share >= step).length];
+}
+
+/** The same scale for the map. */
+export const BY_PLANTS = [
+  'step',
+  ['get', 'share'],
+  COLOURS[0],
+  ...STEPS.flatMap((step, i) => [step, COLOURS[i + 1]]),
+] as unknown as ExpressionSpecification;
+
+const SHOWN = 12; // rows before "all": a photo can hold hundreds of plots
+
+/** What a row does with its plot on the land: lights it up under the pointer or the keyboard, goes to it on a tap. */
+function onTheLand(number: number, onLight: (number: number | null) => void, onOpen: (number: number) => void) {
+  return {
+    onMouseEnter: () => onLight(number),
+    onMouseLeave: () => onLight(null),
+    onFocus: () => onLight(number),
+    onBlur: () => onLight(null),
+    onClick: () => onOpen(number),
+  };
+}
+
+function AllPlots({ all, count, onChange }: { all: boolean; count: number; onChange: (all: boolean) => void }) {
+  if (count <= SHOWN) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onChange(!all)}
+      className="mt-1 min-h-9 cursor-pointer self-start rounded-full px-2 text-[13px] font-semibold text-caramel hover:text-caramel-hi"
+    >
+      {all ? 'Show fewer' : `All ${count} plots`}
+    </button>
+  );
+}
+
+export function PlotList({
+  list,
+  coloured,
+  lit,
+  onLight,
+  onOpen,
+}: {
+  list: PlotListData;
+  /** The bars take the plots' colours on the land (plants); else they only show size. */
+  coloured: boolean;
+  lit: number | null;
+  onLight: (number: number | null) => void;
+  onOpen: (number: number) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const rows = all ? list.rows : list.rows.slice(0, SHOWN);
+  const lights = (number: number) => onTheLand(number, onLight, onOpen);
+  return (
+    <div className="flex flex-col gap-3">
+      {rows.length > 0 && (
+        <div className="flex flex-col">
+          <div className="grid grid-cols-[minmax(0,5.5rem)_1fr_auto] gap-3 px-2 pb-1 text-[12px] text-fg-muted">
+            <span />
+            <span>{list.columns[0]}</span>
+            <span>{list.columns[1]}</span>
+          </div>
+          <ul className="m-0 flex list-none flex-col p-0">
+            {rows.map((row) => (
+              <li key={row.number}>
+                <button
+                  type="button"
+                  {...lights(row.number)}
+                  className={`grid min-h-9 w-full cursor-pointer grid-cols-[minmax(0,5.5rem)_1fr_auto] items-center gap-3 rounded-[10px] px-2 text-left text-[14px] text-fg ${lit === row.number ? 'bg-white/10' : ''}`}
+                >
+                  <span className="truncate font-semibold">{row.name}</span>
+                  <span className="flex items-center gap-2 text-[13px] text-fg-soft tabular-nums">
+                    <span
+                      aria-hidden="true"
+                      className="h-2 rounded-full ring-1 ring-white/25"
+                      style={{
+                        width: `${Math.max(3, row.share * 78)}%`,
+                        background: coloured ? plantColour(row.share) : 'var(--color-fg-subtle)',
+                      }}
+                    />
+                    {row.rate}
+                  </span>
+                  <span className="font-semibold tabular-nums">{row.value}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <AllPlots all={all} count={list.rows.length} onChange={setAll} />
+        </div>
+      )}
+      {list.apart.map((group) => (
+        <div key={group.label} className="flex flex-col gap-1.5 px-2">
+          <span className="text-[14px] font-semibold text-fg">{group.label}</span>
+          <span className="flex flex-wrap gap-1.5">
+            {group.plots.map((plot) => (
+              <button
+                key={plot.number}
+                type="button"
+                {...lights(plot.number)}
+                className={`min-h-8 cursor-pointer rounded-full border border-line px-2.5 text-[13px] text-fg-soft ${lit === plot.number ? 'bg-white/10 text-fg' : ''}`}
+              >
+                {plot.name}
+              </button>
+            ))}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The plots found on the photo, by number, each with its size and what is known of it: the list in Fields, while the same
+ * plots are drawn on the land. Until 2026-12-21 they were inside one answer, and Fields was all but empty. */
+export function FoundPlots({
+  title,
+  said,
+  rows,
+  lit,
+  onLight,
+  onOpen,
+}: {
+  title: string;
+  /** How many, how much of the photo they cover, and what they leave out. */
+  said: string;
+  rows: PlotListData['rows'];
+  lit: number | null;
+  onLight: (number: number | null) => void;
+  onOpen: (number: number) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const byNumber = [...rows].sort((a, b) => a.number - b.number);
+  return (
+    <section aria-label={title} className="order-last mx-1 flex flex-col gap-1 border-t border-line pt-4 text-fg">
+      <h3 className="m-0 text-[15px] font-semibold">{title}</h3>
+      <p className="m-0 pb-1 text-[13px] leading-snug text-fg-muted">{said}</p>
+      <ul className="-mx-2 my-0 flex list-none flex-col p-0">
+        {(all ? byNumber : byNumber.slice(0, SHOWN)).map((row) => (
+          <li key={row.number}>
+            <button
+              type="button"
+              {...onTheLand(row.number, onLight, onOpen)}
+              className={`flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 py-1 text-left ${lit === row.number ? 'bg-white/10' : ''}`}
+            >
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-[14px] font-semibold">{row.name}</span>
+                {row.more && <span className="text-[13px] leading-snug text-fg-muted">{row.more}</span>}
+              </span>
+              <span className="shrink-0 text-[13px] text-fg-soft tabular-nums">{row.value}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="-mx-2 flex flex-col">
+        <AllPlots all={all} count={rows.length} onChange={setAll} />
+      </div>
+    </section>
+  );
+}

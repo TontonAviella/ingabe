@@ -2,8 +2,8 @@ import { apiFetch } from '@mundi/ee';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import legendSymbol, { type RenderElement } from 'legend-symbol-ts';
 import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
+import { chosenBackground, keepBackground } from '../lib/background';
 import { StyleBridge } from '../lib/StyleBridge';
-import { BasemapControl } from './BasemapControl';
 
 function renderTree(tree: RenderElement | null): JSX.Element | null {
   if (!tree) return null;
@@ -132,6 +132,7 @@ import {
   MousePointerClick,
   PanelRightOpen,
   Send,
+  SignalLow,
   Square,
   X,
 } from 'lucide-react';
@@ -150,7 +151,9 @@ import { Download } from 'react-bootstrap-icons';
 import { ReadyState } from 'react-use-websocket';
 import { toast } from 'sonner';
 import { AdminLevelsOverlay } from '@/components/AdminLevelsOverlay';
+import { AskBar } from '@/components/AskBar';
 import AttributeTable from '@/components/AttributeTable';
+import { panelPadding } from '@/components/CardAnswer';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
 import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
@@ -158,14 +161,20 @@ import { FieldTaps } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
 import { TerrainOverlay } from '@/components/TerrainOverlay';
 import { TowerCards } from '@/components/towers/TowerCards';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import VersionVisualization from '@/components/VersionVisualization';
+import { rememberAsked } from '@/hooks/useAskedQuestions';
+import { useKeptSwitch } from '@/hooks/useKeptSwitch';
+import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
+import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
+import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
 import { sageStarters } from '@/lib/sageStarters';
 import { drawnAtZoom } from '@/lib/tappedFeature';
@@ -213,15 +222,14 @@ interface MapLibreMapProps {
   invalidateProjectData: () => void;
   uploadingFiles?: UploadingFile[];
   hiddenLayerIDs: string[];
+  /** The hidden layers a person switched off, without those that are off only to keep the photo clear. */
+  layersSwitchedOff: string[];
   toggleLayerVisibility: (layerId: string) => void;
   mapRef: React.RefObject<MLMap | null>;
   replayEphemeralLayers?: () => void;
   activeActions: EphemeralAction[];
   setActiveActions: React.Dispatch<React.SetStateAction<EphemeralAction[]>>;
   streamingText?: string;
-  zoomHistory: Array<{ bounds: [number, number, number, number] }>;
-  zoomHistoryIndex: number;
-  setZoomHistoryIndex: React.Dispatch<React.SetStateAction<number>>;
   addError: (message: string, shouldOverrideMessages?: boolean, sourceId?: string) => void;
   dismissError: (errorId: string) => void;
   errors: ErrorEntry[];
@@ -235,8 +243,6 @@ const BASEMAP_SOURCE_IDS = new Set([
   'openstreetmap',
   'esri-satellite',
   'esri-topo',
-  'carto-dark',
-  'carto-voyager',
   // OpenFreeMap vector style uses these source IDs:
   'ne2_shaded',
   'openmaptiles',
@@ -300,15 +306,13 @@ export default function MapLibreMap({
   openDropzone,
   uploadingFiles,
   hiddenLayerIDs,
+  layersSwitchedOff,
   toggleLayerVisibility,
   mapRef,
   replayEphemeralLayers,
   activeActions,
   setActiveActions,
   streamingText,
-  zoomHistory,
-  zoomHistoryIndex,
-  setZoomHistoryIndex,
   addError,
   dismissError,
   errors,
@@ -320,7 +324,6 @@ export default function MapLibreMap({
   useFollowProjectIndustry(project.industry);
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const localMapRef = useRef<MLMap | null>(null);
-  const basemapControlRef = useRef<BasemapControl | null>(null);
   const styleBridgeRef = useRef<StyleBridge | null>(null);
   const deckOverlayRef = useRef<any>(null);
   // Incremented each time the map is destroyed/recreated so dependent effects
@@ -329,12 +332,27 @@ export default function MapLibreMap({
   const [tappingField, setTappingField] = useState(false);
   // an answer to a question is drawn on the photo: the close-look bubbles step off it, as while a field is outlined
   const [answerOnPhoto, setAnswerOnPhoto] = useState(false);
+  const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
+  // a field is being outlined, or one is picked: the plots Ingabe found step off the land
+  const [fieldInUse, setFieldInUse] = useState(false);
+  const [pickedField, setPickedField] = useState<{ name: string; about: string } | null>(null);
+  const [photoAsks, setPhotoAsks] = useState<AskSage[] | null>(null);
+  const [place, setPlace] = useState<string[]>([]);
+  const borders = useKeptSwitch('mundi.adminOutlines', true);
+  const hills = useKeptSwitch('mundi.terrain3d', false);
+  const [background, setBackground] = useState<string | null>(null); // chosen since the map was read
   // The one drawer beside the map (components/MapDrawer.tsx), when this device asked for it: the tools then live
   // in it and nothing is placed over the photo.
   const drawer = useMapDrawer();
   const narrowScreen = useIsMobile();
   const { on: oneDrawer, open: openTool } = drawer;
-  const showFields = useCallback(() => openTool('fields'), [openTool]);
+  const onFieldInUse = useCallback(
+    (inUse: boolean) => {
+      setFieldInUse(inUse);
+      if (inUse && oneDrawer) openTool('fields');
+    },
+    [oneDrawer, openTool],
+  );
   // hasZoomed is tracked via hasZoomedRef (line ~1087) to avoid triggering setStyle re-runs
   const [layerSymbols, setLayerSymbols] = useState<{
     [layerId: string]: JSX.Element;
@@ -527,109 +545,99 @@ export default function MapLibreMap({
   // This is more robust than imperatively adding/removing layers because
   // setStyle() handles all the internal bookkeeping atomically.
   // biome-ignore lint/correctness/useExhaustiveDependencies: paint overrides are read from a mutable ref at action time.
-  const handleBasemapChange = useCallback(
-    async (newBasemap: string) => {
-      const map = localMapRef.current;
-      if (!map) return;
+  const handleBasemapChange = useCallback(async (newBasemap: string) => {
+    const map = localMapRef.current;
+    if (!map) return;
 
-      // Parse map ID from URL
-      const pathParts = window.location.pathname.split('/');
-      const urlMapId = pathParts.length > 3 ? pathParts[3] : mapId;
-
-      try {
-        // 1. Fetch the new basemap style from the lightweight endpoint
-        const response = await apiFetch(`/api/basemaps/${newBasemap}/style.json`);
-        if (!response.ok) {
-          console.error('Failed to fetch basemap style:', await response.text());
-          return;
-        }
-        const newBasemapStyle = await response.json();
-
-        // 2. Build a merged style: new basemap sources/layers + existing overlay sources/layers
-        const currentStyle = map.getStyle();
-        if (!currentStyle) return;
-
-        // Separate overlay sources/layers from basemap ones
-        const overlaySources: Record<string, SourceSpecification> = {};
-        const overlayLayers: LayerSpecification[] = [];
-
-        if (currentStyle.sources) {
-          for (const [id, src] of Object.entries(currentStyle.sources)) {
-            if (!BASEMAP_SOURCE_IDS.has(id)) {
-              overlaySources[id] = src as SourceSpecification;
-            }
-          }
-        }
-        if (currentStyle.layers) {
-          for (const layer of currentStyle.layers) {
-            const src = 'source' in layer ? layer.source : undefined;
-            if (typeof src === 'string' && BASEMAP_SOURCE_IDS.has(src)) continue;
-            overlayLayers.push(layer as LayerSpecification);
-          }
-        }
-
-        // 3. Compose merged style
-        const mergedSources: Record<string, SourceSpecification> = {};
-        const mergedLayers: LayerSpecification[] = [];
-
-        // New basemap sources and layers
-        for (const [id, src] of Object.entries(newBasemapStyle.sources || {})) {
-          mergedSources[id] = src as SourceSpecification;
-        }
-        for (const layer of newBasemapStyle.layers || []) {
-          mergedLayers.push(layer as LayerSpecification);
-        }
-
-        // Overlay sources and layers (on top)
-        for (const [id, src] of Object.entries(overlaySources)) {
-          mergedSources[id] = src;
-        }
-        for (const layer of overlayLayers) {
-          mergedLayers.push(layer);
-        }
-
-        // Inject paint overrides so they survive the setStyle diff
-        const mergedStyle = {
-          ...currentStyle,
-          sources: mergedSources,
-          layers: mergedLayers,
-          // Use glyphs/sprite from new basemap if available, fall back to current
-          glyphs: newBasemapStyle.glyphs || currentStyle.glyphs,
-          sprite: newBasemapStyle.sprite || currentStyle.sprite,
-          metadata: {
-            ...(currentStyle.metadata || {}),
-            current_basemap: newBasemap,
-          },
-        };
-        injectOverridesIntoStyle(mergedStyle, paintOverridesRef.current);
-        hideInStyle(mergedStyle, hiddenLayerIDsRef.current);
-
-        // Preserve projection
-        const currentProjection = map.getProjection();
-
-        // 4. Apply with setStyle — MapLibre diffs and updates atomically
-        map.setStyle(mergedStyle);
-
-        // Re-apply non-mercator projection
-        if (currentProjection?.type && currentProjection.type !== 'mercator') {
-          map.once('style.load', () => {
-            map.setProjection(currentProjection);
-          });
-        }
-
-        // 5. Persist basemap choice to DB (fire-and-forget, don't block UI)
-        apiFetch(`/api/maps/${urlMapId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ basemap: newBasemap }),
-        }).catch((err) => console.error('Failed to persist basemap:', err));
-      } catch (error) {
-        console.error('Error switching basemap:', error);
-        toast.error('Failed to switch basemap. Please try again.');
+    try {
+      // 1. Fetch the new basemap style from the lightweight endpoint
+      const response = await apiFetch(`/api/basemaps/${newBasemap}/style.json`);
+      if (!response.ok) {
+        console.error('Failed to fetch basemap style:', await response.text());
+        return;
       }
-    },
-    [mapId],
-  );
+      const newBasemapStyle = await response.json();
+
+      // 2. Build a merged style: new basemap sources/layers + existing overlay sources/layers
+      const currentStyle = map.getStyle();
+      if (!currentStyle) return;
+
+      // Separate overlay sources/layers from basemap ones
+      const overlaySources: Record<string, SourceSpecification> = {};
+      const overlayLayers: LayerSpecification[] = [];
+
+      if (currentStyle.sources) {
+        for (const [id, src] of Object.entries(currentStyle.sources)) {
+          if (!BASEMAP_SOURCE_IDS.has(id)) {
+            overlaySources[id] = src as SourceSpecification;
+          }
+        }
+      }
+      if (currentStyle.layers) {
+        for (const layer of currentStyle.layers) {
+          const src = 'source' in layer ? layer.source : undefined;
+          if (typeof src === 'string' && BASEMAP_SOURCE_IDS.has(src)) continue;
+          overlayLayers.push(layer as LayerSpecification);
+        }
+      }
+
+      // 3. Compose merged style
+      const mergedSources: Record<string, SourceSpecification> = {};
+      const mergedLayers: LayerSpecification[] = [];
+
+      // New basemap sources and layers
+      for (const [id, src] of Object.entries(newBasemapStyle.sources || {})) {
+        mergedSources[id] = src as SourceSpecification;
+      }
+      for (const layer of newBasemapStyle.layers || []) {
+        mergedLayers.push(layer as LayerSpecification);
+      }
+
+      // Overlay sources and layers (on top)
+      for (const [id, src] of Object.entries(overlaySources)) {
+        mergedSources[id] = src;
+      }
+      for (const layer of overlayLayers) {
+        mergedLayers.push(layer);
+      }
+
+      // Inject paint overrides so they survive the setStyle diff
+      const mergedStyle = {
+        ...currentStyle,
+        sources: mergedSources,
+        layers: mergedLayers,
+        // Use glyphs/sprite from new basemap if available, fall back to current
+        glyphs: newBasemapStyle.glyphs || currentStyle.glyphs,
+        sprite: newBasemapStyle.sprite || currentStyle.sprite,
+        metadata: {
+          ...(currentStyle.metadata || {}),
+          current_basemap: newBasemap,
+        },
+      };
+      injectOverridesIntoStyle(mergedStyle, paintOverridesRef.current);
+      hideInStyle(mergedStyle, hiddenLayerIDsRef.current);
+
+      // Preserve projection
+      const currentProjection = map.getProjection();
+
+      // 4. Apply with setStyle — MapLibre diffs and updates atomically
+      map.setStyle(mergedStyle);
+
+      // Re-apply non-mercator projection
+      if (currentProjection?.type && currentProjection.type !== 'mercator') {
+        map.once('style.load', () => {
+          map.setProjection(currentProjection);
+        });
+      }
+
+      // 5. This person's choice, on this device: the map itself, which others open too, is not changed
+      keepBackground(newBasemap);
+      setBackground(newBasemap);
+    } catch (error) {
+      console.error('Error switching basemap:', error);
+      toast.error("Couldn't change the background. Try again.");
+    }
+  }, []);
 
   // Function to get the appropriate icon for an action
   const getActionIcon = (action: string) => {
@@ -1162,7 +1170,7 @@ export default function MapLibreMap({
               map_id: mapId,
               http_status: e.error.status,
             });
-            // a background map's tile (Esri, OSM, CARTO): a gap in someone else's map is not ours to report
+            // a background map's tile (Esri, OSM): a gap in someone else's map is not ours to report
             const sourceId = 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : undefined;
             if (sourceId && BASEMAP_SOURCE_IDS.has(sourceId)) return;
             addError(serverFailureMessage(e.error.status), true, sourceId);
@@ -1171,7 +1179,7 @@ export default function MapLibreMap({
           // Non-AJAXError path: MapLibre often emits plain Error for tile requests.
           const sourceId = 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : undefined;
           // Suppress basemap tile errors (cloud gaps, network timeouts,
-          // rate limiting from external tile providers like Esri, OSM, CARTO, etc.)
+          // rate limiting from external tile providers like Esri, OSM, etc.)
           if (sourceId && BASEMAP_SOURCE_IDS.has(sourceId)) return;
           const msg = (e as any)?.error?.message as string | undefined;
           if (typeof msg === 'string') {
@@ -1390,6 +1398,8 @@ export default function MapLibreMap({
     queryFn: async () => {
       const url = new URL(`/api/maps/${mapId}/style.json`, window.location.origin);
       url.searchParams.set('only_show_inline_sources', 'true');
+      const background = chosenBackground();
+      if (background) url.searchParams.set('basemap', background);
       const response = await apiFetch(url.toString());
       if (!response.ok) {
         throw await serverError(response);
@@ -1417,31 +1427,27 @@ export default function MapLibreMap({
     return availableBasemaps[0] || '';
   }, [styleData, availableBasemaps]);
 
-  // Add basemap control when map and basemaps are available.
-  // mapInstanceId ensures re-creation after the map is destroyed/recreated.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mapInstanceId is an intentional trigger-only dep
+  // Under the zoom buttons, the way back from anywhere: the view the map opened with.
+  const layersNow = useRef(mapData?.layers);
+  layersNow.current = mapData?.layers;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new map instance needs the button again
   useEffect(() => {
     const map = localMapRef.current;
-    if (!map || availableBasemaps.length === 0) return;
-
-    // Use current basemap from style or default to first available
-    const initialBasemap = currentBasemap || availableBasemaps[0];
-    // Create control with a no-op callback initially to avoid dependency issues
-    const basemapControl = new BasemapControl(availableBasemaps, initialBasemap, basemapDisplayNames, () => undefined);
-    basemapControlRef.current = basemapControl;
-    map.addControl(basemapControl, 'top-right');
-    // Immediately update with the real callback
-    basemapControl.updateCallback(handleBasemapChange);
-
+    if (!map) return;
+    const [name, says] = farmProject ? ['Whole farm', 'Show the whole farm'] : ['Whole map', 'Show everything on the map'];
+    const whole = new MapButton({ icon: WHOLE, name, says }, () => {
+      const box = openingBox(layersNow.current ?? []);
+      if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, bearing: 0, pitch: map.getPitch(), duration: 700 });
+    });
+    map.addControl(whole, 'top-right');
     return () => {
-      basemapControlRef.current = null;
       try {
-        map.removeControl(basemapControl);
-      } catch (_) {
-        /* already removed */
+        map.removeControl(whole);
+      } catch {
+        /* the map is gone already */
       }
     };
-  }, [availableBasemaps, currentBasemap, basemapDisplayNames, handleBasemapChange, mapInstanceId]);
+  }, [mapInstanceId, farmProject]);
 
   // Track whether initial zoom has been performed — using a ref avoids
   // re-triggering the setStyle effect when this flag changes.
@@ -1522,24 +1528,22 @@ export default function MapLibreMap({
           map.setProjection(currentProjection);
         });
       }
-
-      // If we haven't zoomed yet, zoom to the style's center and zoom level
-      if (!hasZoomedRef.current) {
-        if (styleData.center && styleData.zoom !== undefined) {
-          map.jumpTo({
-            center: styleData.center,
-            zoom: styleData.zoom,
-            pitch: styleData.pitch || 0,
-            bearing: styleData.bearing || 0,
-          });
-        }
-        hasZoomedRef.current = true;
-      }
     } catch (err) {
       console.error('Error updating style:', err);
       addError('The map did not update. ' + (err instanceof Error ? err.message : String(err)), true);
     }
   }, [styleData, addError, mapId, project.id]); // Only re-run when actual style data changes
+
+  // Open on the farm, once, when the map's style and its layers are both here (see openingView).
+  useEffect(() => {
+    const map = localMapRef.current;
+    if (!map || !styleData || !mapData || hasZoomedRef.current) return;
+    hasZoomedRef.current = true;
+    const box = openingBox(mapData.layers ?? []);
+    const view = { pitch: styleData.pitch || 0, bearing: styleData.bearing || 0 };
+    if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, animate: false, ...view });
+    else if (styleData.center && styleData.zoom !== undefined) map.jumpTo({ center: styleData.center, zoom: styleData.zoom, ...view });
+  }, [styleData, mapData]);
 
   // Load legend symbols separately — depends on mapData but should NOT
   // trigger a full setStyle() call (which wipes paint overrides).
@@ -1813,6 +1817,20 @@ export default function MapLibreMap({
     void sendMessage(prompt);
   };
 
+  /** The question box is done with: empty, and a phone puts its keyboard away. */
+  const leaveAskBox = () => {
+    setInputValue('');
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  };
+
+  /** A question typed on the map: kept with the photo to learn what people ask, and sent. */
+  const askOwn = (question: string) => {
+    const photo = (mapData?.layers ?? []).find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id));
+    if (photo) rememberAsked(`/api/layer/${encodeURIComponent(photo.id)}`, question);
+    leaveAskBox();
+    askSage(pickedField ? `${pickedField.about} ${question}` : question);
+  };
+
   // Handle input submission
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     // with the one drawer the box is a form: Enter submits it, like its send button
@@ -1822,20 +1840,6 @@ export default function MapLibreMap({
       setInputValue('');
     }
   };
-
-  // Update basemap control when basemap changes
-  useEffect(() => {
-    if (basemapControlRef.current && currentBasemap) {
-      basemapControlRef.current.updateBasemap(currentBasemap);
-    }
-  }, [currentBasemap]);
-
-  // Update basemap control callback when handleBasemapChange changes
-  useEffect(() => {
-    if (basemapControlRef.current) {
-      basemapControlRef.current.updateCallback(handleBasemapChange);
-    }
-  }, [handleBasemapChange]);
 
   // Effect to log when attribute table is opened/closed
   useEffect(() => {
@@ -1878,6 +1882,7 @@ export default function MapLibreMap({
 
   const sageBusy = sageWorking(sageLink.waiting, streamingText, activeActions, criticalErrors);
   const photoOnMap = (mapData?.layers ?? []).some((l) => l.type === 'raster');
+  const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
   // In the drawer the column is narrow and its title already says Sage: the words must fit beside the button.
   const askAbout = farmProject ? 'this photo, a plot or a place…' : 'this photo, the map or a place…';
   const askPlaceholder = conversationId !== null ? 'Continue this chat…' : `${oneDrawer ? 'Ask about' : 'Ask Sage about'} ${askAbout}`;
@@ -1890,7 +1895,16 @@ export default function MapLibreMap({
       {oneDrawer && <MapDrawer drawer={drawer} />}
       <div className={`relative map-container ${className} grow min-w-0 max-h-screen`} style={{ width, height }}>
         <div ref={mapContainerRef} style={{ width: '100%', height: '100%', minHeight: '100vh' }} className="bg-slate-950" />
-        <AdminLevelsOverlay key={`admin-${mapInstanceId}`} map={mapRef.current} projectId={project.id} quiet={mapQuiet} />
+        <AdminLevelsOverlay
+          key={`admin-${mapInstanceId}`}
+          map={mapRef.current}
+          projectId={project.id}
+          photos={photosAt}
+          quiet={mapQuiet}
+          lines={borders[0]}
+          onPlace={oneDrawer ? setPlace : undefined}
+        />
+        {oneDrawer && !tappingField && <MapHeader projectId={project.id} title={project.title} place={place} />}
         {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
         <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
           <MapLegends key={mapInstanceId} map={mapRef.current} />
@@ -1904,6 +1918,9 @@ export default function MapLibreMap({
               chatsHidden={chatsHidden}
               onAskSage={askSage}
               onAnswerOnPhoto={setAnswerOnPhoto}
+              fieldInUse={fieldInUse}
+              onAsks={setPhotoAsks}
+              offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
             />
           </ToolSlot>
           <ToolSlot tool="questions">
@@ -1911,7 +1928,8 @@ export default function MapLibreMap({
               key={`towers-${mapInstanceId}`}
               map={mapRef.current}
               layers={mapData?.layers ?? []}
-              hiddenLayerIDs={hiddenLayerIDs}
+              // on a farm the checks of single photos come with the places they were taken from, when Layers shows those
+              hiddenLayerIDs={farmProject ? hiddenLayerIDs : layersSwitchedOff}
               historyOpen={mobileWorkspacePanel === 'history'}
               chatsHidden={chatsHidden}
               onAskSage={askSage}
@@ -1922,7 +1940,7 @@ export default function MapLibreMap({
             key={`close-look-${mapInstanceId}`}
             map={mapRef.current}
             layers={mapData?.layers ?? []}
-            hiddenLayerIDs={hiddenLayerIDs}
+            hiddenLayerIDs={layersSwitchedOff}
             quiet={tappingField || answerOnPhoto}
           />
         </div>
@@ -1971,11 +1989,23 @@ export default function MapLibreMap({
             layers={mapData?.layers ?? []}
             hiddenLayerIDs={hiddenLayerIDs}
             onTapping={setTappingField}
-            onBusy={oneDrawer ? showFields : undefined}
+            onBusy={onFieldInUse}
+            onPicked={setPickedField}
             onAskSage={askSage}
+            answerOnPhoto={answerOnPhoto}
           />
         </ToolSlot>
-        <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} />
+        <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
+        {oneDrawer && drawer.active !== 'sage' && !tappingField && (
+          <AskBar
+            placeholder={`Ask about ${pickedField ? `${pickedField.name}…` : askAbout}`}
+            value={inputValue}
+            onChange={setInputValue}
+            onAsk={askOwn}
+            slot={setOfferSlot}
+            drawerOpen={drawer.active !== null}
+          />
+        )}
 
         {/* Render the attribute table if showAttributeTable is true */}
         {selectedLayer && (
@@ -2014,9 +2044,6 @@ export default function MapLibreMap({
                   setSelectedLayer={setSelectedLayer}
                   updateMapData={invalidateMapData}
                   layerSymbols={layerSymbols}
-                  zoomHistory={zoomHistory}
-                  zoomHistoryIndex={zoomHistoryIndex}
-                  setZoomHistoryIndex={setZoomHistoryIndex}
                   uploadingFiles={uploadingFiles}
                   hiddenLayerIDs={hiddenLayerIDs}
                   toggleLayerVisibility={toggleLayerVisibility}
@@ -2025,6 +2052,16 @@ export default function MapLibreMap({
                   paintOverrides={paintOverrides}
                   onLayerOpacityChange={setLayerOpacity}
                   onLayerColorChange={setLayerColor}
+                  ground={{
+                    borders,
+                    hills,
+                    background: {
+                      names: availableBasemaps,
+                      labels: basemapDisplayNames,
+                      current: background ?? currentBasemap,
+                      onChoose: (name) => void handleBasemapChange(name),
+                    },
+                  }}
                 />
               </ToolSlot>
             </div>
@@ -2105,6 +2142,11 @@ export default function MapLibreMap({
                 if (inputValue.trim()) void sendMessage(inputValue);
               }}
             >
+              {conversationId !== null && readyState !== ReadyState.OPEN && (
+                <span role="status" aria-label="Reconnecting to Sage" title="Reconnecting to Sage" className="pl-4 text-warn">
+                  <SignalLow className="size-4" aria-hidden="true" />
+                </span>
+              )}
               <Input
                 className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
                 placeholder={askPlaceholder}
@@ -2204,12 +2246,13 @@ export default function MapLibreMap({
               setConversationId(id);
             }}
             activeActions={activeActions}
-            farmControls={farmProject}
+            // who the answers are written for is said once: with the photo's answers, where there is a photo
+            farmControls={farmProject && !photoOnMap}
             // the drawer has its own close button: a second one here would do the same thing
             onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
             busy={sageBusy}
             pendingQuestion={pendingText(pendingQuestion, held)}
-            starters={sageStarters(farmProject, photoOnMap)}
+            starters={sageStarters(farmProject, photoOnMap, photoAsks)}
             onAsk={(question) => void sendMessage(question)}
             live={
               <SageLive

@@ -10,9 +10,8 @@ import {
   CardButton,
   CardsPanel,
   panelOffset,
-  readCollapsed,
   StatusIcon,
-  writeCollapsed,
+  useCollapsed,
 } from '@/components/CardAnswer';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
 import type { SageLink } from '@/components/SageReply';
@@ -102,7 +101,7 @@ export function TowerCards({
     reader.save.mutate(role);
   };
   const [openCard, setOpenCard] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(COLLAPSED_KEY));
+  const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY);
   const [marking, setMarking] = useState<{ index: number; note: string | null } | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -161,11 +160,6 @@ export function TowerCards({
     return index < 0 ? null : () => setMarking({ index, note: null });
   };
 
-  const setCollapsedAndSave = (value: boolean) => {
-    setCollapsed(value);
-    writeCollapsed(COLLAPSED_KEY, value);
-  };
-
   return (
     <>
       <CardsPanel
@@ -174,7 +168,7 @@ export function TowerCards({
         hideLabel={`Hide the ${heading.toLowerCase()}`}
         collapsed={collapsed}
         collapsedLabel={heading}
-        onCollapsedChange={setCollapsedAndSave}
+        onCollapsedChange={setCollapsed}
         historyOpen={historyOpen}
         belowChatsButton={chatsHidden}
       >

@@ -3,7 +3,7 @@ import { type FieldRecordRow, type KeptOutline, useFieldRecords, useLinkFieldRec
 
 const small = 'inline-flex min-h-11 cursor-pointer items-center px-2 text-[12.5px] text-fg-soft underline sm:min-h-9';
 const button =
-  'min-h-11 shrink-0 cursor-pointer rounded-[12px] bg-panel-2 px-3 text-[13px] font-semibold text-fg hover:bg-panel-3 disabled:opacity-50 sm:min-h-9';
+  'min-h-11 shrink-0 cursor-pointer rounded-[12px] bg-raised px-3 text-[13px] font-semibold text-fg hover:bg-line disabled:opacity-50 sm:min-h-9';
 
 /**
  * The rows of the farm's documents (lab samples, harvests) that belong to one kept field, and the rows not linked

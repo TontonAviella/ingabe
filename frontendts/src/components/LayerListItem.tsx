@@ -1,4 +1,4 @@
-import { Eye, EyeOff, GripVertical, Loader2, MoreHorizontal, Paintbrush } from 'lucide-react';
+import { Eye, EyeOff, Loader2, MoreHorizontal } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
@@ -7,50 +7,42 @@ import { Slider } from '@/components/ui/slider';
 interface DropdownAction {
   label: string;
   action: (layerId: string) => void;
-  disabled?: boolean;
 }
 
 interface LayerListItemProps {
   name: string;
   nameClassName?: string;
-  status?: 'added' | 'removed' | 'edited' | 'existing';
+  /** Sage is working on this layer now. */
   isActive?: boolean;
-  progressBar?: number | null;
-  hoverText?: string;
+  /** Said after the name: how many shapes, or that the layer could not be drawn. */
   normalText?: string;
   legendSymbol?: React.ReactNode;
-  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
-  className?: string;
-  displayAsDiff?: boolean;
   layerId: string;
-  dropdownActions?: {
-    [key: string]: DropdownAction;
-  };
+  dropdownActions?: { [key: string]: DropdownAction };
   isVisible?: boolean;
   onToggleVisibility?: (layerId: string) => void;
   onRename?: (layerId: string, newName: string) => void;
   title?: string;
   isLoading?: boolean;
-  /** Current opacity 0–1. When provided, a slider appears on hover. */
+  /** How strongly the layer is drawn, 0 to 1. */
   opacity?: number;
   onOpacityChange?: (layerId: string, opacity: number) => void;
-  /** Current override color (hex). When provided with onColorChange, shows a "Change color" dropdown item. */
+  /** The colour a person chose for the layer (hex). */
   currentColor?: string;
   onColorChange?: (layerId: string, color: string) => void;
 }
 
+const ICON_BUTTON =
+  'flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-muted hover:bg-white/10 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel data-[state=open]:bg-white/10';
+
+/** One layer of the map: its name, whether it shows, and a menu with the rest. All of it stands on the row, never only
+ * under a pointer: a phone has none. */
 export const LayerListItem: React.FC<LayerListItemProps> = ({
   name,
   nameClassName = '',
-  status = 'existing',
   isActive = false,
-  progressBar = null,
-  hoverText,
   normalText,
   legendSymbol,
-  onClick,
-  className = '',
-  displayAsDiff = false,
   layerId,
   dropdownActions = {},
   isVisible = true,
@@ -66,6 +58,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
   const colorInputRef = useRef<HTMLInputElement>(null);
   const [nameValue, setNameValue] = useState(name);
   const [isDebouncing, setIsDebouncing] = useState(false);
+  const [strengthOpen, setStrengthOpen] = useState(false);
   const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const debouncedSave = useCallback(
@@ -108,169 +101,108 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
       }
     };
   }, []);
-  let liClassName = '';
 
-  if (displayAsDiff) {
-    if (status === 'added') {
-      liClassName += ' bg-green-900 hover:bg-green-800';
-    } else if (status === 'removed') {
-      liClassName += ' bg-red-100 dark:bg-red-900 hover:bg-red-200 dark:hover:bg-red-800';
-    } else if (status === 'edited') {
-      liClassName += ' bg-yellow-100 dark:bg-yellow-800 hover:bg-yellow-200 dark:hover:bg-yellow-700';
-    } else {
-      liClassName += ' hover:bg-slate-100 dark:hover:bg-gray-600 dark:focus:bg-gray-600';
-    }
-  } else {
-    liClassName += ' hover:bg-slate-100 dark:hover:bg-gray-600 dark:focus:bg-gray-600';
-  }
-
-  if (isActive) {
-    liClassName += ' animate-pulse';
-  }
-
+  const strength = opacity ?? 1;
+  const hasOptions = !!onOpacityChange || !!onColorChange || Object.keys(dropdownActions).length > 0;
   return (
-    <div className={`${liClassName} flex items-center px-2 py-1 gap-2 group w-full ${className}`} title={title}>
-      {/* Hidden native color picker — triggered programmatically by the dropdown item */}
+    <div className={`flex w-full flex-col px-2 ${isActive ? 'animate-pulse' : ''}`} title={title}>
+      <div className="flex min-h-11 items-center gap-2.5">
+        <span className={`flex size-5 shrink-0 items-center justify-center ${isVisible ? '' : 'opacity-40'}`}>
+          {isLoading ? <Loader2 className="size-3.5 animate-spin text-fg-muted" aria-label="Loading" /> : legendSymbol}
+        </span>
+        {onRename ? (
+          <Input
+            value={nameValue}
+            onChange={handleNameChange}
+            aria-label="Layer name"
+            className={`h-9 min-w-0 flex-1 truncate rounded-[6px] border-0 !bg-transparent p-0 !text-[14px] font-medium shadow-none outline-none focus-visible:ring-2 focus-visible:ring-caramel focus-visible:ring-offset-0 ${nameClassName}`}
+            title={name}
+          />
+        ) : (
+          <span className={`min-w-0 flex-1 truncate text-[14px] font-medium ${nameClassName}`} title={name}>
+            {name}
+          </span>
+        )}
+        {isDebouncing && <Loader2 className="size-3 shrink-0 animate-spin text-fg-muted" aria-label="Saving the name" />}
+        {normalText && <span className="shrink-0 text-[13px] text-fg-muted tabular-nums">{normalText}</span>}
+        <div className="flex shrink-0 items-center">
+          <button
+            type="button"
+            className={ICON_BUTTON}
+            onClick={() => onToggleVisibility?.(layerId)}
+            aria-pressed={isVisible}
+            aria-label={isVisible ? `Hide layer ${name}` : `Show layer ${name}`}
+            title={isVisible ? 'Hide' : 'Show'}
+          >
+            {isVisible ? <Eye className="size-4" aria-hidden="true" /> : <EyeOff className="size-4" aria-hidden="true" />}
+          </button>
+          {hasOptions ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" aria-label={`Options for ${name}`} title="Options" className={ICON_BUTTON}>
+                  <MoreHorizontal className="size-4" aria-hidden="true" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {onOpacityChange && (
+                  <DropdownMenuItem className="min-h-9 cursor-pointer" onClick={() => setStrengthOpen(true)}>
+                    Strength
+                  </DropdownMenuItem>
+                )}
+                {onColorChange && (
+                  <DropdownMenuItem className="min-h-9 cursor-pointer" onClick={() => colorInputRef.current?.click()}>
+                    Colour
+                    {currentColor && (
+                      <span className="ml-auto size-4 shrink-0 rounded-sm border border-line" style={{ backgroundColor: currentColor }} />
+                    )}
+                  </DropdownMenuItem>
+                )}
+                {Object.entries(dropdownActions).map(([key, actionConfig]) => (
+                  <DropdownMenuItem key={key} onClick={() => actionConfig.action(layerId)} className="min-h-9 cursor-pointer">
+                    {actionConfig.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <span className="size-9" />
+          )}
+        </div>
+      </div>
+      {/* The browser's own colour picker, opened from the menu */}
       {onColorChange && (
         <input
           ref={colorInputRef}
           type="color"
           value={currentColor ?? '#888888'}
           className="sr-only"
+          aria-label={`Colour of ${name}`}
+          tabIndex={-1}
           onChange={(e) => onColorChange(layerId, e.target.value)}
-          onClick={(e) => e.stopPropagation()}
         />
       )}
-      <div className="w-4 h-4 flex-shrink-0 flex items-center justify-center">
-        {isLoading ? (
-          <Loader2 className="w-3 h-3 animate-spin text-gray-300" />
-        ) : (
-          <GripVertical className="w-3 h-3 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
-        )}
-      </div>
-
-      <div className="flex items-center gap-2 flex-1">
-        {onRename ? (
-          <>
-            <Input
-              value={nameValue}
-              onChange={handleNameChange}
-              aria-label="Layer name"
-              className={`border-0 rounded-none !bg-transparent p-0 h-auto !text-sm font-medium focus-visible:ring-2 focus-visible:ring-caramel focus-visible:ring-offset-0 shadow-none outline-none flex-1 ${nameClassName}`}
-              title={name}
-            />
-            {isDebouncing && <Loader2 className="h-3 w-3 animate-spin text-gray-400" />}
-          </>
-        ) : (
-          <span className={`font-medium truncate ${nameClassName}`} title={name}>
-            {nameValue.length > 26 ? nameValue.slice(0, 26) + '...' : nameValue}
-          </span>
-        )}
-      </div>
-      <div className="flex items-center gap-2">
-        {progressBar !== null && (
-          <div className="w-12 h-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-blue-500 transition-all duration-300 ease-out"
-              style={{ width: `${Math.max(0, Math.min(100, progressBar * 100))}%` }}
-            />
-          </div>
-        )}
-        {/* Opacity slider — visible on hover when onOpacityChange is provided */}
-        {onOpacityChange ? (
-          <>
-            {/* Normal text hidden on hover */}
-            <span className="text-xs text-slate-500 dark:text-gray-400 group-hover:hidden">{normalText}</span>
-            {/* Slider + percentage shown on hover */}
-            <div className="hidden group-hover:flex items-center gap-1 w-24 flex-shrink-0">
-              <Slider
-                min={0}
-                max={1}
-                step={0.05}
-                value={[opacity ?? 1]}
-                onValueChange={([val]) => onOpacityChange(layerId, val)}
-                className="w-14"
-                onClick={(e) => e.stopPropagation()}
-              />
-              <span className="text-xs text-slate-400 w-7 text-right tabular-nums">{Math.round((opacity ?? 1) * 100)}%</span>
-            </div>
-          </>
-        ) : (
-          (hoverText || normalText) && (
-            <span className="text-xs text-slate-500 dark:text-gray-400">
-              {hoverText && normalText ? (
-                <>
-                  <span className="group-hover:hidden">{normalText}</span>
-                  <span className="hidden group-hover:inline">{hoverText}</span>
-                </>
-              ) : (
-                hoverText || normalText
-              )}
-            </span>
-          )
-        )}
-        <div className="flex items-center gap-1">
-          <div className="w-5 h-5 flex-shrink-0 relative">
-            <div className="absolute inset-0 flex items-center justify-center group-hover:hidden">{legendSymbol}</div>
-            <button
-              className="absolute inset-0 flex items-center justify-center rounded cursor-pointer hover:bg-slate-200 dark:hover:bg-gray-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:bg-raised focus-visible:ring-2 focus-visible:ring-caramel transition-opacity"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleVisibility?.(layerId);
-              }}
-              aria-label={isVisible ? `Hide layer ${name}` : `Show layer ${name}`}
-            >
-              {isVisible ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-            </button>
-          </div>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={`Options for ${name}`}
-                className="w-5 h-5 flex items-center justify-center rounded cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 transition-all hover:bg-raised"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClick?.(e);
-                }}
-              >
-                <MoreHorizontal className="w-4 h-4 text-fg-muted hover:text-fg transition-colors" aria-hidden="true" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              {Object.entries(dropdownActions).map(([key, actionConfig]) => (
-                <DropdownMenuItem
-                  key={key}
-                  disabled={actionConfig.disabled}
-                  onClick={() => actionConfig.action(layerId)}
-                  className="border-transparent hover:border-gray-600 hover:cursor-pointer border"
-                >
-                  {actionConfig.label}
-                </DropdownMenuItem>
-              ))}
-              {onColorChange && (
-                <DropdownMenuItem
-                  className="border-transparent hover:border-gray-600 hover:cursor-pointer border flex items-center gap-2"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    colorInputRef.current?.click();
-                  }}
-                >
-                  <Paintbrush className="w-3.5 h-3.5" />
-                  <span>Change color</span>
-                  {currentColor && (
-                    <span
-                      className="ml-auto w-4 h-4 rounded-sm border border-gray-400 flex-shrink-0"
-                      style={{ backgroundColor: currentColor }}
-                    />
-                  )}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+      {strengthOpen && onOpacityChange && (
+        <div className="flex min-h-10 items-center gap-3 pb-1 pl-[30px] text-[13px] text-fg-muted">
+          Strength
+          <Slider
+            aria-label={`Strength of ${name}`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={[strength]}
+            onValueChange={([val]) => onOpacityChange(layerId, val)}
+            className="min-w-0 flex-1"
+          />
+          <span className="w-9 text-right tabular-nums">{Math.round(strength * 100)}%</span>
+          <button
+            type="button"
+            className="min-h-9 cursor-pointer rounded-full px-2 font-semibold text-caramel hover:text-caramel-hi"
+            onClick={() => setStrengthOpen(false)}
+          >
+            Done
+          </button>
         </div>
-      </div>
+      )}
     </div>
   );
 };

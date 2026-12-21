@@ -260,7 +260,7 @@ export function CountCheck({
   };
 
   const button = 'min-h-11 px-3 rounded-[12px] text-[13px] font-semibold cursor-pointer disabled:opacity-50 sm:min-h-9';
-  const plain = `${button} bg-panel-2 text-fg hover:bg-panel-3`;
+  const plain = `${button} bg-raised text-fg hover:bg-line`;
   const strong = `${button} bg-caramel text-panel hover:bg-caramel-hi`;
 
   return (

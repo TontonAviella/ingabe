@@ -124,9 +124,12 @@ describe("a card's status line", () => {
     expect(document.body.textContent).toBe('New');
   });
 
-  it('keeps the words when the answer is not (fully) ready', () => {
+  // "Partly ready" told a reader nothing (Roger, 2026-12-21): the answer itself says what it leaves out.
+  it('says nothing for a partial answer, and keeps the words where there is no answer', () => {
     show(<StatusLine card={card('a', 'partly', { status_label: 'Partly answered' })} />);
-    expect(document.body.textContent).toBe('Partly answered');
+    expect(document.body.textContent).toBe('');
+    show(<StatusLine card={card('b', 'cant_tell', { status_label: "Can't tell yet" })} />);
+    expect(document.body.textContent).toBe("Can't tell yet");
   });
 });
 

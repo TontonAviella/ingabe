@@ -1,0 +1,140 @@
+import { apiFetch } from '@mundi/ee';
+import type { Map as MLMap } from 'maplibre-gl';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DroneCards } from '@/components/DroneCards';
+import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import type { MapLayer } from '@/lib/types';
+import { byButton, click, mount, unmountAll } from '@/test/dom';
+
+vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
+const fetchMock = vi.mocked(apiFetch);
+
+const PHOTO: MapLayer = { id: 'L1', name: 'Murambi field map', type: 'raster' };
+const BOUNDS: [number, number, number, number] = [29.51, -2.25, 29.52, -2.24];
+const PLOTS: GeoJSON.FeatureCollection = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: { number: 1 },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [29.511, -2.249],
+            [29.512, -2.249],
+            [29.512, -2.248],
+            [29.511, -2.249],
+          ],
+        ],
+      },
+    },
+  ],
+};
+const CARD = { id: 'plots', service: 4, service_name: 'Land', question: 'How many plots are there?', preview: '', status_label: 'Ready' };
+const DECK = {
+  photo: { summary: '', layer_id: 'L1', name: PHOTO.name, place: null, area_ha: 2.9, bounds: BOUNDS },
+  audience: 'farmer',
+  audience_label: 'Farmer',
+  audiences: [{ id: 'farmer', label: 'Farmer' }],
+  for_you: [{ ...CARD, status: 'ready' }],
+  services: [{ id: 4, name: 'Land', cards: [{ ...CARD, status: 'ready' }] }],
+  order: ['plots'],
+  later: [],
+  ask_sage: [],
+  seed: 0,
+};
+const ANSWER = {
+  ...CARD,
+  status: 'ready',
+  what: 'Ingabe found 1 plot in this photo.',
+  why: 'It matters.',
+  todo: 'Walk it.',
+  how_sure: { level: 'medium', label: 'Medium', bars: 2, because: [], surer: null },
+  facts: [],
+  items: [],
+  progress: null,
+  overlay: { kind: 'plots', legend: 'Plots', geojson: PLOTS },
+  terms: [],
+  downloads: [],
+  choices: null,
+  ask_sage: [],
+  upload: null,
+  field_check: null,
+};
+
+/** A map that remembers what each source was last given, and where it was last moved. */
+function fakeMap() {
+  const data: Record<string, GeoJSON.FeatureCollection> = {};
+  const layers = new Set<string>();
+  const map = {
+    getSource: (id: string) => (id in data ? { setData: (next: GeoJSON.FeatureCollection) => (data[id] = next) } : undefined),
+    addSource: (id: string, source: { data: GeoJSON.FeatureCollection }) => {
+      data[id] = source.data;
+    },
+    getLayer: (id: string) => layers.has(id),
+    addLayer: ({ id }: { id: string }) => layers.add(id),
+    setPaintProperty: vi.fn(),
+    setLayoutProperty: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn(),
+    once: vi.fn(),
+    fitBounds: vi.fn(),
+    flyTo: vi.fn(),
+  };
+  return { map: map as unknown as MLMap, drawn: () => data['drone-card-overlay']?.features.length ?? 0, fitBounds: map.fitBounds };
+}
+
+function Screen({ map, onAnswerOnPhoto }: { map: MLMap; onAnswerOnPhoto?: (drawn: boolean) => void }) {
+  const drawer = useMapDrawer();
+  return (
+    <MemoryRouter>
+      <MapDrawerProvider drawer={drawer}>
+        <MapDrawer drawer={drawer} />
+        <ToolSlot tool="questions">
+          <DroneCards
+            map={map}
+            layers={[PHOTO]}
+            hiddenLayerIDs={[]}
+            historyOpen={false}
+            onAskSage={vi.fn()}
+            onAnswerOnPhoto={onAnswerOnPhoto}
+          />
+        </ToolSlot>
+      </MapDrawerProvider>
+    </MemoryRouter>
+  );
+}
+
+beforeEach(() => {
+  fetchMock.mockImplementation(async (input) => {
+    const url = String(input);
+    const body = url.includes('/cards/plots') ? ANSWER : url.includes('/cards') ? DECK : {};
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
+});
+
+afterEach(() => {
+  unmountAll();
+  localStorage.clear();
+  vi.clearAllMocks();
+});
+
+describe('an answer in the drawer', () => {
+  // Roger's browser, 21 Dec 2026: "hidden" was saved before the drawer existed. The drawer showed every answer and had no
+  // button to un-hide the panel, while the map still took it as hidden: no answer was ever drawn on the photo.
+  it.each(['1', '0', null])('is drawn on the photo, whatever the old panel was left as (%s)', async (saved) => {
+    if (saved !== null) localStorage.setItem('ingabe.droneCards.collapsed', saved);
+    const { map, drawn, fitBounds } = fakeMap();
+    const onPhoto = vi.fn();
+    mount(<Screen map={map} onAnswerOnPhoto={onPhoto} />);
+    await vi.waitFor(() => expect(byButton(/How many plots are there\?/)).not.toBeNull());
+    expect(drawn()).toBe(0);
+    click(byButton(/How many plots are there\?/) as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Ingabe found 1 plot'));
+    await vi.waitFor(() => expect(drawn()).toBe(1));
+    expect(fitBounds).toHaveBeenCalledWith(BOUNDS, expect.anything());
+    expect(onPhoto).toHaveBeenLastCalledWith(true);
+  });
+});

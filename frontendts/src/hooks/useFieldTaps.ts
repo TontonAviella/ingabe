@@ -41,6 +41,8 @@ export interface KeptOutline {
     name?: string;
     area_said: string;
     plants_said: string | null;
+    /** Why there is no number; `plants_said` then says it in words. */
+    no_number?: string | null;
     /** What a person said grows in the field ("beans and Irish potato"), and the same as crop ids, main crop first. */
     crops_said?: string | null;
     crops?: string[];

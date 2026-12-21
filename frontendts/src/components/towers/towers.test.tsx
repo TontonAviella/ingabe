@@ -784,7 +784,11 @@ describe('tower cards panel', () => {
     expect(byText('2 photos')).not.toBeNull();
     click(await findButton('Technician'));
     click(await findText('Which photos still need checking?'));
-    await findText(server.photosToCheck().what);
+    // the answer's first sentence is said large, the rest under it
+    const { what } = server.photosToCheck();
+    const first = what.slice(0, what.indexOf('. ') + 1);
+    await findText(first);
+    expect(byText(what.slice(first.length + 1))).not.toBeNull();
     // The second photo has no GPS position: tapping it opens the photo, never the map at 0, 0.
     click(await findButton(/^DJI_0002\.JPG/));
     await findText(/^Photo 2 of 2/);

@@ -66,7 +66,10 @@ const CHAT: Conversation = {
   updated_at: at(4),
   message_count: 4,
 };
-const STARTERS = ['How healthy are the crops on this photo?', 'Has it rained enough around this farm this season?'];
+const STARTERS = [
+  { label: 'Has it rained enough here?', prompt: 'On my drone photo "Hill": how much rain fell here in the last 30 days?' },
+  { label: 'What fertilizer does this soil need?', prompt: 'On my drone photo "Hill": which fertilizer would suit the crop?' },
+];
 
 function panel(over: Partial<React.ComponentProps<typeof VersionVisualization>> = {}) {
   return (
@@ -88,8 +91,8 @@ describe("Sage's side of the drawer, with no chat open", () => {
     const onAsk = vi.fn();
     inDrawer(panel({ conversationId: null, starters: STARTERS, onAsk }));
     await findText('What do you want to know?');
-    click(await findButton(STARTERS[0]));
-    expect(onAsk).toHaveBeenCalledWith(STARTERS[0]);
+    click(await findButton(STARTERS[0].label));
+    expect(onAsk).toHaveBeenCalledWith(STARTERS[0].prompt);
   });
 
   it('lists the recent chats under them, and has no button that does nothing or does what the drawer already does', async () => {
@@ -119,14 +122,14 @@ describe("Sage's side of the drawer, with no chat open", () => {
         mapTree: tree([]),
         starters: STARTERS,
         onAsk: nothing,
-        pendingQuestion: STARTERS[0],
+        pendingQuestion: STARTERS[0].label,
         busy: true,
         live,
       }),
     );
     await findText('Creating new conversation…');
-    expect(allByText(STARTERS[0])).toHaveLength(1); // the reader's own line, not the button it was
-    expect(byButton(STARTERS[0])).toBeNull();
+    expect(allByText(STARTERS[0].label)).toHaveLength(1); // the reader's own line, not the button it was
+    expect(byButton(STARTERS[0].label)).toBeNull();
     expect(byText('What do you want to know?')).toBeNull();
   });
 

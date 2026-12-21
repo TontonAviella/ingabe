@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { type FieldFlight, useSayFlownOn } from '@/hooks/useFieldTaps';
 
-const day = 'min-h-11 rounded-[12px] border border-white/10 bg-panel-2 px-3 text-[13px] text-fg sm:min-h-9';
+const day = 'min-h-11 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9';
 const save = 'inline-flex min-h-11 cursor-pointer items-center px-2 text-[12.5px] text-fg-soft underline disabled:opacity-50 sm:min-h-9';
 
 /** One field on every flight of its place, oldest first, in the server's own words; and the day this photo was

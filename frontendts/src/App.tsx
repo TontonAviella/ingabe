@@ -2,10 +2,11 @@ import { cogProtocol } from '@geomatico/maplibre-cog-protocol';
 import maplibregl from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppSidebar } from '@/components/app-sidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { IndustryGate } from '@/components/IndustryGate';
+import { hasMapRail } from '@/components/MapDrawer';
 import { SidebarProvider } from '@/components/ui/sidebar';
 import { Toaster } from '@/components/ui/sonner';
 import { ProjectsProvider } from './contexts/ProjectsContext';
@@ -32,6 +33,12 @@ function RouteLoader() {
   );
 }
 
+/** The app's own rail: a map has one of its own, with the way home at its top, and two side by side said the same twice. */
+function AppRail() {
+  const { pathname } = useLocation();
+  return hasMapRail(pathname) ? null : <AppSidebar />;
+}
+
 function AppContent() {
   useEffect(() => {
     const protocol = new Protocol();
@@ -47,7 +54,7 @@ function AppContent() {
     <BrowserRouter>
       <SidebarProvider className="z-50">
         <ProjectsProvider>
-          <AppSidebar />
+          <AppRail />
 
           <IndustryGate />
           <ErrorBoundary>
@@ -133,7 +140,7 @@ function OfflineBanner() {
   }, []);
   if (!isOffline) return null;
   return (
-    <div className="pointer-events-none fixed top-0 left-0 right-0 z-[9999] bg-destructive text-destructive-foreground text-center py-2 text-sm font-medium">
+    <div className="pointer-events-none fixed top-0 left-0 right-0 z-[9999] bg-destructive text-canvas text-center py-2 text-sm font-medium">
       You are offline. Some features may be unavailable.
     </div>
   );

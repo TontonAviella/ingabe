@@ -36,6 +36,10 @@ export interface DroneDeck {
   audience_label: string;
   audiences: { id: string; label: string }[];
   for_you: DroneCard[];
+  /** Every question's id, best first, in an order that stays the same from visit to visit. */
+  order?: string[];
+  /** What this photo cannot tell: the questions' ids under the reason, each reason once. */
+  later?: { why: string; cards: string[] }[];
   services: { service: number; name: string; cards: DroneCard[] }[];
   /** Questions for Sage built from what this photo shows. */
   ask_sage: AskSage[];
@@ -44,9 +48,27 @@ export interface DroneDeck {
   choices?: DroneCardAnswer['choices'];
 }
 
+/** The plots drawn for an answer, as a list beside the map (src/services/stand_count.py). */
+export interface PlotListData {
+  /** What the bar and the value of a row say. */
+  columns: [string, string];
+  /** `share`: the plot against the largest one (its colour and the length of its bar). */
+  rows: {
+    number: number;
+    name: string;
+    share: number;
+    rate: string | null;
+    value: string;
+    /** What else is known of the plot ("about 6,900 plants"). */
+    more?: string;
+  }[];
+  /** Plots with no value, under the reason why. */
+  apart: { label: string; plots: { number: number; name: string }[] }[];
+}
+
 export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   overlay: {
-    kind: 'bare' | 'attention' | 'good' | 'outline' | 'plots' | 'plot_groups' | 'crop_map' | 'plot_flags';
+    kind: 'bare' | 'attention' | 'good' | 'outline' | 'plots' | 'plot_groups' | 'crop_map' | 'plot_flags' | 'plant_density';
     legend: string;
     /** One entry per class drawn (a crop map); the key picks its colour. */
     legend_items?: { key: string; label: string; count: number }[];
@@ -57,6 +79,7 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
     spots?: GeoJSON.FeatureCollection;
     spots_legend?: string;
   } | null;
+  plot_list?: PlotListData | null;
   terms: AnswerTerm[];
   downloads: AnswerDownload[];
   /** Options that change the answer (where the plots come from); picking one is sent to href. */

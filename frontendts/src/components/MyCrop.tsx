@@ -177,7 +177,7 @@ export function MyCrop({ map, layerId, field, onClose }: { map: MLMap | null; la
   // the server takes no more than MAX_TAPS of a sort: say so, since further taps on the map do nothing
   const atMost = taps.length >= MAX_TAPS ? ', the most that are used' : '';
   const button = 'min-h-11 px-3 rounded-[12px] text-[13px] font-semibold cursor-pointer disabled:opacity-50 sm:min-h-9';
-  const plain = `${button} bg-panel-2 text-fg hover:bg-panel-3`;
+  const plain = `${button} bg-raised text-fg hover:bg-line`;
   const strong = `${button} bg-caramel text-panel hover:bg-caramel-hi`;
   const again = () => {
     setCrop([]);

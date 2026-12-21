@@ -119,7 +119,8 @@ function features(
     {
       type: 'Feature' as const,
       geometry: { type: 'Point' as const, coordinates: k.centre },
-      properties: { kind: 'label', label: String(k.number) },
+      // "Field 1", never a bare number: Ingabe's own plots carry those, and Plot 1 is another piece of land
+      properties: { kind: 'label', label: k.name ?? `Field ${k.number}` },
     },
   ]);
   const step = steps.at(-1);
@@ -254,17 +255,23 @@ export function FieldTaps({
   hiddenLayerIDs,
   onTapping,
   onBusy,
+  onPicked,
   onAskSage,
+  answerOnPhoto = false,
 }: {
   map: MLMap | null;
   layers: MapLayer[];
   hiddenLayerIDs: string[];
   /** Told true while the panel is open, so other map cards can stay out of the way of the taps. */
   onTapping?: (tapping: boolean) => void;
-  /** Told true when a field is picked or being outlined: the map's drawer then shows this panel. */
+  /** Told whether a field is picked or being outlined: the map's drawer then shows this panel. */
   onBusy?: (busy: boolean) => void;
+  /** Told the picked field, for the map's question box: its name, and the words that tell Sage which field is asked about. */
+  onPicked?: (field: { name: string; about: string } | null) => void;
   /** Sends a question to Sage on this map. */
   onAskSage?: (prompt: string) => void;
+  /** An answer is drawn on the photo: the kept fields step aside, so its plots are the only ones there. */
+  answerOnPhoto?: boolean;
 }) {
   const inDrawer = useInDrawer();
   const photo = useMemo(() => layers.find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id)) ?? null, [layers, hiddenLayerIDs]);
@@ -325,7 +332,7 @@ export function FieldTaps({
   const client = useQueryClient();
   const shown =
     mode === 'off' ? features([], null, kept, null, false, selected?.id ?? null) : features(steps, pick, kept, ring, mode === 'move');
-  useDrawn(map, prepared ? shown : EMPTY);
+  useDrawn(map, prepared && !(answerOnPhoto && mode === 'off' && !selected) ? shown : EMPTY);
 
   const startAgain = useCallback((next: Mode) => {
     round.current += 1;
@@ -567,8 +574,18 @@ export function FieldTaps({
 
   const inUse = mode !== 'off' || !!selectedId;
   useEffect(() => {
-    if (inUse) onBusy?.(true);
+    onBusy?.(inUse);
+    return () => onBusy?.(false);
   }, [inUse, onBusy]);
+
+  const pickedName = selected ? fieldName(selected) : null;
+  const pickedAbout =
+    selected &&
+    `About Field ${selected.number}, a field I outlined myself on the drone photo "${photo?.name ?? ''}" (not a plot Ingabe found; Field ${selected.number} of my outlined fields: ${ha(selected.area_ha)}${coverText(selected) ? `, ${coverText(selected)}` : ''}, centred at latitude ${selected.centre[1]}, longitude ${selected.centre[0]}):`;
+  useEffect(() => {
+    onPicked?.(pickedName && pickedAbout ? { name: pickedName, about: pickedAbout } : null);
+    return () => onPicked?.(null);
+  }, [pickedName, pickedAbout, onPicked]);
 
   if (layerId && state.data?.preparing) return <Preparing {...state.data.preparing} />;
   if (!layerId || !prepared) return null;
@@ -596,7 +613,7 @@ export function FieldTaps({
   };
 
   const button = 'min-h-11 px-3 rounded-[12px] text-[13px] font-semibold cursor-pointer disabled:opacity-50 sm:min-h-9';
-  const plain = `${button} bg-panel-2 text-fg hover:bg-panel-3`;
+  const plain = `${button} bg-raised text-fg hover:bg-line`;
   const strong = `${button} bg-caramel text-panel hover:bg-caramel-hi`;
   const picked = pick !== null ? (step?.outlines.find((o) => o.choice === pick) ?? null) : null;
   const canCorrect = corrections < (state.data?.max_corrections ?? 0);
@@ -604,12 +621,32 @@ export function FieldTaps({
   // bottom centre where Sage's answer shows, and above it where a narrow screen makes the answer reach the corner
   // (like "Hide panels"): an answer on screen must never cover "Outline a field".
   const docked = mode === 'off' && !selected;
+  // What is known of the picked field, each on its own line; until 2026-12-21 it was one long line of small letters.
+  const known: { label: string; value?: string | null; note?: string | null }[] = selected
+    ? [
+        { label: 'Size', value: `${selected.facts?.area_said ?? ha(selected.area_ha)}${selected.by_hand ? ', outlined by hand' : ''}` },
+        {
+          label: 'Plants',
+          value: selected.facts?.plants_said ?? (state.data?.plants_counting ? 'being counted…' : null),
+          note: state.data?.counts_by_itself && selected.facts?.plants_said && !selected.facts.no_number ? 'Counted from the photo' : null,
+        },
+        { label: 'Crop', value: selected.facts?.crops_said },
+        {
+          label: 'Green cover',
+          value: typeof selected.green_cover?.share === 'number' ? `${Math.round(selected.green_cover.share * 100)}%` : null,
+          note: selected.green_cover?.why_not,
+        },
+        { label: 'Health', value: selected.facts?.health_said, note: selected.facts?.health_note },
+        { label: 'Warmth', value: selected.facts?.temperature_said, note: selected.facts?.temperature_note },
+        { label: 'Satellite', note: selected.facts?.satellite_note },
+      ].filter((fact) => fact.value || fact.note)
+    : [];
 
   return (
     <div
       className={
         inDrawer
-          ? 'flex w-full flex-col gap-2 rounded-[18px] border border-caramel/30 bg-panel p-3 text-fg'
+          ? 'flex w-full flex-col gap-2 px-1 text-fg'
           : `absolute flex flex-col gap-2 rounded-[18px] border border-caramel/30 bg-panel p-3 text-fg shadow-lg ${
               docked
                 ? 'z-40 bottom-36 left-4 w-[min(92vw,340px)]'
@@ -634,32 +671,8 @@ export function FieldTaps({
       )}
       {selected && !counting && (
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[14px] font-semibold">
-              {selected.facts?.name ?? fieldName(selected)} · {selected.facts?.area_said ?? ha(selected.area_ha)}
-              {selected.by_hand ? ' · by hand' : ''}
-              {selected.facts?.crops_said ? ` · ${selected.facts.crops_said}` : ''}
-              {coverText(selected) ? ` · ${coverText(selected)}` : ''}
-              {selected.facts?.plants_said ? (
-                <span
-                  title={state.data?.counts_by_itself ? 'Counted from the photo' : undefined}
-                >{` · ${selected.facts.plants_said}`}</span>
-              ) : state.data?.plants_counting ? (
-                ' · counting the plants…'
-              ) : (
-                ''
-              )}
-              {selected.facts?.health_said ? (
-                <span title={selected.facts.health_note ?? undefined}>{` · ${selected.facts.health_said}`}</span>
-              ) : (
-                ''
-              )}
-              {selected.facts?.temperature_said ? (
-                <span title={selected.facts.temperature_note ?? undefined}>{` · ${selected.facts.temperature_said}`}</span>
-              ) : (
-                ''
-              )}
-            </span>
+          <div className="flex items-start justify-between gap-3">
+            <h3 className="m-0 pt-1.5 text-[17px] leading-snug font-semibold">{selected.facts?.name ?? fieldName(selected)}</h3>
             {!removing && naming === null && (
               <span className="flex shrink-0">
                 <button type="button" className={link} onClick={() => setNaming(selected.name ?? '')}>
@@ -690,7 +703,7 @@ export function FieldTaps({
               }}
             >
               <input
-                className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-panel-2 px-3 text-[13px] text-fg sm:min-h-9"
+                className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
                 placeholder="Your own name for this field, e.g. Block A"
                 aria-label={`Your own name for Field ${selected.number}`}
                 maxLength={40}
@@ -715,6 +728,17 @@ export function FieldTaps({
               </span>
             </form>
           )}
+          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[14px] leading-snug">
+            {known.map(({ label, value, note }) => (
+              <div key={label} className="contents">
+                <dt className="text-fg-muted">{label}</dt>
+                <dd className="m-0">
+                  {value && <span className="font-semibold">{value}</span>}
+                  {note && <span className="block text-[12px] text-fg-muted">{note}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
           {growing && !removing && naming === null && (
             <CropPicker
               key={selected.id}
@@ -738,8 +762,6 @@ export function FieldTaps({
               }
             />
           )}
-          {selected.green_cover?.why_not && <p className="m-0 text-[12px] text-fg-muted">Green cover: {selected.green_cover.why_not}</p>}
-          {selected.facts?.satellite_note && <p className="m-0 text-[12px] text-fg-muted">{selected.facts.satellite_note}</p>}
           {layerId && !removing && naming === null && (
             <FieldFlights
               layerId={layerId}
@@ -804,21 +826,19 @@ export function FieldTaps({
             </div>
           )}
           {onAskSage && (
+            // on a wide screen the map's own question box asks about the picked field; on a phone the drawer covers it
             <form
-              className="flex gap-2"
+              className={`flex gap-2 ${inDrawer ? 'lg:hidden' : ''}`}
               onSubmit={(e) => {
                 e.preventDefault();
                 const asked = question.trim();
                 if (!asked) return;
-                const [lon, lat] = selected.centre;
-                onAskSage(
-                  `About Field ${selected.number}, a field I outlined myself on the drone photo "${photo?.name ?? ''}" (not a plot Ingabe found; Field ${selected.number} of my outlined fields: ${ha(selected.area_ha)}${coverText(selected) ? `, ${coverText(selected)}` : ''}, centred at latitude ${lat}, longitude ${lon}): ${asked}`,
-                );
+                onAskSage(`${pickedAbout} ${asked}`);
                 setQuestion('');
               }}
             >
               <input
-                className="min-h-11 sm:min-h-9 flex-1 rounded-[12px] border border-white/10 bg-panel-2 px-3 text-[13px] text-fg"
+                className="min-h-11 sm:min-h-9 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg"
                 placeholder={`Ask Sage about Field ${selected.number}…`}
                 aria-label={`Ask Sage about Field ${selected.number}`}
                 value={question}
@@ -832,8 +852,10 @@ export function FieldTaps({
         </div>
       )}
       {counting ? null : mode === 'off' ? (
-        <div className="flex items-center justify-between gap-3">
-          {kept.length ? (
+        <div className={`flex items-center justify-between gap-3 ${inDrawer && selected ? 'border-t border-line pt-3' : ''}`}>
+          {inDrawer ? (
+            <h3 className="m-0 text-[15px] font-semibold">Your fields</h3>
+          ) : kept.length ? (
             <button
               type="button"
               className="inline-flex min-h-11 sm:min-h-9 cursor-pointer items-center text-[13px] text-fg-soft underline"
@@ -872,7 +894,7 @@ export function FieldTaps({
             </p>
             <button
               type="button"
-              className="-mr-1 -mt-1 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-soft hover:bg-panel-2 sm:min-h-9 sm:min-w-9"
+              className="-mr-1 -mt-1 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-soft hover:bg-raised sm:min-h-9 sm:min-w-9"
               aria-label={folded ? 'Show the whole panel' : 'Fold the panel'}
               aria-expanded={!folded}
               title={folded ? 'Show the whole panel' : 'Fold the panel, to see more of the photo'}
@@ -993,13 +1015,19 @@ export function FieldTaps({
           </div>
         </>
       )}
-      {kept.length > 0 && mode === 'off' && listed && !counting && (
-        <ul className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-y-auto p-0">
+      {inDrawer && mode === 'off' && !counting && kept.length === 0 && (
+        <p className="m-0 text-[13px] leading-snug text-fg-muted">
+          Tap inside a field on the photo and Ingabe draws its outline. You check it, and it is yours to name.
+        </p>
+      )}
+      {kept.length > 0 && mode === 'off' && (listed || inDrawer) && !counting && (
+        <ul className={`m-0 flex list-none flex-col p-0 ${inDrawer ? '-mx-1' : 'max-h-40 gap-1 overflow-y-auto'}`}>
           {kept.map((k) => (
             <li key={k.id} className="text-[13px]">
               <button
                 type="button"
-                className="flex min-h-11 sm:min-h-9 w-full cursor-pointer items-center text-left underline-offset-2 hover:underline"
+                aria-pressed={k.id === selectedId}
+                className={`flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 text-left hover:bg-white/[0.06] ${k.id === selectedId ? 'bg-white/10' : ''}`}
                 onClick={() => {
                   setSelectedId(k.id);
                   setRemoving(false);
@@ -1017,9 +1045,11 @@ export function FieldTaps({
                   else map?.easeTo({ center: k.centre, offset: room ? [0, (room.top - room.bottom) / 2] : [0, -140] });
                 }}
               >
-                {k.facts?.name ?? fieldName(k)} · {ha(k.area_ha)}
-                {coverText(k) ? ` · ${coverText(k)}` : ''}
-                {k.by_hand ? ' · by hand' : ''}
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-[14px] font-semibold">{k.facts?.name ?? fieldName(k)}</span>
+                  {k.facts?.plants_said && <span className="text-fg-muted">{k.facts.plants_said}</span>}
+                </span>
+                <span className="shrink-0 text-fg-soft tabular-nums">{k.facts?.area_said ?? ha(k.area_ha)}</span>
               </button>
             </li>
           ))}

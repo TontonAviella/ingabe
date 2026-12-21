@@ -10,6 +10,7 @@ import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut } from '@mundi/ee'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
+import { useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
@@ -157,8 +158,6 @@ export default function ProjectView() {
   const [activeActions, setActiveActions] = useState<EphemeralAction[]>([]);
   const [streamingText, setStreamingText] = useState<string>('');
   const streamingTurnId = useRef<string | null>(null);
-  const [zoomHistory, setZoomHistory] = useState<Array<{ bounds: [number, number, number, number] }>>([]);
-  const [zoomHistoryIndex, setZoomHistoryIndex] = useState(-1);
   const mapRef = useRef<MLMap | null>(null);
   const processedBoundsActionIds = useRef<Set<string>>(new Set());
   // Sage-created tile/geojson layers. Held in a ref so StyleBridge can replay
@@ -496,24 +495,6 @@ export default function ProjectView() {
               return;
             }
             processedBoundsActionIds.current.add(action.action_id);
-            // Save current bounds to history before zooming
-            const currentBounds = mapRef.current.getBounds();
-            const currentBoundsArray: [number, number, number, number] = [
-              currentBounds.getWest(),
-              currentBounds.getSouth(),
-              currentBounds.getEast(),
-              currentBounds.getNorth(),
-            ];
-
-            // Add both current bounds and new bounds to history in a single update
-            setZoomHistory((prev) => {
-              const historyUpToCurrent = prev.slice(0, zoomHistoryIndex + 1);
-              return [...historyUpToCurrent, { bounds: currentBoundsArray }, { bounds: action.bounds as [number, number, number, number] }];
-            });
-
-            // Update index to point to the final new bounds (current + 2 positions)
-            setZoomHistoryIndex((prev) => prev + 2);
-
             // Zoom to new bounds
             const [west, south, east, north] = action.bounds;
             mapRef.current.fitBounds(
@@ -643,7 +624,7 @@ export default function ProjectView() {
         addError('Failed to process update from server.', false);
       }
     }
-  }, [lastMessage, addError, zoomHistoryIndex, invalidateMapData, queryClient, projectId, versionId]);
+  }, [lastMessage, addError, invalidateMapData, queryClient, projectId, versionId]);
 
   // Browsers cap parallel HTTP requests to one origin at 6. Going higher just
   // queues the extras. 6 is the right ceiling for chunked backend uploads.
@@ -1206,11 +1187,8 @@ export default function ProjectView() {
     accept: DROPZONE_ACCEPT,
   });
 
-  // Let them hide certain layers client-side only
-  const [hiddenLayerIDs, setHiddenLayerIDs] = useState<string[]>([]);
-  const toggleLayerVisibility = (layerId: string) => {
-    setHiddenLayerIDs((prev) => (prev.includes(layerId) ? prev.filter((id) => id !== layerId) : [...prev, layerId]));
-  };
+  const farm = (project?.industry ?? 'agriculture') === 'agriculture';
+  const { hidden: hiddenLayerIDs, byPerson: layersSwitchedOff, toggle: toggleLayerVisibility } = useHiddenLayers(mapData?.layers, farm);
 
   // If the session is known and the user is definitively not signed in (session
   // expired or never signed in), show a sign-in prompt instead of an infinite spinner.
@@ -1276,15 +1254,13 @@ export default function ProjectView() {
         openDropzone={open}
         uploadingFiles={uploadingFiles}
         hiddenLayerIDs={hiddenLayerIDs}
+        layersSwitchedOff={layersSwitchedOff}
         toggleLayerVisibility={toggleLayerVisibility}
         mapRef={mapRef}
         replayEphemeralLayers={replayEphemeralLayers}
         activeActions={activeActions}
         setActiveActions={setActiveActions}
         streamingText={streamingText}
-        zoomHistory={zoomHistory}
-        zoomHistoryIndex={zoomHistoryIndex}
-        setZoomHistoryIndex={setZoomHistoryIndex}
         addError={addError}
         dismissError={dismissError}
         errors={errors}

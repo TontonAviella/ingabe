@@ -30,9 +30,10 @@ import SyntaxHighlighter from 'react-syntax-highlighter';
 import { dark } from 'react-syntax-highlighter/dist/esm/styles/hljs';
 import remarkGfm from 'remark-gfm';
 import { PANEL_FONT } from '@/components/CardAnswer';
-import { useInDrawer } from '@/components/MapDrawer';
+import { ToolSlot, useInDrawer } from '@/components/MapDrawer';
 import { ReportAudienceSelect } from '@/components/ReportAudienceSelect';
 import { Answer, AnswerRating, Sources } from '@/components/SageReply';
+import type { AskSage } from '@/lib/cardAnswer';
 import { splitSources } from '@/lib/sageReplyText';
 import {
   Conversation,
@@ -212,7 +213,7 @@ interface VersionVisualizationProps {
   /** A question just sent that the conversation does not hold yet: shown at once, as the reader's own line. */
   pendingQuestion?: string | null;
   /** Questions to start from, offered with no chat open (the one drawer). */
-  starters?: string[];
+  starters?: AskSage[];
   onAsk?: (question: string) => void;
 }
 
@@ -513,14 +514,16 @@ export default function VersionVisualization({
               title={`${c.message_count} messages`}
             >
               <span className="min-w-0 truncate">{chatName(c)}</span>
-              <span className="shrink-0 text-[12px] text-fg-subtle group-hover:hidden">{formatShortRelativeTime(c.updated_at)}</span>
+              <span className="shrink-0 text-[12px] text-fg-subtle group-hover:hidden pointer-coarse:hidden">
+                {formatShortRelativeTime(c.updated_at)}
+              </span>
             </button>
             <button
               type="button"
               aria-label={`Delete “${chatName(c)}”`}
               title="Delete chat"
               onClick={() => setConfirmDelete(c.id)}
-              className="absolute right-1.5 top-1/2 hidden size-7 -translate-y-1/2 items-center justify-center rounded-[7px] text-fg-muted hover:bg-white/[0.08] hover:text-[#F08A7E] group-hover:flex focus-visible:flex cursor-pointer"
+              className="absolute right-1.5 top-1/2 hidden size-7 -translate-y-1/2 items-center justify-center rounded-[7px] text-fg-muted hover:bg-white/[0.08] hover:text-bad group-hover:flex focus-visible:flex pointer-coarse:right-0 pointer-coarse:flex pointer-coarse:size-10 cursor-pointer"
             >
               <Trash2 className="size-4" />
             </button>
@@ -552,7 +555,7 @@ export default function VersionVisualization({
         aria-expanded={changesOpen}
       >
         <ChevronRight className={`size-3.5 transition-transform ${changesOpen ? 'rotate-90' : ''}`} />
-        Map changes
+        Changes to this map
         <span className="ml-auto text-[12px] text-fg-subtle">{mapTree.tree.length}</span>
       </button>
       {changesOpen && <div className="max-h-56 overflow-y-auto pl-3">{[...mapTree.tree].reverse().map((n) => editLine(n))}</div>}
@@ -591,76 +594,85 @@ export default function VersionVisualization({
   // The one drawer: Sage's whole side, with nothing around it but the drawer's own title and close button.
   if (inDrawer) {
     return (
-      <div className="flex h-full min-h-0 w-full flex-col text-fg" style={{ fontFamily: PANEL_FONT }}>
-        {conversationId === null && pending ? (
-          // asked from the start screen: the question is on the screen while its chat is being made
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 py-3">
-            <div data-asked className="ml-auto max-w-[85%] rounded-[14px] bg-raised px-3 py-1.5 text-[14px] text-fg">
-              {pending}
-            </div>
-            {live}
-          </div>
-        ) : conversationId === null ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pt-1 pb-3">
-            {live}
-            {starters.length > 0 && onAsk && (
-              <div className="flex flex-col gap-1.5">
-                <h3 className="m-0 px-1.5 pb-1 text-[16.5px] font-semibold leading-snug">What do you want to know?</h3>
-                {starters.map((question) => (
-                  <button
-                    key={question}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onAsk(question)}
-                    className="flex min-h-11 items-center gap-2.5 rounded-[12px] border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-left text-[14px] text-fg hover:border-caramel/40 hover:bg-white/[0.06] disabled:opacity-50 cursor-pointer disabled:cursor-default focus-visible:outline-2 focus-visible:outline-caramel"
-                  >
-                    <MessageCircle className="size-4 shrink-0 text-caramel" aria-hidden="true" />
-                    <span className="leading-snug">{question}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {conversations.length > 0 && (
-              <div className="flex flex-col gap-1">
-                <h3 className="m-0 px-1.5 text-[12px] font-semibold text-fg-subtle">Recent chats</h3>
-                {/* a search earns its place only once the list is longer than a glance */}
-                {conversations.length > SEARCH_FROM && searchChats}
-                {recentChats}
-              </div>
-            )}
-            <div className="mt-auto flex flex-col gap-1">
-              {/* Farmer, insurer, agronomist, scientist: report views for agriculture projects only (audit R1-28). */}
-              {farmControls && <ReportAudienceSelect label="Answers written for" compact />}
-              {mapChanges}
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="flex shrink-0 items-center gap-1 border-b border-white/[0.07] pb-1.5">
-              <button
-                type="button"
-                className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
-                onClick={() => setConversationId(null)}
-                aria-label="All chats"
-                title="All chats"
-              >
-                <ArrowLeft className="size-4" />
-              </button>
-              <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{chatName(current)}</span>
-              <button
-                type="button"
-                className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-caramel hover:bg-white/[0.06] cursor-pointer"
-                onClick={() => setConversationId(null)}
-                aria-label="New chat"
-                title="New chat"
-              >
-                <Plus className="size-4" />
-              </button>
-            </div>
-            {conversation}
-          </>
+      <>
+        {/* what was added, removed or changed on the map stands with the layers it is about, not among the chats */}
+        {mapChanges && (
+          <ToolSlot tool="layers">
+            <div className="order-last -mx-1 border-t border-line pt-1">{mapChanges}</div>
+          </ToolSlot>
         )}
-      </div>
+        <div className="flex h-full min-h-0 w-full flex-col text-fg" style={{ fontFamily: PANEL_FONT }}>
+          {conversationId === null && pending ? (
+            // asked from the start screen: the question is on the screen while its chat is being made
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 py-3">
+              <div data-asked className="ml-auto max-w-[85%] rounded-[14px] bg-raised px-3 py-1.5 text-[14px] text-fg">
+                {pending}
+              </div>
+              {live}
+            </div>
+          ) : conversationId === null ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pt-1 pb-3">
+              {live}
+              {starters.length > 0 && onAsk && (
+                <div className="flex flex-col gap-1.5">
+                  <h3 className="m-0 px-1.5 pb-1 text-[16.5px] font-semibold leading-snug">What do you want to know?</h3>
+                  {starters.map(({ label, prompt }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAsk(prompt)}
+                      className="flex min-h-11 items-center gap-2.5 rounded-[12px] border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-left text-[14px] text-fg hover:border-caramel/40 hover:bg-white/[0.06] disabled:opacity-50 cursor-pointer disabled:cursor-default focus-visible:outline-2 focus-visible:outline-caramel"
+                    >
+                      <MessageCircle className="size-4 shrink-0 text-caramel" aria-hidden="true" />
+                      <span className="leading-snug">{label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {conversations.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <h3 className="m-0 px-1.5 text-[12px] font-semibold text-fg-subtle">Recent chats</h3>
+                  {/* a search earns its place only once the list is longer than a glance */}
+                  {conversations.length > SEARCH_FROM && searchChats}
+                  {recentChats}
+                </div>
+              )}
+              {/* Farmer, insurer, agronomist, scientist: report views for agriculture projects only (audit R1-28). */}
+              {farmControls && (
+                <div className="mt-auto">
+                  <ReportAudienceSelect label="Written for" compact />
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex shrink-0 items-center gap-1 border-b border-white/[0.07] pb-1.5">
+                <button
+                  type="button"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+                  onClick={() => setConversationId(null)}
+                  aria-label="All chats"
+                  title="All chats"
+                >
+                  <ArrowLeft className="size-4" />
+                </button>
+                <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{chatName(current)}</span>
+                <button
+                  type="button"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-caramel hover:bg-white/[0.06] cursor-pointer"
+                  onClick={() => setConversationId(null)}
+                  aria-label="New chat"
+                  title="New chat"
+                >
+                  <Plus className="size-4" />
+                </button>
+              </div>
+              {conversation}
+            </>
+          )}
+        </div>
+      </>
     );
   }
 

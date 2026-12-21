@@ -1,6 +1,8 @@
-import { CircleHelp, Layers3, MessageCircle, Pentagon, X } from 'lucide-react';
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { ClipboardList, Layers3, MessageCircle, X } from 'lucide-react';
+import { type ComponentType, createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
+import { IngabeIcon } from '@/components/Brand';
 
 // One drawer for the map's tools, so nothing lies on the photo.
 //
@@ -11,6 +13,10 @@ import { createPortal } from 'react-dom';
 // On for everyone since 2026-11-19 (Roger: the many unordered panels made it hard to see the map and its
 // analysis). The old placing is still one address away on a device, while the drawer proves itself: open any
 // map with ?drawer=0 to turn the drawer off there and ?drawer=1 to turn it on again.
+//
+// Since 2026-12-21 this is the map's only rail (Roger: the icons and panels did not say what they were). Before, the
+// app's own rail stood beside it with four icons that had no names, two of them for the same thing. In the order a
+// person needs them: what the photo tells, the land plot by plot, a question of one's own, what the map shows.
 
 export type Tool = 'layers' | 'questions' | 'fields' | 'sage';
 
@@ -19,11 +25,30 @@ export type Tool = 'layers' | 'questions' | 'fields' | 'sage';
 const WIDE_PX = 1024;
 const SWITCH_KEY = 'ingabe.oneDrawer';
 const TOOL_KEY = 'ingabe.oneDrawer.tool';
-const TOOLS: { id: Tool; label: string; icon: typeof Layers3; nothing: string }[] = [
+
+/** Land seen from above, divided into plots. */
+function Plots({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M4 5l16-1 1 15-18 1zM12 4.5l.5 15M3.5 13l8.7-.5M12.2 9.5l8.2-.5" />
+    </svg>
+  );
+}
+
+const TOOLS: { id: Tool; label: string; icon: ComponentType<{ className?: string }>; nothing: string }[] = [
+  { id: 'questions', label: 'Answers', icon: ClipboardList, nothing: 'Answers show here for a drone photo or a tower inspection.' },
+  { id: 'fields', label: 'Fields', icon: Plots, nothing: 'Outlining fields is not available for this photo.' },
+  { id: 'sage', label: 'Ask Sage', icon: MessageCircle, nothing: '' },
   { id: 'layers', label: 'Layers', icon: Layers3, nothing: 'No layers on this map yet.' },
-  { id: 'questions', label: 'Questions', icon: CircleHelp, nothing: 'Questions show here for a drone photo or a tower inspection.' },
-  { id: 'fields', label: 'Fields', icon: Pentagon, nothing: 'Outlining fields is not available for this photo.' },
-  { id: 'sage', label: 'Sage', icon: MessageCircle, nothing: '' },
 ];
 
 /** Whether this device shows the one drawer: yes, unless it asked for the old placing. `?drawer=0` / `?drawer=1`
@@ -58,6 +83,12 @@ export function useOpenTool(): ((tool: Tool) => void) | null {
   return drawer?.on ? drawer.open : null;
 }
 
+/** The tool the drawer shows; null when it is closed, or when there is no drawer. */
+export function useActiveTool(): Tool | null {
+  const drawer = useContext(DrawerContext);
+  return drawer?.on ? drawer.active : null;
+}
+
 /** true inside the drawer: a tool then fills the drawer's width in the page's flow and does not place itself. */
 export function useInDrawer(): boolean {
   return useContext(DrawerContext)?.on ?? false;
@@ -67,26 +98,33 @@ export function useInDrawer(): boolean {
 let openNow = false;
 
 /** Room to leave around what the map is moved to show, with the one drawer; null when the drawer is off (the
- * old panels then say their own room). Wide screens: the drawer is beside the map, so the room is even. Phones:
- * the open sheet covers the lower half, so what is shown is fitted into the part above it. */
+ * old panels then say their own room). Wide screens: the drawer is beside the map, and at the foot of the map is the
+ * question box (AskBar). Phones: the open sheet covers the lower half, so what is shown is fitted into the part above
+ * it; with the sheet closed the question box is there too. */
 export function drawerPadding(): { top: number; bottom: number; left: number; right: number } | null {
   if (!WANTED) return null;
-  if (window.innerWidth >= WIDE_PX) return { top: 60, bottom: 60, left: 60, right: 60 };
-  return { top: 70, bottom: (openNow ? Math.round(window.innerHeight * 0.5) : 0) + 90, left: 20, right: 20 };
+  if (window.innerWidth >= WIDE_PX) return { top: 60, bottom: 96, left: 60, right: 60 };
+  return { top: 70, bottom: openNow ? Math.round(window.innerHeight * 0.5) + 90 : 130, left: 20, right: 20 };
 }
 
 // Read once, as the app loads: the router may rewrite the address (dropping ?drawer=1) before a map is shown.
 const WANTED = oneDrawerWanted();
 
+/** Whether the page at this address is a map with this rail. */
+export function hasMapRail(pathname: string): boolean {
+  return WANTED && pathname.startsWith('/project/');
+}
+
 export function useMapDrawer(): Drawer {
   const on = WANTED;
   const [active, setActiveState] = useState<Tool | null>(() => {
+    // the first time, what the photo tells shows beside it; on a phone the farm is seen first, whole
+    const first = window.innerWidth >= WIDE_PX ? 'questions' : null;
     try {
-      const kept = localStorage.getItem(TOOL_KEY);
-      // the first time, the layers show, as they always did; "none" is a drawer the reader closed
-      return kept === 'none' ? null : (TOOLS.find((t) => t.id === kept)?.id ?? 'layers');
+      const kept = localStorage.getItem(TOOL_KEY); // "none" is a drawer the reader closed
+      return kept === 'none' ? null : (TOOLS.find((t) => t.id === kept)?.id ?? first);
     } catch {
-      return 'layers';
+      return first;
     }
   });
   openNow = on && active !== null;
@@ -136,7 +174,8 @@ export function ToolSlot({ tool, children }: { tool: Tool; children: ReactNode }
   return slot ? createPortal(children, slot) : null;
 }
 
-const tab = 'flex size-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[12px] text-[10px] font-semibold';
+const tab =
+  'flex h-13 w-15 cursor-pointer flex-col items-center justify-center gap-1 rounded-[12px] text-[11px] leading-none font-semibold no-underline';
 
 /** The rail of tools and the one drawer beside the map. Wide screens: a column left of the map. Phones and upright tablets: a bar of
  * the same tools along the bottom and the drawer as a sheet above it, at most half the screen. */
@@ -153,6 +192,10 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
         aria-label="Map tools"
         className="flex shrink-0 items-center gap-1 border-line bg-panel p-1.5 max-lg:justify-around max-lg:border-t lg:flex-col lg:border-r"
       >
+        <Link to="/" className={`${tab} text-fg-soft hover:bg-white/[0.06] hover:text-fg lg:mb-2`} title="All your maps">
+          <IngabeIcon className="size-6" />
+          Home
+        </Link>
         {TOOLS.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -163,7 +206,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
             title={drawer.active === id ? `Close ${label}` : label}
             onClick={() => drawer.toggle(id)}
           >
-            <Icon className="size-5" aria-hidden="true" />
+            <Icon className="size-5" />
             {label}
           </button>
         ))}
@@ -173,7 +216,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
         className={`${shown ? 'flex' : 'hidden'} min-h-0 flex-col border-line bg-canvas text-fg max-lg:max-h-[50vh] max-lg:rounded-t-[18px] max-lg:border-t lg:w-[380px] lg:border-r`}
       >
         <div className="flex shrink-0 items-center justify-between px-4 pt-3 pb-1">
-          <h2 className="m-0 text-[15px] font-semibold">{shown?.label}</h2>
+          <h2 className="m-0 text-[17px] font-semibold">{shown?.label}</h2>
           <button
             type="button"
             className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg"
