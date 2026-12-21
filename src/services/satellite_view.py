@@ -2,7 +2,7 @@
 
 Roger, 2026-11-22/23: when someone asks about their crops on any drone photo, Ingabe gives satellite NDVI
 that covers the whole photo, and soil moisture with it as a second layer of its own, and says what the two
-show together. This replaces the colour-only "Raster Context" hexagons for farm photos.
+show together. This replaces the colour-only hexagon view for farm photos.
 
 What was measured before this was written (the Cyampirita photo, 124 ha, 2026-11-23; memory note
 project_satellite_ndvi_soil_check_2026_11_23):

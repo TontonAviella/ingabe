@@ -312,7 +312,7 @@ async def analyze_raster_object_candidates(
                 "COG/preview-backed segmentation is the fast production path."
             )
 
-    visible_layer_name = _visible_review_layer_name(row["name"], args.target_classes)
+    visible_layer_name = review_layer_name(row["name"], args.target_classes)
 
     if args.render_map and result.get("status") == "success":
         engines = result.setdefault("engines", {})
@@ -484,13 +484,12 @@ async def analyze_raster_object_candidates(
     return result
 
 
-def _visible_review_layer_name(
-    source_layer_name: str, target_classes: list[str]
-) -> str:
+def review_layer_name(source_layer_name: str, target_classes: list[str]) -> str:
+    """What the layer of outlines found in a photo is called in the list of layers."""
     normalized = {str(value).strip().lower() for value in target_classes if value}
     if normalized and normalized <= {"building", "house", "roof"}:
-        return f"House/Roof Masks - {source_layer_name}"
-    return f"Feature Masks - {source_layer_name}"
+        return f"Houses found in {source_layer_name}"
+    return f"Outlines found in {source_layer_name}"
 
 
 async def _run_service_with_timeout(
