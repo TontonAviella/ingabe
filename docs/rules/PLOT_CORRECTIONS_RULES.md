@@ -18,23 +18,34 @@ not move the line of a field once it was kept, and could correct nothing in the 
 4. A field a person outlined (`field_taps`) is one more plot of the photo, said as "Field 7" everywhere. Inside a plot
    set it goes by `FIELDS_FROM` + its number, which no screen, file or question to Sage ever shows.
 5. No land is in two plots. A person's field takes its land out of every plot it lies on; a plot whose line a person
-   moved takes it out of the plots nobody touched. The largest piece left stays the plot, without strips under 2 m wide
-   beside the person's line (`SLIVER_M`): those are two lines that do not meet. With under a fifth of it left,
-   or under 100 m2 (`LEFT_OVER`, `drone_plots.MIN_PLOT_M2`), the person drew that plot: their outline stands for it.
-6. Two lines drawn along one edge never meet exactly. Outlines that share under 5% of the smaller one (`NEIGHBOUR`)
-   are neighbours: both keep their lines.
+   moved takes it out of the plots nobody touched, and out of those moved before it. What is left stays the plot, in
+   pieces when the field was drawn across it (the card says how many), without pieces under a twentieth of it (`PIECE`)
+   and strips under 2 m wide beside the person's line (`ground_area.SLIVER_M`): those are two lines that do not meet.
+   With under a fifth of it left, or under 100 m2 (`LEFT_OVER`, `drone_plots.MIN_PLOT_M2`), the person drew that plot:
+   their outline stands for it. Of a plot in pieces the line to move is that of the largest; the others stay.
+6. Two lines drawn along one edge never meet exactly. A plot and an outline that share under 5% of the smaller one
+   (`NEIGHBOUR`) are neighbours: both keep their lines. Two fields a person outlined never overlap: the line that is
+   drawn or moved later is cut where the other field begins (`field_taps._end_where_others_begin`), so they meet
+   exactly, and the screen says so when that took more than 5% of it. Land that is a field already, with under a fifth
+   outside it, is not kept again.
 7. A line moved on the map must still share ground with the outline before, within 500 m of it, and be at most 2 ha,
    or twice the size before (`field_taps.redrawn_line`). No spot has to stay inside: a plot that joins two fields can
    be drawn in to either. Loops the hand made are cut away and never handed back to the person to repair.
-8. A name follows the rules of a field's name (`field_taps.clean_name`), and two pieces of land never share one.
+8. A name follows the rules of a field's name (`field_taps.clean_name`), and no two pieces of land on the map share one:
+   a name in use is refused, whichever kind of land has it. A plot that was off the map while its name was given to
+   another (taken off, or under a field) comes back without it.
 9. Corrections belong to one photo layer and to one search for plots. A copy of the photo in another project has its
    own; a new search gives new outlines under the old numbers, so nothing carries over to it.
 10. If the photo cannot be read just then, the person's outline holds all the same and nothing is said to be measured
     in it; the next reading measures it.
 11. Who corrected a plot, and when, is kept with the correction and not sent to the screen.
-12. A correction starts no new paid survey (`drone_vision.survey_key`): the looks already paid for stay.
+12. A correction starts no new paid survey (`drone_vision.survey_key`): the looks already paid for stay. What was said or
+    seen of a plot counts only while the plot is on the map (`field_checks.of_plots`, `drone_vision.at_these`).
 13. In Fields every piece of land, found or outlined, opens the same card, from the list or from the land, with the
     same things a person can put right. Taking a found plot off asks nothing first: one tap does it, and the message it
     leaves, or the list under the plots, puts it back. Removing a person's own field cannot be undone, so that asks.
+
+14. With every plot taken off, each question that is answered plot by plot says so, and Fields still puts them back
+    (`drone_cards._no_plot`).
 
 The limits in rules 5 to 7 are choices, not measurements.

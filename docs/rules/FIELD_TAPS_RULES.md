@@ -54,7 +54,8 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    hurry is not lost work. The field keeps its number, name and crop. What was measured inside the old line goes: green
    cover is measured again in the background (never written if the line moves meanwhile), and the plants are counted
    again. Here no first tap has to stay inside; the limits are those of `redrawn_line`
-   (`PLOT_CORRECTIONS_RULES.md`, rule 7).
+   (`PLOT_CORRECTIONS_RULES.md`, rule 7). A line kept or moved over another field ends where that field begins
+   (rule 6 there): no land is in two fields.
 9b. Where the model gives no outline, or none that is right, the person draws the field: a square opens around their
    tap in the same tool, and they pull it to the edges. Kept with no pick, it is `by_hand` and has no model outline.
    Its tap counts as one the model did not serve (rule 10: `none_of_these`, or `no_outline`); leaving the drawing is
@@ -225,7 +226,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     The field keeps its number: the name is said with it ("Block A · field 7", `field_facts.name`) on the panel,
     the cards' labels and to Sage, and the number stays the label on the photo and in the cards' sentences. A name
     may not read as a field's number once the words for a field are taken off ("Field 8", "Block 3"), read like
-    a measurement (ha, m², %, plants, cover), repeat another field's name on the photo, or hold marks other than
+    a measurement (ha, m², %, plants, cover), repeat the name of another field or plot on the map, or hold marks other than
     letters, numbers, spaces and hyphens (so it cannot start a spreadsheet formula, hide a character, or close a
     quote in a question for Sage); it is at most 40 letters; an empty name takes it off. The panel's "Ask Sage"
     sends the field's number only: Sage reads the name from its own findings, as data. A document

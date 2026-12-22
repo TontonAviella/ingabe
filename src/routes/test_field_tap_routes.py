@@ -16,7 +16,18 @@ import pytest
 
 from src.database.pool import _build_postgres_url
 from src.dependencies.session import ServiceUserContext, verify_session_required
-from src.services import count_check, drone_plots, field_checks, field_prepare, field_taps, my_crop, photo_plots, plant_finder, plot_corrections
+from src.services import (
+    count_check,
+    drone_plots,
+    field_checks,
+    field_flights,
+    field_prepare,
+    field_taps,
+    my_crop,
+    photo_plots,
+    plant_finder,
+    plot_corrections,
+)
 from src.services.test_field_taps import CRS, GRID, NORTH, WEST, WINDOW_ARRAY, RecordedShapeModel, _tap
 from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
@@ -82,6 +93,9 @@ async def photo():
             await conn.execute("DELETE FROM user_mundiai_projects WHERE id = $1", ids["project"])
             for item in store.list_objects_v2(Bucket=bucket, Prefix=_store_folder(ids["key"]) + "/").get("Contents", []):
                 store.delete_object(Bucket=bucket, Key=item["Key"])
+            # the next test's photo has the same key: neither this one's file nor what was read in it may be its own
+            for key in (ids["key"], field_flights.file_day_key(ids["key"])):
+                store.delete_object(Bucket=bucket, Key=key)
     finally:
         await conn.close()
 
@@ -174,10 +188,15 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     # tap comes back as the outline to draw, smaller than the square
     assert crossed.status_code == 200 and crossed.json()["tidied"] is True
     assert 0 < crossed.json()["area_ha"] < measured.json()["area_ha"] and measured.json()["tidied"] is False
-    by_hand = await client.post(f"{base}/kept", json={**_json(_tap(60, 10), pick=0), "moved": square})
+    drawn = {**_json(_tap(60, 10), pick=0), "moved": square}
+    again = await client.post(f"{base}/kept", json=drawn)  # the same land as the one just kept
+    assert again.status_code == 422, again.text
+    assert again.json()["detail"] == "This land is in Field 1 already. Move that field's line first."
+    assert (await client.delete(f"{base}/kept/{kept.json()['id']}")).status_code == 200
+    by_hand = await client.post(f"{base}/kept", json=drawn)
     assert by_hand.status_code == 200, by_hand.text
     assert by_hand.json()["by_hand"] is True and by_hand.json()["area_ha"] == measured.json()["area_ha"]
-    assert (await client.delete(f"{base}/kept/{by_hand.json()['id']}")).status_code == 200
+    assert "cut_by" not in by_hand.json()  # it has its land to itself
 
     turned = await client.post(f"{base}/turned-down", json={**_json(_tap(60, 10)), "reason": "none_of_these"})
     assert turned.status_code == 200, turned.text
@@ -187,7 +206,7 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     assert state["turned_down"] == 1 and len(state["kept"]) == 1
 
     assert (await client.delete(f"{base}/kept/nope")).status_code == 404
-    assert (await client.delete(f"{base}/kept/{kept.json()['id']}")).status_code == 200
+    assert (await client.delete(f"{base}/kept/{by_hand.json()['id']}")).status_code == 200
     assert (await client.get(base)).json()["kept"] == []
 
 
@@ -214,60 +233,125 @@ async def test_a_kept_fields_line_is_moved_and_a_field_is_drawn_by_the_person(cl
     assert away.status_code == 422 and "no longer touches" in away.json()["detail"]
     assert (await client.put(f"{base}/kept/nope/line", json={"moved": _ring(62, 0)})).status_code == 404
     assert (await client.post(f"{base}/moved-line", json={"moved": _ring(62, 0)})).status_code == 422  # moved from what?
+    # an outline that is no outline is refused as it comes in: a corner off the globe, a line of three points, too many
+    ring = kept["geometry"]["coordinates"][0]
+    for bad in ([[*ring[:-1], [200, -2], ring[0]]], [ring[:3]], [[ring[0]] * 5_001], []):
+        was = {"type": "Polygon", "coordinates": bad}
+        assert (await client.post(f"{base}/moved-line", json={"was": was, "moved": _ring(62, 0)})).status_code == 422
 
-    drawn = await client.post(f"{base}/kept", json={**_json(_tap(90, 10)), "moved": _ring(85, 0)})  # with no pick
+    # drawn with no pick, over the edge of the first: it ends where that one begins, and is told so once
+    drawn = await client.post(f"{base}/kept", json={**_json(_tap(90, 10)), "moved": _ring(78, 0, wide=27)})
     assert drawn.status_code == 200, drawn.text
     assert drawn.json()["by_hand"] is True and drawn.json()["number"] == 2 and "model_geometry" not in drawn.json()
+    assert drawn.json()["cut_by"] == 1 and drawn.json()["area_ha"] == pytest.approx(0.046, abs=0.001)  # 82 to 105 m
+    rows = (await client.get(base)).json()["kept"]
+    assert [row["area_ha"] for row in rows] == [moved.json()["area_ha"], drawn.json()["area_ha"]]
+    assert not any("cut_by" in row for row in rows)
     _as(VIEWER)
     assert (await client.put(line, json={"moved": _ring(60, 0)})).status_code in (403, 404)
+    measuring = {"was": kept["geometry"], "moved": _ring(62, 0)}
+    assert (await client.post(f"{base}/moved-line", json=measuring)).status_code in (403, 404)  # work for a line they cannot keep
+
+
+@pytest.fixture
+def found_plots(client):
+    """Two plots Ingabe found on a photo: Plot 1 in its first 20 m, Plot 2 from 40 m to 60 m east. Gives the plots as every
+    answer and download has them, by what each is called."""
+    kept = []
+
+    def find(ids):
+        features = [{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[*_ring(east, 0), _ring(east, 0)[0]]]},
+                     "properties": {"number": number, "name": None, "area_ha": 0.04, "greenness": 0.1, "bare_share": 0.1,
+                                    "group": drone_plots.UNKNOWN, "confidence": 0.5, "lon": 30.0, "lat": -2.0}}
+                    for number, east in ((1, 0), (2, 40))]
+        found = drone_plots.PlotSet(geojson={"type": "FeatureCollection", "features": features}, found_at=RUN_TAG, seconds=1.0,
+                                    source="found", read_m_per_px=0.5)
+        get_s3_client().put_object(Bucket=get_bucket_name(), Key=drone_plots._store_key(ids["key"]), Body=drone_plots._to_json(found))
+        checks = (field_checks.plot_set_id(ids["key"], found), field_checks.outlined_set_id(ids["key"], ids["layer"]))
+        kept.extend([drone_plots._store_key(ids["key"]), plot_corrections._key(ids["key"], ids["layer"], RUN_TAG),
+                     *(field_checks._key(ids["project"], plot_set) for plot_set in checks)])
+
+        async def plots():
+            answer = await client.get(f"/api/layer/{ids['layer']}/plots.geojson")
+            assert answer.status_code == 200, answer.text
+            return {f["properties"]["tag"]: f["properties"] for f in answer.json()["features"]}
+
+        return plots
+
+    yield find
+    for key in kept:
+        get_s3_client().delete_object(Bucket=get_bucket_name(), Key=key)
 
 
 @pytest.mark.anyio
-async def test_a_person_puts_the_plots_ingabe_found_right(client, photo, taps_on):
+async def test_a_person_puts_the_plots_ingabe_found_right(client, photo, taps_on, found_plots):
     ids = await photo()
-    store, bucket = get_s3_client(), get_bucket_name()
-    features = [{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[*_ring(east, 0), _ring(east, 0)[0]]]},
-                 "properties": {"number": number, "name": None, "area_ha": 0.04, "greenness": 0.1, "bare_share": 0.1,
-                                "group": drone_plots.UNKNOWN, "confidence": 0.5, "lon": 30.0, "lat": -2.0}}
-                for number, east in ((1, 0), (2, 40))]
-    found = drone_plots.PlotSet(geojson={"type": "FeatureCollection", "features": features}, found_at=RUN_TAG, seconds=1.0,
-                                source="found", read_m_per_px=0.5)
-    store.put_object(Bucket=bucket, Key=drone_plots._store_key(ids["key"]), Body=drone_plots._to_json(found))
+    plots = found_plots(ids)
     plot = f"/api/layer/{ids['layer']}/plots"
+    _as(VIEWER)
+    assert (await client.patch(f"{plot}/1", json={"off": True})).status_code in (403, 404)
+    _as(ids["owner"])
+    assert list(await plots()) == ["1", "2"]
+    assert (await client.patch(f"{plot}/1", json={"off": True})).status_code == 200
+    assert list(await plots()) == ["2"]  # no field, so in no download and no answer
+    assert (await client.post(f"{plot}/1/check", json={"crop": "beans"})).status_code == 404  # nothing is said of it either
+    assert (await client.patch(f"{plot}/1", json={"off": False})).status_code == 200
+    moved = await client.patch(f"{plot}/2", json={"line": _ring(40, 0, wide=10), "name": "Kwa Mama"})
+    assert moved.status_code == 200, moved.text
+    now = await plots()
+    # the photo itself is not in this store: the person's line holds all the same, with nothing measured inside it
+    assert now["Kwa Mama"]["area_ha"] == pytest.approx(0.02, rel=0.05) and now["Kwa Mama"]["greenness"] is None
+    assert now["1"]["area_ha"] == 0.04
+    assert (await client.patch(f"{plot}/2", json={"line": None, "name": None})).status_code == 200
+    assert (await plots())["2"]["area_ha"] == 0.04
+    away = await client.patch(f"{plot}/2", json={"line": _ring(300, 300)})
+    assert away.status_code == 422 and "no longer touches" in away.json()["detail"]
+    assert (await client.patch(f"{plot}/2", json={"name": "Plot 9"})).status_code == 422
+    assert (await client.patch(f"{plot}/9", json={"off": True})).status_code == 404
+    # what grows there is said, and taken off again
+    said = await client.post(f"{plot}/2/check", json={"crop": "beans"})
+    assert said.status_code == 200 and said.json()["checks"] == 1, said.text
+    assert (await client.post(f"{plot}/2/check", json={"crop": None})).json()["checks"] == 0
 
-    async def plots():
-        answer = await client.get(f"{plot}.geojson")
-        assert answer.status_code == 200, answer.text
-        return {f["properties"]["tag"]: f["properties"] for f in answer.json()["features"]}
 
-    try:
-        _as(VIEWER)
-        assert (await client.patch(f"{plot}/1", json={"off": True})).status_code in (403, 404)
-        _as(ids["owner"])
-        assert list(await plots()) == ["1", "2"]
-        assert (await client.patch(f"{plot}/1", json={"off": True})).status_code == 200
-        assert list(await plots()) == ["2"]  # no field, so in no download and no answer
-        assert (await client.patch(f"{plot}/1", json={"off": False})).status_code == 200
-        moved = await client.patch(f"{plot}/2", json={"line": _ring(40, 0, wide=10), "name": "Kwa Mama"})
-        assert moved.status_code == 200, moved.text
-        now = await plots()
-        # the photo itself is not in this store: the person's line holds all the same, with nothing measured inside it
-        assert now["Kwa Mama"]["area_ha"] == pytest.approx(0.02, rel=0.05) and now["Kwa Mama"]["greenness"] is None
-        assert now["1"]["area_ha"] == 0.04
-        assert (await client.patch(f"{plot}/2", json={"line": None, "name": None})).status_code == 200
-        assert (await plots())["2"]["area_ha"] == 0.04
-        away = await client.patch(f"{plot}/2", json={"line": _ring(300, 300)})
-        assert away.status_code == 422 and "no longer touches" in away.json()["detail"]
-        assert (await client.patch(f"{plot}/2", json={"name": "Plot 9"})).status_code == 422
-        assert (await client.patch(f"{plot}/9", json={"off": True})).status_code == 404
-        # what grows there is said, and taken off again
-        said = await client.post(f"{plot}/2/check", json={"crop": "beans"})
-        assert said.status_code == 200 and said.json()["checks"] == 1, said.text
-        assert (await client.post(f"{plot}/2/check", json={"crop": None})).json()["checks"] == 0
-    finally:
-        for key in (drone_plots._store_key(ids["key"]), plot_corrections._key(ids["key"], ids["layer"], RUN_TAG),
-                    field_checks._key(ids["project"], field_checks.plot_set_id(ids["key"], found))):
-            store.delete_object(Bucket=bucket, Key=key)
+@pytest.mark.anyio
+@pytest.mark.parametrize("pick", [None, 0], ids=["drawn", "from a tap"])
+async def test_a_field_among_the_plots_has_its_own_land_name_and_crop_and_gives_the_land_back(client, photo, taps_on, found_plots,
+                                                                                              monkeypatch, pick):
+    from src.services import drone_vision
+
+    monkeypatch.setattr(drone_vision, "closeup_of_plot", lambda url, feature: b"jpg")
+    ids = await photo()
+    plots = found_plots(ids)
+    plot, taps = f"/api/layer/{ids['layer']}/plots", f"/api/layer/{ids['layer']}/field-taps"
+    _as(ids["owner"])
+    # from the middle of Plot 1 over the whole of Plot 2: that plot is this field now
+    drawn = await client.post(f"{taps}/kept", json={**_json(_tap(60, 10), pick=pick), "moved": _ring(10, 0, wide=51)})
+    assert drawn.status_code == 200, drawn.text
+    assert sorted(await plots()) == ["1", "Field 1"]
+    # its line moved back off it: Plot 2 is there again, and Plot 1 has the half beside the field
+    assert (await client.put(f"{taps}/kept/{drawn.json()['id']}/line", json={"moved": _ring(10, 0, wide=25)})).status_code == 200
+    now = await plots()
+    assert {tag: props["area_ha"] for tag, props in now.items()} == {
+        "1": pytest.approx(0.02, abs=0.001), "2": 0.04, "Field 1": pytest.approx(0.05, abs=0.001)}
+
+    # one name for one piece of land, whichever kind it is
+    name = f"{taps}/kept/{drawn.json()['id']}/name"
+    assert (await client.patch(f"{plot}/2", json={"name": "Kwa Mama"})).status_code == 200
+    refused = await client.put(name, json={"name": "kwa mama"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "Plot 2 already has this name."
+    assert (await client.put(name, json={"name": "Nursery"})).status_code == 200
+    refused = await client.patch(f"{plot}/1", json={"name": "nursery"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "Field 1 already has this name."
+
+    # what grows in the field is one answer, whether said among the plots or in Fields
+    said = await client.post(f"{plot}/{drone_plots.FIELDS_FROM + 1}/check", json={"crop": "beans", "also": ["maize"]})
+    assert said.status_code == 200, said.text
+    (field,) = (await client.get(taps)).json()["kept"]
+    assert field["facts"]["crops"] == ["beans", "maize"] and field["facts"]["name"] == "Nursery · field 1"
+
+    assert (await client.delete(f"{taps}/kept/{field['id']}")).status_code == 200
+    assert {tag: props["area_ha"] for tag, props in (await plots()).items()} == {"1": 0.04, "Kwa Mama": 0.04}
 
 
 @pytest.mark.anyio
@@ -597,8 +681,6 @@ async def test_the_photos_own_file_is_asked_for_its_day_and_the_reader_decides(c
     from rasterio.io import MemoryFile
     from rasterio.transform import from_origin
 
-    from src.services import field_flights
-
     # other tests' photos share this one's storage key and have no file: their failed read must not hold this one off
     monkeypatch.setattr(field_flights, "FILE_DAY_RETRY_SECONDS", 0)
     ids = await photo()
@@ -617,8 +699,6 @@ async def test_the_photos_own_file_is_asked_for_its_day_and_the_reader_decides(c
     assert (await client.put(asked, json={"day": state["file_day"]["day"]})).json() == {"flown_on": "2026-03-16"}
     # the reader's word now; nothing offered
     assert (await client.get(asked)).json() == {"flown_on": "2026-03-16", "said": "16 March 2026", "file_day": None}
-    # what the file said is kept by the photo's key, which other tests reuse: it is taken away again
-    get_s3_client().delete_object(Bucket=get_bucket_name(), Key=field_flights.file_day_key(ids["key"]))
 
 
 @pytest.mark.anyio
@@ -626,8 +706,6 @@ async def test_the_file_as_it_was_added_is_read_before_the_apps_copy_and_a_failu
         client, photo, taps_on, monkeypatch):
     from rasterio.io import MemoryFile
     from rasterio.transform import from_origin
-
-    from src.services import field_flights
 
     monkeypatch.setattr(field_flights, "FILE_DAY_RETRY_SECONDS", 0)
     ids = await photo()

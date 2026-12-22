@@ -31,6 +31,7 @@ from src.services import (
     photo_inspections,
     photo_plots,
     plant_finder,
+    plot_corrections,
     record_links,
 )
 from src.structures import async_read_conn, get_async_db_connection
@@ -61,11 +62,14 @@ class KeepIn(TapsIn):
     moved: Optional[HandLine] = None  # with no pick: the reader drew the field themselves around their tap
 
 
+Spot = tuple[Annotated[float, Field(ge=-180, le=180)], Annotated[float, Field(ge=-90, le=90)]]
+
+
 class OutlineIn(BaseModel):
-    """An outline as the map holds it (a GeoJSON polygon: its line first, then the fields inside it)."""
+    """An outline as the map holds it (a GeoJSON polygon: its line first, then the fields inside it, each closed)."""
 
     type: Literal["Polygon"]
-    coordinates: list[list[Corner]] = Field(min_length=1, max_length=50)
+    coordinates: list[Annotated[list[Spot], Field(min_length=4, max_length=5_000)]] = Field(min_length=1, max_length=50)
 
 
 class MovedLineIn(BaseModel):
@@ -397,7 +401,7 @@ async def keep_field_outline(body: KeepIn, layer: MapLayer = Depends(edit_layer)
 
 
 @router.post("/layer/{layer_id}/field-taps/moved-line", operation_id="measure_moved_field_line")
-async def measure_moved_field_line(body: MovedLineIn, layer: MapLayer = Depends(get_layer),
+async def measure_moved_field_line(body: MovedLineIn, layer: MapLayer = Depends(edit_layer),
                                    session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """The area of an outline whose line the reader moved by hand, or why it cannot be an outline."""
     await _photo_key(layer)
@@ -461,8 +465,9 @@ async def name_field_outline(outline_id: str, body: NameIn, layer: MapLayer = De
     panel, the cards and to Sage, and a document that uses the same name is offered for the field, never linked."""
     key = await _photo_key(layer)
     try:
-        row = await field_taps.name_field(await get_async_s3_client(), get_bucket_name(), key, layer.layer_id,
-                                          outline_id, body.name)
+        s3, bucket = await get_async_s3_client(), get_bucket_name()
+        row = await plot_corrections.name_field(s3, bucket, key, layer.layer_id, await photo_context.cog_url(
+            s3, bucket, layer.metadata_dict or {}), outline_id, body.name)
     except field_taps.TapError as e:
         raise HTTPException(422, str(e)) from None
     if row is None:

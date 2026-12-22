@@ -15,7 +15,7 @@ from pyproj import Transformer
 from shapely.geometry import box, mapping, shape
 from shapely.ops import transform as reproject
 
-from src.services import drone_plots, field_facts, field_taps, ground_area, plot_corrections
+from src.services import drone_cards, drone_plots, field_facts, field_taps, ground_area, plot_corrections
 from src.services.test_drone_plots import X0, Y0, _outlines_wgs84, photo  # noqa: F401  (photo is a fixture)
 from src.services.test_farm_records import _FakeS3
 
@@ -123,6 +123,38 @@ def test_a_thin_strip_beside_a_persons_line_is_not_kept_as_land_of_the_plot(farm
     assert farm.by_name()["Plot 1"]["area_ha"] == pytest.approx(0.64 - 0.259, abs=0.0015)
 
 
+def test_a_field_drawn_across_a_plot_leaves_both_its_ends(farm):
+    farm.outline(_land(30, 0, 20, 100))  # across the middle of Plot 1: 20 m of it to the west, 40 m to the east
+    plots = farm.by_name()
+    left = plots["Plot 1"]
+    assert left["area_ha"] == pytest.approx(0.16 + 0.32, rel=0.02) and left["pieces"] == 2 and left["gave_to"] == ["Field 1"]
+    assert drone_cards._size_note(left) == "In 2 pieces, without the land in Field 1"
+    assert left["bare_share"] is not None  # both are measured
+    whole = next(f for f in farm.plots().geojson["features"] if f["properties"]["number"] == 1)
+    assert [round(ground_area.area_ha(piece), 2) for piece in shape(whole["geometry"]).geoms] == [0.32, 0.16]  # largest first
+
+    farm.say(1, line=_ring(_land(50, 10, 40, 60)))  # the line of its largest piece is moved: the other one stays as it is
+    left = farm.by_name()["Plot 1"]
+    assert left["area_ha"] == pytest.approx(0.16 + 0.24, rel=0.02) and left["pieces"] == 2 and left["line"] == "yours"
+
+    farm.outline(_land(30, 0, 20, 100), _land(8, 8, 22, 84))  # and then that one is outlined too
+    left = farm.by_name()["Plot 1"]
+    assert left["area_ha"] == pytest.approx(0.24, rel=0.02) and "pieces" not in left and left["gave_to"] == ["Field 2"]
+
+
+def test_of_two_lines_moved_over_the_same_land_the_later_one_has_it(farm):
+    for first, then in ((1, 2), (2, 1)):
+        lines = {1: _land(10, 10, 110, 80), 2: _land(80, 10, 110, 80)}  # 40 m of it in both
+        for number in (1, 2):
+            farm.say(number, line=None)
+        farm.say(first, line=_ring(lines[first]))
+        farm.say(then, line=_ring(lines[then]))
+        plots = farm.by_name()
+        assert plots[f"Plot {then}"]["area_ha"] == pytest.approx(0.88, rel=0.02) and "gave_to" not in plots[f"Plot {then}"]
+        assert plots[f"Plot {first}"]["area_ha"] == pytest.approx(0.56, rel=0.02)
+        assert plots[f"Plot {first}"]["gave_to"] == [f"Plot {then}"] and plots[f"Plot {first}"]["line"] == "yours"
+
+
 def test_two_lines_along_one_edge_leave_both_plots_as_they_are(farm):
     farm.outline(_land(10, 189, 80, 40))  # south of Plot 4, drawn 1 m over its edge
     plots = farm.by_name()
@@ -155,6 +187,32 @@ def test_a_name_is_said_everywhere_and_measures_nothing_again(farm):
         farm.say(6, name="Nursery")
     assert farm.say(4, name="")
     assert "Plot 4" in farm.by_name()
+
+
+def test_no_two_pieces_of_land_have_one_name(farm):
+    farm.outline(_land(230, 130, 40, 40))
+    farm.say(4, name="Kwa Mama")
+
+    def name_field(name: str):
+        return asyncio.run(plot_corrections.name_field(farm.s3, "b", KEY, LAYER, farm.url, "f1", name))
+
+    with pytest.raises(field_taps.TapError, match="Plot 4 already has this name"):
+        name_field("kwa mama")
+    assert name_field("Nursery")["name"] == "Nursery" and name_field("nursery")["name"] == "nursery"  # its own, said anew
+    with pytest.raises(field_taps.TapError, match="Field 1 already has this name"):
+        farm.say(5, name="Nursery")
+
+    farm.say(4, off=True)  # off the map, so its name is free, and goes to the land that is there
+    farm.say(5, name="Kwa Mama")
+    farm.say(4, off=False)
+    assert {"Kwa Mama · plot 5", "Plot 4"} <= set(farm.by_name())
+    farm.say(5, name="")
+    assert {"Kwa Mama · plot 4", "Plot 5"} <= set(farm.by_name())  # its name was only waiting
+
+    farm.outline(_land(8, 108, 84, 84), names=("Kwa Mama",))  # a field drawn over all of Plot 4 has its name too
+    assert "Kwa Mama · field 1" in farm.by_name() and not any("plot 4" in name.lower() for name in farm.by_name())
+    farm.outline(_land(8, 108, 30, 84), names=("Kwa Mama",))  # drawn in to a part of it, Plot 4 is back beside it
+    assert {"Kwa Mama · field 1", "Plot 4"} <= set(farm.by_name())
 
 
 def test_a_plot_keeps_what_was_said_of_it_when_another_thing_is_said(farm):

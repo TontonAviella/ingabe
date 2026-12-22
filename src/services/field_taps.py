@@ -66,6 +66,8 @@ MAX_LINE_REACH_M = 500  # no corner of a hand-moved line may lie further than th
 MAX_MOVED_HA = 2.0  # a hand-moved outline larger than this is refused: about three times the largest field measured
 MAX_TURNED_DOWN_ROWS = 2000  # turned-down taps kept in full; older ones stay in the count only
 MAX_LINE_POINTS = 600  # a hand-moved line with more points than this is refused
+OWN_LAND = 0.2  # of an outline outside every other field: with less than this, the land is another field's
+SAME_EDGE = 0.05  # of an outline, shared with a neighbour: up to this, two lines drawn along one edge, and nothing to say
 SAME_OUTLINE = 0.9  # two choices that overlap this much are one outline shown twice; the later one is dropped
 EDGE_CHOICE_M = 120.0  # a first-tap choice with this much of itself on the window's border is left out (Test 76)
 SIMPLIFY_M = 0.25  # about two pixels of a window: corners stay, the staircase of pixels goes
@@ -730,6 +732,28 @@ def _take_line(row: dict[str, Any], own: dict[str, Any]) -> None:
         row["model_overlap"] = _overlap(row["model_geometry"], own["geometry"])
 
 
+def _end_where_others_begin(row: dict[str, Any], others: Sequence[dict[str, Any]]) -> Optional[int]:
+    """Cut a field's outline where the other fields begin, so that no land is in two: two lines drawn along one edge then
+    meet exactly there. The number of the field it was cut by when that took more than the hair's breadth two such lines
+    differ by, to say so; TapError when hardly any of the land is left to it."""
+    outline = make_valid(shape(row["geometry"]))
+    lat = outline.representative_point().y
+    drawn = ground_area.in_metres(outline, lat)
+    fields = {other["number"]: ground_area.in_metres(make_valid(shape(other["geometry"])), lat) for other in others}
+    shared = {number: drawn.intersection(field).area for number, field in fields.items()}
+    on = [number for number, area in shared.items() if area >= 0.1]  # square metres: less is only rounding
+    if not on:
+        return None
+    most = max(on, key=lambda number: shared[number])
+    left = ground_area.beside(drawn, [fields[number] for number in on])
+    if not left or left[0].area < OWN_LAND * drawn.area:
+        raise TapError(f"This land is in Field {most} already. Move that field's line first.")
+    cut = ground_area.in_degrees(left[0], lat)
+    row.update(geometry=mapping(cut), area_ha=round(ground_area.area_ha(cut), 3))
+    row.pop("green_cover", None)  # it was read inside the line as it was drawn; it is read again in the background
+    return most if shared[most] >= SAME_EDGE * drawn.area else None
+
+
 async def move_line(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str,
                     ring: Sequence[Sequence[float]], user_id: str) -> Optional[dict[str, Any]]:
     """Move a kept field's line by hand to its true edge; None when there is no such field. It keeps its number, its
@@ -741,11 +765,12 @@ async def move_line(s3: Any, bucket: str, photo_key: str, layer_id: str, outline
         if row is None:
             return None
         _take_line(row, await asyncio.to_thread(redrawn_line, ring, row["geometry"]))
+        cut_by = await asyncio.to_thread(_end_where_others_begin, row, [r for r in rows if r is not row])
         row.update(centre=_centre(row["geometry"]), moved_by=user_id,
                    moved_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         row.pop("green_cover", None)
         await _store_kept(s3, bucket, photo_key, layer_id, rows, following)
-    return row
+    return row if cut_by is None else {**row, "cut_by": cut_by}
 
 
 async def keep(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: Sequence[Tap], pick: Optional[int],
@@ -788,9 +813,10 @@ async def keep(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: Sequen
         rows, number = await _kept_record(s3, bucket, photo_key, layer_id)
         if len(rows) >= MAX_KEPT_FIELDS:
             raise TapError(f"This photo already has {MAX_KEPT_FIELDS} outlined fields. Remove one to keep another.")
+        cut_by = await asyncio.to_thread(_end_where_others_begin, row, rows)
         row.update(number=number, centre=_centre(row["geometry"]))
         await _store_kept(s3, bucket, photo_key, layer_id, rows + [row], number + 1)
-    return row
+    return row if cut_by is None else {**row, "cut_by": cut_by}
 
 
 async def remove(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str) -> bool:
