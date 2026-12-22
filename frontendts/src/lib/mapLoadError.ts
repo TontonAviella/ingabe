@@ -23,6 +23,22 @@ export function serverFailureMessage(status: number): string {
   return `Part of the map did not load (the server answered ${status}). Move the map to try again.`;
 }
 
+/** The line for a layer the server could not draw: too slow (502), or a query no map can show (422, 500). */
+export function layerFailureMessage(status: number): string {
+  if (status === 502) return 'This layer is taking long to load. Zoom in, or try again in a moment.';
+  return "This layer can't be drawn as it is. Ask Sage to make it again.";
+}
+
+/** A piece of the map that failed for a reason only its makers can use: the reason goes to telemetry. */
+export const PART_NOT_LOADED = 'Part of the map did not load. Move the map to try again.';
+
+/** The line when there is no map at all, from what the map program said. */
+export function noMapMessage(reason: string): string {
+  if (/webgl/i.test(reason))
+    return "This browser can't draw the map. Turn on graphics acceleration in its settings, or open Ingabe in another browser.";
+  return 'The map did not open. Refresh the page to try again.';
+}
+
 /** A request of the app (not a map tile) that got no answer. */
 export const NO_CONNECTION_TRY_AGAIN = 'No connection. Try again when it returns.';
 

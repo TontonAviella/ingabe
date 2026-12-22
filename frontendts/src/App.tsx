@@ -1,14 +1,16 @@
 import { cogProtocol } from '@geomatico/maplibre-cog-protocol';
 import maplibregl from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { IndustryGate, YourIndustry } from '@/components/IndustryGate';
 import { hasMapRail } from '@/components/MapDrawer';
 import { HomeLink, RAIL } from '@/components/Rail';
+import { TroubleBox } from '@/components/Trouble';
 import { Toaster } from '@/components/ui/sonner';
 import { ProjectsProvider } from './contexts/ProjectsContext';
+import { useOffline } from './hooks/useOffline';
 import './App.css';
 import { AccountMenu, OptionalAuth, OrgSwitcher, Provider, RequireAuth, useIsSignedOut } from '@mundi/ee';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -49,14 +51,23 @@ function AppRail({ here }: { here: string }) {
   );
 }
 
-/** A page beside its rail; on phones and upright tablets above it. */
+/** A page beside its rail; on phones and upright tablets above it. Without a connection the page says so at its top; a
+ * map says it itself, under the farm's name (MapLibreMap). */
 function Page({ children }: React.PropsWithChildren) {
   const { pathname } = useLocation();
   const own = hasMapRail(pathname);
+  const offline = useOffline() && !own;
   return (
     <div className={`flex min-h-svh w-full ${own ? '' : 'max-lg:flex-col-reverse'}`}>
       {own ? null : <AppRail here={pathname} />}
-      <main className="flex min-w-0 grow">{children}</main>
+      <main className={`flex min-w-0 grow ${offline ? 'flex-wrap content-start' : ''}`}>
+        {offline && (
+          <div className="w-full p-3 pb-0">
+            <TroubleBox>No connection. This page may be out of date until it returns.</TroubleBox>
+          </div>
+        )}
+        {children}
+      </main>
     </div>
   );
 }
@@ -146,31 +157,10 @@ const queryClient = new QueryClient({
   },
 });
 
-function OfflineBanner() {
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  useEffect(() => {
-    const goOffline = () => setIsOffline(true);
-    const goOnline = () => setIsOffline(false);
-    window.addEventListener('offline', goOffline);
-    window.addEventListener('online', goOnline);
-    return () => {
-      window.removeEventListener('offline', goOffline);
-      window.removeEventListener('online', goOnline);
-    };
-  }, []);
-  if (!isOffline) return null;
-  return (
-    <div className="pointer-events-none fixed top-0 left-0 right-0 z-[9999] bg-destructive text-canvas text-center py-2 text-sm font-medium">
-      You are offline. Some features may be unavailable.
-    </div>
-  );
-}
-
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Provider>
-        <OfflineBanner />
         <AppContent />
         {/* at the top: at the bottom of a map it lies on the question box */}
         {/* under the name of the map, which stands at the top */}

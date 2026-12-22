@@ -174,6 +174,7 @@ import VersionVisualization from '@/components/VersionVisualization';
 import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
+import { useOffline } from '@/hooks/useOffline';
 import { outlineFill } from '@/hooks/useOutlines';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
@@ -188,7 +189,15 @@ import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
 import { hideInStyle, isHiddenSource } from '../lib/layerVisibility';
 import { isServerTileFailure, reportMapHealth, stopWatchingGraphics, watchGraphics } from '../lib/mapHealth';
-import { isConnectionFailure, NO_CONNECTION, serverFailureMessage } from '../lib/mapLoadError';
+import {
+  isConnectionFailure,
+  layerFailureMessage,
+  NO_CONNECTION,
+  noMapMessage,
+  PART_NOT_LOADED,
+  refusedWithoutWords,
+  serverFailureMessage,
+} from '../lib/mapLoadError';
 import { serverError } from '../lib/serverError';
 import type {
   Conversation,
@@ -349,6 +358,7 @@ export default function MapLibreMap({
   const [pickedPlot, setPickedPlot] = useState<{ name: string; about: string } | null>(null);
   const picked = pickedField ?? pickedPlot;
   const [photoAsks, setPhotoAsks] = useState<AskSage[] | null>(null);
+  const [noMap, setNoMap] = useState<string | null>(null); // why this browser shows no map at all
   const [place, setPlace] = useState<string[]>([]);
   const borders = useKeptSwitch('mundi.adminOutlines', true);
   const hills = useKeptSwitch('mundi.terrain3d', false);
@@ -966,6 +976,7 @@ export default function MapLibreMap({
       };
 
       const newMap = new MLMap(mapOptions);
+      setNoMap(null);
       localMapRef.current = newMap;
       watchGraphics(newMap.getCanvas());
       if (mapRef.current !== undefined) {
@@ -1117,7 +1128,7 @@ export default function MapLibreMap({
               map_id: mapId,
               http_status: e.error.status,
             });
-            addError('Session expired. Please refresh the page to sign in again.', true);
+            addError(refusedWithoutWords(401), true);
             return;
           }
           // Non-auth 4xx errors: show the user the message
@@ -1128,23 +1139,15 @@ export default function MapLibreMap({
               source_id: 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : null,
               http_status: e.error.status,
             });
-            // Read the body of the error
+            // the server's own words for a reader; anything else (a gateway's page, a list of faults) is not for one
             (async () => {
-              const bodyStr = await e.error.body.text();
+              let detail: unknown;
               try {
-                const bodyObj = JSON.parse(bodyStr);
-
-                if ('detail' in bodyObj) {
-                  const detail = bodyObj.detail;
-                  addError(typeof detail === 'string' ? detail : JSON.stringify(detail), true);
-                } else if ('message' in bodyObj && bodyObj['message'] === 'try refresh token') {
-                  addError('Session expired, please refresh the page', true);
-                } else {
-                  addError(bodyStr, true);
-                }
-              } catch {
-                addError(bodyStr, true);
+                detail = JSON.parse(await e.error.body.text()).detail;
+              } catch (why) {
+                console.warn('A refused map request gave no words', why);
               }
+              addError(typeof detail === 'string' ? detail : serverFailureMessage(e.error.status), true);
             })();
           } else if (e.error.status == 502 && e.error.message.indexOf('.mvt') !== -1) {
             // This just means database is slow
@@ -1155,7 +1158,7 @@ export default function MapLibreMap({
               source_id: sourceId,
               http_status: e.error.status,
             });
-            addError('PostGIS query took 60+ seconds, database might be overloaded', true, sourceId);
+            addError(layerFailureMessage(502), true, sourceId);
           } else if (e.error.status == 422 && e.error.message.indexOf('.mvt') !== -1) {
             // Layer query is structurally incompatible with vector tile rendering
             // (e.g. non-integer id column, invalid geometry). Actionable by the user.
@@ -1166,7 +1169,7 @@ export default function MapLibreMap({
               source_id: sourceId,
               http_status: e.error.status,
             });
-            addError("This layer's query is incompatible with the map renderer. Ask Sage to recreate it.", true, sourceId);
+            addError(layerFailureMessage(422), true, sourceId);
           } else if (e.error.status == 500 && e.error.message.indexOf('.mvt') !== -1) {
             // Potentially an error with the query
             const sourceId = 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : undefined;
@@ -1176,7 +1179,7 @@ export default function MapLibreMap({
               source_id: sourceId,
               http_status: e.error.status,
             });
-            addError('PostGIS query errored while executing, either re-create a new query or contact support', true, sourceId);
+            addError(layerFailureMessage(500), true, sourceId);
           } else {
             // Unknown type of error?
             trackError('map_renderer_error', e.error, {
@@ -1206,7 +1209,7 @@ export default function MapLibreMap({
                 source_id: sourceId,
                 http_status: code,
               });
-              addError('Vector tiles are still generating. Please refresh in a moment. This will take 2-3 minutes.', true, sourceId);
+              addError('This layer is still being prepared. It takes 2 to 3 minutes: refresh the page then.', true, sourceId);
               return;
             }
             if (code === 403) {
@@ -1250,7 +1253,8 @@ export default function MapLibreMap({
             map_id: mapId,
             source_id: sourceId,
           });
-          addError('Error loading map data: ' + (msg ?? 'Unknown error'), true, sourceId);
+          console.error('Map error:', msg, sourceId);
+          addError(PART_NOT_LOADED, true, sourceId);
         }
       });
 
@@ -1274,7 +1278,7 @@ export default function MapLibreMap({
         project_id: project.id,
         map_id: mapId,
       });
-      addError('Failed to initialize map: ' + (err instanceof Error ? err.message : String(err)), true);
+      setNoMap(noMapMessage(err instanceof Error ? err.message : String(err)));
     }
   }, [addError, pointCloudLayers, createPointCloudLayer, mapRef]); // listen to point cloud layers
 
@@ -1870,6 +1874,10 @@ export default function MapLibreMap({
   const criticalErrors = errors.filter((e) => e.shouldOverrideMessages);
   // where they are said: see the strip on the map below
   const errorsOnMap = oneDrawer ? drawer.active !== 'sage' : narrowScreen;
+  // While the browser knows it has no connection that is one line on the map, for as long as it is so: what then fails to
+  // load fails for that reason and is not said again.
+  const offline = useOffline();
+  const troubles = offline ? criticalErrors.filter((e) => e.message !== NO_CONNECTION) : criticalErrors;
 
   // The chat as the photo screen sees it: it asks Sage here and shows the answer next to the photo.
   const sageLink: SageLink = {
@@ -1908,6 +1916,13 @@ export default function MapLibreMap({
           onPlace={oneDrawer ? setPlace : undefined}
         />
         {oneDrawer && !tappingField && <MapHeader projectId={project.id} title={project.title} place={place} />}
+        {noMap && (
+          <div className="absolute inset-0 z-10 grid place-items-center p-6">
+            <div className="max-w-[26rem]">
+              <TroubleBox>{noMap}</TroubleBox>
+            </div>
+          </div>
+        )}
         {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
         <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
           <MapLegends key={mapInstanceId} map={mapRef.current} />
@@ -1950,13 +1965,13 @@ export default function MapLibreMap({
             quiet={tappingField || answerOnPhoto}
           />
         </div>
-        {/* With the one drawer Sage's side may be closed: what went wrong is still said on the map, where it
-            always was (at the top on a narrow screen, clear of the sheet). Not while Sage's side is open:
-            it says it there, and twice is noise. Without the drawer, on a phone: Sage's card sits under the
-            field bar there and the line was half covered, so it is said at the top instead. */}
-        {errorsOnMap && criticalErrors.length > 0 && (
-          <div className="absolute bottom-10 left-1/2 z-30 flex w-[min(92%,34rem)] -translate-x-1/2 flex-col gap-1.5 max-lg:top-16 max-lg:bottom-auto">
-            {criticalErrors.map((error) => (
+        {/* What went wrong is said under the map's name, beside the buttons that move the map. (Until 2026-12-22 at the
+            foot, which the question box now covers, and on a phone over those buttons.) Not while Sage's side is open:
+            it says it there, and twice is noise. */}
+        {(offline || (errorsOnMap && troubles.length > 0)) && (
+          <div className="absolute top-20 left-3 z-30 flex w-[min(34rem,calc(100%-5.25rem))] flex-col gap-1.5">
+            {offline && <TroubleBox>{NO_CONNECTION}</TroubleBox>}
+            {(errorsOnMap ? troubles : []).map((error) => (
               <TroubleBox key={error.id} onDismiss={() => dismissError(error.id)}>
                 {error.message}
               </TroubleBox>
@@ -2116,7 +2131,7 @@ export default function MapLibreMap({
               waiting={sageLink.waiting}
               streamingText={streamingText}
               actions={activeActions}
-              errors={criticalErrors}
+              errors={troubles}
               errorsElsewhere={errorsOnMap}
               cancelling={isCancelling}
               onCancel={() => setIsCancelling(true)}
@@ -2254,7 +2269,7 @@ export default function MapLibreMap({
                 waiting={sageLink.waiting}
                 streamingText={streamingText}
                 actions={activeActions}
-                errors={criticalErrors}
+                errors={troubles}
                 errorsElsewhere={errorsOnMap}
                 onDismissError={dismissError}
               />

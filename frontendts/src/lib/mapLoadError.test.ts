@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isConnectionFailure, refusedWithoutWords, serverFailureMessage } from './mapLoadError';
+import { isConnectionFailure, layerFailureMessage, noMapMessage, refusedWithoutWords, serverFailureMessage } from './mapLoadError';
 
 describe('isConnectionFailure', () => {
   it('is true when the request got no answer', () => {
@@ -23,6 +23,19 @@ describe('serverFailureMessage', () => {
     expect(serverFailureMessage(500)).toBe(serverFailureMessage(500));
     expect(serverFailureMessage(500)).not.toContain('http');
     expect(serverFailureMessage(500)).not.toBe(serverFailureMessage(503));
+  });
+});
+
+describe('a layer that cannot be drawn, and a map that cannot', () => {
+  // until 2026-12-22 the screen said "PostGIS query errored while executing", and an empty black map said nothing
+  it('say what the reader can do, in words a reader has', () => {
+    for (const line of [422, 500, 502].map(layerFailureMessage)) {
+      expect(line).toMatch(/Ask Sage|try again/);
+      expect(line).not.toMatch(/PostGIS|query|database|render/i);
+    }
+    const said = '{"type":"webglcontextcreationerror","message":"Failed to initialize WebGL"}'; // MapLibre's own words
+    expect(noMapMessage(said)).toMatch(/graphics acceleration/);
+    expect(noMapMessage('Container not found')).toMatch(/Refresh the page/);
   });
 });
 
