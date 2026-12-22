@@ -32,6 +32,11 @@ Checks (rule id -> invariant in CODING_STANDARDS.md):
   ui-colour         HW  a class on the screen that types a colour (`bg-[#B23A2E]`,
                         `text-red-400`) instead of naming its role (frontendts/
                         src/index.css), or an alert written in the action colour
+  unfinished-answer HW  a model's answer read straight from the response
+                        (`response.choices[0]`): one cut at its limit is taken as
+                        whole; use src.services.llm_cache.finished_text,
+                        finished_json or finished_calls (a stream's
+                        `.choices[0].delta` is fine)
 
 Existing debt is listed in scripts/standards_baseline.json. The baseline is a
 ratchet:
@@ -106,6 +111,10 @@ SKIP_DIR_PARTS = {"node_modules", "__pycache__", "opensrc", "external", ".venv",
 # routing eval's corpus check (a case expecting a tool its industry is never offered is a corpus error).
 SERVES_DIRS = ("src", "scripts")
 SERVES_ALLOWED = {"src/services/industry.py", "scripts/eval_sage_routing.py"}
+
+# Where a model's answer may be read straight from the response: the module that asks whether it finished, and the
+# self-test of the AI model, which passes when the model answers at all.
+ANSWER_ALLOWED = {"src/services/llm_cache.py", "src/dependencies/component_checks.py"}
 
 
 @dataclass(frozen=True)
@@ -696,6 +705,29 @@ def check_industry_serves_gate() -> list[Violation]:
     return out
 
 
+def check_unfinished_answers() -> list[Violation]:
+    """A model's answer read without asking whether it finished: a cut or empty one is taken as whole, and comes back
+    for good where answers are kept."""
+    out: list[Violation] = []
+    for p in _iter_files(("src",), (".py",)):
+        rel = _rel(p)
+        if rel in ANSWER_ALLOWED:
+            continue
+        tree = _parse(p)
+        if tree is None:
+            continue
+        streamed = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "delta"}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "choices"
+                    and id(node) not in streamed):
+                out.append(Violation(
+                    "unfinished-answer", rel, node.lineno, ast.unparse(node)[:80],
+                    "read a model's answer with src.services.llm_cache.finished_text, finished_json or finished_calls, "
+                    "which refuse one the model did not finish",
+                ))
+    return out
+
+
 def collect() -> list[Violation]:
     violations = (
         check_domain_imports()
@@ -711,6 +743,7 @@ def collect() -> list[Violation]:
         + check_agents_md_sync()
         + check_shadowed_packages()
         + check_industry_serves_gate()
+        + check_unfinished_answers()
     )
     return sorted(violations, key=lambda v: (v.rule, v.path, v.line, v.detail))
 
