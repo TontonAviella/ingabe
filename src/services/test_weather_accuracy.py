@@ -285,56 +285,65 @@ async def _rate(conn, district, **more):
 
 
 class TestInsuranceAccuracy:
-    async def test_a_whole_season_with_every_part_is_rated(self, place, chirps):
+    async def test_a_whole_season_of_rain_is_rated_without_any_plants(self, place, chirps):
+        """Rain alone since 22 December 2026: the plants neither raise, lower nor block the rating."""
         conn, district = place
         asked = chirps(_wet_and_dry)
-        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
-        await _put_plants(conn.conn, district, _plants_that_answer())
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS})
         result = await _rate(conn, district)
         assert (result["status"], result["season"], result["confidence_rating"]) == (RATED, "Season B 2027", 100)
+        assert set(result["components"]) == {"binary_accuracy", "dry_spells"}
         assert asked == [[day.isoformat() for day in SEASON_DAYS]]  # the season's own days, not the last 150
+
+    @pytest.mark.parametrize("every_day_mm", [0.0, 9.0])
+    async def test_a_record_that_says_the_same_every_day_scores_nothing(self, place, chirps, every_day_mm):
+        """Rain every day catches every rainy day: with POD in the rating it scored 60, above our own record in 20 districts."""
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: every_day_mm for day in SEASON_DAYS})
+        result = await _rate(conn, district)
+        assert (result["status"], result["confidence_rating"]) == (RATED, 0)
+        assert result["recommendation"].startswith("NOT RECOMMENDED")
+
+    async def test_the_rating_is_the_skill(self, place, chirps):
+        """Our record adds a false wet day for every second dry one: all rain caught, yet far from 100."""
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: 8.0 if day.toordinal() % 2 else _wet_and_dry(day) for day in SEASON_DAYS})
+        result = await _rate(conn, district)
+        metrics = result["components"]["binary_accuracy"]["overall_binary"]
+        assert metrics["pod"] == 1.0 and 0.4 < metrics["hss"] < 0.6
+        assert result["confidence_rating"] == round(100 * metrics["hss"])
+
+    async def test_right_days_with_wrong_amounts_say_so(self, place, chirps):
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: 3 * _wet_and_dry(day) for day in SEASON_DAYS})
+        result = await _rate(conn, district)
+        totals = result["components"]["binary_accuracy"]["per_district"][district]
+        assert result["confidence_rating"] == 100 and totals["our_rain_mm"] == 3 * totals["chirps_rain_mm"]
+        assert "not whether the amounts are right" in result["rating_note"]
 
     async def test_a_month_of_rain_is_not_a_season(self, place, chirps):
         """22 December 2026: the live table held 31 days, and 100 of 100 was possible."""
         conn, district = place
         chirps(_wet_and_dry)
         await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS[-31:]})
-        await _put_plants(conn.conn, district, _plants_that_answer())
         result = await _rate(conn, district)
         assert (result["status"], result["confidence_rating"]) == (NOT_RATED, None)
         assert "rain is on record for 31 of the season's 150 days" in result["recommendation"]
 
-    async def test_without_plants_there_is_no_rating_but_the_rain_is_still_checked(self, place, chirps):
-        conn, district = place
-        chirps(_wet_and_dry)
-        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS})
-        result = await _rate(conn, district)
-        assert (result["status"], result["confidence_rating"]) == (NOT_RATED, None)
-        assert result["missing"] == ["cloud-checked plant readings cover 0 of the season's 150 days"]
-        assert result["components"]["binary_accuracy"]["overall_binary"]["pod"] == 1.0
-
-    async def test_plants_seen_for_the_last_weeks_only_do_not_rate_the_season(self, place, chirps):
-        conn, district = place
-        chirps(_wet_and_dry)
-        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
-        await _put_plants(conn.conn, district, {day: v for day, v in _plants_that_answer().items() if day >= date(2027, 4, 15)})
-        result = await _rate(conn, district)
-        assert result["components"]["ndvi_concordance"]["concordance_score"] == 1.0  # enough weeks to score, not to rate
-        assert result["confidence_rating"] is None and "plant readings cover" in result["missing"][0]
-
     async def test_a_district_without_any_rain_is_not_passed_over(self, place, chirps):
         conn, district = place
         chirps(_wet_and_dry)
-        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
-        await _put_plants(conn.conn, district, _plants_that_answer())
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS})
         result = await _rate(_WithCentroid(conn.conn, district, f"{district}_empty"), district)
-        assert "rain is on record for 0 of the season's 150 days" in result["missing"][0]
+        assert result["missing"] == ["rain is on record for 0 of the season's 150 days"]
 
     async def test_chirps_not_read_in_time_gives_no_rating(self, place, chirps):
         conn, district = place
         chirps(lambda day: _wet_and_dry(day) if day.month < 4 else None)
-        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
-        await _put_plants(conn.conn, district, _plants_that_answer())
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS})
         result = await _rate(conn, district)
         assert result["confidence_rating"] is None
         assert "CHIRPS" in result["missing"][0] and "59 of the season's 150 days" in result["missing"][0]

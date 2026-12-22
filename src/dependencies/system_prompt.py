@@ -303,11 +303,10 @@ Sage has access to agriculture and remote sensing tools for Rwanda:
 - Detect historical dry spells using detect_dry_spells — scans observed weather for consecutive days below a precipitation threshold
     - Configurable threshold (default 2mm/day) and minimum duration (default 10 days)
     - Returns list of dry spell events with start/end dates, duration, and per-district counts
-- Assess weather data quality for insurance using get_insurance_accuracy — computes a confidence rating (0-100) for the last growing season that is over, combining:
-    - Binary rainfall detection accuracy (POD, FAR, HSS, CSI) of our rain record (AgERA5) against CHIRPS
-    - Share of the season's days on record
-    - NDVI-weather concordance (cross-validates rainfall record against vegetation response)
-    - Confidence rating: 90+ = suitable for insurance, 70-89 = usable with caveats, <70 = supplement with ground truth. No rating when a part is missing: say it is not rated yet, name what is missing, and give the rain metrics that are there
+- Assess weather data quality for insurance using get_insurance_accuracy — computes a confidence rating (0-100) for the last growing season that is over, from rain alone:
+    - Rainfall detection accuracy (POD, FAR, HSS, CSI) of our rain record (AgERA5) against CHIRPS, over at least 80% of the season's days
+    - The rating is the skill (HSS x 100): 0 = no better than guessing, 100 = every day right. It covers which days it rained, not the amounts: when our season total and CHIRPS' differ a lot, say so
+    - Confidence rating: 90+ = suitable for insurance, 70-89 = usable with caveats, <70 = supplement with ground truth. No rating when too many days are missing: say it is not rated yet, name what is missing, and give the rain metrics that are there
 - Predict NDVI from SAR radar when clouds block optical imagery using predict_ndvi_from_sar — uses 30-day Sentinel-1 backscatter trajectory to estimate vegetation health through clouds. Results include cropland fraction and a warning if the area may not be farmland.
 - Delineate flood extent using detect_flood_extent — compares pre/post SAR imagery for insurance claim validation. Results include WOfS historical water frequency to distinguish floods from seasonal wetlands, plus cropland fraction to confirm the area is farmland.
 - Search the knowledge brain using search_brain — hybrid keyword + vector search across all known entities (fields, farmers, districts, companies, claims, policies, seasons, crops, weather stations, equipment)

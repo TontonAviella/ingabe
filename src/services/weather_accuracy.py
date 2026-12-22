@@ -18,13 +18,13 @@
 Answers the question: "Can we trust our weather data enough to
 underwrite insurance for a given district/season?"
 
-The rating is about the last season that is over, and needs all of its parts:
-  1. compute_binary_accuracy  — our daily rain (AgERA5) against CHIRPS: POD, FAR, HSS, CSI
-  2. compute_ndvi_concordance — did the plants answer the rain
-  3. the share of the season's days with rain on record
-A missing part, or less than MIN_COVERAGE of the days, gives no rating, never a
+The rating is about the last season that is over, and rests on rain alone:
+compute_binary_accuracy, our daily rain (AgERA5) against CHIRPS (POD, FAR, HSS, CSI).
+Less than MIN_COVERAGE of the season's days in either record gives no rating, never a
 higher one. A day without a record is unknown: neither wet nor dry.
 detect_dry_spells finds runs of dry days in the same record.
+compute_ndvi_concordance (did the plants answer the rain) is shown in the insurance
+report and is not part of the rating: too weak a check, see there.
 
 Tables: weather_daily_cache (district, observation_date, precipitation, ...)
 and agri_indices_cache (admin_name, week_start, ndvi_mean, ...).
@@ -50,6 +50,9 @@ NOT_RATED = "not_rated"
 
 MIN_COVERAGE = 0.8  # share of days that must be known, as insurance_engine._dry_spells asks
 REFERENCE_TIMEOUT_S = 60.0  # for CHIRPS days not kept on disk yet; past it they count as missing
+RATING_NOTE = ("The rating says how much better than guessing our record tells rainy days from others (0 = no better, "
+               "100 = every day right), not whether the amounts are right: "
+               "for those, compare our_rain_mm with chirps_rain_mm.")
 UNKNOWN_DAYS_NOTE = "Days without a record are unknown, neither wet nor dry."
 
 # agri_indices_cache holds a row a day about the seven days before it, so one satellite picture comes back
@@ -611,7 +614,7 @@ def _interpret_concordance(score: Optional[float]) -> str:
 # 4. Insurance Confidence Rating
 # ---------------------------------------------------------------------------
 
-def _missing_parts(binary: Dict[str, Any], ndvi: Dict[str, Any]) -> List[str]:
+def _missing_parts(binary: Dict[str, Any]) -> List[str]:
     """What keeps the season from being rated, in plain words."""
     on_record = binary["rain_on_record"]
     needed = MIN_COVERAGE * on_record["days_in_period"]
@@ -623,9 +626,6 @@ def _missing_parts(binary: Dict[str, Any], ndvi: Dict[str, Any]) -> List[str]:
                        f"{on_record['days_in_period']} days")
     elif binary["overall_binary"]["pod"] is None:
         missing.append("the independent rain record (CHIRPS) has no wet day to check against")
-    if ndvi["days_covered"] < needed or ndvi["concordance_score"] is None:
-        missing.append(f"cloud-checked plant readings cover {ndvi['days_covered']} of the season's {on_record['days_in_period']} days"
-                       if ndvi["days_covered"] < needed else "too few weeks had rain or drought that plants can confirm")
     return missing
 
 
@@ -649,31 +649,27 @@ async def compute_insurance_accuracy(
 ) -> Dict[str, Any]:
     """Rate the weather record of a district (or all) over the last completed season.
 
-    confidence_rating, 0-100: 40% our rain against CHIRPS (0.6 POD + 0.4 HSS), 35% NDVI
-    concordance, 25% share of the season's days on record.
+    confidence_rating, 0-100, is the skill (HSS) of our rain record at telling the days
+    CHIRPS calls wet: 0 = no better than guessing, 100 = every day right (rain alone,
+    skill only, since 2026-12-22: Roger's decision). POD is left out: a record that says
+    rain every day has a perfect one.
       90+ = suitable for index insurance underwriting
       70-89 = usable with caveats
       50-69 = marginal, recommend ground-truth supplementation
       <50 = not recommended for insurance
-    It is None, with status NOT_RATED and what is missing, unless every part is there.
+    It is None, with status NOT_RATED and what is missing, unless enough days are in both records.
     """
     rated = last_completed_season(season, today or date.today())
     period = {"district": district, "date_from": rated.start, "date_to": rated.end}
     binary = await compute_binary_accuracy(conn, **period, threshold_mm=threshold_mm, reference_timeout_s=reference_timeout_s)
     dry_spells = await detect_dry_spells(conn, **period)
-    ndvi = await compute_ndvi_concordance(conn, **period)
 
-    missing = _missing_parts(binary, ndvi)
+    missing = _missing_parts(binary)
     rating: Optional[int] = None
     if missing:
         recommendation = f"NOT RATED YET — for {rated.name}, {' and '.join(missing)}"
     else:
-        metrics, on_record = binary["overall_binary"], binary["rain_on_record"]
-        rating = round(100 * (
-            0.4 * (0.6 * metrics["pod"] + 0.4 * max(0.0, metrics["hss"]))
-            + 0.35 * ndvi["concordance_score"]
-            + 0.25 * on_record["days"] / on_record["days_in_period"]
-        ))
+        rating = round(100 * max(0.0, binary["overall_binary"]["hss"]))
         recommendation = _recommendation(rating)
 
     return {
@@ -682,6 +678,7 @@ async def compute_insurance_accuracy(
         "season": rated.name,
         "period": f"{rated.start} to {rated.end}",
         "season_note": "The rating is about the last season that is over. A season still running is not rated.",
+        "rating_note": RATING_NOTE,
         "threshold_mm": threshold_mm,
         "confidence_rating": rating,
         "missing": missing,
@@ -689,6 +686,5 @@ async def compute_insurance_accuracy(
         "components": {
             "binary_accuracy": binary,
             "dry_spells": dry_spells,
-            "ndvi_concordance": ndvi,
         },
     }
