@@ -6,11 +6,14 @@ Runs without the app stack: `python -m pytest tests/test_check_types.py --noconf
 """
 
 import importlib.util
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="the app's image has no git; the CI job `standards` runs these")
 
 _SPEC = importlib.util.spec_from_file_location("check_types", Path(__file__).resolve().parent.parent / "scripts" / "check_types.py")
 ct = importlib.util.module_from_spec(_SPEC)
