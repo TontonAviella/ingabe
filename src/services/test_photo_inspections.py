@@ -191,16 +191,17 @@ def test_a_photo_taken_before_the_phone_was_sure_stands_where_the_next_one_does(
     assert points[0]["geometry"]["coordinates"] == [second.lon, second.lat]
 
 
-@pytest.mark.parametrize("why,other", [
-    ("another phone", phone_jpg(*FARM, error_m=5.8, second=43, model="iPhone 15")),
-    ("80 m, and then 21 seconds on foot", phone_jpg(*FARM, error_m=80.0, second=43)),
-    ("it does not say how sure it was", phone_jpg(*FARM, error_m=None, second=43)),
-    ("no more sure", phone_jpg(*FARM, error_m=3000.0, second=43)),
-    ("another person with the same phone, 60 km away", phone_jpg(-2.45, 30.0619, error_m=5.8, second=43)),
-    ("its clock names no zone", phone_jpg(*FARM, error_m=5.8, second=43, offset=None)),
-])
-def test_an_unsure_photo_stays_where_it_said_when_no_other_tells_better(tmp_path, why, other):
-    first, _ = _walk(tmp_path, phone_jpg(*OFF, error_m=3781.5, second=22), other)
+@pytest.mark.parametrize("why,lat,other", [  # not the photos themselves: pytest names a case by what it is given, bytes and all
+    ("another phone", FARM[0], {"model": "iPhone 15"}),
+    ("80 m, and then 21 seconds on foot", FARM[0], {"error_m": 80.0}),
+    ("it does not say how sure it was", FARM[0], {"error_m": None}),
+    ("no more sure", FARM[0], {"error_m": 3000.0}),
+    ("another person with the same phone, 60 km away", -2.45, {}),
+    ("its clock names no zone", FARM[0], {"offset": None}),
+], ids=lambda given: given if isinstance(given, str) else "")
+def test_an_unsure_photo_stays_where_it_said_when_no_other_tells_better(tmp_path, why, lat, other):
+    first, _ = _walk(tmp_path, phone_jpg(*OFF, error_m=3781.5, second=22),
+                     phone_jpg(lat, FARM[1], **{"error_m": 5.8, "second": 43, **other}))
     assert first.lat == pytest.approx(OFF[0], abs=1e-4) and first.placed_by is None, why
     assert first.position_error_m == pytest.approx(3781.5), why  # and the card says so
 
