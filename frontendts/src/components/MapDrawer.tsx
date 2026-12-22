@@ -132,6 +132,8 @@ export function useInDrawer(): boolean {
 
 // Whether the drawer is open now, for code outside React that moves the map (drawerPadding).
 let openNow = false;
+// Phones: how many pixels higher the map stands than with nothing over its lower half (useMapAboveSheet).
+let raised = 0;
 
 /** Phones: the open sheet, or the card of a thing on the map, covers the lower half; otherwise the question box is there. */
 const roomOnPhone = (covered: boolean) => ({
@@ -141,25 +143,75 @@ const roomOnPhone = (covered: boolean) => ({
   right: 20,
 });
 
+const DOT_PX = 12; // a dot, whole, with its edge
+
+/** From the middle of a phone's map to the middle of the part above what covers it. */
+const halfUp = () => (roomOnPhone(true).bottom - roomOnPhone(false).bottom) / 2;
+
 /** Room to leave around what the map is moved to show, with the one drawer; null when the drawer is off (the
  * old panels then say their own room). Wide screens: the drawer is beside the map, and at the foot of the map is the
- * question box (AskBar). `covered`: whether something covers a phone's lower half; by itself, whether the sheet is open. */
+ * question box (AskBar). `covered`: whether something covers a phone's lower half; by itself, whether the sheet is open.
+ * To be asked for only to move the map: it is then taken to stand in this room. */
 export function drawerPadding(covered = openNow): { top: number; bottom: number; left: number; right: number } | null {
   if (!WANTED) return null;
-  return window.innerWidth >= WIDE_PX ? { top: 60, bottom: 96, left: 60, right: 60 } : roomOnPhone(covered);
+  const phone = window.innerWidth < WIDE_PX;
+  raised = phone && covered ? halfUp() : 0;
+  return phone ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: 60 };
 }
 
-/** Phones: what was in the middle of the map goes to the middle of the part above the sheet when it opens, and comes back
- * when it closes: the farm would lie under it. A map on its way to something is left alone: it was given this room. */
-export function useMapAboveSheet(map: RefObject<MLMap | null>, covered: boolean) {
-  const was = useRef(covered);
+/** Phones: a tool's sheet, or the card of a thing tapped on the map (`over`: which), covers the lower half of the map. What was
+ * in the middle goes to the middle of the part above, so the farm stays in view and the next thing on it can be tapped; once
+ * nothing is over the map it comes back. `look`: the place whose card is open; the map goes only as far as keeps it in view. */
+export function useMapAboveSheet(map: RefObject<MLMap | null>, over: Tool | 'card' | null, look: [number, number] | null) {
+  const [lon, lat] = look ?? [];
   useEffect(() => {
-    if (was.current === covered) return;
-    was.current = covered;
-    if (!WANTED || window.innerWidth >= WIDE_PX || !map.current || map.current.isMoving()) return;
-    const up = (roomOnPhone(true).bottom - roomOnPhone(false).bottom) / 2;
-    map.current.panBy([0, covered ? up : -up], { duration: 300 });
-  }, [map, covered]);
+    const m = map.current;
+    if (!WANTED || window.innerWidth >= WIDE_PX || !m) return;
+    const settle = () => {
+      let height = over ? halfUp() : 0;
+      if (over && lon !== undefined && lat !== undefined) {
+        const { top, bottom } = roomOnPhone(true);
+        const place = m.project([lon, lat]).y + raised; // how far down the screen, with the map not raised
+        height = Math.min(Math.max(height, place - (window.innerHeight - bottom)), place - top - DOT_PX);
+      }
+      const up = height - raised;
+      if (Math.abs(up) < 1) return;
+      raised = height;
+      m.panBy([0, up], { duration: 300 });
+    };
+    // a move under way arrives first: a second one would leave the map somewhere between the two
+    if (m.isMoving()) m.once('moveend', settle);
+    else settle();
+    return () => {
+      m.off('moveend', settle);
+    };
+  }, [map, over, lon, lat]);
+  // another map starts with nothing over it
+  useEffect(
+    () => () => {
+      raised = 0;
+    },
+    [],
+  );
+}
+
+/** One thing is open at a time: the card of a thing tapped on the map gives way to a piece of land picked, to a line being
+ * drawn and, on a phone, to a tool whose sheet would lie over it; it goes with its layer. Ask Sage keeps it: it is what is
+ * asked about. */
+export function useCardGivesWay(
+  close: () => void,
+  { tool, land, drawing, gone }: { tool: Tool | null; land: string | null; drawing: boolean; gone: boolean },
+) {
+  const sheet = WANTED && window.innerWidth < WIDE_PX && tool !== 'sage' ? tool : null;
+  useEffect(() => {
+    if (sheet) close();
+  }, [sheet, close]);
+  useEffect(() => {
+    if (land) close();
+  }, [land, close]);
+  useEffect(() => {
+    if (drawing || gone) close();
+  }, [drawing, gone, close]);
 }
 
 // Read once, as the app loads: the router may rewrite the address (dropping ?drawer=1) before a map is shown.
@@ -258,7 +310,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
           <h2 className="m-0 text-[17px] font-semibold">{shown?.label}</h2>
           <button
             type="button"
-            className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg"
+            className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg max-lg:-my-1 max-lg:-mr-2 max-lg:size-11"
             aria-label="Close the drawer"
             title="Close, to see the whole map"
             onClick={() => {

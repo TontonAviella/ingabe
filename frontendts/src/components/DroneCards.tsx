@@ -17,7 +17,7 @@ import {
   useCollapsed,
 } from '@/components/CardAnswer';
 import { CropPicker } from '@/components/CropPicker';
-import type { FieldWork } from '@/components/FieldTaps';
+import type { FieldWork, PickedLand } from '@/components/FieldTaps';
 import { FoundLand, notOwn, onLand } from '@/components/FoundLand';
 import { ToolSlot, useActiveTool, useCardPlace, useInDrawer, useOpenTool } from '@/components/MapDrawer';
 import { PhotoBandsForm } from '@/components/PhotoBands';
@@ -847,7 +847,7 @@ export function DroneCards({
   /** What the reader is doing with that field on the photo: while its line is there, the plots found step off the land. */
   fieldAtWork?: FieldWork;
   /** Told the plot whose card is open in Fields, for the map's question box, as FieldTaps tells the picked field. */
-  onPlotPicked?: (plot: { name: string; about: string } | null) => void;
+  onPlotPicked?: (plot: PickedLand | null) => void;
   /** Told true while that plot's line is being moved: whatever else is on the map steps aside. */
   onPlotMoving?: (moving: boolean) => void;
   /** Told the questions for Sage on this photo, for Sage's own side; null when there are none to offer. */
@@ -908,10 +908,11 @@ export function DroneCards({
     open && at && deck.data
       ? `About Plot ${open.number}, a plot Ingabe found on the drone photo "${deck.data.photo.name}" (not a field I outlined; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
       : null;
+  const [openLon, openLat] = at ? [Number(at.lon), Number(at.lat)] : [0, 0];
   useEffect(() => {
-    onPlotPicked?.(openName && openAbout ? { name: openName, about: openAbout } : null);
+    onPlotPicked?.(openName && openAbout ? { name: openName, about: openAbout, at: [openLon, openLat] } : null);
     return () => onPlotPicked?.(null);
-  }, [openName, openAbout, onPlotPicked]);
+  }, [openName, openAbout, openLon, openLat, onPlotPicked]);
   const movingPlot = Boolean(open && plot.moving);
   useEffect(() => {
     onPlotMoving?.(movingPlot);

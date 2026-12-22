@@ -4,6 +4,7 @@ import type { Accept } from 'react-dropzone';
 import { useDropzone } from 'react-dropzone';
 import { useNavigate, useParams } from 'react-router-dom';
 import useWebSocket from 'react-use-websocket';
+import { drawerPadding } from './MapDrawer';
 import MapLibreMap from './MapLibreMap';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut } from '@mundi/ee';
@@ -503,7 +504,7 @@ export default function ProjectView() {
                 [west, south],
                 [east, north],
               ],
-              { animate: true, padding: 50 },
+              { animate: true, padding: drawerPadding() ?? 50 },
             );
           }
 

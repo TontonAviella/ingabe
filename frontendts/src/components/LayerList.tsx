@@ -20,7 +20,7 @@ import { serverError } from '@/lib/serverError';
 import type { PaintOverrides } from '../hooks/useLayerPaintOverrides';
 import type { ErrorEntry } from '../lib/frontend-types';
 import type { EphemeralAction, MapData, MapLayer, MapProject } from '../lib/types';
-import { useInDrawer } from './MapDrawer';
+import { drawerPadding, useInDrawer } from './MapDrawer';
 
 interface UploadingFile {
   id: string;
@@ -294,7 +294,7 @@ const LayerList: React.FC<LayerListProps> = ({
                                 [bounds[0], bounds[1]],
                                 [bounds[2], bounds[3]],
                               ],
-                              { padding: 50, animate: true },
+                              { padding: drawerPadding() ?? 50, animate: true },
                             );
                           } else {
                             toast.info('Ingabe does not know where this layer lies.');

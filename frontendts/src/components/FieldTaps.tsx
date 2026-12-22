@@ -56,6 +56,9 @@ const FOLDED_KEY = 'ingabe.fieldTapsFolded';
  * so what is missing shows; "line" has an outline of it on the land, alone. */
 export type FieldWork = 'tap' | 'line' | null;
 
+/** The land whose card is open: what the question box calls it, how Sage is told of it, and where it is. */
+export type PickedLand = { name: string; about: string; at: [number, number] };
+
 /** One step of the work on a field: the taps so far and what the server drew for them. */
 interface Step {
   taps: Tap[];
@@ -201,7 +204,7 @@ export function FieldTaps({
   /** Told whether a field is picked or being outlined: the map's drawer then shows this panel. */
   onBusy?: (busy: boolean) => void;
   /** Told the picked field, for the map's question box: its name, and the words that tell Sage which field is asked about. */
-  onPicked?: (field: { name: string; about: string } | null) => void;
+  onPicked?: (land: PickedLand | null) => void;
   /** Sends a question to Sage on this map. */
   onAskSage?: (prompt: string) => void;
   /** An answer is drawn on the photo: the kept fields step aside, so its plots are the only ones there. */
@@ -385,10 +388,11 @@ export function FieldTaps({
   const pickedAbout =
     selected &&
     `About Field ${selected.number}, a field I outlined myself on the drone photo "${photo?.name ?? ''}" (not a plot Ingabe found; Field ${selected.number} of my outlined fields: ${ha(selected.area_ha)}${coverText(selected) ? `, ${coverText(selected)}` : ''}, centred at latitude ${selected.centre[1]}, longitude ${selected.centre[0]}):`;
+  const [pickedLon, pickedLat] = selected?.centre ?? [0, 0];
   useEffect(() => {
-    onPicked?.(pickedName && pickedAbout ? { name: pickedName, about: pickedAbout } : null);
+    onPicked?.(pickedName && pickedAbout ? { name: pickedName, about: pickedAbout, at: [pickedLon, pickedLat] } : null);
     return () => onPicked?.(null);
-  }, [pickedName, pickedAbout, onPicked]);
+  }, [pickedName, pickedAbout, pickedLon, pickedLat, onPicked]);
 
   if (plotPicked && inDrawer && !inUse) return null;
   if (layerId && state.data?.preparing) return <Preparing {...state.data.preparing} />;

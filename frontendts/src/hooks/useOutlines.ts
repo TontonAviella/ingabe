@@ -104,4 +104,7 @@ export function usePickedDot(map: MLMap | null, thing: GeoJSON.Feature | null) {
     [thing],
   );
   useOutlines(map, 'picked-dot', mark);
+  useEffect(() => {
+    if (mark && map?.getLayer('picked-dot-taps')) map.moveLayer('picked-dot-taps'); // over the line of the land it lies on
+  }, [map, mark]);
 }

@@ -43,7 +43,7 @@ export function FeaturePanel({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   const button =
-    'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
+    'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
   return (
     <section
       aria-label="What you tapped"
@@ -54,12 +54,12 @@ export function FeaturePanel({
         <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={layerName}>
           {photoUrl ? 'Photo' : (layerName ?? 'On the map')}
         </span>
-        <span className="-my-1 -mr-1 flex">
+        <span className="-my-1 -mr-1 max-lg:-my-2.5 max-lg:-mr-2.5 flex">
           <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>
-            <ZoomIn className="size-3.5" aria-hidden="true" />
+            <ZoomIn className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
           </button>
           <button type="button" className={button} aria-label="Close" title="Close" onClick={onClose}>
-            <X className="size-3.5" aria-hidden="true" />
+            <X className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
           </button>
         </span>
       </div>

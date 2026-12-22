@@ -159,7 +159,7 @@ import { panelPadding } from '@/components/CardAnswer';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
 import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
-import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork } from '@/components/FieldTaps';
+import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork, type PickedLand } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
 import {
@@ -167,6 +167,7 @@ import {
   MapDrawer,
   MapDrawerProvider,
   ToolSlot,
+  useCardGivesWay,
   useCardPlace,
   useMapAboveSheet,
   useMapDrawer,
@@ -363,8 +364,8 @@ export default function MapLibreMap({
   const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
   const [fieldInUse, setFieldInUse] = useState(false); // a field is being outlined, or one is picked
   // the land whose card is open in Fields, one of the reader's fields or a plot Ingabe found: the question box asks about it
-  const [pickedField, setPickedField] = useState<{ name: string; about: string } | null>(null);
-  const [pickedPlot, setPickedPlot] = useState<{ name: string; about: string } | null>(null);
+  const [pickedField, setPickedField] = useState<PickedLand | null>(null);
+  const [pickedPlot, setPickedPlot] = useState<PickedLand | null>(null);
   const picked = pickedField ?? pickedPlot;
   const [photoAsks, setPhotoAsks] = useState<AskSage[] | null>(null);
   const [noMap, setNoMap] = useState<string | null>(null); // why this browser shows no map at all
@@ -741,7 +742,8 @@ export default function MapLibreMap({
   }, [isCancelling, mapId, queryClient]);
 
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
-  useMapAboveSheet(mapRef, drawer.active !== null || selectedFeature !== null);
+  const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped
+  useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature ? 'card' : null), selectedFeature ? tappedAt : (picked?.at ?? null));
   usePickedDot(mapRef.current, selectedFeature);
   useCardPlace('fields', picked?.name ?? null, drawer);
 
@@ -769,6 +771,16 @@ export default function MapLibreMap({
       });
     },
     [mapRef],
+  );
+  const itsLayer = selectedFeature?.source;
+  useCardGivesWay(
+    useCallback(() => selectFeature(null), [selectFeature]),
+    {
+      tool: drawer.active,
+      land: picked?.name ?? null,
+      drawing: tappingField,
+      gone: Boolean(itsLayer && mapData && (hiddenLayerIDs.includes(itsLayer) || !mapData.layers?.some((l) => l.id === itsLayer))),
+    },
   );
 
   const UPDATE_KUE_POINTER_MSEC = 40;
@@ -1303,6 +1315,7 @@ export default function MapLibreMap({
       if (tappingRef.current) return; // the tap is for the line being drawn
       const thing = tappedThing(map, e.point, [ANSWER_FILL, outlineFill(FIELDS_SOURCE)]);
       selectFeature(thing);
+      setTappedAt([e.lngLat.lng, e.lngLat.lat]);
       if (thing && window.innerWidth < WIDE_PX) closeDrawer.current(); // the sheet would lie over the thing's card
     };
 
@@ -2112,24 +2125,26 @@ export default function MapLibreMap({
           </button>
         )}
         {selectedFeature && (
-          <FeaturePanel
-            layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
-            properties={selectedFeature.properties}
-            photoUrl={selectedPhotoUrl}
-            onZoom={() => {
-              if (selectedFeature.geometry && mapRef.current) {
-                const feature_bbox = bbox(selectedFeature.geometry);
-                mapRef.current.fitBounds(
-                  [
-                    [feature_bbox[0], feature_bbox[1]],
-                    [feature_bbox[2], feature_bbox[3]],
-                  ],
-                  { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
-                );
-              }
-            }}
-            onClose={() => selectFeature(null)}
-          />
+          <div className={`contents ${oneDrawer && drawer.active ? 'max-lg:hidden' : ''}`}>
+            <FeaturePanel
+              layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
+              properties={selectedFeature.properties}
+              photoUrl={selectedPhotoUrl}
+              onZoom={() => {
+                if (selectedFeature.geometry && mapRef.current) {
+                  const feature_bbox = bbox(selectedFeature.geometry);
+                  mapRef.current.fitBounds(
+                    [
+                      [feature_bbox[0], feature_bbox[1]],
+                      [feature_bbox[2], feature_bbox[3]],
+                    ],
+                    { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
+                  );
+                }
+              }}
+              onClose={() => selectFeature(null)}
+            />
+          </div>
         )}
         {/* Without the drawer: Sage's answer is a card over the map. It steps aside only while a field is being
             outlined: with "Hide panels" it stays, since a question asked about a field still needs its answer seen.
