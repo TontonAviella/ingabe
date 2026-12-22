@@ -35,7 +35,8 @@ import rasterio
 from shapely.errors import ShapelyError
 from shapely.geometry import box, shape
 
-from src.services import answer_levels, field_health, photo_inspections, photo_plots, raster_process, stored_files
+from src.services import (answer_levels, background_jobs, field_health, photo_inspections, photo_plots, raster_process,
+                          stored_files)
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.services.photo_inspections import PhotoFacts
 
@@ -113,7 +114,6 @@ _NAME_MONTH_IN_LETTERS = re.compile(
     rf"(?<![A-Za-z\d])(0?[1-9]|[12]\d|3[01])[-_. ]?({_MONTH_WORD})(?![a-z])[-_., ]*(20\d{{2}})(?!\d)", re.IGNORECASE)
 _NAME_MONTH_ONLY = re.compile(rf"(?<![a-z])({_MONTH_WORD})(?![a-z])[-_., ]*(20\d{{2}})(?!\d)", re.IGNORECASE)
 _file_day_failed_at: dict[str, float] = {}
-_file_day_reading: dict[str, "asyncio.Task[Optional[dict[str, Any]]]"] = {}  # one reading at a time per photo
 
 
 def _real_day(year: Any, month: Any, day: Any) -> Optional[date]:
@@ -300,15 +300,10 @@ async def day_in_file(s3: Any, bucket: str, photo_key: str,
     if not (isinstance(kept, dict) and kept.get("method") == FILE_DAY_METHOD):
         if time.monotonic() - _file_day_failed_at.get(photo_key, float("-inf")) < FILE_DAY_RETRY_SECONDS:
             return False, None
-        reading = _file_day_reading.get(photo_key)
-        if reading is None or reading.done():
-            reading = asyncio.create_task(_read_file_day(s3, bucket, photo_key, urls))
-            _file_day_reading[photo_key] = reading
-            reading.add_done_callback(
-                lambda done, key=photo_key: _file_day_reading.pop(key, None) if _file_day_reading.get(key) is done else None)
         try:
-            kept = await asyncio.wait_for(asyncio.shield(reading), FILE_DAY_WAIT_SECONDS)
-        except asyncio.TimeoutError:
+            kept = await background_jobs.shared(f"flight day of {photo_key}", lambda: _read_file_day(s3, bucket, photo_key, urls),
+                                                FILE_DAY_WAIT_SECONDS)
+        except TimeoutError:
             return False, None
         if kept is None:
             return False, None

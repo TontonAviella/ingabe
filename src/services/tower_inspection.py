@@ -37,7 +37,7 @@ from typing import Any, Optional, Sequence
 
 from redis.exceptions import LockError
 
-from src.services import answer_levels, example_finder, part_outlines, photo_inspections, stored_files
+from src.services import answer_levels, background_jobs, example_finder, part_outlines, photo_inspections, stored_files
 from src.services.example_finder_pictures import (
     Box,
     FinderInputError,
@@ -604,28 +604,13 @@ async def ensure_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id
         return True
 
     async def run() -> None:
-        async def keep() -> None:
-            while True:
-                await asyncio.sleep(SCAN_LOCK_TTL_S / 3)
-                try:
-                    await lock.reacquire()
-                except LockError:
-                    logger.warning("scan of %s lost its lock; another worker may take over", layer_id)
-                    return
-
-        keeper = asyncio.create_task(keep())
-        try:
-            started, again = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
-            await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_RETRY_S if again else SCAN_REST_S)
-            logger.info("scan of %s finished: %d finder jobs started", layer_id, started)
-        except Exception:
-            logger.exception("scan of %s stopped", layer_id)
-        finally:
-            keeper.cancel()
+        async with background_jobs.holding(lock, SCAN_LOCK_TTL_S, f"scan of {layer_id}"):
             try:
-                await lock.release()
-            except LockError:
-                pass
+                started, again = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
+                await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_RETRY_S if again else SCAN_REST_S)
+                logger.info("scan of %s finished: %d finder jobs started", layer_id, started)
+            except Exception:
+                logger.exception("scan of %s stopped", layer_id)
 
     task = asyncio.get_running_loop().create_task(run())
     _scans.add(task)
