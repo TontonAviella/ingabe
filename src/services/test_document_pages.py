@@ -151,9 +151,9 @@ def test_what_someone_typed_into_a_pdf_form_is_on_its_picture():
 
 
 @pytest.mark.parametrize("content, said", [
-    (_locked(_pdf("pH 5.2")), "password"),
-    (b"%PDF-1.4 cut off", "damaged"),
-    (_scan(21), "21 pages"),
+    pytest.param(_locked(_pdf("pH 5.2")), "password", id="locked"),
+    pytest.param(b"%PDF-1.4 cut off", "damaged", id="damaged"),
+    pytest.param(_scan(21), "21 pages", id="too many pages"),
 ])
 def test_a_pdf_that_cannot_be_read_is_refused_in_plain_words(content, said):
     with pytest.raises(ValueError, match=said) as refused:
