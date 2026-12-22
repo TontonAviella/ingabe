@@ -77,7 +77,7 @@ describe('the layers of a map', () => {
     const options = await findButton('Options for 172 photos');
     options.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     click(await findRole('menuitem', 'Remove from this map'));
-    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('172 photos is off this map', expect.anything()));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('“172 photos” is off this map', expect.anything()));
     const back = (vi.mocked(toast).mock.calls[0][1] as ExternalToast).action as { label: string; onClick: () => void };
     expect(back.label).toBe('Put it back');
     back.onClick();

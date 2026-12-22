@@ -164,6 +164,7 @@ import LayerList from '@/components/LayerList';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
 import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
+import { WIDE_PX } from '@/components/Rail';
 import { TerrainOverlay } from '@/components/TerrainOverlay';
 import { TowerCards } from '@/components/towers/TowerCards';
 import { Input } from '@/components/ui/input';
@@ -354,6 +355,8 @@ export default function MapLibreMap({
   // The one drawer beside the map (components/MapDrawer.tsx), when this device asked for it: the tools then live
   // in it and nothing is placed over the photo.
   const drawer = useMapDrawer();
+  const closeDrawer = useRef(drawer.close);
+  closeDrawer.current = drawer.close;
   const mayEdit = useMayEdit();
   const narrowScreen = useIsMobile();
   const { on: oneDrawer, open: openTool } = drawer;
@@ -1281,7 +1284,9 @@ export default function MapLibreMap({
 
     const onClick = (e: maplibregl.MapMouseEvent) => {
       if (tappingRef.current) return; // the tap is for the line being drawn
-      selectFeature(tappedThing(map, e.point, [ANSWER_FILL, outlineFill(FIELDS_SOURCE)]));
+      const thing = tappedThing(map, e.point, [ANSWER_FILL, outlineFill(FIELDS_SOURCE)]);
+      selectFeature(thing);
+      if (thing && window.innerWidth < WIDE_PX) closeDrawer.current(); // the sheet would lie over the thing's card
     };
 
     map.on('click', onClick);

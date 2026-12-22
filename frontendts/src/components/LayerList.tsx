@@ -334,7 +334,7 @@ const LayerList: React.FC<LayerListProps> = ({
                               .then((data) => {
                                 // the map without it is a new version of this map; the one before still holds the layer
                                 navigate(`/project/${project.id}/${data.dag_child_map_id}`);
-                                toast(`${data.layer_name} is off this map`, {
+                                toast(`“${data.layer_name}” is off this map`, {
                                   duration: 12_000,
                                   action: { label: 'Put it back', onClick: () => putBack(data.dag_child_map_id, layerId) },
                                 });

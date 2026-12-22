@@ -173,7 +173,8 @@ function App() {
         <OfflineBanner />
         <AppContent />
         {/* at the top: at the bottom of a map it lies on the question box */}
-        <Toaster position="top-center" />
+        {/* under the name of the map, which stands at the top */}
+        <Toaster position="top-center" offset={{ top: 76 }} mobileOffset={{ top: 84 }} />
       </Provider>
     </QueryClientProvider>
   );
