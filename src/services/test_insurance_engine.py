@@ -1256,12 +1256,33 @@ class TestComputeInsuranceIntelligence:
 
     def test_dry_spells_flow_through(self):
         conn = self._mock_conn()
-        dry_result = {"status": "success", "longest_spell_days": 12, "dry_spells": [{"duration_days": 12, "ongoing": False}]}
+        dry_result = {"status": "success", "longest_spell_days": 12, "dry_spells": [{"duration_days": 12, "ongoing": False}],
+                      "rain_on_record": {"days": 53}}
         with self._patches(dry=dry_result):
             result = _run(compute_insurance_intelligence(
                 conn, crop="maize", district="Musanze", ref_date=date(2025, 11, 15),
             ))
         assert result["data"]["max_dry_spell_days"] == 12
+
+    def test_dry_spells_from_a_record_with_holes_stay_unknown(self):
+        """31 stored days said "no dry spell" about a season of which half was never seen."""
+        dry_result = {"status": "success", "longest_spell_days": 0, "dry_spells": [], "rain_on_record": {"days": 31}}
+        with self._patches(dry=dry_result):
+            result = _run(compute_insurance_intelligence(
+                self._mock_conn(), crop="maize", district="Musanze", ref_date=date(2025, 11, 15),
+            ))
+        assert result["data"]["max_dry_spell_days"] is None
+
+    def test_the_report_says_that_a_season_is_not_rated_and_why(self):
+        why = "NOT RATED YET — for Season A 2024/25, rain is on record for 31 of the season's 153 days"
+        acc = {"status": "not_rated", "season": "Season A 2024/25", "confidence_rating": None, "recommendation": why,
+               "components": {"binary_accuracy": {"status": "no_data"}}}
+        with self._patches(acc=acc):
+            result = _run(compute_insurance_intelligence(
+                self._mock_conn(), crop="maize", district="Musanze", ref_date=date(2025, 11, 15),
+            ))
+        shown = result["data"]["accuracy_components"]
+        assert (shown["season"], shown["confidence_rating"], shown["recommendation"]) == ("Season A 2024/25", None, why)
 
     def test_et_anomaly_computed_from_wapor(self):
         conn = self._mock_conn()
@@ -1602,6 +1623,7 @@ class TestOrchestratorEdgeCases:
                 {"duration_days": 5, "ongoing": False},
                 {"duration_days": 10, "ongoing": True},
             ],
+            "rain_on_record": {"days": 53},
         }
         with self._patches(dry=dry_result):
             result = _run(compute_insurance_intelligence(

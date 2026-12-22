@@ -25,6 +25,7 @@ PostgreSQL for shared multi-session access.
 """
 
 import asyncio
+import itertools
 import json
 import logging
 from datetime import date, datetime, timedelta
@@ -36,6 +37,7 @@ from dagster import AssetExecutionContext, asset
 
 from src.pipelines.resources import PostgresResource
 from src.pipelines.posthog_observability import observed_dagster_asset
+from src.services import forecast_fusion
 from src.services.admin_boundaries import RWANDA_DISTRICTS
 
 logger = logging.getLogger(__name__)
@@ -571,7 +573,7 @@ def nightly_field_ndvi(
 
 @asset(
     group_name="rwanda_precompute",
-    description="Nightly: purge stale PostgreSQL cache entries older than 30 days",
+    description="Nightly: purge analysis results older than 30 days; rain, NDVI and index records are kept",
 )
 def nightly_cache_cleanup(
     context: AssetExecutionContext,
@@ -584,13 +586,15 @@ def nightly_cache_cleanup(
     drought index compares each week with the same weeks of earlier years
     (~30 districts × 52 weeks = 1,560 rows a year). Until 2026-10-07 they were
     purged after 365 days, so no earlier year could ever exist.
+    weather_daily_cache is never purged either: the insurance rating needs a
+    whole season of rain (30 districts x 365 days = 10,950 rows a year). Until
+    2026-12-22 it was, which left about 31 days.
     """
     tables_purged: dict = {}
 
     with postgres.get_sync_connection() as pg_conn:
         with pg_conn.cursor() as cur:
             for table, ts_col in [
-                ("weather_daily_cache", "computed_at"),
                 ("anomaly_alerts_cache", "computed_at"),
                 ("yield_risk_cache", "computed_at"),
                 ("drought_cache", "computed_at"),
@@ -618,7 +622,7 @@ def nightly_cache_cleanup(
     return {
         "status": "ok",
         "purge_threshold_days": {"default": 30},
-        "kept_forever": ["ndvi_field_cache", "agri_indices_cache"],
+        "kept_forever": ["ndvi_field_cache", "agri_indices_cache", "weather_daily_cache"],
         "tables_purged": tables_purged,
     }
 
@@ -1485,6 +1489,27 @@ def weekly_phenology(
         return {"status": "error", "error": str(e)}
 
 
+# The weather record starts here: ten days (the lag of plants behind rain) before Season A 2025/26,
+# the oldest season the insurance rating asks for.
+WEATHER_RECORD_START = date(2025, 8, 22)
+WEATHER_LATENCY_DAYS = 9  # AgERA5 2_0 is about 8 days behind (checked 2026-10-04)
+KIGALI = (-1.95, 30.06)  # lat, lon
+CHIRPS_DAYS_KEPT_READY = 365  # both seasons the rating can be asked for
+CHIRPS_TIMEOUT_S = 300.0
+WEATHER_LATE_DAYS = 5  # a failed download fails the job only when its days are this much overdue
+WEATHER_MONTHS_PER_RUN = 3  # about 5 minutes a month, and one job runs at a time
+
+
+def missing_weather_days(
+    on_record: set[tuple[str, date]], districts: list[str], start: date, end: date,
+) -> list[list[date]]:
+    """The days from start to end that some district has no row for, a list a month, newest month first."""
+    days = (start + timedelta(days=i) for i in range((end - start).days + 1))
+    missing = [day for day in days if any((name, day) not in on_record for name in districts)]
+    months = [list(group) for _, group in itertools.groupby(missing, key=lambda day: (day.year, day.month))]
+    return months[::-1]
+
+
 @asset(
     group_name="rwanda_precompute",
     description="Daily: ingest AgERA5 weather data per district -> PostgreSQL cache",
@@ -1500,20 +1525,18 @@ def daily_weather_ingest(
     context: AssetExecutionContext,
     postgres: PostgresResource,
 ) -> dict[str, Any]:
-    """Download AgERA5 agrometeorological indicators and aggregate to districts.
+    """Fill the days missing from weather_daily_cache, up to 9 days ago, from AgERA5.
 
-    Runs daily at 6 AM UTC.  AgERA5 has ~5-day latency, so we download
-    data for (today - 7 days) to ensure availability.  Fetches:
-      - 2m temperature (mean, max, min) in Celsius
-      - Precipitation flux converted to mm/day
-      - Solar radiation flux converted to MJ/m2/day
-
-    Results are aggregated to each of the 30 Rwanda districts using
-    bounding-box zonal statistics and written to weather_daily_cache.
+    Runs daily at 6 AM UTC, newest month first, at most WEATHER_MONTHS_PER_RUN
+    months a run: a day lost to an outage, and the past back to
+    WEATHER_RECORD_START, fill themselves. Per district (average over its
+    bounding box): temperature mean, max and min (C), rain (mm/day), solar
+    radiation (MJ/m2/day). A day is written only when every variable arrived,
+    so a failed one is asked for again on the next run.
 
     Sage reads this table via the get_weather_stats tool.
     """
-    from src.services.weather_service import get_weather_service
+    from src.services.weather_service import AGERA5_VARIABLES, get_weather_service
 
     ws = get_weather_service()
     if ws is None or not ws.is_configured():
@@ -1522,118 +1545,52 @@ def daily_weather_ingest(
         )
         return {"status": "failed", "reason": "cds_api_not_configured: set CDSAPI_KEY"}
 
-    # AgERA5 2_0 is about 8 days behind (2026-09-26 was the latest day on
-    # 2026-10-04).  Build a date range from 30 days ago up to 9 days ago so
-    # unpublished days are not requested.  On each run we skip dates that are
-    # already cached so only missing days are fetched.
-    LOOKBACK_DAYS = 30
-    LATENCY_DAYS = 9
-    today = datetime.utcnow().date()
-    start_date = today - timedelta(days=LOOKBACK_DAYS)
-    end_date = today - timedelta(days=LATENCY_DAYS)
+    district_rows = postgres.execute_query("""
+        SELECT district, bbox_west, bbox_south, bbox_east, bbox_north
+        FROM rwanda_district_boundaries
+        ORDER BY district
+    """)
+    if not district_rows:
+        context.log.warning("No district boundaries — run rwanda_admin_boundaries first")
+        return {"status": "skipped", "reason": "no_district_boundaries"}
+    district_geometries = [{"district": row[0], "bbox": tuple(row[1:5])} for row in district_rows]
 
-    # Find which dates are already cached
+    end_date = datetime.utcnow().date() - timedelta(days=WEATHER_LATENCY_DAYS)
+    # The rating compares this record with CHIRPS, which is kept on disk by day for the whole country:
+    # reading one place here means nobody waits for downloads later. Unread days are tried again tomorrow.
+    chirps_days = [(WEATHER_RECORD_START + timedelta(days=i)).isoformat() for i in range((end_date - WEATHER_RECORD_START).days + 1)]
+    forecast_fusion.fetch_chirps_daily(*KIGALI, chirps_days[-CHIRPS_DAYS_KEPT_READY:], CHIRPS_TIMEOUT_S)
+
     with postgres.get_sync_connection() as pg_conn:
         with pg_conn.cursor() as cur:
             cur.execute(
-                "SELECT DISTINCT observation_date FROM weather_daily_cache "
-                "WHERE observation_date >= %s AND observation_date <= %s",
-                (str(start_date), str(end_date)),
+                "SELECT district, observation_date FROM weather_daily_cache "
+                "WHERE precipitation IS NOT NULL AND observation_date BETWEEN %s AND %s",
+                (WEATHER_RECORD_START, end_date),
             )
-            cached_dates_raw = cur.fetchall()
-    cached_dates = {row[0] for row in cached_dates_raw}
+            on_record = {(row[0], row[1]) for row in cur.fetchall()}
 
-    # Build list of missing dates
-    all_dates = []
-    d = start_date
-    while d <= end_date:
-        if d not in cached_dates:
-            all_dates.append(d)
-        d += timedelta(days=1)
+    months = missing_weather_days(on_record, [d["district"] for d in district_geometries], WEATHER_RECORD_START, end_date)
+    if not months:
+        context.log.info("Weather record complete from %s to %s", WEATHER_RECORD_START, end_date)
+        return {"status": "up_to_date", "range": f"{WEATHER_RECORD_START} to {end_date}"}
 
-    if not all_dates:
-        context.log.info(
-            "Weather cache up-to-date: all dates from %s to %s already cached",
-            start_date, end_date,
-        )
-        return {"status": "up_to_date", "range": f"{start_date} to {end_date}"}
-
-    context.log.info(
-        "Weather ingest: %d dates to fetch (%s to %s), %d already cached",
-        len(all_dates), all_dates[0], all_dates[-1], len(cached_dates),
-    )
-
-    # Get district bounding boxes from PostGIS
-    try:
-        district_rows = postgres.execute_query("""
-            SELECT district, bbox_west, bbox_south, bbox_east, bbox_north
-            FROM rwanda_district_boundaries
-            ORDER BY district
-        """)
-    except Exception:
-        district_rows = []
-
-    if not district_rows:
-        context.log.warning(
-            "No district boundaries — run rwanda_admin_boundaries first"
-        )
-        return {"status": "skipped", "reason": "no_district_boundaries"}
-
-    district_geometries = [
-        {
-            "district": row[0],
-            "bbox": (row[1], row[2], row[3], row[4]),
-        }
-        for row in district_rows
-    ]
-
-    total_rows_written = 0
-    dates_processed = 0
-    errors_list: list[str] = []
-
-    for target_date in all_dates:
-        context.log.info(
-            "Downloading AgERA5 weather for %s across %d districts (%d/%d)",
-            target_date, len(district_geometries), dates_processed + 1, len(all_dates),
-        )
-
-        # Download all variables for the target date
-        try:
-            weather_data = ws.download_agera5_day(target_date)
-        except Exception as exc:
-            context.log.warning("Download failed for %s: %s", target_date, exc)
-            errors_list.append(f"{target_date}: {exc}")
-            continue
-
-        if "error" in weather_data and not weather_data.get("variables"):
-            context.log.warning("Weather download failed for %s: %s", target_date, weather_data.get("error"))
-            errors_list.append(f"{target_date}: {weather_data.get('error')}")
-            continue
-
-        if weather_data.get("errors"):
-            context.log.warning("Partial errors for %s: %s", target_date, weather_data["errors"])
-
-        # Aggregate to districts
-        district_stats = ws.aggregate_to_districts(weather_data, district_geometries)
-
-        if not district_stats:
-            context.log.warning("No district stats for %s", target_date)
-            continue
-
-        # Write to PostgreSQL cache
-        insert_params = [
-            (
-                stats.get("district"),
-                stats.get("date"),
-                stats.get("temperature_mean"),
-                stats.get("temperature_max"),
-                stats.get("temperature_min"),
-                stats.get("precipitation"),
-                stats.get("solar_radiation"),
-            )
-            for stats in district_stats
+    days_written = rows_written = 0
+    errors: list[str] = []
+    overdue = False
+    for days in months[:WEATHER_MONTHS_PER_RUN]:
+        context.log.info("Downloading AgERA5 weather for %d days, %s to %s", len(days), days[0], days[-1])
+        month = ws.download_agera5_month(days)
+        for error in month["errors"]:
+            context.log.warning("AgERA5 download failed: %s", error)
+            errors.append(error)
+            overdue = overdue or days[0] <= end_date - timedelta(days=WEATHER_LATE_DAYS)
+        rows = [
+            {"observation_date": day, **{key: stats.get(key) for key in ("district", *AGERA5_VARIABLES)}}
+            for day, variables in sorted(month["days"].items()) if len(variables) == len(AGERA5_VARIABLES)
+            for stats in ws.aggregate_to_districts({"variables": variables}, district_geometries)
+            if (stats["district"], day) not in on_record and stats.get("precipitation") is not None
         ]
-
         with postgres.get_sync_connection() as pg_conn:
             with pg_conn.cursor() as cur:
                 cur.executemany(
@@ -1641,29 +1598,23 @@ def daily_weather_ingest(
                     INSERT INTO weather_daily_cache
                         (district, observation_date, temperature_mean, temperature_max,
                          temperature_min, precipitation, solar_radiation)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%(district)s, %(observation_date)s, %(temperature_mean)s, %(temperature_max)s,
+                            %(temperature_min)s, %(precipitation)s, %(solar_radiation)s)
                     """,
-                    insert_params,
+                    rows,
                 )
             pg_conn.commit()
-            total_rows_written += len(insert_params)
+        written = {row["observation_date"] for row in rows}
+        days_written += len(written)
+        rows_written += len(rows)
+        context.log.info("Weather record: wrote %d days, %d rows", len(written), len(rows))
 
-        dates_processed += 1
-        context.log.info(
-            "Weather cache: wrote %d rows for %s (%d/%d dates done)",
-            len(insert_params), target_date, dates_processed, len(all_dates),
-        )
-
-    context.log.info(
-        "Weather ingest complete: %d dates processed, %d total rows written",
-        dates_processed, total_rows_written,
-    )
     return {
-        "status": "ok",
-        "dates_processed": dates_processed,
-        "total_rows": total_rows_written,
-        "range": f"{all_dates[0]} to {all_dates[-1]}" if all_dates else "none",
-        "errors": errors_list if errors_list else None,
+        "status": "failed" if overdue else "ok",
+        "reason": "; ".join(errors),
+        "dates_processed": days_written,
+        "total_rows": rows_written,
+        "months_left": max(0, len(months) - WEATHER_MONTHS_PER_RUN),
     }
 
 

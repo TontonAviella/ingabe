@@ -105,7 +105,7 @@ nightly_cache_cleanup_schedule = ScheduleDefinition(
     cron_schedule="30 2 * * *",  # Every night at 2:30 AM UTC (after district pre-warm)
     job_name="nightly_cache_cleanup_job",
     execution_timezone="UTC",
-    description="Nightly: purge stale DuckDB cache entries older than 30 days",
+    description="Nightly: purge analysis results older than 30 days; rain and NDVI records are kept",
     default_status=DefaultScheduleStatus.RUNNING,
 )
 
@@ -137,6 +137,6 @@ daily_weather_ingest_schedule = ScheduleDefinition(
     cron_schedule="0 6 * * *",  # Every day at 6 AM UTC
     job_name="daily_weather_ingest_job",
     execution_timezone="UTC",
-    description="Daily AgERA5 weather data → district aggregation → DuckDB cache",
+    description="Daily: fill the missing days of AgERA5 weather per district → PostgreSQL",
     default_status=DefaultScheduleStatus.RUNNING,
 )

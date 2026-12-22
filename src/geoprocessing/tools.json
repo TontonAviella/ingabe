@@ -618,7 +618,7 @@
     "type": "function",
     "function": {
       "name": "detect_dry_spells",
-      "description": "Detect historical dry spells from observed weather data (AgERA5). Scans for consecutive days where precipitation was below a threshold. Use when the user asks about dry spells, drought events, consecutive dry days, rainfall gaps, or historical drought periods for Rwanda districts.",
+      "description": "Detect historical dry spells from observed weather data (AgERA5). Scans for consecutive days where precipitation was below a threshold. Use when the user asks about dry spells, drought events, consecutive dry days, rainfall gaps, or historical drought periods for Rwanda districts. 'rain_on_record' says how many of the period's days were seen: days without a record are unknown, not dry.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -633,7 +633,7 @@
           },
           "date_to": {
             "type": "string",
-            "description": "End date (YYYY-MM-DD). Default: latest available"
+            "description": "End date (YYYY-MM-DD). Default: today (the record is about 9 days behind)"
           },
           "threshold_mm": {
             "type": "number",
@@ -652,7 +652,7 @@
     "type": "function",
     "function": {
       "name": "get_insurance_accuracy",
-      "description": "Compute weather data accuracy for agricultural insurance underwriting. Returns binary rainfall detection metrics (POD, FAR, HSS, CSI), dry spell detection results, NDVI-weather concordance, and an overall confidence rating (0-100). Use when the user asks about insurance accuracy, weather data reliability, rainfall detection quality, underwriting confidence, or whether weather data is good enough for crop insurance.",
+      "description": "Compute weather data accuracy for agricultural insurance underwriting, over the last growing season that is over. Returns rainfall detection metrics against CHIRPS (POD, FAR, HSS, CSI), both sources' rain totals, dry spells, NDVI-weather concordance, and an overall confidence rating (0-100). The rating is null when a part is missing: then say it is not rated yet and what 'missing' names, and give the metrics that are there. Use when the user asks about insurance accuracy, weather data reliability, rainfall detection quality, underwriting confidence, or whether weather data is good enough for crop insurance.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -667,7 +667,7 @@
               "A",
               "B"
             ],
-            "description": "Rwanda growing season: A (Sep-Jan) or B (Feb-Jun). Optional \u2014 defaults to last 90 days"
+            "description": "Rwanda growing season: A (Sep-Jan) or B (Feb-Jun); the last one that is over is rated. Optional \u2014 defaults to whichever ended last"
           },
           "threshold_mm": {
             "type": "number",

@@ -288,7 +288,7 @@ Ask *"agricultural situation report for Bugesera"* or *"is the parametric trigge
 
 It works for a district, sector, cell or village, and can compare places.
 
-*"How reliable is the weather data for insurance in Nyagatare?"* gives a confidence rating that checks rainfall detection against observations, dry-spell detection, and whether rainfall and vegetation agree.
+*"How reliable is the weather data for insurance in Nyagatare?"* rates the last growing season that is over: whether our rain record saw the rain CHIRPS saw, whether the plants answered that rain, and how many of the season's days are on record. If one of these is missing, Sage gives no rating and says what is missing.
 
 For your own drone flights, see the insurance trigger in [Section 8](#8-drone-images).
 
