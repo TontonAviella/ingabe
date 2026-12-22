@@ -13,7 +13,6 @@ import ipaddress
 import socket
 import shutil
 import logging
-import weakref
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 from typing import NamedTuple, Optional
@@ -42,7 +41,7 @@ from src.postgis_tiles import MVT_LAYER_NAME
 from src.tile_cache import layer_version
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
-from src.services import photo_inspections, raster_display
+from src.services import background_jobs, photo_inspections, raster_display
 from src.services.remote_cog_layer import build_remote_cog_maplibre_layer
 from src.upload.pmtiles import postgis_layer_pmtiles_key
 
@@ -1054,17 +1053,24 @@ async def _presigned_pmtiles_source(layer_id: str, pmtiles_key: str, metadata: d
     return source
 
 
+COPY_WAIT_SECONDS = 20.0  # a drawing waits this long for the copy of a PostGIS layer, which goes on being made without it
+
+
 async def _postgis_pmtiles_source(layer: dict) -> Optional[dict]:
-    """A PMTiles source of a PostGIS layer (built from its query on first use), or None if it cannot be made."""
-    metadata = layer["metadata"] or {}
+    """A PMTiles source of a PostGIS layer (built from its query on first use), or None if it cannot be made, or not in time."""
+    layer_id, metadata = layer["layer_id"], layer["metadata"] or {}
     if isinstance(metadata, str):
         metadata = json.loads(metadata)
     try:
-        pmtiles_key = await postgis_layer_pmtiles_key(layer["layer_id"])
-    except Exception as e:
-        logger.warning("No PMTiles for PostGIS layer %s: %s", layer["layer_id"], e)
+        pmtiles_key = await background_jobs.shared(f"copy of {layer_id}", lambda: postgis_layer_pmtiles_key(layer_id),
+                                                   COPY_WAIT_SECONDS)
+    except TimeoutError:
+        logger.warning("The PMTiles of PostGIS layer %s are still being made: drawn without it", layer_id)
         return None
-    return await _presigned_pmtiles_source(layer["layer_id"], pmtiles_key, metadata)
+    except Exception as e:
+        logger.warning("No PMTiles for PostGIS layer %s: %s", layer_id, e)
+        return None
+    return await _presigned_pmtiles_source(layer_id, pmtiles_key, metadata)
 
 
 class NativeRenderStyle(NamedTuple):
@@ -1301,7 +1307,6 @@ async def render_map_internal(
 
 DRAWING_SECONDS = 60.0  # one takes a second or two; one that never ended would keep its place among the two below for good
 _PICTURES_AT_ONCE = asyncio.Semaphore(2)  # drawing many maps at once ran the server out of memory
-_DRAWING: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()  # one lock a map, while it is drawn
 UNREAD_PICTURE_FOR = timedelta(hours=1)  # a picture without a layer that could not be read is drawn again after this
 _PICTURE_METHOD = "2"  # moves when the code below would draw the same map another way: every picture is then drawn again
 
@@ -1315,11 +1320,10 @@ async def map_picture(map_id: str, base_map: BaseMapProvider) -> Optional[bytes]
     shows, left_out = shown
     if (kept := await _kept_picture(map_id, shows)) is not None:
         return kept
-    drawing = _DRAWING.setdefault(map_id, asyncio.Lock())
-    async with drawing, _PICTURES_AT_ONCE:
-        if (kept := await _kept_picture(map_id, shows)) is not None:  # drawn for someone else meanwhile
-            return kept
-        picture, unread = await _draw_picture(map_id, base_map, left_out)
+
+    async def draw() -> bytes:
+        async with _PICTURES_AT_ONCE:
+            picture, unread = await _draw_picture(map_id, base_map, left_out)
         said = {"shows": shows, **({"unread": "1"} if unread else {})}
         try:
             s3 = await get_async_s3_client()
@@ -1327,7 +1331,9 @@ async def map_picture(map_id: str, base_map: BaseMapProvider) -> Optional[bytes]
                                 Metadata=said)
         except Exception as e:
             logger.warning("The picture of map %s could not be kept: %s", map_id, e)
-    return picture
+        return picture
+
+    return await background_jobs.shared(f"picture of {map_id} {shows}", draw)
 
 
 def _picture_key(map_id: str) -> str:

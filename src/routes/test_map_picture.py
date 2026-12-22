@@ -217,6 +217,49 @@ async def test_a_photo_that_cannot_be_read_now_is_told_from_one_still_being_prep
     assert (drawable.left_out, drawable.unread) == ([source], [])
 
 
+@pytest.mark.anyio
+async def test_a_database_that_does_not_answer_holds_up_no_picture(farm, monkeypatch, tmp_path):
+    """A layer from somebody's own database is drawn from a copy, made at its first use. A database that did not answer kept a
+    drawing waiting for good, and with it one of the two places in which every map's picture is drawn."""
+    asked, answers = [], asyncio.Event()
+
+    async def copy(layer_id):
+        asked.append(layer_id)
+        await answers.wait()
+        return "test/picture.pmtiles"
+
+    monkeypatch.setattr(map_service, "postgis_layer_pmtiles_key", copy)
+    monkeypatch.setattr(map_service, "COPY_WAIT_SECONDS", 0.05, raising=False)
+    layer = farm["spots"]
+    await _change("UPDATE map_layers SET type = 'postgis' WHERE layer_id = $1", layer)
+    style = {"sources": {layer: {"type": "vector", "tiles": [f"/api/layer/{layer}/{{z}}/{{x}}/{{y}}.mvt"]}},
+             "layers": [{"id": "roads", "type": "line", "source": layer, "source-layer": "reprojectedfgb"}]}
+
+    async def drawable():
+        return await asyncio.wait_for(map_service.style_for_native_render(style, str(tmp_path)), 5)
+
+    for _ in range(2):
+        assert (await drawable())[1:3] == ([layer], [layer])  # left out, and to be tried again
+    assert asked == [layer]  # the second picture waited for the same copy
+    answers.set()
+    assert (await drawable())[1:3] == ([], [])
+
+
+@pytest.mark.anyio
+async def test_a_map_that_cannot_be_drawn_is_tried_once_for_everybody_who_asks_meanwhile(client, farm, monkeypatch):
+    tries = []
+
+    async def takes_too_long(*args, **kwargs):
+        tries.append(1)
+        await asyncio.sleep(0.4)
+        raise HTTPException(504, "The map took too long to draw. Try again.")
+
+    monkeypatch.setattr(map_service, "render_map_internal", takes_too_long)
+    replies = await asyncio.gather(*(client.get(f"/api/projects/{farm['project']}/social.webp") for _ in range(3)))
+    assert [reply.status_code for reply in replies] == [200] * 3  # each has the stand-in
+    assert len(tries) == 1
+
+
 def _alive(group: int) -> bool:
     try:
         os.killpg(group, 0)

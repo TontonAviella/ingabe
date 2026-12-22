@@ -36,10 +36,9 @@ from typing import Any, Optional, Sequence
 import numpy as np
 from openai import AsyncOpenAI
 from PIL import Image, ImageDraw, ImageFont
-from redis.exceptions import LockError
 
 from src.llm_defaults import model_name, resolve_chat_endpoint, thinking_kwargs
-from src.services import llm_cache, part_outlines, stored_files
+from src.services import background_jobs, llm_cache, part_outlines, stored_files
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +54,8 @@ THUMB_PX = 480  # the small photo kept beside a look, for the map
 SQUARE_M = 40.0
 STORE_PREFIX = "close_look/v1"
 DAILY_USD = 5.0
-LOCK_TTL_S = 600
-ASKED_TTL_S = LOCK_TTL_S + 600  # one that was asked for and gave no answer says so until then (unanswered)
+LOCK_TTL_S = 120  # a run's lock, renewed while it goes on: one cut off by a restart is over after this long
+ASKED_TTL_S = 86_400  # one that was asked for and gave no answer says so until it is asked for again, or for a day (unanswered)
 
 WORRIES = ("structure", "theft_tampering", "alignment", "equipment", "damage", "hot_spots", "obstruction_light",
            "surroundings")
@@ -608,19 +607,15 @@ async def run_once(redis: Any, lock_name: str, work: Any) -> bool:
         return True
 
     async def run() -> None:
-        try:
-            await redis.set(_asked_key(lock_name), "1", ex=ASKED_TTL_S)
-            await work()
-            await redis.delete(_asked_key(lock_name))
-        except (OverBudget, Unavailable) as e:
-            logger.info("close look %s left: %s", lock_name, e)
-        except Exception:
-            logger.exception("close look %s stopped", lock_name)
-        finally:
+        async with background_jobs.holding(lock, LOCK_TTL_S, f"close look {lock_name}"):
             try:
-                await lock.release()
-            except LockError:
-                pass
+                await redis.set(_asked_key(lock_name), "1", ex=ASKED_TTL_S)
+                await work()
+                await redis.delete(_asked_key(lock_name))
+            except (OverBudget, Unavailable) as e:
+                logger.info("close look %s left: %s", lock_name, e)
+            except Exception:
+                logger.exception("close look %s stopped", lock_name)
 
     task = asyncio.get_running_loop().create_task(run())
     _tasks.add(task)
@@ -637,8 +632,8 @@ def _asked_key(lock_name: str) -> str:
 
 
 async def unanswered(redis: Any, lock_name: str) -> bool:
-    """Whether a run with this name was asked for not long ago and, once none runs any more, gave no answer: it failed, or the
-    server was restarted under it."""
+    """Whether a run with this name was asked for and, once none runs any more, gave no answer: it failed, or the server was
+    restarted under it."""
     return bool(await redis.exists(_asked_key(lock_name)))
 
 

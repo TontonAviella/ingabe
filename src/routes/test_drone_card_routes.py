@@ -13,6 +13,7 @@ import pytest
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 
+from src.dependencies.redis_client import get_async_redis
 from src.dependencies.session import verify_session_required
 from src.routes import drone_card_routes as routes
 from src.routes.test_field_tap_routes import VIEWER, _admin, _as, photo  # noqa: F401  (photo is a fixture)
@@ -201,6 +202,20 @@ async def test_there_is_no_close_look_at_a_photo_that_is_no_plain_picture(client
     _as(ids["owner"])
     assert set(await _said(client, cards)) == {"soil", "water"}
     assert await _close_look_card(client, cards) is None
+
+
+@pytest.mark.anyio
+async def test_a_close_look_that_takes_longer_than_its_lock_is_still_being_taken(monkeypatch):
+    """A large photo is asked up to eleven questions, one after the other. When that took longer than the lock of a run that was
+    cut off may stand, the answer said the look had failed, beside a button that started a second one."""
+    monkeypatch.setattr(close_look, "LOCK_TTL_S", 1)
+    redis, name, answered = get_async_redis(), f"raster:{uuid.uuid4().hex}", asyncio.Event()
+    assert await close_look.run_once(redis, name, answered.wait)
+    await asyncio.sleep(1.6)
+    assert await close_look.running(redis, name)
+    answered.set()
+    await asyncio.gather(*close_look._tasks)
+    assert not await close_look.running(redis, name) and not await close_look.unanswered(redis, name)
 
 
 @pytest.mark.anyio
