@@ -4,11 +4,34 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DroneCards } from '@/components/DroneCards';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import { MayEdit } from '@/lib/mayEdit';
 import type { MapLayer } from '@/lib/types';
-import { byButton, click, findButton, mount, unmountAll } from '@/test/dom';
+import { byButton, click, findButton, findText, mount, unmountAll } from '@/test/dom';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
+
+// The marks pinned to the land, as the page would hold them.
+vi.mock('maplibre-gl', async (original) => ({
+  ...(await original<typeof import('maplibre-gl')>()),
+  Marker: class {
+    element: HTMLElement;
+    constructor({ element }: { element: HTMLElement }) {
+      this.element = element;
+    }
+    setLngLat([lon, lat]: [number, number]) {
+      this.element.dataset.at = `${lon},${lat}`;
+      return this;
+    }
+    addTo() {
+      document.body.append(this.element);
+      return this;
+    }
+    remove() {
+      this.element.remove();
+    }
+  },
+}));
 
 const PHOTO: MapLayer = { id: 'L1', name: 'Murambi field map', type: 'raster' };
 const BOUNDS: [number, number, number, number] = [29.51, -2.25, 29.52, -2.24];
@@ -78,8 +101,15 @@ function fakeMap() {
     once: vi.fn(),
     fitBounds: vi.fn(),
     flyTo: vi.fn(),
+    easeTo: vi.fn(),
+    cameraForBounds: (shows: unknown) => ({ shows }),
   };
-  return { map: map as unknown as MLMap, drawn: () => data['drone-card-overlay']?.features.length ?? 0, fitBounds: map.fitBounds };
+  return {
+    map: map as unknown as MLMap,
+    drawn: () => data['drone-card-overlay']?.features.length ?? 0,
+    fitBounds: map.fitBounds,
+    easeTo: map.easeTo,
+  };
 }
 
 function Screen({ map, onAnswerOnPhoto }: { map: MLMap; onAnswerOnPhoto?: (drawn: boolean) => void }) {
@@ -168,5 +198,139 @@ describe('the list of answers', () => {
     click(await findButton('Where are the weeds?'));
     click(await findButton('All answers'));
     await vi.waitFor(() => expect(fold()?.open).toBe(true));
+  });
+});
+
+describe('what someone should check on the ground', () => {
+  const QUESTION = 'What should someone check on the ground?';
+  const HREF = '/api/layer/L1/close-look';
+  const PLACES = ['A', 'B'].map((mark, i) => ({
+    mark,
+    name: `Place ${mark}`,
+    lon: 29.511 + i / 1000,
+    lat: -2.245,
+    ground: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [29.5108 + i / 1000, -2.2452],
+          [29.5112 + i / 1000, -2.2452],
+          [29.5112 + i / 1000, -2.2448],
+          [29.5108 + i / 1000, -2.2452],
+        ],
+      ],
+    },
+    picture: `${HREF}/squares/${i + 1}.jpg`,
+    said: [
+      { label: 'Looks like', text: `Banana ${mark}.` },
+      { label: 'Weeds', text: `Grass ${mark}.` },
+    ],
+  }));
+  const SAID = {
+    none: 'Nobody has asked for this yet. Claude, an AI model, can look at the whole photo.',
+    working: 'Claude is looking at this photo now. It takes a few minutes.',
+    ready: '2 things to check on the ground. Claude, an AI model, looked at the whole photo.',
+  };
+  const STATUS = { none: 'partly', working: 'working', ready: 'ready' } as const;
+
+  /** A server whose close look stands at `state`; asking for one puts it to work. */
+  function server(state: keyof typeof SAID) {
+    const now = { state, asked: 0 };
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const card = { ...CARD, id: 'close_look', question: QUESTION, status: STATUS[now.state], must_ask: now.state === 'none' };
+      if (url === HREF && init?.method === 'POST') {
+        now.asked += 1;
+        now.state = 'working';
+      }
+      const look = {
+        state: now.state,
+        href: HREF,
+        checks: now.state === 'ready' ? ['The track is worn.', 'A roof is gone.'] : [],
+        places: now.state === 'ready' ? PLACES : [],
+      };
+      const body = url.includes('/cards/close_look')
+        ? { ...ANSWER, ...card, what: SAID[now.state], overlay: null, look }
+        : url.includes('/cards')
+          ? { ...DECK, services: [{ ...DECK.services[0], cards: [...DECK.services[0].cards, card] }], order: ['plots', 'close_look'] }
+          : {};
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    return now;
+  }
+
+  const pins = () => [...document.querySelectorAll<HTMLElement>('.close-look-bubble')];
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  // It sends pictures of the land to a model outside Ingabe; until 2026-12-16 it started by itself.
+  it('is looked for only when a person asks, who is told where the pictures go', async () => {
+    const now = server('none');
+    mount(<Screen map={fakeMap().map} />);
+    click(await findButton(new RegExp(QUESTION)));
+    const ask = await findButton('Take a close look');
+    expect(document.body.textContent).toContain('Claude, an AI model outside Ingabe');
+    expect(document.body.textContent).not.toContain('How sure');
+    expect(now.asked).toBe(0);
+    click(ask);
+    await findText(/Claude is looking at this photo now\./);
+    expect(now.asked).toBe(1);
+    expect(byButton('Take a close look')).toBeNull();
+  });
+
+  it('is no question for someone who may only look at the map, and could not ask', async () => {
+    server('none');
+    mount(
+      <MayEdit.Provider value={false}>
+        <Screen map={fakeMap().map} />
+      </MayEdit.Provider>,
+    );
+    await findButton(/How many plots are there\?/);
+    expect(byButton(new RegExp(QUESTION))).toBeNull();
+  });
+
+  it('lists the things to check, and marks the places seen up close on the land only while it is open', async () => {
+    server('ready');
+    const onPhoto = vi.fn();
+    const { map, fitBounds, easeTo } = fakeMap();
+    mount(<Screen map={map} onAnswerOnPhoto={onPhoto} />);
+    const question = await findButton(new RegExp(QUESTION));
+    expect(pins()).toHaveLength(0);
+    click(question);
+    await findText('The track is worn.');
+    await findText('A roof is gone.');
+    await vi.waitFor(() =>
+      expect(pins().map((pin) => [pin.textContent, pin.dataset.at])).toEqual([
+        ['A', '29.511,-2.245'],
+        ['B', '29.512,-2.245'],
+      ]),
+    );
+    expect(onPhoto).toHaveBeenLastCalledWith(true); // whatever else lies on the photo steps aside
+    expect(fitBounds).toHaveBeenCalledWith(BOUNDS, expect.anything());
+    expect(document.body.textContent).not.toContain('Grass A.');
+
+    // a mark on the land opens its place in the list; a place of the list shows itself on the land
+    click(pins()[0]);
+    await findText(/Grass A\./);
+    expect(byButton(/^Place A/)?.getAttribute('aria-expanded')).toBe('true');
+    expect(easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center: [29.511, -2.245] }));
+    click(await findButton(/^Place B/));
+    await findText(/Grass B\./);
+    expect(document.body.textContent).not.toContain('Grass A.'); // one place at a time
+    expect(easeTo).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        shows: [
+          [29.5118, -2.2452],
+          [29.5122, -2.2448],
+        ],
+      }),
+    ); // all of it
+    await vi.waitFor(() => expect(pins().map((pin) => pin.dataset.open)).toEqual([undefined, '']));
+
+    click(await findButton('All answers'));
+    await vi.waitFor(() => expect(pins()).toHaveLength(0));
+    expect(onPhoto).toHaveBeenLastCalledWith(false);
   });
 });

@@ -350,8 +350,8 @@
 .drone-card-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--color-panel); }
 .drone-card-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--color-panel); }
 
-/* Close-look marks: a small numbered dot on the place a close look was taken (CloseLookBubbles). The picture is not
-   on the map: it shows over the dot while a pointer rests on it, and in the card a tap opens. Roger, 2026-11-23:
+/* Close-look marks: a small dot with a letter or a number on the place a close look was taken (hooks/usePinned). The
+   picture is not on the map: it shows over the dot while a pointer rests on it, and in what a tap opens. Roger, 2026-11-23:
    ten round pictures 46 px wide, each with a badge and a tail, hid what they were pinned to and looked immature. */
 .close-look-bubble {
   position: relative;
@@ -393,7 +393,7 @@
   pointer-events: none;
   transition: opacity 0.12s, transform 0.12s;
 }
-.close-look-bubble:hover, .close-look-bubble:focus-visible { background: var(--color-caramel); border-color: var(--color-fg); outline: none; z-index: 2; }
+.close-look-bubble:is(:hover, :focus-visible, [data-open]) { background: var(--color-caramel); border-color: var(--color-fg); outline: none; z-index: 2; }
 .close-look-bubble:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; }
 .close-look-bubble:hover img, .close-look-bubble:focus-visible img { opacity: 1; transform: translateX(-50%) scale(1); }
 .close-look-badge {
@@ -401,7 +401,11 @@
   font: 700 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }
-.close-look-bubble:hover .close-look-badge, .close-look-bubble:focus-visible .close-look-badge { color: var(--color-canvas); }
+.close-look-bubble:is(:hover, :focus-visible, [data-open]) .close-look-badge { color: var(--color-canvas); }
+/* a finger needs 44 px */
+@media (pointer: coarse) {
+  .close-look-bubble::after { content: ""; position: absolute; inset: -11px; }
+}
 .close-look-popup .maplibregl-popup-content {
   background: var(--color-panel);
   color: var(--color-fg);

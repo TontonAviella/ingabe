@@ -4,6 +4,7 @@ storage. The remote sources are replaced; everything between them and the page i
 from __future__ import annotations
 
 import asyncio
+import json
 
 import numpy as np
 import pytest
@@ -12,8 +13,8 @@ from rasterio.transform import from_origin
 
 from src.dependencies.session import verify_session_required
 from src.routes import drone_card_routes as routes
-from src.routes.test_field_tap_routes import _admin, _as, photo  # noqa: F401  (photo is a fixture)
-from src.services import background_jobs, isdasoil_service, photo_context, place_readings, wapor_service
+from src.routes.test_field_tap_routes import VIEWER, _admin, _as, photo  # noqa: F401  (photo is a fixture)
+from src.services import background_jobs, close_look, isdasoil_service, photo_context, place_readings, wapor_service
 from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
 
@@ -115,3 +116,82 @@ async def test_a_figure_that_could_not_be_read_is_in_the_list_once_its_answer_wa
     assert "about 1.2 mm of water a day" in answer["what"]
     assert (await _said(client, cards))["water"] == "About 1.2 mm a day over the last six weeks, seen from the satellite."
     assert sources["asked"] == ["soil", "water", "water"]
+
+
+async def _close_look_card(client, cards: str):
+    listed = (await client.get(cards)).json()
+    return next((card for service in listed["services"] for card in service["cards"] if card["id"] == "close_look"), None)
+
+
+@pytest.mark.anyio
+async def test_a_close_look_is_taken_when_a_person_asks_and_answers_one_of_the_questions(client, photo, sources, monkeypatch):  # noqa: F811
+    """It has no address of its own to read: the list says how it stands, and its answer what it saw."""
+    ids = await photo(prepared=False)
+    cards = await _green_photo(ids)
+    asking, here, looked = asyncio.Event(), f"/api/layer/{ids['layer']}/close-look", []
+
+    async def look_at_raster(redis, s3, bucket, cog_key, url, place, project_id=None, crops=()):
+        looked.append(place)
+        await asking.wait()
+        await s3.put_object(Bucket=bucket, Key=f"{close_look.raster_key(cog_key, project_id)}/square1.jpg", Body=b"a picture",
+                            ContentType="image/jpeg")
+        return {"method": close_look.METHOD, "place": place, "field": {"worth_a_look": ["the track is worn"], "cannot_tell": []},
+                "squares": [{"n": 1, "lon": 30.1242, "lat": -1.9447, "crops": [], "bare_or_gaps": "", "weeds": "",
+                             "stress_or_disease": "", "odd": "a gate"}]}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.delenv("CLOSE_LOOK", raising=False)
+    monkeypatch.setattr(close_look, "look_at_raster", look_at_raster)
+    try:
+        _as(ids["owner"])
+        card = await _close_look_card(client, cards)
+        assert (card["status"], card["must_ask"]) == ("partly", True)
+        assert (await client.get(f"{cards}/close_look")).json()["look"]["state"] == "none"
+        assert looked == []  # opening the questions sends nothing out
+
+        _as(VIEWER)
+        assert (await client.post(here)).status_code == 403
+        assert looked == []
+
+        _as(ids["owner"])
+        for _ in range(2):  # a second press while it is being taken starts no other
+            asked = await client.post(here)
+            assert (asked.status_code, asked.json()) == (200, {"state": "working"})
+        assert (await _close_look_card(client, cards))["status"] == "working"
+        assert (await client.get(f"{here}/squares/1.jpg")).status_code == 404
+        asking.set()
+        for _ in range(200):
+            if (await _close_look_card(client, cards))["status"] == "ready":
+                break
+            await asyncio.sleep(0.02)
+        _as(VIEWER)  # who may only look reads what was found
+        answer = (await client.get(f"{cards}/close_look")).json()
+        assert answer["what"].startswith("1 thing to check on the ground.")
+        assert answer["look"]["checks"] == ["The track is worn."]
+        (place,) = answer["look"]["places"]
+        assert place["said"] == [{"label": "Also seen", "text": "A gate."}]
+        picture = await client.get(place["picture"])
+        assert (picture.status_code, picture.content) == (200, b"a picture")
+        assert len(looked) == 1
+        _as(ids["owner"])
+        assert (await client.post(here)).json() == {"state": "ready"}
+        assert len(looked) == 1  # a kept look is not asked again
+    finally:
+        asking.set()
+        s3, bucket = get_s3_client(), get_bucket_name()
+        for item in s3.list_objects_v2(Bucket=bucket, Prefix=close_look.raster_key(ids["key"])).get("Contents", []):
+            s3.delete_object(Bucket=bucket, Key=item["Key"])
+
+
+@pytest.mark.anyio
+async def test_the_other_questions_are_there_when_the_close_look_cannot_be_read(client, photo, sources):  # noqa: F811
+    ids = await photo(prepared=False)
+    cards = await _green_photo(ids)
+    s3, bucket, key = get_s3_client(), get_bucket_name(), f"{close_look.raster_key(ids['key'])}/look.json"
+    s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(["not a look"]).encode())
+    try:
+        _as(ids["owner"])
+        assert await _close_look_card(client, cards) is None
+        assert set(await _said(client, cards)) == {"soil", "water"}
+    finally:
+        s3.delete_object(Bucket=bucket, Key=key)

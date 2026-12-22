@@ -16,6 +16,7 @@ from rasterio.transform import from_origin
 from src.services import (
     photo_bands,
     background_jobs,
+    close_look,
     drone_cards,
     drone_first_look,
     drone_plots,
@@ -235,7 +236,7 @@ def test_the_answers_carry_no_setting(photo):
     """Roger, 22 Dec 2026, of "Written for" and "Plots from" under the answers: "our goal was to make information easy to be
     understood and read by everyone", and whether Ingabe or a person drew a plot does not matter. Nobody had changed either
     in 14 days, and the second one changed the answers for everyone on the map."""
-    here = drone_cards.Here(photos=1, plots=_plot_set())
+    here = drone_cards.Here(photos=1, plots=_plot_set(), look=_look())
     deck = drone_cards.build_deck(_analysis(photo), here)
     assert not {"choices", "audience", "audience_label"} & set(deck) and deck["audiences"] == []
     for card in drone_cards._CARD_BY_ID:
@@ -266,7 +267,7 @@ def test_every_answer_is_in_words_anyone_can_read_and_say(photo, monkeypatch, ba
     records = _records() if documents else ()
     for survey in (None, _survey(plots, ["maize"] * 6 + ["unsure"] * 4)):
         here = drone_cards.Here(plots=plots, survey=survey, vision_looks=survey is not None, records=records,
-                                linked=_linked(records, plots))
+                                linked=_linked(records, plots), look=_look())
         for card in drone_cards._CARD_BY_ID:
             for said in _read_first(drone_cards.answer_card(card, analysis, here)):
                 assert not SPECIALIST.search(said) and not SOMEONES.search(said), (card, said)
@@ -1468,3 +1469,77 @@ def test_a_plot_whose_plants_are_being_counted_says_so_and_one_that_has_them_doe
     assert rows("running")[2] == (True, "plants being counted…")
     assert rows("running")[4] == (False, "")
     assert rows("failed")[2] == (False, "")
+
+
+# --- The close look: one question among the others ---------------------------------------------------------------------
+
+def _look(state="ready", checks=("Bare soil on the right may wash away; check it on the ground.", "The track is worn."), places=2):
+    """What close_look keeps of a photo, or how a look at it stands."""
+    square = {"cm_per_px": 0.3, "crops": [], "bare_or_gaps": "", "weeds": "", "stress_or_disease": "Leaves look green.", "odd": "",
+              "cannot_tell": []}
+    return close_look.FieldLook(state, None if state != "ready" else {
+        "method": close_look.METHOD, "place": "Test field", "field": {
+            "land_uses": [], "roads_buildings_water": "", "worth_a_look": [*checks, " "], "cannot_tell": ["How steep the land is."]},
+        "squares": [{"n": n, "lon": round(29.96 + n / 1000, 3), "lat": -1.71, **square} for n in range(1, places + 1)]})
+
+
+def _listed(deck):
+    return {card["id"]: card for service in deck["services"] for card in service["cards"]}
+
+
+def test_a_close_look_is_a_question_whose_answer_is_what_someone_should_check(photo):
+    """Until 2026-12-22 a look at Murambi named six things to check and nobody ever saw them: the map had four numbered
+    circles, without a word, beside the numbers of the plots."""
+    analysis, here = _analysis(photo), drone_cards.Here(look=_look())
+    answer = drone_cards.answer_card("close_look", analysis, here)
+    assert (answer["status"], answer["question"]) == (drone_cards.READY, "What should someone check on the ground?")
+    assert answer["preview"] == "2 things to check, and 2 places seen up close."
+    assert answer["what"] == ("2 things to check on the ground. Claude, an AI model, looked at the whole photo and, up close, at 2 "
+                              "places of 40 by 40 metres.")
+    look = answer["look"]
+    assert look["state"] == "ready" and look["checks"] == ["Bare soil on the right may wash away; check it on the ground.",
+                                                           "The track is worn."]
+    # lettered: the plots on the same land are numbered
+    assert [(p["mark"], p["name"], p["lon"], p["lat"], p["picture"]) for p in look["places"]] == [
+        ("A", "Place A", 29.961, -1.71, "/api/layer/Ltest/close-look/squares/1.jpg"),
+        ("B", "Place B", 29.962, -1.71, "/api/layer/Ltest/close-look/squares/2.jpg")]
+    assert look["places"][0]["said"] == [{"label": "Health", "text": "Leaves look green."}]
+    # a model's reading, said as one: nothing in it is measured or counted, nor checked by anyone
+    assert answer["how_sure"]["level"] == "low" and "nothing here is measured or counted" in answer["how_sure"]["because"][0]
+    assert "It could not tell: how steep the land is." in answer["how_sure"]["because"]
+    assert answer["overlay"] is None and answer["items"] == [] and len(answer["ask_sage"]) == 1
+    assert _listed(drone_cards.build_deck(analysis, here))["close_look"]["status"] == drone_cards.READY
+
+
+def test_a_close_look_that_found_nothing_to_check_says_so(photo):
+    answer = drone_cards.answer_card("close_look", _analysis(photo), drone_cards.Here(look=_look(checks=(), places=0)))
+    assert answer["what"] == "Nothing stood out that someone should go and check. Claude, an AI model, looked at the whole photo."
+    assert answer["preview"] == "Nothing stood out."
+    one = drone_cards.answer_card("close_look", _analysis(photo), drone_cards.Here(look=_look(checks=("A gate is open.",), places=1)))
+    assert one["what"].startswith("1 thing to check on the ground.") and "at 1 place of 40 by 40 metres" in one["what"]
+    assert one["preview"] == "1 thing to check, and 1 place seen up close."
+
+
+@pytest.mark.parametrize("state, status, preview", [
+    ("none", drone_cards.PARTLY, "Claude, an AI model, can look for it when someone asks."),
+    ("working", drone_cards.WORKING, "Claude is looking at this photo. It takes a few minutes."),
+])
+def test_a_close_look_nobody_asked_for_waits_for_a_person_to_ask(photo, state, status, preview):
+    """It sends pictures of the land to a model outside Ingabe: only a person starts it (Roger, 2026-12-16). The card says
+    so to the browser, which leaves it out for someone who may only look at the map and could not ask."""
+    analysis, here = _analysis(photo), drone_cards.Here(look=_look(state))
+    card = _listed(drone_cards.build_deck(analysis, here))["close_look"]
+    assert (card["status"], card["preview"], card["must_ask"]) == (status, preview, state == "none")
+    answer = drone_cards.answer_card("close_look", analysis, here)
+    assert answer["look"] == {"state": state, "href": "/api/layer/Ltest/close-look", "checks": [], "places": []}
+    assert answer["ask_sage"] == []
+
+
+@pytest.mark.parametrize("look", [None, _look("off")])
+def test_there_is_no_close_look_question_where_none_can_be_taken(photo, look):
+    analysis, here = _analysis(photo), drone_cards.Here(look=look)
+    assert "close_look" not in _listed(drone_cards.build_deck(analysis, here))
+    assert "close_look" not in drone_cards.build_deck(analysis, here)["order"]
+    assert "close_look" not in drone_cards.statuses(analysis, here)
+    with pytest.raises(KeyError):
+        drone_cards.answer_card("close_look", analysis, here)

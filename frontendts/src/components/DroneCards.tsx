@@ -17,6 +17,7 @@ import {
   useCollapsed,
 } from '@/components/CardAnswer';
 import { CropPicker } from '@/components/CropPicker';
+import { AskForCloseLook, SeenUpClose } from '@/components/FarmCloseLook';
 import type { FieldWork, PickedLand } from '@/components/FieldTaps';
 import { FoundLand, notOwn, onLand } from '@/components/FoundLand';
 import { ToolSlot, useActiveTool, useCardPlace, useInDrawer, useOpenTool } from '@/components/MapDrawer';
@@ -36,6 +37,7 @@ import {
   useRemoveFarmRecord,
 } from '@/hooks/useDroneCards';
 import { usePhotoBands } from '@/hooks/usePhotoBands';
+import { useSeenPlaces } from '@/hooks/useSeenPlaces';
 import type { AskSage } from '@/lib/cardAnswer';
 import { deckQuestions, suggested } from '@/lib/deckQuestions';
 import { useMayEdit } from '@/lib/mayEdit';
@@ -395,6 +397,7 @@ function FieldCheck({
 function AnswerView({
   answer,
   plots,
+  seen,
   layerId,
   onBack,
   onGoTo,
@@ -403,13 +406,15 @@ function AnswerView({
   answer: DroneCardAnswer;
   /** The answer's plots on the land: which one is lit, and how to go to one. */
   plots: ReturnType<typeof useAnswerPlots>;
+  /** The places a close look saw, and which of them is open. */
+  seen: ReturnType<typeof useSeenPlaces>;
   layerId: string;
   onBack: () => void;
   onGoTo: (lon: number, lat: number) => void;
   onAskSage: (prompt: string) => void;
 }) {
   const mayEdit = useMayEdit();
-  const list = answer.plot_list; // it is the legend too
+  const { look, plot_list: list } = answer; // the list of plots is the legend too
   const style = answer.overlay && !list ? OVERLAY_STYLE[answer.overlay.kind] : null;
   return (
     <div className="flex flex-col gap-4">
@@ -462,17 +467,22 @@ function AnswerView({
         </span>
       )}
 
-      <AnswerBody answer={answer} onGoTo={onGoTo}>
-        {list && (
-          <PlotList
-            list={list}
-            coloured={answer.overlay?.kind === 'plant_density'}
-            lit={plots.lit}
-            onLight={plots.setLit}
-            onOpen={plots.open}
-          />
-        )}
-      </AnswerBody>
+      {look && look.state !== 'ready' ? (
+        <AskForCloseLook layerId={layerId} look={look} what={answer.what} />
+      ) : (
+        <AnswerBody answer={answer} onGoTo={onGoTo}>
+          {list && (
+            <PlotList
+              list={list}
+              coloured={answer.overlay?.kind === 'plant_density'}
+              lit={plots.lit}
+              onLight={plots.setLit}
+              onOpen={plots.open}
+            />
+          )}
+          {look && <SeenUpClose look={look} seen={seen} />}
+        </AnswerBody>
+      )}
 
       {mayEdit && answer.field_check && <FieldCheck layerId={layerId} check={answer.field_check} onGoTo={onGoTo} />}
 
@@ -579,7 +589,7 @@ function DeckView({
     rememberAsked(cardsBase(layerId), question);
     onAskSage(about(photo, question));
   };
-  const { answered, later } = deckQuestions(deck);
+  const { answered, later } = deckQuestions(deck, useMayEdit());
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
@@ -620,6 +630,9 @@ function DeckView({
     </div>
   );
 }
+
+/** Whether an answer shows something on the photo: outlines, or the places a close look saw. */
+const onPhoto = (answer: DroneCardAnswer | null) => Boolean(answer?.overlay || answer?.look?.places.length);
 
 /** Draws the open answer's outlines on the map. */
 function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bounds: [number, number, number, number] | null) {
@@ -718,9 +731,9 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
     };
   }, [map, answer]);
 
-  // Bring the photo into view when an answer with outlines opens: not again when the same answer refreshes, or is there
-  // again after a look at Fields.
-  const open = answer?.overlay ? answer.id : null;
+  // Bring the photo into view when an answer that shows something on it opens: not again when the same answer refreshes, or is
+  // there again after a look at Fields.
+  const open = answer && onPhoto(answer) ? answer.id : null;
   const seen = useRef<string | null>(null);
   useEffect(() => {
     if (!map || !bounds || open === seen.current) return;
@@ -797,6 +810,7 @@ export function DroneCards({
   offer?: { slot: HTMLElement | null; typed: string; onTaken: () => void };
 }) {
   const openTool = useOpenTool();
+  const mayEdit = useMayEdit();
   const inFields = useActiveTool() === 'fields';
   const photos = useMemo(() => layers.filter((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id)), [layers, hiddenLayerIDs]);
   const [layerId, setLayerId] = useState<string | null>(null);
@@ -834,6 +848,7 @@ export function DroneCards({
   const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
   useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
   const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);
+  const seen = useSeenPlaces(map, answer.data?.look?.places, !inFields && !collapsed && !fieldAtWork);
   const open = inFields ? notOwn(found).find((row) => row.number === plot.number) : undefined;
   const openName = open?.name ?? null;
   const at = open && found?.overlay?.geojson.features.find((f) => f.properties?.number === open.number)?.properties;
@@ -851,8 +866,8 @@ export function DroneCards({
     onPlotMoving?.(movingPlot);
     return () => onPlotMoving?.(false);
   }, [movingPlot, onPlotMoving]);
-  // The one thing asked is what the photo shows: while an answer is drawn on it, the close-look bubbles are not.
-  useAnswerOnPhoto(!inFields && Boolean(drawn?.overlay), onAnswerOnPhoto);
+  // The one thing asked is what the photo shows: while an answer is on it, the reader's own outlines are not.
+  useAnswerOnPhoto(!inFields && onPhoto(drawn), onAnswerOnPhoto);
 
   const othersAsked = useOthersAsked(layerId && deck.data ? cardsBase(layerId) : null).data;
   const asks = useMemo(
@@ -885,7 +900,7 @@ export function DroneCards({
     offer?.slot && deck.data
       ? createPortal(
           suggested(
-            deckQuestions(deck.data).answered,
+            deckQuestions(deck.data, mayEdit).answered,
             offer.typed,
             deck.data.for_you.map((card) => card.id),
           ).map((card) => (
@@ -980,6 +995,7 @@ export function DroneCards({
           <AnswerView
             answer={answer.data}
             plots={plots}
+            seen={seen}
             layerId={layerId}
             onBack={() => setOpenCard(null)}
             onGoTo={(lon, lat) => map?.flyTo({ center: [lon, lat], zoom: 18.5, offset: panelOffset(), duration: 900 })}

@@ -90,7 +90,7 @@ async def _photo(layer: MapLayer, session: UserContext, *, retry_plots: bool = F
                  seed: int = 0) -> tuple[Any, drone_cards.Here]:
     metadata = _photo_ready(layer)
     context = await photo_context.load(
-        await get_async_s3_client(), get_bucket_name(), layer_id=layer.layer_id, name=layer.name, bounds=layer.bounds,
+        get_async_redis(), await get_async_s3_client(), get_bucket_name(), layer_id=layer.layer_id, name=layer.name, bounds=layer.bounds,
         metadata=metadata, user_id=session.get_user_id(), org_id=session.get_org_id(),
         retry_failed=retry_plots, seed=seed)
     if context is None:
@@ -292,50 +292,24 @@ async def _project_of(layer: MapLayer, user_id: str) -> Optional[str]:
         return await photo_context.project_of(conn, layer.layer_id)
 
 
-async def _look_kept(s3: Any, key: str, project_id: Optional[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    """(the look to show, whose it is): the project's own look, told what its people named, else the photo's."""
-    own = await close_look.load_raster(s3, get_bucket_name(), key, project_id) if project_id else None
-    return (own, project_id) if own else (await close_look.load_raster(s3, get_bucket_name(), key), None)
-
-
-async def _field_look(layer: MapLayer, metadata: dict[str, Any], user_id: str) -> dict[str, Any]:
-    redis, s3, key = get_async_redis(), await get_async_s3_client(), _cog_key(metadata)
-    project_id = await _project_of(layer, user_id)
-    result, _ = await _look_kept(s3, key, project_id)
-    working = False
-    if result is None:
-        for whose in dict.fromkeys((None, project_id)):
-            working = working or await close_look.running(redis, f"raster:{close_look.raster_key(key, whose)}")
-    if result:
-        result = {**result, "squares": [{**sq, "picture": f"/api/layer/{layer.layer_id}/close-look/squares/{sq['n']}.jpg"}
-                                        for sq in result["squares"]]}
-    status = "ready" if result else "working" if working else "off" if not close_look.enabled() else "none"
-    return {"status": status, "result": result}
-
-
-@router.get("/layer/{layer_id}/close-look", operation_id="get_field_close_look")
-async def get_field_close_look(layer: MapLayer = Depends(get_layer),
-                               session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
-    """The close look kept for a drone photo: the whole field, and squares of it pinned to their places."""
-    return await _field_look(layer, _photo_ready(layer), session.get_user_id())
-
-
 @router.post("/layer/{layer_id}/close-look", operation_id="start_field_close_look")
 async def start_field_close_look(layer: MapLayer = Depends(edit_layer),
-                                 session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
-    """Start the close look at a drone photo (once: a kept look is not asked again). Returns its state."""
-    metadata = _photo_ready(layer)
-    s3, user_id = await get_async_s3_client(), session.get_user_id()
-    project_id = await _project_of(layer, user_id)
-    if (await _look_kept(s3, _cog_key(metadata), project_id))[0] is None:
+                                 session: UserContext = Depends(verify_session_required)) -> dict[str, str]:
+    """A person asks for the close look at a drone photo (taken once: a kept look is not asked again). Returns how it
+    stands; what it saw is the answer to one of the photo's questions (drone_cards, "close_look")."""
+    metadata, bucket = _photo_ready(layer), get_bucket_name()
+    redis, s3, key = get_async_redis(), await get_async_s3_client(), _cog_key(metadata)
+    project_id = await _project_of(layer, session.get_user_id())
+    look = await close_look.of_raster(redis, s3, bucket, key, project_id)
+    if look.state == "none":
         url = await _cog_url(s3, metadata, _LONG_URL_SECONDS)
-        plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, metadata, url)
+        plots = await photo_plots.current_plots(s3, bucket, layer.layer_id, metadata, url)
         said = (field_checks.said_of(await field_checks.of_plots(
-            s3, get_bucket_name(), project_id, photo_plots.photo_key(metadata), plots, layer.layer_id)) if plots else {})
+            s3, bucket, project_id, photo_plots.photo_key(metadata), plots, layer.layer_id)) if plots else {})
         crops = sorted(set(said.values()))
-        await close_look.ensure_raster(get_async_redis(), s3, get_bucket_name(), _cog_key(metadata), url, _place(layer),
-                                       project_id if crops else None, crops)
-    return await _field_look(layer, metadata, user_id)
+        await close_look.ensure_raster(redis, s3, bucket, key, url, _place(layer), project_id if crops else None, crops)
+        look = await close_look.of_raster(redis, s3, bucket, key, project_id)
+    return {"state": look.state}
 
 
 @router.get("/layer/{layer_id}/close-look/squares/{number}.jpg", operation_id="field_close_look_square")
@@ -343,10 +317,11 @@ async def field_close_look_square(number: int, layer: MapLayer = Depends(get_lay
                                   session: UserContext = Depends(verify_session_required)) -> Response:
     """The picture of one square the close look was shown."""
     s3, key = await get_async_s3_client(), _cog_key(_photo_ready(layer))
-    _, whose = await _look_kept(s3, key, await _project_of(layer, session.get_user_id()))
+    look = await close_look.of_raster(get_async_redis(), s3, get_bucket_name(), key,
+                                      await _project_of(layer, session.get_user_id()))
     try:
         obj = await s3.get_object(Bucket=get_bucket_name(),
-                                  Key=f"{close_look.raster_key(key, whose)}/square{number}.jpg")
+                                  Key=f"{close_look.raster_key(key, look.project_id)}/square{number}.jpg")
     except s3.exceptions.NoSuchKey:
         raise HTTPException(404, f"No square {number} looked at on this photo") from None
     async with obj["Body"] as body:

@@ -110,6 +110,8 @@ The map's name (click it to change it), the place it lies in, and **Share**: who
 ### Answers
 Questions people ask of a farm, each with its answer in one line. Click one to read more; where there is something to see, it is drawn on the land. What the photo cannot tell comes after them, once for each reason. The words are the same for everybody; a hard word is explained at the end of the answer that uses it.
 
+One question, what to check on the ground, is answered by Claude, an AI model outside Ingabe, and only when someone presses **Take a close look**: parts of the photo are then sent to it. The answer lists what to go and see, and marks with letters the places it saw up close. It measures and counts nothing, and it can be wrong: go and look.
+
 ### Fields
 Every plot on the photo, in one list, with its size and what is known of it. While Fields is open they are drawn on the land. Click one, in the list or on the map, to open its card.
 

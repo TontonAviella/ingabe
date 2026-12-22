@@ -358,7 +358,7 @@ export default function MapLibreMap({
   const tappingField = fieldAtWork !== null || movingPlot;
   const tappingRef = useRef(tappingField);
   tappingRef.current = tappingField;
-  // an answer to a question is drawn on the photo: the close-look bubbles step off it, as while a field is outlined
+  // an answer to a question is shown on the photo: the outlines a person kept step off it
   const [answerOnPhoto, setAnswerOnPhoto] = useState(false);
   const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
   const [fieldInUse, setFieldInUse] = useState(false); // a field is being outlined, or one is picked
@@ -1980,13 +1980,14 @@ export default function MapLibreMap({
               />
             </ToolSlot>
           )}
-          <CloseLookBubbles
-            key={`close-look-${mapInstanceId}`}
-            map={mapRef.current}
-            layers={mapData?.layers ?? []}
-            hiddenLayerIDs={layersSwitchedOff}
-            quiet={tappingField || answerOnPhoto}
-          />
+          {!farmProject && (
+            <CloseLookBubbles
+              key={`close-look-${mapInstanceId}`}
+              map={mapRef.current}
+              layers={mapData?.layers ?? []}
+              hiddenLayerIDs={layersSwitchedOff}
+            />
+          )}
         </div>
         {/* What went wrong is said under the map's name, beside the buttons that move the map. (Until 2026-12-22 at the
             foot, which the question box now covers, and on a phone over those buttons.) Not while Sage's side is open:

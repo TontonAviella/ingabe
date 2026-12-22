@@ -26,8 +26,10 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import random
+import re
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
@@ -36,7 +38,7 @@ from openai import AsyncOpenAI
 from PIL import Image, ImageDraw, ImageFont
 from redis.exceptions import LockError
 
-from src.llm_defaults import resolve_chat_endpoint, thinking_kwargs
+from src.llm_defaults import model_name, resolve_chat_endpoint, thinking_kwargs
 from src.services import llm_cache, part_outlines, stored_files
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,11 @@ def daily_usd() -> float:
 
 def _model() -> str:
     return os.environ.get("CLOSE_LOOK_MODEL", MODEL)
+
+
+def looked_by() -> str:
+    """The model as a reader is told of it: its maker's name for the family ("Claude"), not the version."""
+    return model_name(_model()).split()[0]
 
 
 def _client() -> tuple[AsyncOpenAI, str]:
@@ -448,6 +455,9 @@ def raster_key(cog_key: str, project_id: Optional[str] = None) -> str:
     return f"{STORE_PREFIX}/raster/{hashlib.sha256(told.encode()).hexdigest()[:32]}"
 
 
+UNNAMED = "another kind of plant, not named yet"  # what a square's question has the model write for a plant it cannot name
+
+
 def named_words(crops: Sequence[str]) -> str:
     """What people named on this photo, for the questions; "" when nobody named anything."""
     return (f"People who were in the field say these grow on this land: {'; '.join(crops)}. Use a name only where you see "
@@ -506,11 +516,77 @@ at. {named_words(crops)}Where a crop cannot be identified at this scale, say so.
 {where['cm_per_px']} cm per pixel; the white bar is 5 m) of farmland at {place}, Rwanda. Say which crops you see and
 where in the square, their growth stage, gaps or bare soil, weeds, signs of stress or disease, and anything odd.
 {named_words(crops)}Crops in Rwanda often grow mixed. When a plant looks different from the main crop and you cannot name it with
-high confidence, do not call it a weed and do not guess: write "another kind of plant, not named yet" as the crop and
+high confidence, do not call it a weed and do not guess: write "{UNNAMED}" as the crop and
 say what its leaves look like. Call weeds only what is clearly wild growth. Do not count plants. {HONEST}""", [picture], SQUARE_SCHEMA)
         await s3.put_object(Bucket=bucket, Key=f"{raster_key(cog_key, project_id)}/square{n}.jpg", Body=picture, ContentType="image/jpeg")
         squares.append({"n": n, **where, **answer})
     return {"method": METHOD, "place": place, "field": field, "squares": squares}
+
+
+@dataclass(frozen=True)
+class FieldLook:
+    """The close look at a drone photo as the people of one project have it."""
+
+    state: str  # "ready"; "working": one is being taken; "none": nobody asked for one yet; "off": this server takes none
+    result: Optional[dict[str, Any]] = None
+    project_id: Optional[str] = None  # the project whose look it is, told what its people named; None: the photo's own
+
+
+async def of_raster(redis: Any, s3: Any, bucket: str, cog_key: str, project_id: Optional[str]) -> FieldLook:
+    """The project's own look when it has one, else the photo's; without either, how things stand."""
+    whose = tuple(dict.fromkeys((project_id, None)))
+    for owner in whose:
+        if (result := await load_raster(s3, bucket, cog_key, owner)) is not None:
+            return FieldLook("ready", result, owner)
+    for owner in whose:
+        if await running(redis, f"raster:{raster_key(cog_key, owner)}"):
+            return FieldLook("working")
+    return FieldLook("none" if enabled() else "off")
+
+
+def ground_of(square: dict[str, Any]) -> dict[str, Any]:
+    """The ground a square shows, as a GeoJSON polygon."""
+    up = SQUARE_M / 2 / 111_320.0
+    across = up / math.cos(math.radians(square["lat"]))
+    west, south, east, north = (round(v, 7) for v in (square["lon"] - across, square["lat"] - up, square["lon"] + across,
+                                                      square["lat"] + up))
+    return {"type": "Polygon", "coordinates": [[[west, south], [east, south], [east, north], [west, north], [west, south]]]}
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text and text[0].upper() + text[1:] + ("" if text[-1] in ".!?" else ".")
+
+
+def to_check(result: dict[str, Any]) -> list[str]:
+    """What the look at a drone photo would have someone check on the ground."""
+    return [_sentence(thing) for thing in result["field"]["worth_a_look"] if thing.strip()]
+
+
+def could_not_tell(result: dict[str, Any]) -> list[str]:
+    """What the look says no picture of this kind shows, to follow "It could not tell: "."""
+    said = [thing.strip() for thing in result["field"]["cannot_tell"] if thing.strip()]
+    return [thing[0].lower() + thing[1:] if thing[1:2].islower() else thing for thing in said]
+
+
+def seen_in(square: dict[str, Any]) -> list[dict[str, str]]:
+    """What the look saw in one square, a line for each part it said something of. Only a plant named with high confidence is
+    said to look like one; the plants it could not name are counted once, whatever it said of their leaves."""
+    lines, unnamed = [], 0
+    for plant in square["crops"]:
+        if plant["crop"].strip().rstrip(".").lower() == UNNAMED:
+            unnamed += 1
+        else:
+            named = re.sub(r"(?i)^(likely|probably|possibly) ", "", plant["crop"].strip())  # the label says so already
+            lines.append({"label": "Looks like" if plant["confidence"] == "high" else "Maybe",
+                          "text": f"{_sentence(named)} {_sentence(plant['stage'])}".strip()})
+    if unnamed:
+        other = "other " if lines else ""
+        lines.append({"label": "Not known", "text": f"{unnamed} {other}kind{'' if unnamed == 1 else 's'} of plant it could not name."})
+    lines += [{"label": label, "text": _sentence(square[part])}
+              for label, part in (("Bare soil", "bare_or_gaps"), ("Weeds", "weeds"), ("Health", "stress_or_disease"),
+                                  ("Also seen", "odd"))]
+    return [line for line in lines if line["text"]]
 
 
 # --------------------------------------------------------------------------- running once, in the background

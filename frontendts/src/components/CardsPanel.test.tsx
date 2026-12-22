@@ -144,7 +144,7 @@ describe('telling the map that an answer is drawn on the photo', () => {
     mount(<Teller drawn tell={tell} />);
     await vi.waitFor(() => expect(tell).toHaveBeenLastCalledWith(true));
     unmountAll();
-    // the close-look bubbles come back: the map is never left believing an answer is still drawn
+    // the outlines a person kept come back: the map is never left believing an answer is still drawn
     await vi.waitFor(() => expect(tell).toHaveBeenLastCalledWith(false));
   });
 

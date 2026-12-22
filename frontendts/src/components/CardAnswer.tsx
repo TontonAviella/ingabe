@@ -179,6 +179,18 @@ function firstSentence(what: string): [string, string] {
   return end < 0 ? [what, ''] : [what.slice(0, end + 1), what.slice(end + 1).trim()];
 }
 
+/** What an answer says, its first sentence large, and how far the work on it is. */
+export function AnswerSaid({ what, progress = null }: { what: string; progress?: AnswerProgress | null }) {
+  const [first, rest] = firstSentence(what);
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="m-0 text-[21px] font-bold leading-[1.25] tracking-[-0.012em] text-fg">{first}</p>
+      {rest && <p className="m-0 text-[15px] leading-snug text-fg-soft">{rest}</p>}
+      {progress && <Progress progress={progress} />}
+    </div>
+  );
+}
+
 /** The body of every answer: the answer itself in one large sentence, what shows it (`children`: a list, a legend), the
  * places to go, what to do, and how sure it is. Why it matters and the rest of the reasons open on a tap.
  * `openItem` gives a panel's own action for a place (see itemAction). */
@@ -193,16 +205,11 @@ export function AnswerBody({
   openItem?: (item: AnswerItem) => (() => void) | null;
   children?: React.ReactNode;
 }) {
-  const [first, rest] = firstSentence(answer.what);
   const { how_sure: sure } = answer;
   const [reason, ...otherReasons] = sure.because;
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <p className="m-0 text-[21px] font-bold leading-[1.25] tracking-[-0.012em] text-fg">{first}</p>
-        {rest && <p className="m-0 text-[15px] leading-snug text-fg-soft">{rest}</p>}
-        {answer.progress && <Progress progress={answer.progress} />}
-      </div>
+      <AnswerSaid what={answer.what} progress={answer.progress} />
       {children}
       {answer.items.length > 0 && (
         <div className="flex flex-col">

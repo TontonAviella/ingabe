@@ -19,15 +19,18 @@ describe("a photo's questions", () => {
   ];
 
   it('are the answered ones in the order the server keeps, and the others under the reason, each reason once', () => {
-    const { answered, later } = deckQuestions({
-      services,
-      order: ['plots', 'gaps', 'count', 'grown', 'weeds'],
-      later: [
-        { why: 'warm, low sun', cards: ['gaps'] },
-        { why: 'only one photo', cards: ['grown'] },
-        { why: 'nothing under it', cards: [] },
-      ],
-    });
+    const { answered, later } = deckQuestions(
+      {
+        services,
+        order: ['plots', 'gaps', 'count', 'grown', 'weeds'],
+        later: [
+          { why: 'warm, low sun', cards: ['gaps'] },
+          { why: 'only one photo', cards: ['grown'] },
+          { why: 'nothing under it', cards: [] },
+        ],
+      },
+      true,
+    );
     expect(answered.map((c) => c.id)).toEqual(['plots', 'count']);
     expect(later.map(({ why, cards }) => [why, cards.map((c) => c.id)])).toEqual([
       ['warm, low sun', ['gaps']],
@@ -36,7 +39,7 @@ describe("a photo's questions", () => {
   });
 
   it('never stand in both lists, and what Ingabe does not answer anywhere yet stands in neither', () => {
-    const { answered, later } = deckQuestions({ services, later: [{ why: 'warm, low sun', cards: ['plots'] }] });
+    const { answered, later } = deckQuestions({ services, later: [{ why: 'warm, low sun', cards: ['plots'] }] }, true);
     expect(answered.map((c) => c.id)).toEqual(['count']);
     expect(JSON.stringify([answered, later])).not.toContain('weeds');
   });

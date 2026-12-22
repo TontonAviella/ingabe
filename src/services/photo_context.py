@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional
 
 from src.services import (
     background_jobs,
+    close_look,
     crop_fingerprints,
     drone_cards,
     drone_plots,
@@ -376,7 +377,7 @@ async def plot_looks(s3: Any, bucket: str, metadata: dict[str, Any], plots: dron
                      fingerprinted=None if prints is None else len(prints), fingerprint_job=fingerprint_job)
 
 
-async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, metadata: dict[str, Any],
+async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, metadata: dict[str, Any],
                user_id: str, org_id: Optional[str], start_jobs: bool = True, retry_failed: bool = False,
                seed: int = 0) -> Optional[PhotoContext]:
     """The photo's context, or None when it is not a colour photo the cards can read."""
@@ -480,6 +481,12 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
             satellite = await asyncio.to_thread(satellite_view.ready, [float(v) for v in bounds])
         except Exception:  # the other cards still answer; this one says it is not ready
             logger.exception("photo context: the kept satellite view of layer %s could not be read", layer_id)
+    look = None
+    if analysis.look.bands.picture:  # it is shown the photo's colours
+        try:
+            look = await close_look.of_raster(redis, s3, bucket, metadata["cog_key"], project_id)
+        except Exception:  # the other cards still answer; this question is then not among them
+            logger.exception("photo context: the close look at layer %s could not be read", layer_id)
     readings = await asyncio.to_thread(place_readings.kept, *analysis.centre, date.today())
     here = drone_cards.Here(satellite=satellite, satellite_job=background_jobs.status(satellite_job_key(layer_id)),
                             readings=readings, readings_job=background_jobs.status(readings_job_key(layer_id)),
@@ -489,5 +496,5 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
                             records=tuple(records), linked=tuple(linked), checked=looks.checked,
                             crops_named=looks.crops_named, record=looks.record,
                             picture_record=looks.picture_record, fingerprinted=looks.fingerprinted,
-                            fingerprint_job=looks.fingerprint_job, count_job=count_job)
+                            fingerprint_job=looks.fingerprint_job, count_job=count_job, look=look)
     return PhotoContext(analysis=analysis, here=here)

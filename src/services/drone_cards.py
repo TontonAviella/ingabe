@@ -5,14 +5,15 @@ this domain (brief agreed with Roger, 2026-10-06):
 
 - Every answer comes in one order: what and where, why it matters for the crop
   or the decision, what to do, how sure (with what would make it surer).
-- Numbers are measured here, never by a language model. Sage explains later.
+- Numbers are measured here, never by a language model. Sage explains later. The one answer an AI model gives, what
+  someone should check on the ground (close_look), says so, and counts and measures nothing.
 - No money in any card: readers judge the value themselves.
 - A card that cannot be answered yet says why: it needs the reader's help, a
   second flight, a special camera, lab tests, or it is still being built.
 - All 11 services of the Gabiro Agribusiness Hub demo have a card.
-- Which cards come first depends on what the photo shows, what is missing and
-  who is reading; one card always teaches something.
-- Every hard word in an answer links to an explanation in the reader's words.
+- Which cards come first depends on what the photo shows and what is missing;
+  one card always teaches something.
+- Every answer has one wording, for everybody; a hard word in it links to an explanation.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import asyncio
 import dataclasses
 import logging
 import random
+import string
 import zlib
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -40,6 +42,7 @@ from shapely.ops import transform as reproject, unary_union
 
 from src.services import (
     background_jobs,
+    close_look,
     crop_fingerprints,
     drone_first_look,
     drone_plots,
@@ -192,6 +195,8 @@ class Here:
     fingerprinted: Optional[int] = None
     fingerprint_job: Optional[background_jobs.Job] = None
     count_job: Optional[background_jobs.Job] = None  # counting the plots of a sharp photo (plant_finder.ensure_counted)
+    # what an AI model saw on the photo when a person asked for a close look, or how that stands; None: none can be taken
+    look: Optional[close_look.FieldLook] = None
     # zones inside the fields from a photo with a near-infrared band (photo_context): {"geojson", "zoned", "even",
     # "by", "bare_m2"}; None while not measured, on a colour photo, or on raw camera values
     zones: Optional[dict[str, Any]] = None
@@ -443,6 +448,7 @@ _CARDS = [
                               "What does the satellite see over this photo?"),
              with_change=("Is the crop greener or thinner than a few weeks ago?",)),
     _CardDef("bare_ground", 1, ("Which fields are bare right now?", "How much land is not planted yet?")),
+    _CardDef("close_look", 1, ("What should someone check on the ground?", "What stands out when you look up close?")),
     _CardDef("plot_problems", 4, ("What problems show from the air?", "Where are gaps, yellow leaves or standing water?",
                                   "Which plots should someone walk to first?")),
     _CardDef("plot_stage", 6, ("Which plots are behind their neighbours?", "Which plots were planted late?",
@@ -467,6 +473,12 @@ _CARD_BY_ID = {card.id: card for card in _CARDS}
 def general_questions() -> dict[str, str]:
     """Each card's general question (card id -> question), for reading what people ask (asked_questions)."""
     return {card.id: card.question for card in _CARDS}
+
+
+def _asked_here(here: Here) -> list[_CardDef]:
+    """The questions of this photo: all of them, without the close look where none can be taken."""
+    return [card for card in _CARDS if card.id != "close_look" or (here.look is not None and here.look.state != "off")]
+
 
 _PLOT_CARDS = ("field_outlines", "plots_green")
 
@@ -649,6 +661,8 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         return PARTLY if can else CANT_TELL
     if card_id == "learn_camera":
         return LEARN
+    if card_id == "close_look" and here.look is not None:
+        return {"ready": READY, "working": WORKING}.get(here.look.state, PARTLY)
     return TO_BUILD
 
 
@@ -745,6 +759,8 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         return "No part stands out." + (f" The {greenest.name} is greenest." if greenest else "")
     if card_id == "satellite":
         return _satellite_preview(analysis, here)
+    if card_id == "close_look" and here.look is not None:
+        return _close_look_preview(here.look)
     if card_id == "bare_ground":
         if not bare.patches:
             return f"No bare patches larger than {MIN_PATCH_HA} ha."
@@ -843,6 +859,8 @@ def _card(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
         "status": status,
         "status_label": STATUS_LABELS[status],
         "new": card_id in here.changed,  # its answer changed since the reader last looked
+        # nothing is known until a person asks for it, who must be one who may change this map
+        "must_ask": card_id == "close_look" and status == PARTLY,
     }
 
 
@@ -901,7 +919,7 @@ def _plot_label(plot: dict[str, Any]) -> str:
 
 def statuses(analysis: PhotoAnalysis, here: Here) -> dict[str, str]:
     """Each card's status now (for card_memory: what changed since the reader last looked)."""
-    return {card.id: _status(card.id, analysis, here) for card in _CARDS}
+    return {card.id: _status(card.id, analysis, here) for card in _asked_here(here)}
 
 
 def _count(n: int, thing: str) -> str:
@@ -911,7 +929,7 @@ def _count(n: int, thing: str) -> str:
 
 def build_deck(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     """The photo's summary, the cards to show first, and every card grouped by service."""
-    cards = [_card(card.id, analysis, here) for card in _CARDS]
+    cards = [_card(card.id, analysis, here) for card in _asked_here(here)]
     learn = next(card for card in cards if card["status"] == LEARN)
     ranked = sorted((card for card in cards if card is not learn),
                     key=lambda card: _score(card, analysis, here), reverse=True)
@@ -959,15 +977,16 @@ def _answer(card_id: str, analysis: PhotoAnalysis, here: Here, *, what: str, why
             items: Optional[list[dict[str, Any]]] = None, downloads: Optional[list[dict[str, str]]] = None,
             progress: Optional[dict[str, Any]] = None,
             upload: Optional[dict[str, str]] = None, field_check: Optional[dict[str, Any]] = None,
-            plot_list: Optional[dict[str, Any]] = None, put_right: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+            plot_list: Optional[dict[str, Any]] = None, put_right: Optional[dict[str, Any]] = None,
+            look: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One answer. items: places to go, each with a point; progress: set while the answer is still being worked
     out; field_check: plots the reader can say the real crop of; plot_list: the plots drawn on the photo as a list
-    beside it; put_right: what a person can correct in those plots."""
+    beside it; put_right: what a person can correct in those plots; look: what the close look saw, or how it stands."""
     card = _card(card_id, analysis, here)
     return {**card, "what": what, "why": why, "todo": todo, "how_sure": how_sure,
             "overlay": overlay, "facts": facts or [], "terms": _terms(terms),
             "items": items or [], "downloads": downloads or [], "progress": progress,
-            "upload": upload, "field_check": field_check, "plot_list": plot_list, "put_right": put_right}
+            "upload": upload, "field_check": field_check, "plot_list": plot_list, "put_right": put_right, "look": look}
 
 
 def _weak_spots(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
@@ -1030,6 +1049,57 @@ def _bare_ground(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     ], "Mark what you find at 3 patches.")
     return _answer("bare_ground", analysis, here, what=what, why=why, todo=todo, how_sure=how_sure,
                    terms=["bare_ground", "hectare", "colour_camera"], overlay=overlay)
+
+
+def _close_look_preview(look: close_look.FieldLook) -> str:
+    who = close_look.looked_by()
+    if look.result is None:
+        return (f"{who} is looking at this photo. It takes a few minutes." if look.state == "working"
+                else f"{who}, an AI model, can look for it when someone asks.")
+    things, places = len(close_look.to_check(look.result)), len(look.result["squares"])
+    if not things:
+        return "Nothing stood out."
+    return f"{_count(things, 'thing')} to check" + (f", and {_count(places, 'place')} seen up close." if places else ".")
+
+
+def _close_look(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
+    """What an AI model would have someone check on the ground, with the places it saw up close. Until 2026-12-22 what there
+    was to check was shown nowhere, and the places were numbered circles on the map beside the numbers of the plots."""
+    state, result = (here.look.state, here.look.result) if here.look is not None else ("none", None)
+    href, who = f"/api/layer/{analysis.layer_id}/close-look", close_look.looked_by()
+    why = ("It points at what the measurements miss: soil washing away, a worn track, a roof that is gone, plants that look "
+           "different.")
+    if result is None:
+        return _answer(
+            "close_look", analysis, here,
+            what=(f"{who} is looking at this photo now. It takes a few minutes, and goes on if you leave this page."
+                  if state == "working" else
+                  f"Nobody has asked for this yet. {who}, an AI model, can look at the whole photo and, up close, at up to "
+                  f"{close_look.SQUARES} places of it."),
+            why=why, todo="Come back in a few minutes." if state == "working" else "Ask for a close look.",
+            how_sure=_how_sure("low", ["Not looked at yet"], None), terms=[],
+            look={"state": state, "href": href, "checks": [], "places": []})
+    checks, squares = close_look.to_check(result), result["squares"]
+    side = f"{close_look.SQUARE_M:.0f}"
+    seen = f" and, up close, at {_count(len(squares), 'place')} of {side} by {side} metres" if squares else ""
+    return _answer(
+        "close_look", analysis, here,
+        what=((f"{_count(len(checks), 'thing')} to check on the ground." if checks
+               else "Nothing stood out that someone should go and check.")
+              + f" {who}, an AI model, looked at the whole photo{seen}."),
+        why=why,
+        todo=("Start with the one nearest to you, and see for yourself what is there." if checks else "Nothing to chase first."),
+        how_sure=_how_sure("low", ["An AI model's reading of the photo: nothing here is measured or counted",
+                                   "Nobody has checked these on the ground",
+                                   *(f"It could not tell: {thing}" for thing in close_look.could_not_tell(result))],
+                           "Go and see what is there."),
+        terms=[],
+        # lettered, because the plots on the same land are numbered
+        look={"state": state, "href": href, "checks": checks, "places": [
+            {"mark": mark, "name": f"Place {mark}", "lon": square["lon"], "lat": square["lat"],
+             "ground": close_look.ground_of(square), "picture": f"{href}/squares/{square['n']}.jpg",
+             "said": close_look.seen_in(square)}
+            for mark, square in zip(string.ascii_uppercase, squares)]})
 
 
 def _acidity(ph: Optional[dict[str, Any]]) -> Optional[str]:
@@ -2249,7 +2319,7 @@ def _history_card(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
         upload=_upload(analysis, "Add more harvest records"))
 
 
-_ANSWERS: dict[str, Callable[[PhotoAnalysis, str, Here], dict[str, Any]]] = {
+_ANSWERS: dict[str, Callable[[PhotoAnalysis, Here], dict[str, Any]]] = {
     "fertilizer": _fertilizer,
     "plots_green": _plots_green,
     "crop_types": _crop_types,
@@ -2259,6 +2329,7 @@ _ANSWERS: dict[str, Callable[[PhotoAnalysis, str, Here], dict[str, Any]]] = {
     "weak_spots": _weak_spots,
     "satellite": _satellite,
     "bare_ground": _bare_ground,
+    "close_look": _close_look,
     "soil": _soil_card,
     "water": _water,
     "field_outlines": _field_outlines,
@@ -2379,6 +2450,12 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
         # a sharp photo's numbers are on the answer already: what Sage adds is each plant on the map
         asks["plant_count"] = [(f"Show each plant counted in {named}", f"{asked} Show each one on the map.")
                                if counted_by_itself(analysis) else (f"How many plants are in {named}?", asked)]
+    if card_id == "close_look":
+        if here.look is None or here.look.result is None or not close_look.to_check(here.look.result):
+            return []
+        asks["close_look"] = [("Which of these matters most now?", f"{ctx}: a close look at it lists things to check on the "
+                               "ground. Which of them matter most here at this time of the season, and what should someone "
+                               "look for at each?")]
     chosen = asks.get(card_id) or [(f"Ask Sage: {_CARD_BY_ID[card_id].question.lower()}",
                                     f"{ctx}: {_CARD_BY_ID[card_id].question}")]
     return [{"label": label, "prompt": prompt} for label, prompt in chosen[:ASKS_PER_ANSWER]]
@@ -2404,8 +2481,8 @@ def _deck_asks(analysis: PhotoAnalysis, here: Here) -> list[dict[str, str]]:
 
 
 def answer_card(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
-    """The answer to one card; KeyError for an unknown card. Soil and water read external data (blocking)."""
-    if card_id not in _CARD_BY_ID:
+    """The answer to one card; KeyError for one this photo has not. Soil and water read external data (blocking)."""
+    if card_id not in {card.id for card in _asked_here(here)}:
         raise KeyError(card_id)
     none = _no_plot(here)
     answer = (_without_plots(card_id, analysis, here, none) if none and _only_wants_a_plot(card_id, analysis, here)

@@ -265,25 +265,3 @@ export interface InspectionCloseLooks {
   /** Small enough to be looked at whole; a larger inspection is looked at photo by photo. */
   whole: boolean;
 }
-
-/** GET/POST /api/layer/{layer_id}/close-look: a drone photo's whole field and squares pinned to their places. */
-export interface FieldCloseLook {
-  status: CloseLookStatus;
-  result: {
-    place: string;
-    field: { land_uses: { what: string; where: string }[]; roads_buildings_water: string; worth_a_look: string[]; cannot_tell: string[] };
-    squares: {
-      n: number;
-      lon: number;
-      lat: number;
-      cm_per_px: number;
-      picture: string;
-      crops: { crop: string; where: string; stage: string; confidence: string }[];
-      bare_or_gaps: string;
-      weeds: string;
-      stress_or_disease: string;
-      odd: string;
-      cannot_tell: string[];
-    }[];
-  } | null;
-}

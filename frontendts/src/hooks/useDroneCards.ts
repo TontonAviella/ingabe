@@ -18,6 +18,8 @@ export interface DroneCard {
   status_label: string;
   /** Its answer changed since this reader last looked. */
   new?: boolean;
+  /** Nothing is known until a person who may change this map asks for it. */
+  must_ask?: boolean;
 }
 
 export interface DroneDeck {
@@ -74,6 +76,29 @@ export interface PlotListData {
   apart: { label: string; plots: { number: number; name: string }[] }[];
 }
 
+/** A place a close look saw up close, 40 by 40 metres. */
+export interface SeenPlace {
+  /** The letter of its mark on the land. */
+  mark: string;
+  name: string;
+  lon: number;
+  lat: number;
+  /** The ground its picture shows. */
+  ground: GeoJSON.Polygon;
+  picture: string;
+  said: { label: string; text: string }[];
+}
+
+/** What an AI model saw on the photo when a person asked for a close look (src/services/close_look.py), or how that stands. */
+export interface CloseLook {
+  state: 'ready' | 'working' | 'none';
+  /** Where a person asks for one. */
+  href: string;
+  /** What someone should check on the ground. */
+  checks: string[];
+  places: SeenPlace[];
+}
+
 export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   overlay: {
     kind: 'bare' | 'attention' | 'good' | 'outline' | 'plots' | 'plot_groups' | 'crop_map' | 'plot_flags' | 'plant_density';
@@ -108,6 +133,7 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   } | null;
   /** What a person can put right in the plots, where they are listed (field_outlines). */
   put_right?: PutRight | null;
+  look?: CloseLook | null;
 }
 
 export interface PutRight {
@@ -159,7 +185,8 @@ export function useDroneCardAnswer(layerId: string | null, cardId: string | null
     enabled: !!layerId && !!cardId,
     staleTime: 10 * 60 * 1000,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.progress || query.state.data?.put_right?.counting ? WORKING_REFRESH_MS : false),
+    refetchInterval: ({ state: { data } }) =>
+      data?.progress || data?.put_right?.counting || data?.look?.state === 'working' ? WORKING_REFRESH_MS : false,
   });
 }
 
