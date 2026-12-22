@@ -11,13 +11,6 @@ const LEVEL_MIN_ZOOM: Array<[AdminLevel, number]> = [
   ['district', 0],
 ];
 
-export const LEVEL_NAMES: Record<AdminLevel, string> = {
-  district: 'District',
-  sector: 'Sector',
-  cell: 'Cell',
-  village: 'Village',
-};
-
 export function levelForZoom(zoom: number): AdminLevel {
   return (LEVEL_MIN_ZOOM.find(([, min]) => zoom >= min) ?? ['district', 0])[0];
 }
