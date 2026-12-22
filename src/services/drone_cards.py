@@ -598,10 +598,23 @@ _PLOT_CARDS = ("field_outlines", "plots_green")
 
 def _plot_status(here: Here) -> str:
     if here.plots is not None:
-        return READY
+        return READY if here.plots.count else CANT_TELL
     if here.plot_job is not None and here.plot_job.state == "running":
         return WORKING
     return PARTLY
+
+
+def _no_plot(here: Here) -> Optional[tuple[str, str]]:
+    """(why no question that is answered plot by plot has an answer, what a person can do) on a photo without a plot; None
+    while there is one, or the plots are still being looked for."""
+    plots = here.plots
+    if plots is None or plots.count:
+        return None
+    if plots.source != "found":
+        return f"Your map {plots.source} has no plot on this photo.", "Choose the plots Ingabe found, or another map."
+    if plots.taken_off:
+        return "Every plot was taken off this photo.", "In Fields you can put one back, or outline a field."
+    return "Ingabe found no plot on this photo.", "In Fields you can outline one."
 
 
 _SURVEY_CARDS = ("crop_types", "plot_problems", "plot_stage", "weeds")
@@ -728,7 +741,7 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
     if card_id in _LOOK_ONLY_CARDS and not here.vision_looks:
         return CANT_TELL
     if card_id in _SURVEY_CARDS:
-        status = _survey_status(here)
+        status = CANT_TELL if _no_plot(here) else _survey_status(here)
         # with no crop named on any plot the card asks the reader to name some: that is not an answer yet
         nameless = card_id == "crop_types" and here.survey is not None and all(
             look.main_crop == "unsure" for look in here.survey.looks.values())
@@ -746,7 +759,7 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
             return NEEDS_CAMERA if analysis.camera == "colour" else TO_BUILD  # extra bands, none named near-infrared
         if here.zones is not None:
             return PARTLY  # zones, and no rate: the rate is the agronomist's
-        return WORKING if here.plots is not None else CANT_TELL
+        return WORKING if here.plots is not None and here.plots.count else CANT_TELL
     if card_id == "growth":
         return NEEDS_FLIGHT if here.photos < 2 else TO_BUILD
     if card_id == "plant_count":
@@ -781,9 +794,17 @@ def _held_back(card_id: str, status: str, analysis: PhotoAnalysis, here: Here) -
         return _satellite_stopped(analysis, here)
     if card_id == "plant_count" and not countable(analysis):
         return "Ingabe's plant counters have not been tested on photos like this one."
+    if (none := _no_plot(here)) is not None:
+        return " ".join(none)
     if here.plots is None:
         return _plot_job_words(here.plot_job)
     return "The plots in this photo are too large to count plant by plant."
+
+
+def _only_wants_a_plot(card_id: str, analysis: PhotoAnalysis, here: Here) -> bool:
+    """There is no plot on this photo, and nothing else keeps this question from an answer."""
+    none = _no_plot(here)
+    return none is not None and _held_back(card_id, _status(card_id, analysis, here), analysis, here) == " ".join(none)
 
 
 def _later(cards: Sequence[dict[str, Any]], analysis: PhotoAnalysis, here: Here) -> list[dict[str, Any]]:
@@ -822,6 +843,8 @@ def _survey_job_words(here: Here) -> str:
 
 def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
     look, bare, plots = analysis.look, analysis.bare, here.plots
+    if (none := _no_plot(here)) is not None and _only_wants_a_plot(card_id, analysis, here):
+        return none[0]
     if card_id in _COLOUR_CARDS and look.warm_light:
         return CANT_TELL_WORDS
     if card_id in _PLOT_CARDS and plots is None:
@@ -1345,6 +1368,16 @@ def _plots_pending(card_id: str, analysis: PhotoAnalysis, audience: str, here: H
         choices=_plot_choices(analysis, here))
 
 
+def _without_plots(card_id: str, analysis: PhotoAnalysis, audience: str, here: Here, none: tuple[str, str]) -> dict[str, Any]:
+    """A card that is answered plot by plot, on a photo without a plot (_no_plot). In Fields the plots taken off are still
+    there to put back."""
+    return _answer(
+        card_id, analysis, here, what=none[0], why="This is answered plot by plot, so it needs one plot at least.",
+        todo=none[1], how_sure=_how_sure("low", ["Not answered: there is no plot to answer it for"], None), terms=[],
+        audience=audience, overlay=_photo_outline(analysis), choices=_plot_choices(analysis, here),
+        put_right=_put_right(analysis, here, here.plots) if card_id == "field_outlines" and here.plots is not None else None)
+
+
 def _plot_downloads(analysis: PhotoAnalysis) -> list[dict[str, str]]:
     base = f"/api/layer/{analysis.layer_id}/plots"
     return [{"label": "Excel table", "href": f"{base}.xlsx"},
@@ -1400,6 +1433,8 @@ def _line_moved(plot: dict[str, Any]) -> bool:
 def _size_note(plot: dict[str, Any]) -> Optional[str]:
     """What a person's hand has done to a plot's size, for its card: the line is theirs, or some of its land is in another."""
     said = ["line drawn by hand"] if _line_moved(plot) else []
+    if plot.get("pieces", 1) > 1:
+        said.append(f"in {plot['pieces']} pieces")
     if plot.get("gave_to"):
         said.append(f"without the land in {_listed(plot['gave_to'])}")
     note = ", ".join(said)
@@ -1425,8 +1460,8 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
     found = plots.source == "found"
     what = (f"{_outlined_of_the_photo(analysis, plots)} The rest is homes, paths, trees and plots Ingabe missed."
             if found
-            else f"You outlined {plots.count} field{'s' if plots.count != 1 else ''} on this photo, "
-                 f"{_ha(plots.total_ha)} in all. Each plot here is one of your fields, under its field number."
+            else f"{_count(plots.count, 'field')} outlined by hand on this photo, {_ha(plots.total_ha)} in all. Each plot "
+                 "here is one of them, under its field number."
             if plots.source == drone_plots.OUTLINED_FIELDS_NAME
             else f"Your map {plots.source} has {plots.count} plots on this photo, "
                  f"{_ha(plots.total_ha)} in all, each with the name your map gives it.")
@@ -1458,8 +1493,8 @@ def _field_outlines(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[
             "line, or take it off when it is no field. Every answer then follows you." if found else
             "Tap a plot to see its name and size. Check them, then download the table or the map.")
     if found and not here.plot_maps:
-        todo += (" Have your own map of the plots? Add it with Add data (Shapefile, KML, GeoJSON or GeoPackage) "
-                 "and choose it here: Ingabe will use your plots and their names.")
+        todo += (" Have your own map of the plots? Add it in Layers (Shapefile, KML, GeoJSON or GeoPackage) and choose it "
+                 "here: Ingabe will use your plots and their names.")
     return _answer(
         "field_outlines", analysis, here, what=what, why=why, todo=todo,
         how_sure=_how_sure("medium" if found else "high", because,
@@ -2184,7 +2219,7 @@ def _stand_count(analysis: PhotoAnalysis, audience: str, here: Here, plots: dron
     thin = stand_count.fewest(stand)
     todo = "Compare this with the seeds you sowed a square metre."
     if thin:
-        todo += (f" {_names_said(thin)} {'holds' if len(thin) == 1 else 'hold'} the fewest: look there first. It can be "
+        todo += (f" {_listed([f.name for f in thin])} {'holds' if len(thin) == 1 else 'hold'} the fewest: look there first. It can be "
                  "gaps, wider rows or another crop.")
     told = {f.number: field_facts.said(f) for f in here.fields}
     return _answer(
@@ -2201,11 +2236,6 @@ def _stand_count(analysis: PhotoAnalysis, audience: str, here: Here, plots: dron
         plot_list=stand_count.plot_list(stand, [
             ("being counted now" if counting else "not counted yet", waiting),
             (f"larger than {plant_finder.MAX_PLOT_HA} ha, too large to count", [f for f in here.fields if f.number not in small])]))
-
-
-def _names_said(fields: list[field_facts.FieldFacts]) -> str:
-    names = [f.name for f in fields]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _plant_count(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
@@ -2631,7 +2661,9 @@ def answer_card(card_id: str, analysis: PhotoAnalysis, audience: Optional[str], 
         raise KeyError(card_id)
     reader = normalize_audience(audience)  # the voice the answer is written in (a role reads in its voice)
     here = dataclasses.replace(here, role=reader_roles.for_industry("agriculture", audience))
-    answer = (_warm_light(card_id, analysis, reader, here) if card_id in _COLOUR_CARDS and analysis.look.warm_light
+    none = _no_plot(here)
+    answer = (_without_plots(card_id, analysis, reader, here, none) if none and _only_wants_a_plot(card_id, analysis, here)
+              else _warm_light(card_id, analysis, reader, here) if card_id in _COLOUR_CARDS and analysis.look.warm_light
               else _ANSWERS[card_id](analysis, reader, here) if card_id in _ANSWERS
               else _coming(card_id, analysis, reader, here))
     answer["ask_sage"] = _asks(card_id, analysis, here, answer["items"])

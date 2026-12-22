@@ -301,7 +301,8 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
             return {"status": "error", "error": (f"Plot {args.plot_number} is taken off: a person said it is no field. "
                                                  "It can be put back in Fields.")}
         last = max((p["number"] for p in plots.plots() if not p.get("field")), default=0)
-        return {"status": "error", "error": f"No plot {args.plot_number} on this photo (plots 1-{last})."}
+        return {"status": "error", "error": f"No plot {args.plot_number} on this photo " + (
+            f"(plots 1-{last})." if last else "(it has no plot).")}
     # The same number can name two pieces of land: a plot Ingabe found and a field the person outlined.
     other_meaning = None
     if (not field_facts.outlined(plots) and own is not None

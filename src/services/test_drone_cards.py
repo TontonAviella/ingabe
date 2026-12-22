@@ -224,12 +224,12 @@ def test_plot_cards_offer_the_readers_own_maps(photo):
     assert [(o["id"], o["selected"]) for o in options] == [("found", True), ("Lmap", False)]
     assert options[1]["detail"] == "Your map · 12 shapes"
     assert answer["choices"]["href"] == "/api/layer/Ltest/plots/source"
-    assert "Add data" not in answer["todo"]  # a map is already there to choose
+    assert "your own map" not in answer["todo"]  # a map is already there to choose
 
 
 def test_without_a_plot_map_the_card_says_how_to_add_one(photo):
     answer = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", drone_cards.Here(plots=_plot_set()))
-    assert answer["choices"] is None and "Add data" in answer["todo"]
+    assert answer["choices"] is None and "your own map of the plots? Add it in Layers" in answer["todo"]
 
 
 def test_plots_from_the_readers_map_go_by_their_names(photo):
@@ -321,7 +321,7 @@ def test_plots_that_are_the_readers_outlined_fields_are_called_that(photo):
     choice = drone_plots.PlotMap(layer_id=drone_plots.OUTLINED_FIELDS, name=drone_plots.OUTLINED_FIELDS_NAME, shapes=10)
     here = drone_cards.Here(photos=1, plots=fields, plot_maps=(choice,), plot_map=drone_plots.OUTLINED_FIELDS)
     answer = drone_cards.answer_card("field_outlines", _analysis(photo), "farmer", here)
-    assert answer["what"].startswith("You outlined 10 fields on this photo")
+    assert answer["what"].startswith("10 fields outlined by hand on this photo")  # true whoever reads it
     text = json.dumps(answer)
     assert "Your map" not in text and "Fields outlined on this photo by a person's taps" in text
     options = {o["id"]: o for o in answer["choices"]["options"]}
@@ -740,6 +740,34 @@ def test_with_the_looks_off_stage_weeds_and_problems_say_they_cannot_tell(photo,
         crop = drone_cards.answer_card("crop_types", _analysis(photo), "farmer", here)
         assert crop["status"] == drone_cards.WORKING and "looked at" not in crop["what"]
         assert crop["terms"] == []
+
+
+@pytest.mark.parametrize("taken_off, why, todo", [
+    ((1, 2), "Every plot was taken off this photo.", "In Fields you can put one back, or outline a field."),
+    ((), "Ingabe found no plot on this photo.", "In Fields you can outline one.")])
+def test_with_no_plot_left_every_question_about_plots_says_so_and_none_says_anything_else(photo, taken_off, why, todo):
+    """A person may take every plot off (2026-12-22). Three answers then spoke of the plots all the same: "0 plots Ingabe
+    found", "Say what grows in the plots listed below", "every plot on this photo is larger"."""
+    analysis = _analysis(photo)
+    analysis = dataclasses.replace(analysis, look=dataclasses.replace(analysis.look, resolution_cm=0.3))  # sharp: counted
+    plots = dataclasses.replace(_plot_set(0), taken_off=taken_off)
+    here = dataclasses.replace(_no_looks(plots, []), photos=1)
+    deck = drone_cards.build_deck(analysis, "farmer", here)
+    cards = {c["id"]: c for s in deck["services"] for c in s["cards"]}
+    later = {group["why"]: set(group["cards"]) for group in deck["later"]}
+    waiting = {"field_outlines", "plots_green", "crop_types", "plant_count"}
+    assert later[f"{why} {todo}"] == waiting  # said once, for all of them
+    for card_id in waiting:
+        assert cards[card_id]["status"] == drone_cards.CANT_TELL and cards[card_id]["preview"] == why
+        answer = drone_cards.answer_card(card_id, analysis, "farmer", here)
+        assert (answer["what"], answer["todo"]) == (why, todo) and answer["how_sure"]["level"] == "low"
+        assert answer["facts"] == answer["items"] == answer["downloads"] == [] and answer["field_check"] is None
+    # in Fields the plots taken off are still there to put back
+    right = drone_cards.answer_card("field_outlines", analysis, "farmer", here)["put_right"]
+    assert [plot["number"] for plot in right["taken_off"]] == list(taken_off)
+    for card_id in LOOK_ONLY:  # held back by something else, which no plot would change
+        assert "turned off" in drone_cards.answer_card(card_id, analysis, "farmer", here)["what"]
+    assert drone_cards.answer_card("bare_ground", analysis, "farmer", here)["status"] == drone_cards.READY
 
 
 def _fingerprint_job(state, parts_done=3, parts=10):
@@ -1316,7 +1344,7 @@ def test_the_satellite_card_counts_the_fields_with_a_figure_of_their_own_and_is_
     assert why in answer["how_sure"]["because"]
     every = dataclasses.replace(here, fields=fields[:1])
     assert not any("whole squares" in b for b in drone_cards._satellite(analysis, "farmer", every)["how_sure"]["because"])
-    outlined = types.SimpleNamespace(source=drone_plots.OUTLINED_FIELDS_NAME)
+    outlined = dataclasses.replace(_plot_set(2), source=drone_plots.OUTLINED_FIELDS_NAME)
     by_reader = drone_cards._satellite(analysis, "farmer", dataclasses.replace(here, plots=outlined))
     assert {f["label"]: f["value"] for f in by_reader["facts"]}["Fields with a satellite NDVI of their own"] == "1 of 2"
     assert field_facts.said(fields[0]) == "Field 1 · 0.40 ha · satellite NDVI 0.55 on 19 Nov"

@@ -8,7 +8,7 @@ The settings (Roger, 2026-10-25: a partner company works in one industry, and on
   (claim_company_industry).
 - organizations.tier = 'internal': Ingabe's own company. Its people see every industry and switch freely; for them
   the company's industry is only the default until they choose their own.
-- users.industry: the industry a user chose (asked at sign-in, switched from the sidebar). It counts only where the
+- users.industry: the industry a user chose (asked at sign-in, switched from the Account menu). It counts only where the
   user may choose: in Ingabe's own company, in a partner company that has no industry yet, or with no company.
 - The industry a user works in now (current_industry, the one place this is decided): a partner company's industry
   when it has one (locked: no choice, no switch, no other industries shown); else their own choice, else their

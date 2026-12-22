@@ -58,12 +58,12 @@ def sentence(stand: Stand, thing: str) -> Optional[str]:
     return f"No {thing} can be counted yet." if stand.without else None
 
 
-def fewest(stand: Stand, at_most: int = 3) -> list[FieldFacts]:
+def fewest(stand: Stand) -> list[FieldFacts]:
     """The plots that hold clearly fewer plants than most, the thinnest first: where to look first."""
     if len(stand.counted) < FEW:
         return []
     low, _ = _range([f.plants_per_m2 or 0 for f in stand.counted])
-    return [f for f in reversed(stand.counted) if float(rate_said(f.plants_per_m2 or 0)) < low][:at_most]
+    return [f for f in reversed(stand.counted) if float(rate_said(f.plants_per_m2 or 0)) < low][:3]
 
 
 def _shares(stand: Stand) -> dict[int, float]:
