@@ -3,6 +3,7 @@ import os
 import math
 import json
 import copy
+import hashlib
 import tempfile
 import asyncio
 import subprocess
@@ -1294,28 +1295,65 @@ async def render_map_internal(
 
 
 _PICTURES_AT_ONCE = asyncio.Semaphore(2)  # drawing many maps at once ran the server out of memory
+_PICTURE_METHOD = "2"  # moves when the code below would draw the same map another way: every picture is then drawn again
 
 
-async def map_picture(map_id: str, base_map: BaseMapProvider) -> bytes:
-    """A map's picture (WebP) for its card on Home: the one kept, or drawn now and kept. Raises when it cannot be drawn."""
+async def map_picture(map_id: str, base_map: BaseMapProvider) -> Optional[bytes]:
+    """A map's picture (WebP) for its card on Home: the one kept while the map still shows the same, else drawn now and kept
+    in its place. None for a map with nothing on it. Raises when it cannot be drawn."""
+    shown = await _shown_in_picture(map_id)
+    if shown is None:
+        return None
+    shows, left_out = shown
     s3, bucket, key = await get_async_s3_client(), get_bucket_name(), f"social_previews/map_{map_id}.webp"
     try:
         kept = await s3.get_object(Bucket=bucket, Key=key)
-        return await kept["Body"].read()
-    except ClientError:
-        pass  # none is kept yet
+        async with kept["Body"] as body:
+            if kept["Metadata"].get("shows") == shows:
+                return await body.read()
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "NoSuchKey":
+            raise
     async with _PICTURES_AT_ONCE:
-        picture = await _draw_picture(map_id, base_map)
+        picture = await _draw_picture(map_id, base_map, left_out)
     try:
-        await s3.put_object(Bucket=bucket, Key=key, Body=picture, ContentType="image/webp")
+        await s3.put_object(Bucket=bucket, Key=key, Body=picture, ContentType="image/webp", Metadata={"shows": shows})
     except Exception as e:
         logger.warning("The picture of map %s could not be kept: %s", map_id, e)
     return picture
 
 
-async def _draw_picture(map_id: str, base_map: BaseMapProvider) -> bytes:
+async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]:
+    """What a map's picture is drawn from, as one stamp that moves when any of it does (its layers, their looks, the
+    background), and the layers left out of it: the dots where single photos were taken, when there is a photo of the whole
+    land for them to lie on. None: there is nothing on the map."""
+    async with async_conn("map_picture.shown") as conn:
+        rows = await conn.fetch(
+            """
+            SELECT m.basemap, ml.layer_id, ml.type, ml.last_edited, ml.metadata, mls.style_id
+            FROM user_mundiai_maps m
+            JOIN map_layers ml ON ml.layer_id = ANY(m.layers)
+            LEFT JOIN map_layer_styles mls ON mls.map_id = m.id AND mls.layer_id = ml.layer_id
+            WHERE m.id = $1 AND m.soft_deleted_at IS NULL
+            ORDER BY ml.layer_id
+            """,
+            map_id,
+        )
+    if not rows:
+        return None
+    said = [_PICTURE_METHOD, rows[0]["basemap"] or ""]
+    said += [f"{row['layer_id']} {layer_version(row['last_edited'])} {row['style_id'] or ''}" for row in rows]
+    metadata = {row["layer_id"]: json.loads(row["metadata"] or "{}") for row in rows}
+    land = any(row["type"] == LAYER_TYPE_RASTER and metadata[row["layer_id"]].get("cog_key") for row in rows)
+    dots = frozenset(layer_id for layer_id, facts in metadata.items() if land and photo_inspections.stored_prefix(facts, layer_id))
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:32], dots
+
+
+async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozenset[str]) -> bytes:
     style = await get_map_style_internal(map_id, base_map, only_show_inline_sources=True,
                                          inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"))
+    style["sources"] = {name: source for name, source in style["sources"].items() if name not in left_out}
+    style["layers"] = [layer for layer in style["layers"] if layer.get("source") not in left_out]
     drawn, _ = await render_map_internal(map_id=map_id, bbox=None, width=1200, height=630, renderer="mbgl", bgcolor="#ffffff",
                                          style_json=style, frame_on_drone=True)
     webp = io.BytesIO()

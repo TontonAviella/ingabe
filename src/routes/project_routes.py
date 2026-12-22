@@ -797,34 +797,16 @@ async def get_project_social_preview(
             raise HTTPException(status_code=404, detail="Project not found")
         project = MundiProject(**dict(row))
 
-    if not project.maps:
-        return _default_social_preview_response(base_map_provider)
-
-    latest_map_id = project.maps[-1]
-
-    # If map has no layers, stream the provider's default basemap preview directly
-    async with get_async_db_connection() as conn:
-        map_row = await conn.fetchrow(
-            """
-            SELECT layers
-            FROM user_mundiai_maps
-            WHERE id = $1 AND soft_deleted_at IS NULL
-            """,
-            latest_map_id,
-        )
-
-        layer_ids = (map_row["layers"] or []) if map_row else []
-    if not layer_ids:
-        return _default_social_preview_response(base_map_provider)
-
     try:
-        image_data = await map_picture(latest_map_id, base_map_provider)
+        picture = await map_picture(project.maps[-1], base_map_provider) if project.maps else None
     except Exception as e:
-        logger.warning("Social image render failed for map %s; using default preview: %s", latest_map_id, e)
+        logger.warning("Social image render failed for map %s; using default preview: %s", project.maps[-1], e)
         return _default_social_preview_response(base_map_provider, stand_in=True)
+    if picture is None:
+        return _default_social_preview_response(base_map_provider)
 
     return Response(
-        content=image_data,
+        content=picture,
         media_type="image/webp",
         headers={
             "Content-Type": "image/webp",
