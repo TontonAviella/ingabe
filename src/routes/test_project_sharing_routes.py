@@ -123,6 +123,17 @@ async def test_only_a_layer_one_may_change_goes_on_a_map(client, team, signed_in
 
 
 @pytest.mark.anyio
+async def test_a_layer_never_joins_a_map_of_another_industry(client, team, signed_in_as, shared_layer):  # noqa: F811
+    at = await shared_layer("owner", holds=False)
+    signed_in_as("owner")
+    async with get_async_db_connection() as conn:
+        await conn.execute("UPDATE user_mundiai_projects SET industry = 'telecom' WHERE id = $1", at["second"])
+        r = await client.put(f"/api/maps/{at['second_map']}/layer/{at['layer']}")
+        assert r.status_code == 404, r.text
+        assert await conn.fetchval("SELECT layers FROM user_mundiai_maps WHERE id = $1", at["second_map"]) == []
+
+
+@pytest.mark.anyio
 async def test_any_project_a_layer_is_in_can_give_the_right_to_it(client, team, signed_in_as, shared_layer):  # noqa: F811
     at = await shared_layer("owner", holds=True)
     colleague, email = _colleague(team), team["email"]["colleague"]

@@ -276,6 +276,21 @@ async def test_a_deleted_map_comes_back_as_it_was_and_only_for_its_owner(client)
 
 
 @pytest.mark.anyio
+async def test_in_view_only_mode_no_map_can_be_changed_or_put_back_and_the_page_knows(client, monkeypatch):
+    async with _people(1) as ((me,), _org):
+        gone = await _project(me, "agriculture", deleted=True)
+        _signed_in(me)
+        farm = (await client.post("/api/maps/create", json={"title": f"Farm {RUN_TAG}"})).json()["project_id"]
+        assert (await client.get(f"/api/projects/{farm}")).json()["can_edit"] is True
+
+        monkeypatch.setenv("MUNDI_AUTH_MODE", "view_only")
+        assert (await client.get(f"/api/projects/{farm}")).json()["can_edit"] is False
+        assert (await client.post(f"/api/projects/{gone}/restore")).status_code == 403
+        monkeypatch.setenv("MUNDI_AUTH_MODE", "edit")
+        assert _ids(await _home(client, "?deleted=true")) == {gone}
+
+
+@pytest.mark.anyio
 async def test_pages_count_only_the_shown_industry(client):
     async with _people(1) as ((me,), _org):
         first = await _project(me, "telecom")
