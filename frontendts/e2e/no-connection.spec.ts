@@ -42,6 +42,17 @@ test('a dropped connection is one line, and it leaves when the connection return
   await page.screenshot({ path: testInfo.outputPath('connection-back.png') });
 });
 
+test('the list of maps says it too, at its top, until the connection returns', async ({ page, context }) => {
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Ingabe' }).waitFor({ timeout: 30_000 });
+  const line = page.getByText('No connection. This page may be out of date until it returns.');
+  await expect(line).toHaveCount(0);
+  await context.setOffline(true);
+  await expect(line).toBeVisible();
+  await context.setOffline(false);
+  await expect(line).toHaveCount(0);
+});
+
 // The same weak connection, for everything that is not the map: a request that never arrives was shown in the
 // browser's own words ("Failed to fetch") in the field panel, the cards and Sage, and a gateway's in its own
 // ("Bad Gateway", "Request failed (502)").

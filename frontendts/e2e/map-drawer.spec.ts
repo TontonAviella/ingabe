@@ -118,6 +118,27 @@ test.describe('One drawer for the map tools', () => {
   });
 });
 
+// A map can be shared with someone to look at. Until 2026-12-22 they were shown every button that changes it, and refused at
+// each press.
+test('who may only look reads every answer, and is offered nothing they would be refused', async ({ page }) => {
+  await page.route(`**/api/projects/${PROJECT}`, async (route) => {
+    const answer = await route.fetch(); // the same farm, as the server tells it to such a person
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), can_edit: false } });
+  });
+  await page.goto(`/project/${PROJECT}?drawer=1`);
+  const drawer = page.getByTestId('map-drawer');
+  const tools = drawer.getByRole('navigation', { name: 'Map tools' });
+  await expect(tools.getByRole('button', { name: 'Answers' })).toBeVisible({ timeout: 30_000 });
+  await expect(tools.getByRole('button', { name: 'Ask Sage' })).toHaveCount(0);
+  await tools.getByRole('button', { name: 'Fields' }).click();
+  await drawer.getByRole('button', { name: /Field 1.*0\.36 ha/ }).click({ timeout: 30_000 });
+  await expect(drawer.getByRole('heading', { name: 'Field 1' })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: /^(Outline a field|What grows here\?|Move its line|Name it|Remove)$/ })).toHaveCount(0);
+  await tools.getByRole('button', { name: 'Layers' }).click();
+  await expect(drawer.getByRole('button', { name: /^Hide layer / }).first()).toBeVisible(); // what is shown is theirs to choose
+  await expect(drawer.getByRole('button', { name: 'Add a photo or file' })).toHaveCount(0);
+});
+
 // Some browsers cannot draw a map (no graphics acceleration): until 2026-12-22 the land was then black, with no word.
 test('a browser that cannot draw the map says so, and the answers still open', async ({ page }) => {
   await page.addInitScript(() => {
