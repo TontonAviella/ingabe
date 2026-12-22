@@ -6,6 +6,7 @@ model request with the same code instead of a copy that drifts (H2).
 """
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -27,6 +28,7 @@ from src.dependencies.sage_routing import (
     route_chat,
 )
 from src.geoprocessing.dispatch import get_tools
+from src.llm_defaults import supports_strict_tool_schema
 from src.services.brain_embeddings import embed_texts
 from src.services.industry import DEFAULT_INDUSTRY
 from src.services.life_harness import (
@@ -504,6 +506,15 @@ async def guard_tools(
         last_user_text, history, full_tools, k=k, embed=embed, cache=_TOOL_EMBEDDINGS,
     )
     return shortlist.tools + [_KEEP_ANSWER]
+
+
+def guard_request(turn: Mapping[str, Any], tools: list[dict]) -> dict[str, Any]:
+    """The guard's one retry: the turn's own request (``turn``) over ``tools`` (guard_tools), with a call forced."""
+    tools = copy.deepcopy(tools)
+    if not supports_strict_tool_schema(str(turn.get("model") or "")):
+        for tool in tools:
+            tool.get("function", {}).pop("strict", None)
+    return {**turn, "tools": tools, "tool_choice": "required"}
 
 
 def add_tool_call_delta(acc: dict[int, dict], delta: Any) -> None:

@@ -102,6 +102,7 @@ from src.dependencies.sage_turn_request import (
     add_tool_call_delta,
     apply_tool_shortlist,
     build_sage_tools_payload,
+    guard_request,
     guard_tool_calls,
     guard_tools,
     RATE_LIMIT_RETRIES,
@@ -995,15 +996,10 @@ async def _run_abdication_guard(
 ) -> dict[int, dict]:
     """One forced-tool retry over the guard tools. Returns tool calls in the
     loop's accumulator shape, or {} when the retry produced none (logged)."""
-    tools = copy.deepcopy(await guard_tools(last_user_text, history, full_tools))
-    if not supports_strict_tool_schema(str(attempt_kwargs.get("model") or "")):
-        for tool in tools:
-            tool.get("function", {}).pop("strict", None)
+    tools = await guard_tools(last_user_text, history, full_tools)
     try:
-        response = await client.chat.completions.create(
-            **{**attempt_kwargs, "tools": tools, "tool_choice": "required",
-               "extra_body": {**(attempt_kwargs.get("extra_body") or {}), **usage_extra_body(client.base_url)}}, stream=False,
-        )
+        # What asks for the call's cost (usage_extra_body) is already in the turn's own request.
+        response = await client.chat.completions.create(**guard_request(attempt_kwargs, tools), stream=False)
         llm_cache.record("sage_guard", getattr(response, "usage", None), attempt_kwargs.get("model"))
     except Exception:
         logger.warning("sage_routing: abdication guard retry failed; keeping the prose answer", exc_info=True)
