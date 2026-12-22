@@ -70,7 +70,7 @@ export default function MapsList() {
       await restoreProject(project.id);
       toast(`“${project.title}” is back among your maps`);
     } catch {
-      toast.error("Couldn't put the map back. Try again.");
+      toast.error("Couldn't put the map back. Try again.", { action: { label: 'Try again', onClick: () => handlePutBack(project) } });
     }
   };
 

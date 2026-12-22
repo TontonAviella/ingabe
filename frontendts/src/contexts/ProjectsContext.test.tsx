@@ -395,6 +395,30 @@ describe('a map deleted from the home', () => {
     expect(byText('T1')).not.toBeNull();
   });
 
+  it('stays among the deleted when it could not be put back, says so in plain words, and can be tried again', async () => {
+    world.projects = [{ id: 'T1', industry: 'telecom', deleted: true }];
+    renderHome();
+    click(await findButton('Recently deleted'));
+    await findText('T1');
+    const server = fetchMock.getMockImplementation() as typeof apiFetch;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input).endsWith('/restore') ? json(500, { detail: 'boom' }) : server(input, init),
+    );
+    click(await findButton(/^Put it back/));
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't put the map back. Try again.", expect.anything()));
+    expect(byText('T1')).not.toBeNull();
+    expect(byText('Nothing deleted recently')).toBeNull();
+
+    fetchMock.mockImplementation(server);
+    const [, { action: again }] = vi.mocked(toast.error).mock.calls.at(-1) as unknown as [
+      string,
+      { action: { label: string; onClick: () => void } },
+    ];
+    expect(again.label).toBe('Try again');
+    again.onClick();
+    await findText('Nothing deleted recently');
+  });
+
   it('is only ever one of your own', async () => {
     world.projects = [{ id: 'T1', industry: 'telecom', shared: true }];
     renderHome();
