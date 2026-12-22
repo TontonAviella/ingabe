@@ -110,8 +110,10 @@ flight_yaw, make, model, orientation, position_error_m, placed_by`.
   `get_layer`), `sha256` = 64 lower-case hex characters (else 400), and only a key under the prefix recorded on that
   layer and shaped `<prefix><sha256><photo ext>` is served (another layer's photo is 404). Switch off: 404.
 
-## Claude's close look at a photo taken on the ground
+## Sage's close look at a photo taken on the ground
 
+- People are told that Sage looked, and that the photo goes to the AI model behind Sage, outside Ingabe. The model's own
+  name is said only in the privacy policy (Roger, 2026-12-22; `close_look.LOOKED_BY`, held by `src/test_one_name.py` and `frontendts/src/lib/oneName.test.ts`).
 - Switch `GROUND_LOOK` (off by default; `close_look.ground_enabled()`, which also needs close looks on: `CLOSE_LOOK`
   not `0` and a model key), with `PHOTO_INSPECTIONS`. Off: both routes answer 404.
 - Routes, in `src/routes/drone_card_routes.py` (farm projects only: a Telecom Towers project gets 404):
@@ -135,12 +137,12 @@ flight_yaw, make, model, orientation, position_error_m, placed_by`.
   write) is "an unrecorded place" (`close_look.ground_place`). And its EXIF date, else "no date recorded".
 - Kept by layer and photo at `close_look/v1/ground/<layer_id>/<sha256>.json` (method
   `close-look-ground/v1`; a look of another method is not shown).
-- Shown (`close_look.ground_note`): the plants Claude names with their stage ("Looks like" with high confidence, "Maybe"
+- Shown (`close_look.ground_note`): the plants it names with their stage ("Looks like" with high confidence, "Maybe"
   with less, "Not known" for what it could not name), what it thinks is wrong with them, weeds, damage, and the signs it
-  describes with where, for a person to check. "Claude thinks" is one sentence, the cause of the sign it is surest of
+  describes with where, for a person to check. "Sage thinks" is one sentence, the cause of the sign it is surest of
   (`close_look.likely_cause`); with low confidence everywhere it says that it is not sure. Measured on 2026-12-22 on 130
   expert-labelled phone photos of bean leaves: right on 64 of the 66 sick leaves where it named a cause, unsure on 21 of
   87, and a cause on 2 of 43 healthy leaves (`docs/evidence/ground_look_cause_2026_12_22/results.md`); the first test, of
   2026-12-19, is in `docs/evidence/ground_look_beans_2026_12_19.md`. Its checks and doubts are kept, not shown. A change of
-  the question, the model or the rule needs the test again, on photos it was not made on. Nothing Claude says
+  the question, the model or the rule needs the test again, on photos it was not made on. Nothing it says
   changes a field's crop. An answer the model did not finish is never kept (`llm_cache.finished_json`).

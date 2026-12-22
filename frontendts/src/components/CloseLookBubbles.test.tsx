@@ -40,7 +40,7 @@ describe('a close look at the photos of a tower', () => {
     });
     mount(<Screen layer={photos} />);
     await vi.waitFor(() => expect(byButton('Take a close look')).not.toBeNull());
-    expect(document.body.textContent).toContain('an AI model outside Ingabe');
+    expect(document.body.textContent).toContain('the AI model behind Sage, outside Ingabe');
     expect(sent()).toEqual([]);
     click(byButton('Take a close look') as HTMLButtonElement);
     await vi.waitFor(() => expect(document.body.textContent).toContain('is on its way'));

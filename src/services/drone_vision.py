@@ -17,7 +17,7 @@ Switch: DRONE_VISION_SURVEY (survey_enabled(); off by default since 2026-10-12, 
 made: each plot's crop then comes from its fingerprint call and the checks alone (no_looks()), and stage, cover,
 weeds and problems are unknown (None), which the cards say plainly.
 
-Model: DRONE_VISION_MODEL, at high reasoning effort; readers see its name from model_name(). It was GPT-6 Luna
+Model: DRONE_VISION_MODEL, at high reasoning effort; readers are not told its name. It was GPT-6 Luna
 through OpenRouter (Roger's choice, 2026-10-06; about $0.0015 a plot for both looks); since 2026-10-10 the Mac and
 the server run claude-haiku-5-5 through Anthropic's OpenAI-compatible endpoint. Fixed instructions go first as
 text, so the provider's prompt cache can serve them; pictures go last.
@@ -48,7 +48,7 @@ from rasterio.windows import from_bounds
 from shapely.geometry import Point, shape
 from shapely.ops import transform as reproject
 
-from src.llm_defaults import model_name as llm_model_name, resolve_chat_endpoint, thinking_kwargs
+from src.llm_defaults import resolve_chat_endpoint, thinking_kwargs
 from src.services import background_jobs, drone_plots, llm_cache, photo_bands
 
 logger = logging.getLogger(__name__)
@@ -194,12 +194,6 @@ def survey_enabled() -> bool:
 
 def _model() -> str:
     return os.environ.get("DRONE_VISION_MODEL", VISION_MODEL)
-
-
-def model_name(model: Optional[str] = None) -> str:
-    """How the vision model is named to readers: `model` (the id a kept survey was made with), else the one
-    configured (DRONE_VISION_MODEL)."""
-    return llm_model_name(model or _endpoint().model)
 
 
 def vision_client() -> tuple[AsyncOpenAI, str]:

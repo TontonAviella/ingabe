@@ -26,7 +26,7 @@ export function FeaturePanel({
   properties: Record<string, unknown> | null | undefined;
   /** A camera point of a photo inspection shows its photo. */
   photoUrl?: string | null;
-  /** The same photo by its layer and SHA-256: a photo taken on the ground can have Claude's close look under it. */
+  /** The same photo by its layer and SHA-256: a photo taken on the ground can have Sage's close look under it. */
   photo?: { layerId: string; sha256: string } | null;
   /** Several photos lay under the tap: which one this is, and the way to the one before or after it. */
   among?: { at: number; count: number; step: (by: 1 | -1) => void };

@@ -28,7 +28,8 @@ export default function PrivacyPolicy() {
       <p>
         Conversations with the AI assistant (Sage) are stored to maintain chat history within your projects. To answer you, your messages
         and what Sage reads from your map are sent to Anthropic, whose AI model Claude writes the answer. Documents you add may be sent
-        there to be read, and a piece of a photo is sent there when you ask for a close look at it. What is sent is subject to{' '}
+        there to be read. When you ask for a close look at a photo, the photo or pieces of it are sent there, with its date and roughly
+        where it was taken. What is sent is subject to{' '}
         <a href="https://www.anthropic.com/legal/commercial-terms" target="_blank" rel="noopener noreferrer">
           Anthropic's commercial terms
         </a>
@@ -49,7 +50,7 @@ export default function PrivacyPolicy() {
       <p>We share data with:</p>
       <ul>
         <li>
-          <strong>Anthropic</strong>: chat messages, documents and pieces of photos, as described above, for AI processing
+          <strong>Anthropic</strong>: chat messages, documents and photos or pieces of them, as described above, for AI processing
         </li>
         <li>
           <strong>WorkOS</strong>: authentication provider

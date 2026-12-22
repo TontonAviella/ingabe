@@ -14,7 +14,7 @@ export function AskCloseLook({
   working: boolean;
   start: ReturnType<typeof useStartInspectionCloseLook>;
   of: string;
-  /** What goes to Claude, in words, when it is more than close-ups cut from the photo. */
+  /** What goes to the model, in words, when it is more than close-ups cut from the photo. */
   sends?: string;
 }) {
   const mayEdit = useMayEdit();
@@ -35,7 +35,7 @@ export function AskCloseLook({
         Take a close look
       </button>
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
-        Sends {sends} to Claude, an AI model outside Ingabe. It says what a person should check.
+        Sends {sends} to the AI model behind Sage, outside Ingabe. Sage then says what a person should check.
       </p>
       {start.error && <Trouble>{start.error.message}</Trouble>}
     </div>

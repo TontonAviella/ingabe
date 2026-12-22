@@ -104,7 +104,7 @@ def test_sage_is_told_what_a_close_look_would_have_checked_as_something_to_check
     look = close_look.FieldLook("ready", {"field": {"worth_a_look": ["the track is worn"], "cannot_tell": []}, "squares": []})
     told = tools._to_check(drone_cards.Here(look=look))
     assert told is not None and told["things"] == ["The track is worn."]
-    assert "never as found" in told["how_to_say_it"] and "an AI model" in told["how_to_say_it"]
+    assert "never as found" in told["how_to_say_it"] and "You, an AI, read these" in told["how_to_say_it"]
     for nothing in (None, close_look.FieldLook("none"),
                     close_look.FieldLook("ready", {"field": {"worth_a_look": [], "cannot_tell": []}, "squares": []})):
         assert tools._to_check(drone_cards.Here(look=nothing)) is None

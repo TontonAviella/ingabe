@@ -138,7 +138,7 @@ def _to_check(here: drone_cards.Here) -> Optional[dict[str, Any]]:
     """What a kept close look would have someone check on the ground; None without one, or when nothing stood out."""
     things = close_look.to_check(here.look.result) if here.look is not None and here.look.result is not None else []
     return {"things": things, "how_to_say_it": (
-        f"{close_look.looked_by()}, an AI model, read these off the photo when a person asked for a close look. Nothing in them is "
+        "You, an AI, read these off the photo when a person asked for a close look. Nothing in them is "
         "measured, and nobody has checked them: say each as something to go and check, never as found. Where a plot or a "
         "field has its own figure here, that figure is the one to give.")} if things else None
 
