@@ -381,10 +381,9 @@ TERMS: dict[str, dict[str, str]] = {
                   "(iSDAsoil).",
         "why": "It shows what the soil may be short of before you test. A lab test of real samples decides.",
     },
-    "vision_model": {  # VISION_MODEL_NAME: the configured model's name (drone_vision.model_name), filled in by _terms
+    "vision_model": {
         "word": "AI vision model",
-        "simple": "A computer program that looks at a photo and says what it sees, as a person would. Ingabe uses "
-                  "VISION_MODEL_NAME.",
+        "simple": "A computer program that looks at a photo and says what it sees, as a person would.",
         "why": "It can look at hundreds of plots in minutes, but it makes mistakes: check a few plots it named before you "
                "rely on it.",
     },
@@ -412,9 +411,8 @@ TERMS: dict[str, dict[str, str]] = {
 
 
 def _terms(ids: list[str]) -> list[dict[str, str]]:
-    model = drone_vision.model_name() if "vision_model" in ids else ""
-    return [{"id": term_id, "word": TERMS[term_id]["word"], "simple": TERMS[term_id]["simple"].replace("VISION_MODEL_NAME", model),
-             "why": TERMS[term_id]["why"]} for term_id in ids]
+    return [{"id": term_id, "word": TERMS[term_id]["word"], "simple": TERMS[term_id]["simple"], "why": TERMS[term_id]["why"]}
+            for term_id in ids]
 
 
 # --- The cards -------------------------------------------------------------------------
@@ -1053,7 +1051,7 @@ def _bare_ground(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
 
 def _no_close_look(state: str) -> tuple[str, str, str]:
     """While there is no close look to read, by how it stands: (its line in the list, what it says when opened, what to do)."""
-    who = close_look.looked_by()
+    who = close_look.LOOKED_BY
     if state == "working":
         return (f"{who} is looking at this photo. It takes a few minutes.",
                 f"{who} is looking at this photo now. It takes a few minutes, and goes on if you leave this page.",
@@ -1064,8 +1062,8 @@ def _no_close_look(state: str) -> tuple[str, str, str]:
     if state == "spent":
         no_more = "Ingabe has taken all the close looks it can for today."
         return no_more, f"{no_more} Ask again tomorrow.", "Ask again tomorrow."
-    return (f"{who}, an AI model, can look for it when someone asks.",
-            f"Nobody has asked for this yet. {who}, an AI model, can look at the whole photo and, up close, at up to "
+    return (f"{who} can look for it when someone asks.",
+            f"Nobody has asked for this yet. {who} can look at the whole photo and, up close, at up to "
             f"{close_look.SQUARES} places of it.", "Ask for a close look.")
 
 
@@ -1082,7 +1080,7 @@ def _close_look(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     """What an AI model would have someone check on the ground, with the places it saw up close. Until 2026-12-22 what there
     was to check was shown nowhere, and the places were numbered circles on the map beside the numbers of the plots."""
     state, result = (here.look.state, here.look.result) if here.look is not None else ("none", None)
-    href, who = f"/api/layer/{analysis.layer_id}/close-look", close_look.looked_by()
+    href, who = f"/api/layer/{analysis.layer_id}/close-look", close_look.LOOKED_BY
     why = ("It points at what the measurements miss: soil washing away, a worn track, a roof that is gone, plants that look "
            "different.")
     if result is None:
@@ -1098,7 +1096,7 @@ def _close_look(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
         "close_look", analysis, here,
         what=((f"{_count(len(checks), 'thing')} to check on the ground." if checks
                else "Nothing stood out that someone should go and check.")
-              + f" {who}, an AI model, looked at the whole photo{seen}."),
+              + f" {who}, an AI, looked at the whole photo{seen}."),
         why=why,
         todo=("Start with the one nearest to you, and see for yourself what is there." if checks else "Nothing to chase first."),
         how_sure=_how_sure("low", ["An AI model's reading of the photo: nothing here is measured or counted",
@@ -1545,7 +1543,6 @@ FIELD_CHECKS_FOR_HIGH = 30  # and ≥ 95% right for "high"
 
 def _vision_how_sure(survey: drone_vision.Survey, unsure: int, extra: list[str], here: Here,
                      crops: bool = False) -> dict[str, Any]:
-    model = drone_vision.model_name(survey.model)
     record = here.record
     source = _crop_source(survey)
     fingerprinted = crops and source == "fingerprints"
@@ -1571,12 +1568,12 @@ def _vision_how_sure(survey: drone_vision.Survey, unsure: int, extra: list[str],
                            f"{pictures.named} (each judged with its own name hidden); that is agreement with "
                            "people's reading of the pictures, not a check in the field")
     elif crops:
-        because = [f"Two separate looks by an AI vision model ({model}) at each plot; a crop is named only where "
+        because = ["Two separate looks by an AI vision model at each plot; a crop is named only where "
                    "both looks name the same one"]
         if unsure:
             because.append(f"{_count(unsure, 'plot')} {'stays' if unsure == 1 else 'stay'} 'not sure': the looks disagreed or could not tell")
     else:
-        because = [f"Seen by an AI vision model ({model}) in the photo only"]
+        because = ["Seen by an AI vision model in the photo only"]
     level = "low"
     if not crops:  # field checks say what the crop is, not whether a problem or a stage was seen right
         because.append("Not checked against what is really in the plots")

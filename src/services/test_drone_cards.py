@@ -698,24 +698,14 @@ def test_crop_names_from_checked_plots_say_so():
                                                                 crops=True)["because"][0]
 
 
-@pytest.mark.parametrize("model, base_url, name", [
-    ("claude-haiku-5-5", "https://api.anthropic.com/v1/", "Claude Haiku 5.5"),
-    ("openai/gpt-6-luna", "https://openrouter.ai/api/v1", "GPT-6 Luna"),
-    ("some-lab/new-vision-1", "https://example.org/v1", "new-vision-1"),
-])
-def test_the_vision_model_is_named_from_its_setting(photo, monkeypatch, model, base_url, name):
-    """The cards named GPT-6 Luna whatever DRONE_VISION_MODEL said (claude-haiku-5-5 since 2026-10-10)."""
-    monkeypatch.setenv("DRONE_VISION_MODEL", model)
-    monkeypatch.setenv("OPENAI_BASE_URL", base_url)
+def test_a_reader_is_not_told_which_model_looked(photo, monkeypatch):
+    """The cards named the model behind each look. Ingabe has one helper, Sage (Roger, 2026-12-22)."""
+    monkeypatch.setenv("DRONE_VISION_MODEL", "claude-haiku-5-5")
     plots = _plot_set()
-    here = drone_cards.Here(plots=plots, survey=_survey(plots, ["maize"] * 10))
-    answer = drone_cards.answer_card("crop_types", _analysis(photo), here)
-    term = next(t for t in answer["terms"] if t["id"] == "vision_model")
-    assert name in term["simple"] and "VISION_MODEL_NAME" not in term["simple"]
-    if name != "GPT-6 Luna":
-        assert "Luna" not in term["simple"] and "OpenRouter" not in term["simple"]
-    # how sure names the model that made the looks, by its name
-    assert "(GPT-6 Luna)" in answer["how_sure"]["because"][0]
+    survey = _survey(plots, ["maize"] * 10)
+    answer = drone_cards.answer_card("crop_types", _analysis(photo), drone_cards.Here(plots=plots, survey=survey))
+    assert any(term["id"] == "vision_model" for term in answer["terms"])
+    assert not re.search(r"claude|anthropic|gpt|luna|MODEL_NAME", json.dumps(answer), re.IGNORECASE)
 
 
 # --- With the vision survey switched off (DRONE_VISION_SURVEY=0) -------------------------------------------------
@@ -1590,7 +1580,7 @@ def test_a_close_look_is_a_question_whose_answer_is_what_someone_should_check(ph
     answer = drone_cards.answer_card("close_look", analysis, here)
     assert (answer["status"], answer["question"]) == (drone_cards.READY, "What should someone check on the ground?")
     assert answer["preview"] == "2 things to check, and 2 places seen up close."
-    assert answer["what"] == ("2 things to check on the ground. Claude, an AI model, looked at the whole photo and, up close, at 2 "
+    assert answer["what"] == ("2 things to check on the ground. Sage, an AI, looked at the whole photo and, up close, at 2 "
                               "places of 40 by 40 metres.")
     look = answer["look"]
     assert look["state"] == "ready" and look["checks"] == ["Bare soil on the right may wash away; check it on the ground.",
@@ -1609,7 +1599,7 @@ def test_a_close_look_is_a_question_whose_answer_is_what_someone_should_check(ph
 
 def test_a_close_look_that_found_nothing_to_check_says_so(photo):
     answer = drone_cards.answer_card("close_look", _analysis(photo), drone_cards.Here(look=_look(checks=(), places=0)))
-    assert answer["what"] == "Nothing stood out that someone should go and check. Claude, an AI model, looked at the whole photo."
+    assert answer["what"] == "Nothing stood out that someone should go and check. Sage, an AI, looked at the whole photo."
     assert answer["preview"] == "Nothing stood out."
     one = drone_cards.answer_card("close_look", _analysis(photo), drone_cards.Here(look=_look(checks=("A gate is open.",), places=1)))
     assert one["what"].startswith("1 thing to check on the ground.") and "at 1 place of 40 by 40 metres" in one["what"]
@@ -1617,8 +1607,8 @@ def test_a_close_look_that_found_nothing_to_check_says_so(photo):
 
 
 @pytest.mark.parametrize("state, status, preview", [
-    ("none", drone_cards.PARTLY, "Claude, an AI model, can look for it when someone asks."),
-    ("working", drone_cards.WORKING, "Claude is looking at this photo. It takes a few minutes."),
+    ("none", drone_cards.PARTLY, "Sage can look for it when someone asks."),
+    ("working", drone_cards.WORKING, "Sage is looking at this photo. It takes a few minutes."),
     ("failed", drone_cards.PARTLY, "The close look did not work this time."),
     ("spent", drone_cards.PARTLY, "Ingabe has taken all the close looks it can for today."),
 ])

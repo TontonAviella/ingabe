@@ -11,7 +11,7 @@ const nothing = vi.fn();
 const note = {
   said: [
     { label: 'Looks like', text: 'Common bean. Vegetative, three leaves.' },
-    { label: 'Claude thinks', text: 'Bean rust. Angular leaf spot is also possible.' },
+    { label: 'Sage thinks', text: 'Bean rust. Angular leaf spot is also possible.' },
     { label: 'Weeds', text: 'None seen.' },
   ],
   signs: ['Small brown spots with yellow rings (upper leaf)'],
@@ -32,13 +32,13 @@ function panel() {
 
 const asked = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => String(url));
 
-describe("Claude's close look at a phone photo", () => {
+describe("Sage's close look at a phone photo", () => {
   afterEach(() => {
     unmountAll();
     vi.clearAllMocks();
   });
 
-  // The photo of a client's land goes to Claude only when a person asks, for this photo, told where it goes.
+  // The photo of a client's land goes to the model only when a person asks, for this photo, told where it goes.
   it('is asked for by a person, for this one photo', async () => {
     let started = false;
     fetchMock.mockImplementation(async (_, init) => {
@@ -48,7 +48,7 @@ describe("Claude's close look at a phone photo", () => {
     panel();
     await vi.waitFor(() => expect(byButton('Take a close look')).not.toBeNull());
     expect(document.body.textContent).toContain(
-      'Sends this photo, its date and roughly where it was taken to Claude, an AI model outside Ingabe.',
+      'Sends this photo, its date and roughly where it was taken to the AI model behind Sage, outside Ingabe.',
     );
     expect(asked()).toEqual([]);
     click(byButton('Take a close look') as HTMLButtonElement);
@@ -57,22 +57,22 @@ describe("Claude's close look at a phone photo", () => {
   });
 
   // Measured 2026-12-22 on 130 bean-leaf photos: the disease it named right on 64 of 66 sick leaves.
-  it('shows the crop, what Claude thinks and the signs to check, and says how far it was measured', async () => {
+  it('shows the crop, what Sage thinks and the signs to check, and says how far it was measured', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ state: 'ready', note }), { status: 200 }));
     panel();
     await vi.waitFor(() => expect(document.body.textContent).toContain('Looks like: Common bean'));
     const text = document.body.textContent ?? '';
-    expect(text).toContain('Claude thinks: Bean rust. Angular leaf spot is also possible.');
+    expect(text).toContain('Sage thinks: Bean rust. Angular leaf spot is also possible.');
     expect(text).toContain('Signs to check');
     expect(text).toContain('Small brown spots with yellow rings (upper leaf)');
     expect(text).toContain('64 times of 66');
     expect(byButton('Take a close look')).toBeNull();
   });
 
-  it('says when Claude named nothing', async () => {
+  it('says when Sage named nothing', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ state: 'ready', note: { said: [], signs: [] } }), { status: 200 }));
     panel();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Claude named nothing it could see here.'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Sage named nothing it could see here.'));
   });
 
   // A look that failed turned quietly back into the button.
@@ -94,6 +94,6 @@ describe("Claude's close look at a phone photo", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
     expect(byButton('Take a close look')).toBeNull();
-    expect(document.body.textContent).not.toContain('Claude');
+    expect(document.body.textContent).not.toContain('Sage');
   });
 });

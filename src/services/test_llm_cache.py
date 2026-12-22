@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from src._test_anthropic_api import BASE_URL, OPUS_5_6, AnthropicApi
-from src.llm_defaults import MODEL_NAMES, resolve_chat_endpoint
+from src.llm_defaults import resolve_chat_endpoint
 from src.services import llm_cache
 
 
@@ -84,9 +84,9 @@ def test_a_dated_or_routed_model_id_is_priced_as_its_base_model():
     assert llm_cache.price("claude-haiku-5", 1_000, 1_000) is None  # a different model, not a prefix match
 
 
-def test_every_claude_model_named_to_readers_has_a_price():
+def test_every_claude_model_we_can_choose_has_a_price():
     # A model with no price counts as $0, and a spending limit then never stops it (Opus 5.6, found 2026-12-22).
-    claude = [m for m in MODEL_NAMES if m.startswith("claude-")]
+    claude = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-6"]
     assert [m for m in claude if llm_cache.price(m, 1, 1) is None] == []
     assert llm_cache.price("claude-opus-5-6", 1_000_000, 0) == 4.0
     assert llm_cache.price("claude-opus-5-6", 0, 1_000_000) == 20.0

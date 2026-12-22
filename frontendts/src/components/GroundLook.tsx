@@ -2,8 +2,8 @@ import { AskCloseLook } from '@/components/AskCloseLook';
 import { useGroundCloseLook, useStartGroundCloseLook } from '@/hooks/useCloseLook';
 import type { GroundCloseLook } from '@/lib/towerContract';
 
-// Claude's close look at a photo taken on the ground (a phone photo of a farm), under the photo. A person asks for
-// it, for this one photo (it goes to Claude); then it shows the plants Claude names, what it thinks is wrong with them and
+// Sage's close look at a photo taken on the ground (a phone photo of a farm), under the photo. A person asks for it, for
+// this one photo (it goes to the model behind Sage); then it shows the plants Sage names, what it thinks is wrong with them and
 // the signs it saw, for a person to check. How often that was right stands under it (docs/evidence/ground_look_cause_2026_12_22).
 // Where the look is not offered (switched off, a drone photo, a Telecom project) the server answers 404: nothing shows.
 
@@ -37,8 +37,8 @@ export function GroundLook({ layerId, sha256 }: { layerId: string; sha256: strin
     );
   }
   return (
-    <section aria-label="Claude's close look" className="flex flex-col gap-2 border-t border-line pt-2.5">
-      {note.said.length === 0 && note.signs.length === 0 && <p className="m-0 leading-snug">Claude named nothing it could see here.</p>}
+    <section aria-label="Sage's close look" className="flex flex-col gap-2 border-t border-line pt-2.5">
+      {note.said.length === 0 && note.signs.length === 0 && <p className="m-0 leading-snug">Sage named nothing it could see here.</p>}
       {note.said.map(({ label, text }) => (
         <p key={`${label} ${text}`} className="m-0 leading-snug text-fg-soft">
           <b className="font-semibold text-fg">{label}: </b>
@@ -58,8 +58,8 @@ export function GroundLook({ layerId, sha256 }: { layerId: string; sha256: strin
         </div>
       )}
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
-        Said by Claude, an AI model, for a person to check. Tested on bean leaves only: the disease it named was right 64 times of 66, and
-        it was not sure of 1 sick leaf in 4.
+        Said by Sage, an AI, for a person to check. Tested on bean leaves only: the disease it named was right 64 times of 66, and it was
+        not sure of 1 sick leaf in 4.
       </p>
     </section>
   );

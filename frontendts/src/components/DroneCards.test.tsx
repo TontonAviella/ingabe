@@ -269,11 +269,11 @@ describe('what someone should check on the ground', () => {
     ],
   }));
   const SAID = {
-    none: 'Nobody has asked for this yet. Claude, an AI model, can look at the whole photo.',
-    working: 'Claude is looking at this photo now. It takes a few minutes.',
+    none: 'Nobody has asked for this yet. Sage can look at the whole photo.',
+    working: 'Sage is looking at this photo now. It takes a few minutes.',
     failed: 'The close look did not work this time.',
     spent: 'Ingabe has taken all the close looks it can for today. Ask again tomorrow.',
-    ready: '2 things to check on the ground. Claude, an AI model, looked at the whole photo.',
+    ready: '2 things to check on the ground. Sage, an AI, looked at the whole photo.',
   };
   const STATUS = { none: 'partly', failed: 'partly', spent: 'partly', working: 'working', ready: 'ready' } as const;
 
@@ -315,15 +315,15 @@ describe('what someone should check on the ground', () => {
     mount(<Screen map={fakeMap().map} />);
     click(await findButton(new RegExp(QUESTION)));
     const ask = await findButton('Take a close look');
-    expect(document.body.textContent).toContain('Claude, an AI model outside Ingabe');
+    expect(document.body.textContent).toContain('the AI model behind Sage, outside Ingabe');
     expect(document.body.textContent).not.toContain('How sure');
     expect(now.asked).toBe(0);
     click(ask);
-    await findText(/Claude is looking at this photo now\./);
+    await findText(/Sage is looking at this photo now\./);
     expect(now.asked).toBe(1);
     expect(byButton('Take a close look')).toBeNull();
     // the button is gone: a reader who cannot see is told what came of pressing it
-    expect(document.querySelector('[role=status]')?.textContent).toContain('Claude is looking at this photo now.');
+    expect(document.querySelector('[role=status]')?.textContent).toContain('Sage is looking at this photo now.');
   });
 
   it('can be asked for again when it gave no answer', async () => {
@@ -332,7 +332,7 @@ describe('what someone should check on the ground', () => {
     click(await findButton(new RegExp(QUESTION)));
     await findText(/did not work this time/);
     click(await findButton('Take a close look'));
-    await findText(/Claude is looking at this photo now\./);
+    await findText(/Sage is looking at this photo now\./);
     expect(now.asked).toBe(1);
   });
 

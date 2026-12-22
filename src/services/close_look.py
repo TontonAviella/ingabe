@@ -40,7 +40,7 @@ import numpy as np
 from openai import AsyncOpenAI
 from PIL import Image, ImageDraw, ImageFont
 
-from src.llm_defaults import ChatEndpoint, model_name, resolve_chat_endpoint, thinking_kwargs
+from src.llm_defaults import ChatEndpoint, resolve_chat_endpoint, thinking_kwargs
 from src.services import background_jobs, llm_cache, part_outlines, stored_files
 
 logger = logging.getLogger(__name__)
@@ -104,9 +104,7 @@ def _endpoint() -> ChatEndpoint:
                                  ollama_base_url=os.environ.get("OLLAMA_BASE_URL"))
 
 
-def looked_by() -> str:
-    """The model as a reader is told of it: its maker's name for the family ("Claude"), not the version."""
-    return model_name(_endpoint().model).split()[0]
+LOOKED_BY = "Sage"  # who a reader is told looked: Ingabe has one helper, whatever model is behind it (Roger, 2026-12-22)
 
 
 def _client() -> tuple[AsyncOpenAI, str]:
@@ -694,7 +692,7 @@ def ground_note(result: dict[str, Any]) -> dict[str, Any]:
     signs = [f"{sign['sign'].strip().rstrip('.')} ({sign['where'].strip().rstrip('.')})" if sign["where"].strip()
              else _sentence(sign["sign"]) for sign in result["problems"] if sign["sign"].strip()]
     if signs:
-        said.append({"label": "Claude thinks", "text": likely_cause(result) or NOT_SURE})
+        said.append({"label": f"{LOOKED_BY} thinks", "text": likely_cause(result) or NOT_SURE})
     said += [{"label": label, "text": _sentence(result[part])} for label, part in (("Weeds", "weeds"), ("Damage", "damage"))]
     return {"said": [line for line in said if line["text"]], "signs": signs}
 
