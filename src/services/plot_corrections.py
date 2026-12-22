@@ -18,7 +18,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Collection, Optional, Sequence
+from typing import Any, Collection, Iterable, Iterator, Optional, Sequence
 
 from shapely.geometry import MultiPolygon, mapping, shape
 from shapely.ops import unary_union
@@ -71,7 +71,7 @@ async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url
         words[OFF] = {} if said[OFF] else None
     if NAME in said:
         name = field_taps.clean_name(said[NAME] or "")
-        _refuse_taken(name, [f["properties"] for f in now if f["properties"]["number"] != number])
+        field_taps.refuse_taken(name, _names_of(f["properties"] for f in now if f["properties"]["number"] != number))
         words[NAME] = {"name": name} if name else None
     key = _key(photo_key, layer_id, found.found_at)
     by = {"by": user_id, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
@@ -92,12 +92,10 @@ def _moved(line: Sequence[Sequence[float]], was: dict[str, Any]) -> dict[str, An
     return mapping(unary_union([shape(own), *others])) if others else own
 
 
-def _refuse_taken(name: str, others: Sequence[dict[str, Any]]) -> None:
-    """TapError when one of these pieces of land already has this name."""
-    twin = next((p for p in others if name and str(p.get("field_name", "")).casefold() == name.casefold()), None)
-    if twin is not None:
-        whose = f"Field {twin['field']}" if twin.get("field") else f"Plot {twin['number']}"
-        raise field_taps.TapError(f"{whose} already has this name.")
+def _names_of(land: Iterable[dict[str, Any]]) -> Iterator[tuple[str, str]]:
+    """(what it is called by number, its name) of each piece of land that has a name."""
+    return ((f"Field {p['field']}" if p.get("field") else f"Plot {p['number']}", p["field_name"])
+            for p in land if p.get("field_name"))
 
 
 async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: str, outline_id: str,
@@ -107,7 +105,7 @@ async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_ur
     found = await drone_plots.load_plots(s3, bucket, photo_key) if clean else None
     if found is not None:
         now = (await as_left(s3, bucket, photo_key, layer_id, found, cog_url)).plots()
-        _refuse_taken(clean, [p for p in now if p.get("kept_id") != outline_id])
+        field_taps.refuse_taken(clean, _names_of(p for p in now if p.get("kept_id") != outline_id))
     return await field_taps.name_field(s3, bucket, photo_key, layer_id, outline_id, clean)
 
 

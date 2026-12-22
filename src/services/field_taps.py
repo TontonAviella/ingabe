@@ -38,7 +38,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 import numpy as np
 from affine import Affine
@@ -856,6 +856,14 @@ def clean_name(name: str) -> str:
     return clean
 
 
+def refuse_taken(name: str, named: Iterable[tuple[str, str]]) -> None:
+    """TapError when another piece of land has this name, in capitals or not. `named`: what each is called by number, and
+    its name."""
+    whose = next((called for called, own in named if name and own.casefold() == name.casefold()), None)
+    if whose is not None:
+        raise TapError(f"{whose} already has this name.")
+
+
 async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str,
                      name: str) -> Optional[dict[str, Any]]:
     """Give a kept field the farm's own name for it ("Block A"), or take the name off with an empty one (clean_name);
@@ -866,10 +874,7 @@ async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, outlin
         row = next((r for r in rows if r["id"] == outline_id), None)
         if row is None:
             return None
-        twin = next((r for r in rows if r is not row and clean and str(r.get("name", "")).casefold() == clean.casefold()),
-                    None)
-        if twin is not None:
-            raise TapError(f"Field {twin['number']} already has this name.")
+        refuse_taken(clean, ((f"Field {r['number']}", r["name"]) for r in rows if r is not row and r.get("name")))
         if clean:
             row["name"] = clean
         else:
