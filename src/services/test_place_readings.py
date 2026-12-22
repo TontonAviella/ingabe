@@ -58,6 +58,18 @@ def test_a_part_that_could_not_be_read_is_not_kept_and_the_other_is(sources):
     assert [asked.split()[0] for asked in sources["asked"]] == ["soil", "water", "water"]
 
 
+def test_an_answer_opened_while_the_list_is_read_does_not_drop_the_other_figure(sources, monkeypatch):
+    slow = isdasoil_service.query_soil_point
+
+    def soil(*asked, **how):
+        place_readings.water(*PLACE, TODAY)  # read and kept by another while the soil is on its way
+        return slow(*asked, **how)
+
+    monkeypatch.setattr(isdasoil_service, "query_soil_point", soil)
+    assert place_readings.soil(*PLACE, TODAY) == sources["soil"]
+    assert place_readings.kept(*PLACE, TODAY).whole
+
+
 def test_an_answer_that_is_opened_keeps_what_it_reads(sources):
     """The list could say "could not be read. Open this to try again", the answer give the figure, and the list still not
     have it; each opening asked the source again."""

@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -28,6 +29,7 @@ WATER_DAYS = (45, 5)  # how long ago the weeks read begin and end: the satellite
 WATER_KEPT_DAYS = 5  # a new figure comes out every ten days; the soil's estimate does not change
 
 _KEEP_DIR = Path(os.environ.get("PLACE_READINGS_CACHE_DIR", "/tmp/ingabe_cache/place_readings"))
+_keeping = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -89,7 +91,7 @@ def kept(lon: float, lat: float, today: date) -> Readings:
 def _keep(lon: float, lat: float, now: Readings) -> None:
     path = _path(lon, lat)
     water = now.water and {"mm_a_day": now.water.mm_a_day, "start": now.water.start.isoformat(), "end": now.water.end.isoformat()}
-    half = path.with_suffix(f".{uuid.uuid4().hex[:8]}.part")  # the list and an answer can be keeping one place at once
+    half = path.with_suffix(f".{uuid.uuid4().hex[:8]}.part")  # another process can be keeping this place at once
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         half.write_text(json.dumps({"soil": now.soil, "water": water}))
@@ -104,7 +106,9 @@ def _read(lon: float, lat: float, today: date, *, soil: bool = True, water: bool
     now = Readings(before.soil or (read_soil(lon, lat) if soil else None),
                    before.water or (read_water(lon, lat, today) if water else None))
     if now != before:
-        _keep(lon, lat, now)
+        with _keeping:  # the list and an answer can be reading one place at once: neither drops what the other has kept
+            others = kept(lon, lat, today)
+            _keep(lon, lat, Readings(now.soil or others.soil, now.water or others.water))
     return now
 
 
