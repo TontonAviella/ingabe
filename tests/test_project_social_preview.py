@@ -9,6 +9,7 @@ from PIL import Image
 
 import src.database.pool as pool
 from src.routes import project_routes
+from src.services import map_service
 
 
 class FakeBaseMapProvider:
@@ -74,9 +75,9 @@ async def test_social_preview_falls_back_when_renderer_returns_non_image(
     monkeypatch.setenv("S3_BUCKET", "test-bucket")
     monkeypatch.setattr(pool, "get_async_read_connection", fake_connection)
     monkeypatch.setattr(project_routes, "get_async_db_connection", fake_connection)
-    monkeypatch.setattr(project_routes, "get_async_s3_client", fake_get_s3_client)
-    monkeypatch.setattr(project_routes, "get_map_style_internal", fake_style)
-    monkeypatch.setattr(project_routes, "render_map_internal", fake_render)
+    monkeypatch.setattr(map_service, "get_async_s3_client", fake_get_s3_client)
+    monkeypatch.setattr(map_service, "get_map_style_internal", fake_style)
+    monkeypatch.setattr(map_service, "render_map_internal", fake_render)
 
     response = await project_routes.get_project_social_preview(
         "Ptest123456",

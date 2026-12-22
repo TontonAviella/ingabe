@@ -1,9 +1,8 @@
 import pytest
-from botocore.exceptions import ClientError
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
-from src.routes import project_routes
+from src.services import map_service
 from src.structures import get_async_db_connection
 from src.tile_cache import _get_async_redis, layer_version, tile_cache
 from src.wsgi import CacheControlMiddleware, _background_workers_enabled
@@ -126,26 +125,15 @@ async def test_a_layer_s_real_tile_and_its_unchanged_reply_leave_the_app_private
             await redis.delete(tile_cache._key(layer_id, z, x, y, fmt="mvt", version=version))
 
 
-class _NoKeptPreview:
-    """Object storage with no link-preview picture kept yet."""
-
-    async def get_object(self, **kwargs):
-        raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "none kept"}}, "GetObject")
-
-
 @pytest.mark.anyio
 async def test_the_stand_in_for_a_link_preview_that_cannot_be_drawn_is_kept_by_no_one(
     auth_client, test_map_with_vector_layers, monkeypatch
 ):
     # A project's link preview is public data, which a CDN may keep for an hour: a stand-in must not outlast the failure.
-    async def no_kept_preview():
-        return _NoKeptPreview()
-
     async def cannot_draw(*args, **kwargs):
         raise RuntimeError("renderer down")
 
-    monkeypatch.setattr(project_routes, "get_async_s3_client", no_kept_preview)
-    monkeypatch.setattr(project_routes, "render_map_internal", cannot_draw)
+    monkeypatch.setattr(map_service, "render_map_internal", cannot_draw)  # and none is kept: the map is new
 
     reply = await auth_client.get(f"/api/projects/{test_map_with_vector_layers['project_id']}/social.webp")
 

@@ -28,14 +28,12 @@ import logging
 from datetime import datetime, date, timezone
 from src.dependencies.redis_client import get_redis_client
 import asyncio
-from botocore.exceptions import ClientError
 
 from src.utils import (
     get_bucket_name,
     get_async_s3_client,
     get_openai_client,
 )
-import io
 from opentelemetry import trace
 from src.database.models import MundiProject
 from src.structures import get_async_db_connection
@@ -57,18 +55,13 @@ from src.dependencies.dag import edit_project, get_project, may_edit, own_delete
 from src.services import industry, project_people, workos_auth
 from src.services.map_service import (
     generate_id,
-    get_map_style_internal,
-    render_map_internal,
+    map_picture,
 )
 from src.services.posthog_analytics import (
     capture_backend_event,
     capture_for_session,
     elapsed_ms,
 )
-
-# Global semaphore to limit concurrent social image renderings
-# This prevents OOM issues when many maps load simultaneously
-SOCIAL_RENDER_SEMAPHORE = asyncio.Semaphore(2)  # Max 2 concurrent renders
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -756,10 +749,6 @@ async def regenerate_database_documentation(
         )
 
 
-class SocialImageCacheBustedError(Exception):
-    pass
-
-
 def _default_social_preview_response(
     base_map_provider: BaseMapProvider,
     *,
@@ -828,80 +817,11 @@ async def get_project_social_preview(
     if not layer_ids:
         return _default_social_preview_response(base_map_provider)
 
-    # S3 configuration - key by map_id instead of project_id
-    bucket_name = get_bucket_name()
-    s3_key = f"social_previews/map_{latest_map_id}.webp"
-
-    # Try to get the image from S3
     try:
-        s3 = await get_async_s3_client()
-        s3_response = await s3.get_object(Bucket=bucket_name, Key=s3_key)
-        image_data = await s3_response["Body"].read()
-
-    except ClientError:
-        # Re-render with semaphore to limit concurrent renders
-        async with SOCIAL_RENDER_SEMAPHORE:
-            logger.info(
-                "Rendering social image for map %s (semaphore acquired)", latest_map_id
-            )
-
-            try:
-                style_json = await get_map_style_internal(
-                    latest_map_id,
-                    base_map_provider,
-                    only_show_inline_sources=True,
-                    inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"),
-                )
-
-                render_response, _ = await render_map_internal(
-                    map_id=latest_map_id,
-                    bbox=None,
-                    width=1200,
-                    height=630,
-                    renderer="mbgl",
-                    bgcolor="#ffffff",
-                    style_json=style_json,
-                    frame_on_drone=True,
-                )
-
-                from PIL import Image, UnidentifiedImageError
-
-                render_body = getattr(render_response, "body", b"") or b""
-                if not render_body:
-                    raise ValueError("renderer produced empty social preview")
-
-                try:
-                    img = Image.open(io.BytesIO(render_body))
-                    img.load()
-                except UnidentifiedImageError as e:
-                    raise ValueError(
-                        "renderer produced non-image social preview"
-                    ) from e
-
-                webp_buffer = io.BytesIO()
-                img.save(webp_buffer, format="WEBP", quality=80, lossless=False)
-                image_data = webp_buffer.getvalue()
-
-                s3 = await get_async_s3_client()
-                try:
-                    await s3.put_object(
-                        Bucket=bucket_name,
-                        Key=s3_key,
-                        Body=image_data,
-                        ContentType="image/webp",
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "Failed to cache social image for map %s: %s", latest_map_id, e
-                    )
-
-            except Exception as e:
-                logger.warning(
-                    "Social image render failed for map %s; using default preview: %s",
-                    latest_map_id,
-                    e,
-                )
-                return _default_social_preview_response(base_map_provider, stand_in=True)
+        image_data = await map_picture(latest_map_id, base_map_provider)
+    except Exception as e:
+        logger.warning("Social image render failed for map %s; using default preview: %s", latest_map_id, e)
+        return _default_social_preview_response(base_map_provider, stand_in=True)
 
     return Response(
         content=image_data,

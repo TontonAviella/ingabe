@@ -1,3 +1,4 @@
+import io
 import os
 import math
 import json
@@ -12,8 +13,10 @@ import logging
 from urllib.parse import urlparse
 from typing import NamedTuple, Optional
 
+from botocore.exceptions import ClientError
 from fastapi import HTTPException, status
 from fastapi.responses import Response
+from PIL import Image
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -1288,3 +1291,33 @@ async def render_map_internal(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Error rendering map: {e.stderr.decode()}",
             )
+
+
+_PICTURES_AT_ONCE = asyncio.Semaphore(2)  # drawing many maps at once ran the server out of memory
+
+
+async def map_picture(map_id: str, base_map: BaseMapProvider) -> bytes:
+    """A map's picture (WebP) for its card on Home: the one kept, or drawn now and kept. Raises when it cannot be drawn."""
+    s3, bucket, key = await get_async_s3_client(), get_bucket_name(), f"social_previews/map_{map_id}.webp"
+    try:
+        kept = await s3.get_object(Bucket=bucket, Key=key)
+        return await kept["Body"].read()
+    except ClientError:
+        pass  # none is kept yet
+    async with _PICTURES_AT_ONCE:
+        picture = await _draw_picture(map_id, base_map)
+    try:
+        await s3.put_object(Bucket=bucket, Key=key, Body=picture, ContentType="image/webp")
+    except Exception as e:
+        logger.warning("The picture of map %s could not be kept: %s", map_id, e)
+    return picture
+
+
+async def _draw_picture(map_id: str, base_map: BaseMapProvider) -> bytes:
+    style = await get_map_style_internal(map_id, base_map, only_show_inline_sources=True,
+                                         inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"))
+    drawn, _ = await render_map_internal(map_id=map_id, bbox=None, width=1200, height=630, renderer="mbgl", bgcolor="#ffffff",
+                                         style_json=style, frame_on_drone=True)
+    webp = io.BytesIO()
+    Image.open(io.BytesIO(drawn.body)).save(webp, format="WEBP", quality=80)
+    return webp.getvalue()
