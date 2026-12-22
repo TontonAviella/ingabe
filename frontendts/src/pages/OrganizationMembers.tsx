@@ -170,7 +170,7 @@ export default function OrganizationMembers() {
     return (
       <div className="flex w-full flex-col gap-2 p-6 text-gray-300">
         <h1 className="text-xl font-semibold text-gray-100">People</h1>
-        <p>Choose an organization in the sidebar to see its people.</p>
+        <p>Choose a team under Team to see its people.</p>
       </div>
     );
   }

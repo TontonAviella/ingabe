@@ -1,8 +1,7 @@
 import { ClipboardList, Layers3, MessageCircle, X } from 'lucide-react';
 import { type ComponentType, createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
-import { IngabeIcon } from '@/components/Brand';
+import { HomeLink, RAIL, railItem, WIDE_PX } from '@/components/Rail';
 import { useMayEdit } from '@/lib/mayEdit';
 
 // One drawer for the map's tools, so nothing lies on the photo.
@@ -21,9 +20,6 @@ import { useMayEdit } from '@/lib/mayEdit';
 
 export type Tool = 'layers' | 'questions' | 'fields' | 'sage';
 
-/** From this width (Tailwind's `lg`) the drawer is a column beside the map; narrower, a sheet over its lower half:
- * a column would leave a tablet held upright a map too narrow to read. */
-const WIDE_PX = 1024;
 const SWITCH_KEY = 'ingabe.oneDrawer';
 const TOOL_KEY = 'ingabe.oneDrawer.tool';
 
@@ -165,9 +161,6 @@ export function ToolSlot({ tool, children }: { tool: Tool; children: ReactNode }
   return slot ? createPortal(children, slot) : null;
 }
 
-const tab =
-  'flex h-13 w-15 cursor-pointer flex-col items-center justify-center gap-1 rounded-[12px] text-[11px] leading-none font-semibold no-underline';
-
 /** The rail of tools and the one drawer beside the map. Wide screens: a column left of the map. Phones and upright tablets: a bar of
  * the same tools along the bottom and the drawer as a sheet above it, at most half the screen. */
 export function MapDrawer({ drawer }: { drawer: Drawer }) {
@@ -180,20 +173,13 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
       className="z-40 flex max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:flex-col-reverse lg:h-screen lg:shrink-0 lg:flex-row"
       data-testid="map-drawer"
     >
-      <nav
-        ref={rail}
-        aria-label="Map tools"
-        className="flex shrink-0 items-center gap-1 border-line bg-panel p-1.5 max-lg:justify-around max-lg:border-t lg:flex-col lg:border-r"
-      >
-        <Link to="/" className={`${tab} text-fg-soft hover:bg-white/[0.06] hover:text-fg lg:mb-2`} title="All your maps">
-          <IngabeIcon className="size-6" />
-          Home
-        </Link>
+      <nav ref={rail} aria-label="Map tools" className={RAIL}>
+        <HomeLink />
         {tools.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             type="button"
-            className={`${tab} ${drawer.active === id ? 'bg-caramel/20 text-caramel' : 'text-fg-soft hover:bg-white/[0.06] hover:text-fg'}`}
+            className={railItem(drawer.active === id)}
             aria-pressed={drawer.active === id}
             data-tab={id}
             title={drawer.active === id ? `Close ${label}` : label}

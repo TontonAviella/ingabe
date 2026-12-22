@@ -171,7 +171,7 @@ export default function IndustryPicker({ data, onClose }: { data: IndustryState;
               ? `Each map belongs to one industry. Switching changes what you see and where your new maps go, only for you${
                   company ? `: ${company.name}'s industry stays as it is` : ''
                 }.`
-              : 'Ingabe reads drone and satellite pictures for two industries. Choose yours and Ingabe opens with what matters to it. Each map belongs to one industry; you can switch from the sidebar at any time.'}
+              : 'Ingabe reads drone and satellite pictures for two industries. Choose yours and Ingabe opens with what matters to it. Each map belongs to one industry; you can switch above your maps at any time.'}
           </p>
         </div>
 

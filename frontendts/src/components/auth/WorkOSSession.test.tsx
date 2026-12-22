@@ -1,6 +1,7 @@
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WorkOSRequireAuth, WorkOSSessionProvider } from '@/components/auth/WorkOSSession';
-import { byText, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
+import { WorkOSAccountMenu, WorkOSOrgSwitcher, WorkOSRequireAuth, WorkOSSessionProvider } from '@/components/auth/WorkOSSession';
+import { byButton, byText, findButton, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
 
 // After a sign-out or a failed sign-in the app stays put (bouncing back to WorkOS would loop or look like nothing
 // happened) and offers one way back in.
@@ -39,5 +40,50 @@ describe('WorkOSRequireAuth', () => {
     expect(document.querySelector('a[href^="/auth/login"]')?.textContent).toBe('Try again');
     expect(document.body.textContent).not.toMatch(/server log/);
     expect(unnamedControls()).toEqual([]);
+  });
+});
+
+describe('the team and the account at the foot of the rail', () => {
+  const me = (organization: number | null) => ({
+    user: { email: 'person@example.com', first_name: 'Aline', last_name: 'Uwase', picture: null },
+    organization: organization === null ? null : { id: `org${organization}`, name: `Farm Co ${organization}`, role: 'admin' },
+    organizations: [1, 2].map((n) => ({ id: `org${n}`, name: `Farm Co ${n}`, role: n === 1 ? 'admin' : 'member' })),
+    is_staff: false,
+  });
+  const open = (name: string | RegExp) =>
+    (byButton(name) as HTMLButtonElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  const items = () => [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+
+  it('are named under their pictures, and open what their names say', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify(me(1)))));
+    mount(
+      <MemoryRouter>
+        <WorkOSSessionProvider>
+          <WorkOSOrgSwitcher />
+          <WorkOSAccountMenu>
+            <p>Your industry…</p>
+          </WorkOSAccountMenu>
+        </WorkOSSessionProvider>
+      </MemoryRouter>,
+    );
+    await findButton('Team');
+    open('Team');
+    await findText('Farm Co 2');
+    expect(items()).toEqual(['Farm Co 1Admin', 'Farm Co 2Member', 'Yourself, in no team', 'People of Farm Co 1']);
+    unmountAll();
+    mount(
+      <MemoryRouter>
+        <WorkOSSessionProvider>
+          <WorkOSAccountMenu>
+            <p>Your industry…</p>
+          </WorkOSAccountMenu>
+        </WorkOSSessionProvider>
+      </MemoryRouter>,
+    );
+    await findButton(/Account$/); // after the initials of the picture
+    open(/Account$/);
+    await findText('person@example.com');
+    expect(byText('Your industry…')).not.toBeNull();
+    expect(items()).toEqual(['Sign out']); // the companies page is for Ingabe's own people
   });
 });

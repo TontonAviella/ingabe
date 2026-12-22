@@ -6,7 +6,7 @@ import { INDUSTRY_KEY, type IndustryState, useFollowProjectIndustry } from '@/co
 import { findBy, mount, unmountAll } from '@/test/dom';
 
 // One industry at a time (Roger, 2026-10-13): opening a project of another industry switches the user into it, so the
-// sidebar, the lists, the cards and Sage never disagree about where they are.
+// tabs, the lists, the cards and Sage never disagree about where they are.
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 const fetchMock = vi.mocked(apiFetch);

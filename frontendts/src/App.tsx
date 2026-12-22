@@ -3,15 +3,14 @@ import maplibregl from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { AppSidebar } from '@/components/app-sidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { IndustryGate } from '@/components/IndustryGate';
+import { IndustryGate, YourIndustry } from '@/components/IndustryGate';
 import { hasMapRail } from '@/components/MapDrawer';
-import { SidebarProvider } from '@/components/ui/sidebar';
+import { HomeLink, RAIL } from '@/components/Rail';
 import { Toaster } from '@/components/ui/sonner';
 import { ProjectsProvider } from './contexts/ProjectsContext';
 import './App.css';
-import { OptionalAuth, Provider, RequireAuth } from '@mundi/ee';
+import { AccountMenu, OptionalAuth, OrgSwitcher, Provider, RequireAuth, useIsSignedOut } from '@mundi/ee';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Lazy-loaded route components — each gets its own chunk
@@ -33,10 +32,33 @@ function RouteLoader() {
   );
 }
 
-/** The app's own rail: a map has one of its own, with the way home at its top, and two side by side said the same twice. */
-function AppRail() {
+/** The rail of every page but a map, whose own holds its tools (MapDrawer): the way home, and at its foot who you are.
+ * Nobody signed in, nothing to open: no rail. */
+function AppRail({ here }: { here: string }) {
+  if (useIsSignedOut()) return null;
+  return (
+    <nav aria-label="Ingabe" className={`${RAIL} sticky z-40 max-lg:bottom-0 lg:top-0 lg:h-screen`}>
+      <HomeLink here={here === '/'} />
+      <div className="contents lg:mt-auto lg:flex lg:flex-col lg:gap-1">
+        <OrgSwitcher />
+        <AccountMenu>
+          <YourIndustry />
+        </AccountMenu>
+      </div>
+    </nav>
+  );
+}
+
+/** A page beside its rail; on phones and upright tablets above it. */
+function Page({ children }: React.PropsWithChildren) {
   const { pathname } = useLocation();
-  return hasMapRail(pathname) ? null : <AppSidebar />;
+  const own = hasMapRail(pathname);
+  return (
+    <div className={`flex min-h-svh w-full ${own ? '' : 'max-lg:flex-col-reverse'}`}>
+      {own ? null : <AppRail here={pathname} />}
+      <main className="flex min-w-0 grow">{children}</main>
+    </div>
+  );
 }
 
 function AppContent() {
@@ -52,10 +74,8 @@ function AppContent() {
 
   return (
     <BrowserRouter>
-      <SidebarProvider className="z-50">
-        <ProjectsProvider>
-          <AppRail />
-
+      <ProjectsProvider>
+        <Page>
           <IndustryGate />
           <ErrorBoundary>
             <Suspense fallback={<RouteLoader />}>
@@ -103,8 +123,8 @@ function AppContent() {
               </Routes>
             </Suspense>
           </ErrorBoundary>
-        </ProjectsProvider>
-      </SidebarProvider>
+        </Page>
+      </ProjectsProvider>
     </BrowserRouter>
   );
 }
