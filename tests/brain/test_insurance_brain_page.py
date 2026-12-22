@@ -47,6 +47,8 @@ def _engine_data_stubbed() -> ExitStack:
     stack.enter_context(patch("src.services.forecast_fusion.fetch_chirps_daily", return_value=({}, set())))
     stack.enter_context(patch("src.services.wapor_service.query_et", return_value=None))
     stack.enter_context(patch("src.services.wapor_service.query_soil_moisture", return_value=None))
+    stack.enter_context(patch("src.services.forecast_openmeteo.fetch_openmeteo_multimodel", return_value=None))
+    stack.enter_context(patch("src.services.deafrica_stac.area_ndvi_anomaly", return_value=None))
     sar = MagicMock()
     sar.get_backscatter.return_value = {"status": "success", "statistics": {"vh": {"mean": 0.05}, "vv": {"mean": 0.3}}}
     stack.enter_context(patch("src.services.sentinel1_service.get_sentinel1_service", return_value=sar))
