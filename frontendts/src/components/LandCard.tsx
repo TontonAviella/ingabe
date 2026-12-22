@@ -1,6 +1,7 @@
 import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Trouble } from '@/components/Trouble';
+import { useCardFocus } from '@/hooks/useCardFocus';
 import type { LandFacts } from '@/hooks/useFieldTaps';
 import { PLAIN, STRONG } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
@@ -100,6 +101,7 @@ export function LandCard({
     was.current = step;
     if (goTo) card.current?.querySelector<HTMLElement>(goTo)?.focus();
   }, [step]);
+  const heading = useCardFocus('land', called); // and so with the card itself
   const [typed, setTyped] = useState('');
   const [question, setQuestion] = useState('');
   const [saving, setSaving] = useState(false);
@@ -129,7 +131,9 @@ export function LandCard({
           <ChevronLeft className="size-5" aria-hidden="true" /> All fields
         </button>
       )}
-      <h3 className="m-0 text-[17px] leading-snug font-semibold">{name}</h3>
+      <h3 ref={heading} tabIndex={-1} className="m-0 text-[17px] leading-snug font-semibold">
+        {name}
+      </h3>
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[14px] leading-snug">
         {known.map(({ label, value, note }) => (
           <div key={label} className="contents">

@@ -64,7 +64,7 @@ export function AskSageBox({
           type="submit"
           aria-label="Ask Sage"
           disabled={busy || !text.trim()}
-          className="flex size-9 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
+          className="relative flex size-9 items-center after:absolute after:-inset-1 justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
         >
           <Send className="size-4" />
         </button>

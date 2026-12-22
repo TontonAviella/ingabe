@@ -4,6 +4,7 @@ import type { Accept } from 'react-dropzone';
 import { useDropzone } from 'react-dropzone';
 import { useNavigate, useParams } from 'react-router-dom';
 import useWebSocket from 'react-use-websocket';
+import { usePageTitle } from '@/hooks/usePageTitle';
 import { drawerPadding } from './MapDrawer';
 import MapLibreMap from './MapLibreMap';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -1179,6 +1180,7 @@ export default function ProjectView() {
   );
 
   const mayEdit = project?.can_edit !== false;
+  usePageTitle(isSignedOut ? "You're signed out" : project?.title);
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     onDrop,
     onDropRejected: (fileRejections) => {
@@ -1187,6 +1189,7 @@ export default function ProjectView() {
       }
     },
     noClick: true, // Prevent opening the file dialog when clicking
+    noKeyboard: true, // the whole page was a stop for the Tab key, read out as its name, and Enter opened the file dialog
     accept: DROPZONE_ACCEPT,
     noDrag: !mayEdit,
   });
@@ -1242,7 +1245,7 @@ export default function ProjectView() {
     <MayEdit.Provider value={mayEdit}>
       <div {...getRootProps()} className={`flex grow ${isDragActive ? 'file-drag-active' : ''}`}>
         {/* Dropzone */}
-        <input {...getInputProps()} />
+        <input {...getInputProps({ 'aria-label': 'Add a photo or file' })} />
 
         {/* Interactive Map Section */}
         <MapLibreMap

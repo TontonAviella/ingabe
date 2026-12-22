@@ -1,5 +1,5 @@
 import type { Map as MLMap } from 'maplibre-gl';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trouble } from '@/components/Trouble';
 import { type Corner, measureMovedLine } from '@/hooks/useFieldTaps';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
@@ -40,8 +40,10 @@ export function MoveLine({
   const [problem, setProblem] = useState<string | null>(null);
   const measure = useMemo(() => (moved: Corner[]) => measureMovedLine(layerId, { was }, moved), [layerId, was]);
   const { shape, ring, area, canUndo, start, undoLast } = useLineMove({ map, on: !saving, measure, say: setProblem });
+  const heading = useRef<HTMLHeadingElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the line is taken hold of once
   useEffect(() => {
+    heading.current?.focus(); // the button that brought the reader here is gone
     start(was.coordinates[0].slice(0, -1) as Corner[], areaHa);
     showOutline(map, was, centre);
   }, []);
@@ -61,7 +63,7 @@ export function MoveLine({
   };
   return (
     <div className="flex flex-col gap-3">
-      <h3 className="m-0 flex items-baseline justify-between gap-3 text-[17px] leading-snug font-semibold">
+      <h3 ref={heading} tabIndex={-1} className="m-0 flex items-baseline justify-between gap-3 text-[17px] leading-snug font-semibold">
         {name}
         <span className="shrink-0 text-[14px] text-fg-soft tabular-nums">{area === null ? '' : hectares(area, areaSaid)}</span>
       </h3>

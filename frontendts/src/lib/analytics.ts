@@ -37,6 +37,7 @@ export const initAnalytics = () => {
     autocapture: true,
     capture_pageview: true,
     capture_pageleave: true,
+    property_denylist: ['title'], // the page's title, which on a map is the farm's name
     persistence: 'localStorage+cookie',
     disable_external_dependency_loading: true,
     disable_surveys: true,

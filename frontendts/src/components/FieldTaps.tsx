@@ -739,6 +739,7 @@ export function FieldTaps({
             <li key={k.id}>
               <LandRow
                 name={k.facts?.name ?? fieldName(k)}
+                called={`Field ${k.number}`}
                 more={
                   [k.facts?.more, state.data?.plants_counting && !k.facts?.plants_said ? 'plants being counted…' : null]
                     .filter(Boolean)

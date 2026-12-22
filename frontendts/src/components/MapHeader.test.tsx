@@ -15,6 +15,7 @@ describe('the name at the top of a map', () => {
     mount(header);
     await findText('Ruganda');
     expect(titleBox()?.value).toBe('Murambi field map');
+    expect(titleBox()?.closest('h1')).not.toBeNull(); // the page's main heading, for those who hear it
     await findButton(/Share/);
   });
 

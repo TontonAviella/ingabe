@@ -222,7 +222,7 @@ export function MapLegends({ map }: { map: MLMap | null }) {
         aria-expanded={false}
         ref={takeFocus}
         onClick={() => toggle(true)}
-        className="absolute top-56 right-2.5 z-[1] flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-white/10 bg-panel/90 px-3 text-[12px] font-semibold text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md hover:text-fg"
+        className="absolute top-56 right-2.5 z-[1] flex h-11 cursor-pointer sm:h-8 items-center gap-1.5 rounded-full border border-white/10 bg-panel/90 px-3 text-[12px] font-semibold text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md hover:text-fg"
         style={{ fontFamily: PANEL_FONT }}
       >
         <Layers3 className="size-3.5" aria-hidden="true" />

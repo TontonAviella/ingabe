@@ -5,6 +5,7 @@ import { roleLabel, useWorkOSSession } from '@/components/auth/WorkOSSession';
 import { TroubleBox } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { usePageTitle } from '@/hooks/usePageTitle';
 import { dayMonthYear } from '@/lib/dates';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 
@@ -167,6 +168,7 @@ export default function OrganizationMembers() {
     ).then(() => setEmail(''));
   };
 
+  usePageTitle(org?.name ?? 'People');
   if (!org) {
     return (
       <div className="flex w-full flex-col gap-2 p-6 text-gray-300">
@@ -253,7 +255,7 @@ export default function OrganizationMembers() {
                       {isMe && <span className="ml-2 text-xs text-gray-400">(you)</span>}
                     </span>
                     {m.name && m.email && <span className="block truncate text-xs text-gray-400">{m.email}</span>}
-                    <span className="block text-xs text-gray-500">
+                    <span className="block text-xs text-fg-subtle">
                       {m.last_sign_in_at ? `Last signed in ${ago(m.last_sign_in_at)}` : 'Not signed in yet'}
                     </span>
                   </span>
@@ -303,7 +305,7 @@ export default function OrganizationMembers() {
               <li key={inv.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{inv.email}</span>
-                  <span className={`block text-xs ${inv.state === 'expired' ? 'text-warn' : 'text-gray-500'}`}>
+                  <span className={`block text-xs ${inv.state === 'expired' ? 'text-warn' : 'text-fg-subtle'}`}>
                     {inv.state === 'expired'
                       ? `Invitation expired ${ago(inv.expires_at) ?? ''}: send it again`
                       : `Invited ${ago(inv.created_at) ?? ''}, not joined yet`}

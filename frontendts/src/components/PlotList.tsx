@@ -1,5 +1,5 @@
 import type { ExpressionSpecification } from 'maplibre-gl';
-import { type ButtonHTMLAttributes, type ReactNode, useState } from 'react';
+import { type ButtonHTMLAttributes, type FocusEvent, type ReactNode, useState } from 'react';
 import type { PlotListData } from '@/hooks/useDroneCards';
 
 // The plots of an answer as a list beside the map. The list is the legend: a row's bar has the colour its plot has on
@@ -29,7 +29,8 @@ function onTheLand(number: number, onLight: (number: number | null) => void, onO
   return {
     onMouseEnter: () => onLight(number),
     onMouseLeave: () => onLight(null),
-    onFocus: () => onLight(number),
+    // only for the keyboard: a tap goes to the plot, and must not leave a line around it that nobody asked for
+    onFocus: (e: FocusEvent<HTMLElement>) => onLight(e.currentTarget.matches(':focus-visible') ? number : null),
     onBlur: () => onLight(null),
     onClick: () => onOpen(number),
   };
@@ -127,14 +128,23 @@ export function PlotList({
  * read the same. */
 export function LandRow({
   name,
+  called,
   more,
   size,
   lit,
   ...button
-}: { name: string; more?: string | null; size: string; lit: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: {
+  name: string;
+  /** What it is without the farm's own name ("Plot 12"): its card finds its way back to the row by it. */
+  called: string;
+  more?: string | null;
+  size: string;
+  lit: boolean;
+} & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
+      data-land={called}
       {...button}
       className={`flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 py-1 text-left hover:bg-white/[0.06] ${lit ? 'bg-white/10' : ''}`}
     >
@@ -182,6 +192,7 @@ export function FoundPlots({
             <li key={row.number}>
               <LandRow
                 name={row.name}
+                called={`Plot ${row.number}`}
                 more={row.more}
                 size={row.value}
                 lit={lit === row.number}

@@ -5,4 +5,4 @@ export const PLAIN = `${button} bg-raised text-fg hover:bg-line`;
 /** The one thing to do next. */
 export const STRONG = `${button} bg-caramel text-panel hover:bg-caramel-hi`;
 export const TEXT_BUTTON =
-  'inline-flex min-h-11 cursor-pointer items-center px-2 text-[12.5px] text-fg-soft underline disabled:opacity-50 sm:min-h-9';
+  'inline-flex min-h-11 min-w-11 cursor-pointer items-center px-2 text-[12.5px] text-fg-soft underline disabled:opacity-50 sm:min-h-9';

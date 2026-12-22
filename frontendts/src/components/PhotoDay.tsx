@@ -24,7 +24,13 @@ export function PhotoDay({ layerId, name }: { layerId: string; name: string }) {
         <>
           <span className={offered ? 'basis-full' : ''}>{data.said ? `Flown ${data.said}` : data.file_day?.said}</span>
           {offered && (
-            <button type="button" className={`${TEXT_BUTTON} -ml-2`} disabled={say.isPending} onClick={() => keep(offered)}>
+            <button
+              type="button"
+              className={`${TEXT_BUTTON} -ml-2`}
+              aria-label="Yes, it was flown that day"
+              disabled={say.isPending}
+              onClick={() => keep(offered)}
+            >
               Yes
             </button>
           )}

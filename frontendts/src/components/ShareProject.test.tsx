@@ -32,13 +32,15 @@ function submit(): Element {
   return button;
 }
 
-async function openShare() {
+async function openShare({ focused = false } = {}) {
   mount(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <ShareProject projectId="P1" />
     </QueryClientProvider>,
   );
-  click(await findButton(/^Share$/));
+  const share = await findButton(/^Share$/);
+  if (focused) share.focus();
+  click(share);
 }
 
 afterEach(() => {
@@ -132,5 +134,16 @@ describe('sharing a project', () => {
     click(await findButton("End client@example.com's access now"));
     await vi.waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/projects/P1/guests/9')).toBe(true));
     await vi.waitFor(() => expect(byText(/Invited, not signed in yet/)).toBeNull());
+  });
+
+  it('gives the focus back to the button that opened it', async () => {
+    fetchMock.mockImplementation(async () => json({ owner: OWNER, people: [], can_share: true, colleagues: [ARNOLD] }));
+    await openShare({ focused: true });
+    const share = byButton(/^Share$/);
+    await findText('Share this project');
+    expect(document.activeElement).not.toBe(share);
+    click(await findButton('Close'));
+    await vi.waitFor(() => expect(byText('Share this project')).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement).toBe(share));
   });
 });

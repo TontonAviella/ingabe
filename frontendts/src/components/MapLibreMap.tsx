@@ -996,6 +996,7 @@ export default function MapLibreMap({
           compact: false,
         },
         maxZoom: 24, // MapLibre stops at 22; a 3 mm drone map shows single seedlings two steps further in
+        locale: { 'NavigationControl.ResetBearing': 'North up' }, // it read "Drag to rotate map, click to reset north"
       };
 
       const newMap = new MLMap(mapOptions);
@@ -2167,55 +2168,7 @@ export default function MapLibreMap({
             />
           </div>
         )}
-        {oneDrawer ? (
-          // The question box is the last thing in Sage's column, as in every chat: Enter or the button sends, and
-          // while Sage works the same button stops it.
-          <ToolSlot tool="sage">
-            <form
-              className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
-              }}
-            >
-              {conversationId !== null && readyState !== ReadyState.OPEN && (
-                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
-                  <SignalLow className="size-4" aria-hidden="true" />
-                  Reconnecting…
-                </span>
-              )}
-              <Input
-                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
-                placeholder={boxSays(underChat)}
-                aria-label="Ask Sage"
-                value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
-              />
-              {sageBusy ? (
-                <button
-                  type="button"
-                  aria-label={isCancelling ? 'Stopping Sage' : 'Stop Sage'}
-                  title={isCancelling ? 'Stopping…' : 'Stop'}
-                  disabled={isCancelling}
-                  onClick={() => setIsCancelling(true)}
-                  className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer disabled:cursor-default"
-                >
-                  <Square className="size-3.5 fill-current" aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  aria-label="Send to Sage"
-                  title="Send"
-                  disabled={!inputValue.trim()}
-                  className="flex size-9 shrink-0 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
-                >
-                  <ArrowUp className="size-4" aria-hidden="true" />
-                </button>
-              )}
-            </form>
-          </ToolSlot>
-        ) : (
+        {!oneDrawer && (
           <div
             className={`z-30 absolute bottom-12 left-1/2 ${chatsHidden ? '' : 'xl:left-3/5'} transform -translate-x-1/2 w-[calc(100%-1rem)] sm:w-4/5 max-w-[34rem] ${mapClear ? 'hidden' : 'flex'} items-center min-h-12 rounded-[18px] border border-white/10 bg-panel/95 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-xl focus-within:border-caramel/60`}
           >
@@ -2234,7 +2187,7 @@ export default function MapLibreMap({
         <div
           className={
             oneDrawer
-              ? 'order-1 flex min-h-0 flex-1 flex-col'
+              ? 'flex min-h-0 flex-1 flex-col'
               : `${mobileWorkspacePanel === 'history' ? 'fixed' : 'hidden'} inset-y-0 right-0 z-50 w-[min(22rem,calc(100%-1rem))] bg-background shadow-xl xl:static ${chatsHidden ? 'xl:hidden' : 'xl:block'} xl:w-96 xl:shrink-0 xl:shadow-none`
           }
         >
@@ -2278,6 +2231,56 @@ export default function MapLibreMap({
           />
         </div>
       </ToolSlot>
+
+      {/* The question box is the last thing in Sage's column, as in every chat, and after it for the Tab key too: Enter or the
+          button sends, and while Sage works the same button stops it. (order-last: were the chat drawn anew, it would come after.) */}
+      {oneDrawer && (
+        <ToolSlot tool="sage">
+          <form
+            className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
+            }}
+          >
+            {conversationId !== null && readyState !== ReadyState.OPEN && (
+              <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
+                <SignalLow className="size-4" aria-hidden="true" />
+                Reconnecting…
+              </span>
+            )}
+            <Input
+              className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
+              placeholder={boxSays(underChat)}
+              aria-label="Ask Sage"
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+            />
+            {sageBusy ? (
+              <button
+                type="button"
+                aria-label={isCancelling ? 'Stopping Sage' : 'Stop Sage'}
+                title={isCancelling ? 'Stopping…' : 'Stop'}
+                disabled={isCancelling}
+                onClick={() => setIsCancelling(true)}
+                className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer disabled:cursor-default"
+              >
+                <Square className="size-3.5 fill-current" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                aria-label="Send to Sage"
+                title="Send"
+                disabled={!inputValue.trim()}
+                className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              >
+                <ArrowUp className="size-4" aria-hidden="true" />
+              </button>
+            )}
+          </form>
+        </ToolSlot>
+      )}
     </MapDrawerProvider>
   );
 }
