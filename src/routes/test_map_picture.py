@@ -4,11 +4,15 @@ real object storage. Only the drawing itself is replaced: it needs a graphics li
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
 import uuid
+from datetime import timedelta
 
 import pytest
+from fastapi import HTTPException
 from fastapi.responses import Response
 from PIL import Image
 
@@ -25,10 +29,10 @@ RUN_TAG = uuid.uuid4().hex[:6]
 @pytest.fixture
 async def farm(monkeypatch):
     """A project whose map shows a drone photo and, over it, the places its single photos were taken from; `drawn` has the
-    style of every picture drawn, each in a colour of its own."""
-    owner, drawn = str(uuid.uuid4()), []
+    style of every picture drawn, each in a colour of its own, and `unread` what cannot be read while one is drawn."""
+    owner, drawn, unread = str(uuid.uuid4()), [], []
     ids = {"owner": owner, "project": f"PP{RUN_TAG}", "map": f"MP{RUN_TAG}", "photo": f"LP{RUN_TAG}", "spots": f"LS{RUN_TAG}",
-           "red": f"SR{RUN_TAG}", "blue": f"SB{RUN_TAG}", "drawn": drawn}
+           "red": f"SR{RUN_TAG}", "blue": f"SB{RUN_TAG}", "drawn": drawn, "unread": unread}
     layers = [
         (ids["photo"], "raster", {"cog_key": "test/picture.cog.tif", "cog_status": "ready", "band_count": 3}, None),
         (ids["spots"], "vector", {"pmtiles_key": "test/picture.pmtiles",
@@ -57,7 +61,7 @@ async def farm(monkeypatch):
         drawn.append(style_json)
         png = io.BytesIO()
         Image.new("RGB", (width, height), (len(drawn) * 40, 90, 60)).save(png, "PNG")
-        return Response(content=png.getvalue(), media_type="image/png"), {"zoom": 17.0}
+        return Response(content=png.getvalue(), media_type="image/png"), list(unread)
 
     monkeypatch.setattr(map_service, "render_map_internal", draw)
     _as(owner)
@@ -169,8 +173,73 @@ async def test_a_map_with_nothing_on_it_has_the_stand_in(client, farm):
 @pytest.mark.anyio
 async def test_what_is_no_picture_is_not_kept_as_one(client, farm, monkeypatch):
     async def fail(*args, **kwargs):
-        return Response(content=b"not an image", media_type="application/json"), {}
+        return Response(content=b"not an image", media_type="application/json"), []
 
     monkeypatch.setattr(map_service, "render_map_internal", fail)
     assert await _picture(client, farm) == _stand_in()
     assert "Contents" not in get_s3_client().list_objects_v2(Bucket=get_bucket_name(), Prefix=_kept_under(farm))
+
+
+@pytest.mark.anyio
+async def test_a_picture_without_a_photo_that_could_not_be_read_is_drawn_again_after_a_while(client, farm, monkeypatch):
+    """A photo that did not answer in time leaves an empty piece of background: kept like any other, a card showed that until
+    somebody changed the map."""
+    farm["unread"].append(farm["photo"])
+    without = await _picture(client, farm)
+    assert await _picture(client, farm) == without and len(farm["drawn"]) == 1  # not again at every look
+    farm["unread"].clear()
+    monkeypatch.setattr(map_service, "UNREAD_PICTURE_FOR", timedelta(0))
+    whole = await _picture(client, farm)
+    assert whole != without
+    assert await _picture(client, farm) == whole and len(farm["drawn"]) == 2
+
+
+@pytest.mark.anyio
+async def test_a_map_two_people_open_at_once_is_drawn_once(client, farm):
+    first, second = await asyncio.gather(_picture(client, farm), _picture(client, farm))
+    assert first == second and len(farm["drawn"]) == 1
+
+
+@pytest.mark.anyio
+async def test_a_photo_that_cannot_be_read_now_is_told_from_one_still_being_prepared(farm, monkeypatch, tmp_path):
+    async def no_answer(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(map_service.raster_display, "preview_png", no_answer)
+    source = map_service.inline_raster_source_id(farm["photo"])
+    style = {"sources": {source: {"type": "raster", "tiles": ["/api/layer/x/{z}/{x}/{y}.png"]}},
+             "layers": [{"id": "photo", "type": "raster", "source": source}]}
+    drawable = await map_service.style_for_native_render(style, str(tmp_path))
+    assert (drawable.left_out, drawable.unread) == ([source], [source]) and drawable.style["layers"] == []
+    # its picture is drawn again when its file is there: the layer has changed then
+    await _change("UPDATE map_layers SET metadata = '{}'::jsonb WHERE layer_id = $1", farm["photo"])
+    drawable = await map_service.style_for_native_render(style, str(tmp_path))
+    assert (drawable.left_out, drawable.unread) == ([source], [])
+
+
+def _alive(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.anyio
+async def test_a_drawing_that_never_ends_is_stopped_with_all_it_started(monkeypatch, tmp_path):
+    """Two are drawn at once: two that never ended would leave every other map without a picture until a restart."""
+    stuck = tmp_path / "xvfb-run"
+    stuck.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/group\nsleep 600\n")
+    stuck.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(map_service, "DRAWING_SECONDS", 1.0)
+    with pytest.raises(HTTPException) as stopped:
+        await map_service.render_map_internal("M", "30.1,-1.95,30.11,-1.94", 64, 64, "mbgl", "#ffffff",
+                                              {"version": 8, "sources": {}, "layers": []})
+    assert stopped.value.status_code == 504
+    group = int((tmp_path / "group").read_text())
+    for _ in range(100):
+        if not _alive(group):
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail("what it started is still running")
