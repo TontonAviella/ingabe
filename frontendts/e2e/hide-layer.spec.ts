@@ -23,13 +23,10 @@ test('a layer hidden while the map is still loading is hidden', async ({ page })
   await page.locator('.maplibregl-canvas').waitFor({ timeout: 30_000 });
   await expect.poll(() => aprilTiles.length, { timeout: 30_000 }).toBeGreaterThan(0); // it is drawn to begin with
 
-  const row = page
-    .locator('div.group')
-    .filter({ has: page.locator('input[value="April flight"], :text-is("April flight")') })
-    .first();
-  await row.hover();
-  await row.getByRole('button', { name: 'Hide layer' }).click();
-  await expect(row.getByRole('button', { name: 'Show layer' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Layers' }).click();
+  await page.getByRole('button', { name: 'Hide layer April flight' }).click();
+  const show = page.getByRole('button', { name: 'Show layer April flight' });
+  await expect(show).toBeVisible();
   await page.waitForTimeout(1000);
 
   // look at ground not loaded yet: a hidden layer asks for no tiles
@@ -41,7 +38,6 @@ test('a layer hidden while the map is still loading is hidden', async ({ page })
   expect(aprilTiles.length).toBe(before);
 
   // and it comes back when shown again
-  await row.hover();
-  await row.getByRole('button', { name: 'Show layer' }).click();
+  await show.click();
   await expect.poll(() => aprilTiles.length, { timeout: 15_000 }).toBeGreaterThan(before);
 });

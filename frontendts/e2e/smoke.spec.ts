@@ -13,13 +13,9 @@ test.describe('Smoke Tests', () => {
     ).toBeVisible({ timeout: 15_000 });
   });
 
-  test('404 page renders for unknown routes', async ({ page }) => {
+  test('an address with nothing behind it says so', async ({ page }) => {
     await page.goto('/this-route-does-not-exist');
-    await expect(
-      page.locator('text=not found').or(page.locator('text=404')).first(),
-    ).toBeVisible({
-      timeout: 10_000,
-    });
+    await expect(page.getByRole('heading', { name: 'There is no page here' })).toBeVisible({ timeout: 10_000 });
   });
 
   test('API health check returns valid response', async ({ request }) => {
