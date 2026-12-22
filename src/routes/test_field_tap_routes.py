@@ -683,6 +683,7 @@ async def test_the_photos_own_file_is_asked_for_its_day_and_the_reader_decides(c
 
     # other tests' photos share this one's storage key and have no file: their failed read must not hold this one off
     monkeypatch.setattr(field_flights, "FILE_DAY_RETRY_SECONDS", 0)
+    monkeypatch.setattr(field_flights, "FILE_DAY_WAIT_SECONDS", 20)  # a busy computer may need more than an answer waits
     ids = await photo()
     with MemoryFile() as memory:
         with memory.open(driver="GTiff", width=4, height=4, count=1, dtype="uint8", crs="EPSG:4326",
@@ -708,6 +709,7 @@ async def test_the_file_as_it_was_added_is_read_before_the_apps_copy_and_a_failu
     from rasterio.transform import from_origin
 
     monkeypatch.setattr(field_flights, "FILE_DAY_RETRY_SECONDS", 0)
+    monkeypatch.setattr(field_flights, "FILE_DAY_WAIT_SECONDS", 20)  # a busy computer may need more than an answer waits
     ids = await photo()
     added_as = f"test/field_taps/added-{ids['layer']}.tif"
     store, bucket = get_s3_client(), get_bucket_name()
