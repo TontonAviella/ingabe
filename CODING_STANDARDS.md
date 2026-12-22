@@ -193,6 +193,11 @@ One entry per real mistake: date, what went wrong, the rule that prevents
 it, and the gate if there is one. Newest first. Keep each entry to three
 lines; promote a lesson that recurs into the sections above.
 
+- **2026-12-22** An insurance report that had checked no limit recommended starting a claim: the function gave its last sentence to every status
+  it did not know. Rule: the last branch names its case and anything else raises; what was not checked is said to be so, never given a number
+  (it rated itself 50 of 100). When the limits could not be read, six stand-ins that belong to no crop took their place and could say
+  "payout likely" as well (found in review, before merging): a failed read is said to have failed; no invented value steps in. Gate:
+  `test_insurance_engine.py` (`TestNothingChecked`, `TestLoadTriggers`).
 - **2026-12-22** The words of the satellite's key became plain ones, but a map that had the layer would have kept the old ones: a layer is used
   again while its stamp is the same, and the stamp had not moved (found in review, before merging). Rule: what is kept is stamped with
   everything it shows, words, colours and place too. Gate: `test_satellite_layers.py` (the drawing's name and what it says change together).

@@ -11,6 +11,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import asyncpg
 import pytest
 
 from src.services.insurance_engine import (
@@ -26,7 +27,6 @@ from src.services.insurance_engine import (
     _stage_triggers,
     _window_dry_spell,
     _climatology_rainfall,
-    _default_triggers,
     _evaluate_triggers,
     _season_ndvi_anomaly,
     _flatten_coords,
@@ -60,6 +60,28 @@ def _normal_rain(district, planting, days, factor=1.0):
         normal = _get_monthly_normals(d.month, district)["mean"]
         out[d.isoformat()] = factor * normal / calendar.monthrange(d.year, d.month)[1]
     return out
+
+
+# A set of six limits for the tests that need one; no crop's own.
+_SIX_LIMITS = [
+    {"signal": "rainfall_cumulative", "direction": "below", "threshold": 100.0, "weight": 1.0, "description": "Low rain"},
+    {"signal": "spi", "direction": "below", "threshold": -1.0, "weight": 0.8, "description": "Drought"},
+    {"signal": "dry_spell_days", "direction": "above", "threshold": 15.0, "weight": 0.6, "description": "Long dry spell"},
+    {"signal": "ndvi_z_score", "direction": "below", "threshold": -1.5, "weight": 0.8, "description": "Plants under stress"},
+    {"signal": "et_anomaly", "direction": "below", "threshold": -20.0, "weight": 0.4, "description": "Little water used"},
+    {"signal": "sar_backscatter", "direction": "below", "threshold": 0.15, "weight": 0.7, "description": "Few plants"},
+]
+
+
+def _table_of(limits):
+    """What the database answers when the limits table holds these: a list, a function of the crop, or a fault."""
+    def rows(sql, *args):
+        if "insurance_triggers" not in sql:
+            return []
+        if isinstance(limits, Exception):
+            raise limits
+        return limits(args[0]) if callable(limits) else limits
+    return rows
 
 
 class TestSeasonToDateSPI:
@@ -200,7 +222,7 @@ class TestComputeConfidence:
 
     def test_no_triggers_returns_unknown(self):
         score, status = _compute_confidence([])
-        assert score == 50
+        assert score is None  # it said 50 of 100, a rating nobody made
         assert status == "UNKNOWN"
 
     def test_all_passing_returns_safe(self):
@@ -269,7 +291,7 @@ class TestComputeConfidence:
     def test_zero_weight_triggers_returns_unknown(self):
         triggers = [self._make_trigger(False, 0.0)]
         score, status = _compute_confidence(triggers)
-        assert score == 50
+        assert score is None
         assert status == "UNKNOWN"
 
 
@@ -409,33 +431,6 @@ class TestFlattenCoords:
 
     def test_none_like(self):
         assert _flatten_coords(None) == []
-
-
-# ---------------------------------------------------------------------------
-# _default_triggers
-# ---------------------------------------------------------------------------
-
-class TestDefaultTriggers:
-    def test_returns_six_triggers(self):
-        triggers = _default_triggers("full_season")
-        assert len(triggers) == 6
-
-    def test_signals_present(self):
-        triggers = _default_triggers("full_season")
-        signals = {t["signal"] for t in triggers}
-        assert "rainfall_cumulative" in signals
-        assert "spi" in signals
-        assert "dry_spell_days" in signals
-        assert "ndvi_z_score" in signals
-        assert "et_anomaly" in signals
-        assert "sar_backscatter" in signals
-
-    def test_all_have_required_fields(self):
-        for t in _default_triggers("full_season"):
-            assert "signal" in t
-            assert "direction" in t
-            assert "threshold" in t
-            assert "weight" in t
 
 
 # ---------------------------------------------------------------------------
@@ -710,7 +705,7 @@ class TestEvaluateAndConfidencePipeline:
     """End-to-end test: trigger defs + values -> evaluate -> confidence."""
 
     def test_safe_scenario(self):
-        triggers = _default_triggers("full_season")
+        triggers = _SIX_LIMITS
         values = {
             "rainfall_cumulative": 200.0,
             "spi": 0.5,
@@ -724,7 +719,7 @@ class TestEvaluateAndConfidencePipeline:
         assert score == 100
 
     def test_drought_scenario(self):
-        triggers = _default_triggers("full_season")
+        triggers = _SIX_LIMITS
         values = {
             "rainfall_cumulative": 50.0,
             "spi": -2.0,
@@ -738,7 +733,7 @@ class TestEvaluateAndConfidencePipeline:
         assert score == 0
 
     def test_partial_data_still_works(self):
-        triggers = _default_triggers("full_season")
+        triggers = _SIX_LIMITS
         values = {"rainfall_cumulative": 50.0}
         results = _evaluate_triggers(triggers, values)
         assert len(results) == 1
@@ -746,7 +741,7 @@ class TestEvaluateAndConfidencePipeline:
         assert status in ("WATCH", "WARNING", "PAYOUT_LIKELY")
 
     def test_watch_scenario(self):
-        triggers = _default_triggers("full_season")
+        triggers = _SIX_LIMITS
         values = {
             "rainfall_cumulative": 200.0,
             "spi": 0.5,
@@ -899,6 +894,7 @@ class TestLoadTriggers:
         _run(_load_triggers(conn, "maize", "A", "flowering", None))
         call_sql = conn.fetch.call_args[0][0]
         assert "enabled = true" in call_sql
+        assert "weight > 0" in call_sql  # a limit that counts for nothing is no limit
 
     def test_sql_passes_crop_season_phase_district(self):
         conn = AsyncMock()
@@ -910,12 +906,12 @@ class TestLoadTriggers:
         assert args[3] == ["vegetative"]
         assert args[4] == "Huye"
 
-    def test_exception_falls_back_to_defaults(self):
+    @pytest.mark.parametrize("fault", [asyncpg.PostgresError("no answer"), asyncpg.InterfaceError("closed"), OSError("gone"), TimeoutError()])
+    def test_limits_that_could_not_be_read_are_unknown_never_stand_ins(self, fault):
+        """Six limits that belong to no crop stepped in, and a report could say "payout likely" from them."""
         conn = AsyncMock()
-        conn.fetch.side_effect = Exception("table not found")
-        result = _run(_load_triggers(conn, "maize", "A", "flowering", None))
-        assert len(result) == 6
-        assert result[0]["signal"] == "rainfall_cumulative"
+        conn.fetch.side_effect = fault
+        assert _run(_load_triggers(conn, "maize", "A", "flowering", None)) is None
 
     def test_distinct_on_phase_signal(self):
         conn = AsyncMock()
@@ -1044,13 +1040,13 @@ class TestComputeInsuranceIntelligence:
         """The VH/VV read fetched up to 20 scenes and was always discarded (get_backscatter returns scenes,
         never statistics): 34 s of a report for nothing. The SAR trigger stays out until there is a source."""
         conn = self._mock_conn()
-        conn.fetch.side_effect = Exception("no insurance_triggers table")  # the defaults include the SAR trigger
+        conn.fetch.side_effect = _table_of(_SIX_LIMITS)
         with self._patches(), patch("src.services.sentinel1_service.get_sentinel1_service") as s1:
             result = _run(compute_insurance_intelligence(
                 conn, crop="maize", district="Musanze", ref_date=date(2025, 11, 15),
             ))
         s1.assert_not_called()
-        assert "sar_backscatter" in {t["signal"] for t in _default_triggers("full_season")}
+        assert "sar_backscatter" in {t["signal"] for t in _SIX_LIMITS}
         assert "sar_backscatter" not in {t["signal"] for t in result["data"]["triggers"]}
 
     def test_geometry_used_for_centroid(self):
@@ -1243,7 +1239,7 @@ class TestComputeInsuranceIntelligence:
         invented constants (0.45 +/- 0.15), which did not follow optical NDVI (docs/SAR_NDVI_SKILL.md) and
         could fire the NDVI trigger. Now the z-score is missing and its trigger is left out."""
         conn = self._mock_conn()
-        conn.fetch.side_effect = Exception("no insurance_triggers table")  # the defaults include the NDVI trigger
+        conn.fetch.side_effect = _table_of(_SIX_LIMITS)
         geom = {"type": "Polygon", "coordinates": [[[29.5, -1.6], [29.7, -1.6], [29.7, -1.4], [29.5, -1.6]]]}
         with self._patches(geom=geom), patch("src.services.sar_ndvi.get_sar_ndvi_predictor") as sar_ndvi, \
                 patch("src.services.sentinel1_service.get_sentinel1_service") as s1:
@@ -1253,7 +1249,7 @@ class TestComputeInsuranceIntelligence:
         sar_ndvi.assert_not_called()
         s1.assert_not_called()
         assert result["data"]["ndvi_z_score"] is None
-        assert "ndvi_z_score" in {t["signal"] for t in _default_triggers("full_season")}
+        assert "ndvi_z_score" in {t["signal"] for t in _SIX_LIMITS}
         assert "ndvi_z_score" not in {t["signal"] for t in result["data"]["triggers"]}
         assert not any("NDVI" in s for s in result["data"]["sources"])
         assert "NDVI z-score" not in result["report"]  # the agronomist report's NDVI line
@@ -1948,12 +1944,13 @@ class TestForecastOutlookThreshold:
             {"phase": "flowering", "signal": "rainfall_cumulative", "direction": "below", "threshold": 40.0},
             {"phase": "full_season", "signal": "rainfall_cumulative", "direction": "below", "threshold": 80.0},
         ]
-        assert _season_rainfall_threshold(defs) == (80.0, "insurance_triggers")
+        assert _season_rainfall_threshold(defs) == 80.0
 
-    def test_falls_back_to_declared_default_trigger(self):
+    def test_a_season_without_a_limit_has_none(self):
+        """It took 100 mm, which is no crop's limit, and people read "the payout threshold is 100mm"."""
         from src.services.insurance_engine import _season_rainfall_threshold
-        default = next(t for t in _default_triggers("full_season") if t["signal"] == "rainfall_cumulative")
-        assert _season_rainfall_threshold([]) == (default["threshold"], "default_trigger")
+        assert _season_rainfall_threshold([]) is None
+        assert _season_rainfall_threshold([{"phase": "flowering", "signal": "rainfall_cumulative", "threshold": 40.0}]) is None
 
     def test_outlook_reports_the_threshold_it_was_given(self):
         from src.services.insurance_engine import _compute_forecast_outlook
@@ -1965,10 +1962,9 @@ class TestForecastOutlookThreshold:
         ]}
         outlook = _compute_forecast_outlook(
             forecast, 60.0, planting, 120, today, "A",
-            rainfall_threshold=100.0, rainfall_threshold_source="insurance_triggers",
+            rainfall_threshold=100.0,
         )
         assert outlook["rainfall_trigger_threshold_mm"] == 100.0
-        assert outlook["rainfall_trigger_threshold_source"] == "insurance_triggers"
         # 60 mm so far + ~180 mm projected mean clears a 100 mm trigger; the old
         # hard-coded 300 mm Season A threshold reported this as a likely payout.
         assert outlook["rainfall_trigger_risk"] == "LOW"
@@ -2042,6 +2038,74 @@ class TestTriggerProbability:
         assert _trigger_probability(100, 200, 300, 200.0) == (0.5, "MODERATE")
         assert _trigger_probability(100, 200, 300, 350.0) == (0.9, "VERY HIGH")
         assert _trigger_probability(100, 200, 300, 50.0) == (0.05, "LOW")
+
+
+# ---------------------------------------------------------------------------
+# A report that had no drought limit to check (2026-12-22: it recommended starting a claim)
+# ---------------------------------------------------------------------------
+
+class TestNothingChecked:
+    FORECAST = {"daily": [{"date": f"2025-11-{d}", "precipitation_mm": {"mean": 2.0, "p10": 1.0, "p90": 3.0, "n_models": 4}}
+                          for d in range(16, 26)], "models_used": ["ECMWF", "GFS"]}
+    RAIN = {(date(2025, 9, 15) + timedelta(days=i)).isoformat(): 3.0 for i in range(62)}
+    CLAIMS = ("activated", "crossed", "payout", "claim", "insurance agent", "progressing normally", "/100", "0/0", "0 of 0", "threshold")
+
+    def _report(self, *, limits, crop="", chirps=RAIN, audience="insurance"):
+        """The whole report, as the engine puts it together, with these limits in the table."""
+        case = TestComputeInsuranceIntelligence()
+        conn = case._mock_conn()
+        conn.fetch.side_effect = _table_of(limits)
+        with case._patches(chirps=chirps), \
+             patch("src.services.forecast_openmeteo.fetch_openmeteo_multimodel", return_value=self.FORECAST):
+            return _run(compute_insurance_intelligence(
+                conn, crop=crop, district="Musanze", season="A", ref_date=date(2025, 11, 15), audience=audience))
+
+    @pytest.mark.parametrize("audience", ["farmer", "insurance", "agronomist"])
+    def test_no_reader_is_told_that_a_limit_was_checked_or_that_a_payout_is_near(self, audience):
+        result = self._report(limits=[], audience=audience)
+        assert "No drought limit was checked, because no crop was named" in result["report"]
+        assert not [word for word in self.CLAIMS if word in result["report"].lower()]
+        assert result["data"]["forecast_outlook"]["projected_season_total_mm"] > 0  # the rain itself is still told
+        assert "projected" in result["report"].lower()
+
+    def test_the_facts_hold_no_rating_and_no_risk(self):
+        data = self._report(limits=[])["data"]
+        assert data["overall_status"] == "UNKNOWN" and data["confidence_score"] is None
+        assert data["recommendation"].startswith("No drought limit was checked")
+        assert {data["forecast_outlook"][k] for k in ("rainfall_trigger_threshold_mm", "rainfall_trigger_probability",
+                                                      "rainfall_trigger_risk")} == {None}
+
+    def test_the_reason_is_the_true_one(self):
+        limit = {"signal": "soil_moisture", "direction": "below", "threshold": 20.0, "weight": 1.0, "description": "Dry soil"}
+        assert "Ingabe has none under the name climbing roses for Season A" in self._why(limits=[], crop="climbing roses")
+        assert "the measurements needed for it did not arrive" in self._why(limits=[limit], crop="maize")
+        later = {**limit, "signal": "rainfall_cumulative", "phase": "maturity"}
+        assert "none of those for maize in Season A can be checked at this point of the season" in self._why(limits=[later], crop="maize")
+
+    @pytest.mark.parametrize("crop", ["maize", ""])
+    def test_limits_that_could_not_be_read_give_no_rating(self, crop):
+        """With no crop, low rain and a database that did not answer, the report said "payout likely" (found 2026-12-22)."""
+        dry = {day: 0.2 for day in self.RAIN}
+        result = self._report(limits=asyncpg.PostgresError("no answer"), crop=crop, chirps=dry, audience="farmer")
+        assert result["data"]["overall_status"] == "UNKNOWN" and result["data"]["forecast_outlook"]["rainfall_trigger_risk"] is None
+        assert ("could not be read" in result["report"]) if crop else ("no crop was named" in result["report"])
+        assert not [word for word in self.CLAIMS if word in result["report"].lower()]
+
+    @pytest.mark.parametrize("said,crop", [("Irish potato", "potato"), ("sweet potatoes", "sweet_potato"), ("Finger-millet", "finger_millet"),
+                                           ("bean", "beans"), ("maize", "maize")])
+    def test_a_crop_finds_its_limits_however_it_is_written(self, said, crop):
+        """The report said that there was none for Irish potato: the table calls it potato."""
+        limit = {"signal": "rainfall_cumulative", "phase": "full_season", "direction": "below", "threshold": 100.0, "weight": 1.0, "description": ""}
+        data = self._report(limits=lambda name: [limit] if name == crop else [], crop=said)["data"]
+        assert data["triggers_total"] == 1 and data["overall_status"] != "UNKNOWN"
+
+    def _why(self, **asked):
+        return self._report(**asked)["data"]["recommendation"]
+
+    def test_every_status_has_its_own_sentence(self):
+        """One that has none is a fault in the code: it took the last one, "payout conditions likely met"."""
+        with pytest.raises(ValueError, match="UNKNOWN"):
+            _generate_recommendation("UNKNOWN", "flowering", [])
 
 
 # ---------------------------------------------------------------------------

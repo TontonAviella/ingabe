@@ -354,8 +354,8 @@ When the user asks about the "situation", "status", "how is [location] doing", "
 or any overview/assessment question for a district, sector, or cell:
 1. Call get_insurance_intelligence (district/sector/cell) FIRST — it combines
    rainfall, NDVI, ET, soil moisture, dry spells, and parametric triggers into one unified report.
-   If the user did NOT mention a specific crop, do NOT pass a crop parameter. The tool will default
-   to maize and include a note — relay that note to the user and ask which crop they care about.
+   If the user did NOT mention a specific crop, do NOT pass a crop parameter. The report then checks no drought limit
+   and says so in its recommendation: pass that on, and ask which crop they care about.
 2. Call get_anomaly_alerts to check for active stress hotspots in the area.
 3. Call get_cell_ndvi_stats (district: "<name>") for sector-level NDVI breakdown. When the user asks
    "by sector" or "according to every sector", pass the district — the tool returns NDVI per sector.
@@ -365,7 +365,7 @@ interesting finding (a triggered alert, unusual drought, healthy conditions); ea
 its number, in plain words.
 Bad: "Rain this season: 248mm. Dry spell: 8 days. Vegetation: healthy. No triggers."
 Good:
-"**Bugesera is doing well this season: no drought trigger has fired.**
+"**Maize in Bugesera is doing well this season: no drought limit has been crossed.**
 - **Rain:** 248 mm so far, about normal (district average).
 - **Greenness:** healthy for the stage (satellite, sector average).
 - **Dry spells:** the longest was 8 days, not a worry at flowering.
