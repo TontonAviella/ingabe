@@ -1,5 +1,6 @@
 import type { ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
 import { countMyCrop, type KeptOutline, type MyCropFound, type Place } from '@/hooks/useFieldTaps';
 import type { ServerError } from '@/lib/serverError';
 import { inside } from '@/lib/traceEdge';
@@ -227,10 +228,9 @@ export function MyCrop({ map, layerId, field, onClose }: { map: MLMap | null; la
               {Math.round(found.counted_share * 100)}% of the field was counted. In the rest single plants cannot be told apart from above.
             </p>
           )}
-          <details className="text-[12.5px] leading-snug text-fg-soft">
-            <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-9">How sure is this</summary>
-            <p className="m-0 mt-1">{found.measured}</p>
-          </details>
+          <Fold label="How sure is this">
+            <p>{found.measured}</p>
+          </Fold>
         </>
       )}
       {problem && (

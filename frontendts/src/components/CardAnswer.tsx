@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
 import { drawerPadding, useInDrawer } from '@/components/MapDrawer';
 import type { AnswerDownload, AnswerItem, AnswerProgress, AnswerTerm, AskSage, CardAnswerCore } from '@/lib/cardAnswer';
 import { useMayEdit } from '@/lib/mayEdit';
@@ -248,23 +249,17 @@ export function AnswerBody({
           <SureBars bars={sure.bars} />
         </span>
         {reason && <p className="m-0 text-[14px] leading-snug text-fg-soft">{reason}</p>}
-        <details className="group text-[14px] leading-snug text-fg-soft">
-          <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1 font-semibold text-caramel hover:text-caramel-hi [&::-webkit-details-marker]:hidden">
-            More about this answer
-            <ChevronRight className="size-4 transition-transform group-open:rotate-90" aria-hidden="true" />
-          </summary>
-          <div className="flex flex-col gap-2 pb-1">
-            {otherReasons.length > 0 && (
-              <ul className="m-0 flex list-disc flex-col gap-1 pl-4">
-                {otherReasons.map((other) => (
-                  <li key={other}>{other}</li>
-                ))}
-              </ul>
-            )}
-            {sure.surer && <p className="m-0">To be surer: {sure.surer}</p>}
-            <p className="m-0">{answer.why}</p>
-          </div>
-        </details>
+        <Fold label="More about this answer">
+          {otherReasons.length > 0 && (
+            <ul className="m-0 flex list-disc flex-col gap-1 pl-4">
+              {otherReasons.map((other) => (
+                <li key={other}>{other}</li>
+              ))}
+            </ul>
+          )}
+          {sure.surer && <p>To be surer: {sure.surer}</p>}
+          <p>{answer.why}</p>
+        </Fold>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
 import {
   type Corner,
   type FieldPreparing,
@@ -738,11 +739,10 @@ export function FieldTaps({
         </ul>
       )}
       {step && !drawing && !folded && (
-        <details className="text-[12.5px] leading-snug text-fg-soft">
-          <summary className="flex min-h-11 sm:min-h-9 cursor-pointer items-center">How sure is this</summary>
-          <p className="m-0 mt-1">{state.data?.measured}</p>
-          <p className="m-0 mt-1">{state.data?.cover_measured}</p>
-        </details>
+        <Fold label="How sure is this">
+          <p>{state.data?.measured}</p>
+          <p>{state.data?.cover_measured}</p>
+        </Fold>
       )}
     </div>
   );

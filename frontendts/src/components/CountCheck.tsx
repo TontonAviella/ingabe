@@ -1,5 +1,6 @@
 import type { GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
 import { drawerPadding } from '@/components/MapDrawer';
 import {
   type CheckedSquare,
@@ -286,10 +287,9 @@ export function CountCheck({
       {stage === 'saved' && saved && (
         <>
           {saved.checked && saved.checked.parts > 1 && <p className="m-0 text-[13px] text-fg-soft">{saved.checked.said}</p>}
-          <details className="text-[12.5px] leading-snug text-fg-soft">
-            <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-9">What this tells you</summary>
-            <p className="m-0 mt-1">{saved.measured}</p>
-          </details>
+          <Fold label="What this tells you">
+            <p>{saved.measured}</p>
+          </Fold>
         </>
       )}
       {problem && (
