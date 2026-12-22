@@ -28,7 +28,7 @@ function hiddenPanel(props: Partial<React.ComponentProps<typeof CardsPanel>> = {
     <CardsPanel
       ariaLabel="Questions"
       heading="Ask this photo"
-      hideLabel="Hide the questions"
+      hideLabel="Hide the answers"
       collapsed
       collapsedLabel="4 answers ready on this photo"
       onCollapsedChange={vi.fn()}

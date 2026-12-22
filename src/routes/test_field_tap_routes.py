@@ -762,9 +762,14 @@ async def test_the_day_of_the_drones_photos_on_the_same_map_is_offered(client, p
             json.dumps({"photo_inspection": {"storage_prefix": prefix}}), [west, south, east, north], ids["map"])
         await conn.execute("UPDATE user_mundiai_maps SET layers = layers || $2::text[] WHERE id = $1", ids["map"], [photos_id])
         _as(ids["owner"])
-        state = (await client.get(f"/api/layer/{ids['layer']}/field-taps/flown-on")).json()
+        day = f"/api/layer/{ids['layer']}/field-taps/flown-on"
+        state = (await client.get(day)).json()
         assert state == {"flown_on": None, "said": None, "file_day": {
             "day": "2026-11-30", "said": "Flown on 30 November 2026? The 12 drone photos of this place were taken that day."}}
+        # taken, it is the reader's word, and one who knows better can say another day
+        for said, in_words in (("2026-11-30", "30 November 2026"), ("2026-11-29", "29 November 2026")):
+            assert (await client.put(day, json={"day": said})).json() == {"flown_on": said}
+            assert (await client.get(day)).json() == {"flown_on": said, "said": in_words, "file_day": None}
     finally:
         await conn.execute("DELETE FROM map_layers WHERE layer_id = $1", photos_id)
         await conn.close()

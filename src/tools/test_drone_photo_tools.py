@@ -4,6 +4,7 @@ the person asked for the other green."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from pathlib import Path
 import types
 import re
@@ -192,3 +193,8 @@ async def test_sage_follows_the_person_on_which_plots_there_are(monkeypatch):
     assert await asked(9) == "No plot 9 on this photo (plots 1-3)."  # never the number a joined field has inside Ingabe
     here = types.SimpleNamespace(plots=plots)
     assert await tools._own_fields_apart({"metadata": {}, "layer_id": "L1"}, meta, here) is None
+
+    none_left = dataclasses.replace(plots, geojson={"features": []}, taken_off=(1, 2, 3))
+    monkeypatch.setattr(photo_plots, "current_plots", answers(none_left))
+    assert await asked(3) == "Plot 3 is taken off: a person said it is no field. It can be put back in Fields."
+    assert await asked(9) == "No plot 9 on this photo (it has no plot)."

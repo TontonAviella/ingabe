@@ -975,7 +975,7 @@ export function DroneCards({
       )}
       <CardsPanel
         ariaLabel="Answers for this drone photo"
-        hideLabel="Hide the questions"
+        hideLabel="Hide the answers"
         collapsed={collapsed}
         collapsedLabel={waiting.label}
         teasers={waiting.teasers}
@@ -989,9 +989,7 @@ export function DroneCards({
       >
         {deck.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Ingabe is looking at your photo…</p>}
         {deck.error?.status === 409 && (
-          <p className="m-0 py-6 text-[15px] text-fg-soft">
-            The photo is still being prepared. The questions will appear when it is ready.
-          </p>
+          <p className="m-0 py-6 text-[15px] text-fg-soft">The photo is still being prepared. The answers will appear when it is ready.</p>
         )}
         {askBands && bands.data && <PhotoBandsForm layerId={layerId} bands={bands.data} />}
         {deck.error && deck.error.status !== 409 && !askBands && <Trouble className="py-6 text-[15px]">{deck.error.message}</Trouble>}
@@ -1022,7 +1020,7 @@ export function DroneCards({
               onClick={() => setOpenCard(null)}
               className="self-start text-[14px] font-semibold text-caramel cursor-pointer"
             >
-              Back to the questions
+              All answers
             </button>
           </div>
         )}

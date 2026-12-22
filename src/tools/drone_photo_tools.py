@@ -66,7 +66,7 @@ class DronePhotoArgs(BaseModel):
 
 class CountPlantsArgs(BaseModel):
     layer_id: str = Field(..., description="The layer_id of the drone photo (a raster layer on the map).")
-    plot_number: int = Field(..., description=("The number of the plot as shown on the photo and in the question cards, "
+    plot_number: int = Field(..., description=("The number of the plot as shown on the photo and in Answers, "
                                                "or of the field when outlined_field is true."))
     outlined_field: bool = Field(
         ...,
@@ -221,7 +221,7 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
         # the other half of "how is my crop doing": greenness and soil moisture over this same photo
         "satellite_half": ("For NDVI over the whole photo and soil moisture under it, call "
                            f"show_plants_and_soil_from_satellite with layer_id {row['layer_id']}."),
-        "source": "Ingabe drone photo analysis (the question cards)",
+        "source": "Ingabe drone photo analysis (the same as Answers on the map)",
     }
 
 
@@ -290,7 +290,7 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
                                                 list(row["bounds"]) if row["bounds"] else None, metadata,
                                                 meta.user_uuid, url)
     if plots is None:
-        return {"status": "error", "error": "The plots of this photo are not found yet; open the question cards first."}
+        return {"status": "error", "error": "The plots of this photo are not found yet; open Answers on the map first."}
     feature = next((f for f in plots.geojson["features"] if f["properties"]["number"] == args.plot_number), None)
     if feature is None:
         if args.outlined_field:
