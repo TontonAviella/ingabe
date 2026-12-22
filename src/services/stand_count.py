@@ -92,7 +92,7 @@ def on_the_photo(stand: Stand, features: Sequence[dict[str, Any]], told: dict[in
     def drawn(feature: dict[str, Any]) -> dict[str, Any]:
         number = feature["properties"]["number"]
         said = f"{by_number[number].plants_about or 0:,}" if number in by_number else why.get(number, "")
-        extra = {"said": said, "label": told.get(number, "")}
+        extra: dict[str, Any] = {"said": said, "label": told.get(number, "")}
         if number in shares:
             extra["share"] = shares[number]
         return {**feature, "properties": {**feature["properties"], **extra}}
