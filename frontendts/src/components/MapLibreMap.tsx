@@ -195,6 +195,7 @@ import { MOST_ZOOM } from '@/lib/showOutline';
 import { photosUnder, tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
+import { askAgainForCutTiles } from '../lib/cutTiles';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
 import { keepZoomLimit } from '../lib/keepZoomLimit';
 import { hideInStyle, isHiddenSource } from '../lib/layerVisibility';
@@ -1120,6 +1121,7 @@ export default function MapLibreMap({
         newMap.on('styledata', onStyleData);
       });
 
+      const askedAgain = askAgainForCutTiles(newMap);
       newMap.on('error', (e) => {
         // Ignore errors from the pointer-positions source — the remote-cursor
         // image is loaded asynchronously after map.on('load') and MapLibre
@@ -1132,6 +1134,7 @@ export default function MapLibreMap({
         // Also suppress deck.gl multi-version warnings surfaced as map error events.
         if (e.error?.message && /^(__\w+|[\w$]{1,3}) is not defined$/.test(e.error.message)) return;
         if (e.error?.message?.includes('multiple versions detected')) return;
+        if (askedAgain(e)) return; // not yet an error: it comes back as one if the new copy is no better
         if (!(e.error instanceof AJAXError)) reportMapHealth('map_error');
         else if (isServerTileFailure(e.error.status)) reportMapHealth('tile_error');
 

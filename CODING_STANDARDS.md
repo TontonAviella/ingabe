@@ -196,6 +196,9 @@ lines; promote a lesson that recurs into the sections above.
 - **2026-12-22** A phone's photo lay 3.8 km from its farm though the phone had written "within 3,781 m" beside the position, and the
   map's own tiles moved a lone point by 158 m. Rule: a position is read with the error its device states, and what the map draws is
   measured against what was put in. Gate: `tests/test_pmtiles_commands.py`, `frontendts/e2e/phone-photos.spec.ts`.
+- **2026-12-22** Two deploys in an hour rang the alarm for a container that keeps crashing: it counted changes of the start time, which a deploy
+  changes too, and twice when the new container is seen before it starts (start time 0). Rule: an alarm measures the fault itself, not
+  something that also moves when all is well, and its test holds a healthy busy day. Gate: `monitoring/alerts_test.yml` (three deploys).
 - **2026-12-22** GitHub's type check could not fail for ten months: before each check it wrote its list of known errors from the
   very code it was about to check. Rule: a gate compares with something the change did not write, and before it is trusted it is seen
   to fail on a planted fault. Gate: `scripts/check_types.py`, `tests/test_check_types.py`.

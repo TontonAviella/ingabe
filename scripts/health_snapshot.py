@@ -125,7 +125,7 @@ CHECKS = [
      'count(ALERTS{alertname=~"ContainerMissing.*",alertstate="firing"}) or vector(0)', "count", None, 1, True,
      "docker ps; the alarm names which one"),
     ("containers", "Containers restarting (more than twice an hour)",
-     'count(changes(ingabe_container_started_at_seconds[1h]) > 2) or vector(0)', "count", None, 1, True,
+     'count(increase(ingabe_container_restart_count[1h]) > 2.5) or vector(0)', "count", None, 1, True,
      "docker logs of that container"),
     ("containers", "Containers near their memory limit",
      'count(ingabe_container_memory_bytes / (ingabe_container_memory_limit_bytes > 0) > 0.9) or vector(0)',
