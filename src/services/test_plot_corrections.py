@@ -7,6 +7,7 @@ import asyncio
 import dataclasses
 import io
 import json
+import logging
 
 import geopandas
 import openpyxl
@@ -206,6 +207,33 @@ def test_a_moved_line_takes_land_from_a_plot_nobody_touched_but_never_from_a_per
     assert plots["Plot 1"]["area_ha"] == pytest.approx(0.68, rel=0.02) and plots["Plot 1"]["line"] == "yours"
 
 
+def test_a_correction_elsewhere_leaves_a_cut_plots_outline_as_it_was_to_the_last_digit(farm):
+    """Its plants are kept under its outline: moved by a hair, they would be counted again."""
+    def cut() -> dict:
+        return next(f for f in farm.plots().geojson["features"] if f["properties"]["number"] == 1)["geometry"]
+
+    farm.outline(_land(30, 40, 20, 20))  # takes land from Plot 1
+    was = cut()
+    farm.say(6, line=_ring(_land(210, 110, 60, 80)))  # a line far to the south
+    assert cut() == was
+    farm.say(5, line=_ring(_land(110, 130, 80, 60)))
+    farm.say(6, line=None)
+    assert cut() == was
+
+
+def test_two_people_cannot_give_one_name_to_two_pieces_of_land_at_the_same_moment(farm):
+    farm.outline(_land(92, 10, 16, 40))  # between Plot 1 and Plot 2
+
+    async def at_once():
+        plot = lambda number: plot_corrections.put_right(farm.s3, "b", KEY, LAYER, farm.url, number, {"name": "Block A"}, "roger")  # noqa: E731
+        return await asyncio.gather(plot(1), plot(2), plot_corrections.name_field(farm.s3, "b", KEY, LAYER, farm.url, "f1", "block a"),
+                                    return_exceptions=True)
+
+    said = asyncio.run(at_once())
+    assert sorted(isinstance(answer, field_taps.TapError) for answer in said) == [False, True, True]
+    assert sum("block a" in name.lower() for name in farm.by_name()) == 1
+
+
 def test_a_name_is_said_everywhere_and_measures_nothing_again(farm):
     assert farm.say(4, name="  Kwa Mama ")
     farm.outline(_land(230, 130, 40, 40), names=("Nursery",))
@@ -282,6 +310,15 @@ def test_when_the_photo_cannot_be_read_the_persons_line_holds_and_is_measured_la
     assert unread[1]["area_ha"] == pytest.approx(0.32, rel=0.02) and unread[1]["greenness"] is None
     assert unread[1]["group"] == drone_plots.UNKNOWN and unread[2]["group"] != drone_plots.UNKNOWN
     assert farm.by_name()["Plot 1"]["greenness"] is not None  # the next reading finds the photo
+
+
+def test_the_log_never_holds_the_signed_link_of_a_photo_that_could_not_be_read(farm, monkeypatch):
+    written, log = io.StringIO(), logging.Logger("as written")
+    log.addHandler(logging.StreamHandler(written))  # with the traceback, when there is one
+    monkeypatch.setattr(plot_corrections, "logger", log)
+    farm.outline(_land(30, 30, 40, 40))
+    farm.plots(url="/nowhere.tif?X-Amz-Signature=secret")
+    assert "could not be measured again" in written.getvalue() and "secret" not in written.getvalue()
 
 
 def test_a_version_nobody_reads_any_more_is_not_kept(farm):

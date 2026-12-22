@@ -49,7 +49,8 @@ async def _load(s3: Any, bucket: str, key: str) -> dict[int, dict[str, Any]]:
     return {int(number): changed for number, changed in (await stored_files.load_json(s3, bucket, key) or {}).items()}
 
 
-_locks: dict[str, asyncio.Lock] = {}  # per record: read, change and write it as one step (one process serves the app)
+# per record: what the land is now is asked, changed and written as one step (one process serves the app)
+_locks: dict[str, asyncio.Lock] = {}
 
 
 async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: str, number: int,
@@ -61,21 +62,21 @@ async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url
     as_found = {f["properties"]["number"]: f for f in found.geojson["features"]} if found is not None else {}
     if found is None or number not in as_found:
         return False
-    now = (await as_left(s3, bucket, photo_key, layer_id, found, cog_url)).geojson["features"]
-    words: dict[str, Optional[dict[str, Any]]] = {}
-    if LINE in said:
-        shown = next((f for f in now if f["properties"]["number"] == number), as_found[number])
-        words[LINE] = None if said[LINE] is None else {
-            "geometry": await asyncio.to_thread(_moved, said[LINE], shown["geometry"])}
-    if OFF in said:
-        words[OFF] = {} if said[OFF] else None
-    if NAME in said:
-        name = field_taps.clean_name(said[NAME] or "")
-        field_taps.refuse_taken(name, _names_of(f["properties"] for f in now if f["properties"]["number"] != number))
-        words[NAME] = {"name": name} if name else None
     key = _key(photo_key, layer_id, found.found_at)
-    by = {"by": user_id, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
     async with _locks.setdefault(key, asyncio.Lock()):
+        now = (await as_left(s3, bucket, photo_key, layer_id, found, cog_url)).geojson["features"]
+        words: dict[str, Optional[dict[str, Any]]] = {}
+        if LINE in said:
+            shown = next((f for f in now if f["properties"]["number"] == number), as_found[number])
+            words[LINE] = None if said[LINE] is None else {
+                "geometry": await asyncio.to_thread(_moved, said[LINE], shown["geometry"])}
+        if OFF in said:
+            words[OFF] = {} if said[OFF] else None
+        if NAME in said:
+            name = field_taps.clean_name(said[NAME] or "")
+            field_taps.refuse_taken(name, _names_of(f["properties"] for f in now if f["properties"]["number"] != number))
+            words[NAME] = {"name": name} if name else None
+        by = {"by": user_id, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
         record = await _load(s3, bucket, key)
         kept = {**record.get(number, {}), **{what: value if value is None else {**value, **by} for what, value in words.items()}}
         record[number] = {what: value for what, value in kept.items() if value is not None}
@@ -104,10 +105,12 @@ async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_ur
     """field_taps.name_field, on a photo whose plots have names too: no two pieces of land on the map share one."""
     clean = field_taps.clean_name(name)
     found = await drone_plots.load_plots(s3, bucket, photo_key) if clean else None
-    if found is not None:
+    if found is None:
+        return await field_taps.name_field(s3, bucket, photo_key, layer_id, outline_id, clean)
+    async with _locks.setdefault(_key(photo_key, layer_id, found.found_at), asyncio.Lock()):  # no plot is named meanwhile
         now = (await as_left(s3, bucket, photo_key, layer_id, found, cog_url)).plots()
         field_taps.refuse_taken(clean, _names_of(p for p in now if p.get("kept_id") != outline_id))
-    return await field_taps.name_field(s3, bucket, photo_key, layer_id, outline_id, clean)
+        return await field_taps.name_field(s3, bucket, photo_key, layer_id, outline_id, clean)
 
 
 def _names(changed: dict[int, dict[str, Any]], fields: Sequence[dict[str, Any]], on_map: Collection[int]) -> dict[int, str]:
@@ -148,9 +151,11 @@ def redrawn(features: Sequence[dict[str, Any]], lines: dict[int, dict[str, Any]]
     own = {row["number"]: make_valid(shape(row["geometry"])) for row in fields}
     out = [drone_plots.Redrawn(drone_plots.FIELDS_FROM + row["number"], own[row["number"]],
                                {"field": row["number"], "kept_id": row["id"], "line": "yours"}) for row in fields]
-    if not (moved or own):
+    if not outlines or not (moved or own):
         return out, gone
-    lat = next(iter((*moved.values(), *own.values()))).representative_point().y
+    # the farm's metres are taken where no correction changes them: at a line that moves, every cut plot moved by a hair
+    # with it, and its plants, kept under its outline, were counted again
+    lat = next(iter(outlines.values())).representative_point().y
     of_fields = [(f"Field {n}", ground_area.in_metres(outline, lat)) for n, outline in own.items()]
     of_plots = [(f"Plot {n}", ground_area.in_metres(outline, lat)) for n, outline in moved.items()]
     turn = {number: i for i, number in enumerate(moved)}
@@ -204,8 +209,9 @@ async def as_left(s3: Any, bucket: str, photo_key: str, layer_id: str, found: dr
         _in_use[of_layer] = version
         if before and before != version:
             await drone_plots.forget_version(s3, bucket, photo_key, of_layer + before)
-    except Exception:  # what people drew holds all the same; what is measured inside it waits for the photo
-        logger.exception("plot corrections: the plots of layer %s could not be measured again", layer_id)
+    except Exception as why:  # what people drew holds all the same; what is measured inside it waits for the photo
+        # no traceback: a storage error's words can hold the signed link to the photo
+        logger.error("plot corrections: the plots of layer %s could not be measured again (%s)", layer_id, type(why).__name__)
         plots = await asyncio.to_thread(with_theirs, None)
     # a plot whose land people drew as fields of their own is gone too, but only what they took off can be put back
     return with_names(dataclasses.replace(plots, taken_off=tuple(sorted(off))))
