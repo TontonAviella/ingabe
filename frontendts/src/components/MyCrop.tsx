@@ -1,5 +1,7 @@
 import type { ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
+import { Trouble } from '@/components/Trouble';
 import { countMyCrop, type KeptOutline, type MyCropFound, type Place } from '@/hooks/useFieldTaps';
 import type { ServerError } from '@/lib/serverError';
 import { inside } from '@/lib/traceEdge';
@@ -177,7 +179,7 @@ export function MyCrop({ map, layerId, field, onClose }: { map: MLMap | null; la
   // the server takes no more than MAX_TAPS of a sort: say so, since further taps on the map do nothing
   const atMost = taps.length >= MAX_TAPS ? ', the most that are used' : '';
   const button = 'min-h-11 px-3 rounded-[12px] text-[13px] font-semibold cursor-pointer disabled:opacity-50 sm:min-h-9';
-  const plain = `${button} bg-panel-2 text-fg hover:bg-panel-3`;
+  const plain = `${button} bg-raised text-fg hover:bg-line`;
   const strong = `${button} bg-caramel text-panel hover:bg-caramel-hi`;
   const again = () => {
     setCrop([]);
@@ -227,17 +229,12 @@ export function MyCrop({ map, layerId, field, onClose }: { map: MLMap | null; la
               {Math.round(found.counted_share * 100)}% of the field was counted. In the rest single plants cannot be told apart from above.
             </p>
           )}
-          <details className="text-[12.5px] leading-snug text-fg-soft">
-            <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-9">How sure is this</summary>
-            <p className="m-0 mt-1">{found.measured}</p>
-          </details>
+          <Fold label="How sure is this">
+            <p>{found.measured}</p>
+          </Fold>
         </>
       )}
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
       <div className="flex flex-wrap items-center gap-2">
         {stage === 'crop' && (
           <button type="button" className={strong} disabled={crop.length < MIN_TAPS} onClick={() => setStage('other')}>

@@ -53,7 +53,7 @@ from src.dependencies.postgres_connection import (
     PostgresConnectionURIError,
     PostgresConfigurationError,
 )
-from src.dependencies.dag import get_project, edit_project
+from src.dependencies.dag import edit_project, get_project, may_edit, own_deleted_project
 from src.services import industry, project_people, workos_auth
 from src.services.map_service import (
     generate_id,
@@ -105,6 +105,8 @@ class ProjectResponse(BaseModel):
     industry: str = "agriculture"
     # The signed-in user owns it (only the owner deletes or shares it); None where a response does not say.
     is_owner: Optional[bool] = None
+    # The signed-in user may change it (its owner and its editors); a viewer's screen then has no editing buttons.
+    can_edit: Optional[bool] = None
 
 
 class OtherIndustry(BaseModel):
@@ -125,11 +127,24 @@ class UserProjectsResponse(BaseModel):
     other_industries: List[OtherIndustry] = []
 
 
-# The projects a user may list: owned, edited or viewed by $1/$2/$3, and live unless $4 (include deleted).
-_LISTABLE = """(p.owner_uuid = $1 OR $2 = ANY(p.editor_uuids) OR $3 = ANY(p.viewer_uuids))
-    AND ($4 OR p.soft_deleted_at IS NULL)"""
-# ... and in the industry the home shows ($5; NULL: every industry).
-_SHOWN = f"{_LISTABLE}\n    AND ($5::text IS NULL OR p.industry = $5::text)"
+# The projects user $1 may list: the live ones they own, edit or view ...
+_LIVE = "p.soft_deleted_at IS NULL AND (p.owner_uuid = $1 OR $1 = ANY(p.editor_uuids) OR $1 = ANY(p.viewer_uuids))"
+# ... or, under "Recently deleted", those they deleted themselves: only an owner deletes a map, or puts it back.
+_DELETED = "p.soft_deleted_at IS NOT NULL AND p.owner_uuid = $1"
+# The industry the home shows ($2; NULL: every industry).
+_IN_INDUSTRY = "($2::text IS NULL OR p.industry = $2::text)"
+
+
+# What the app calls a map until somebody names it (frontendts/src/contexts/ProjectsContext.tsx).
+UNNAMED_MAP = "New Map"
+# The name of the newest drone photo on a map, for a row of user_mundiai_maps called m.
+_NEWEST_PHOTO = """(SELECT l.name FROM map_layers l WHERE l.layer_id = ANY(m.layers) AND l.type = 'raster'
+    ORDER BY l.created_on DESC LIMIT 1) AS newest_photo"""
+
+
+def shown_title(title: Optional[str], newest_photo: Optional[str]) -> Optional[str]:
+    """A map nobody has named goes by its newest drone photo: a home full of maps called "New Map" tells none apart."""
+    return newest_photo if newest_photo and (not title or title == UNNAMED_MAP) else title
 
 
 @project_router.get(
@@ -139,13 +154,13 @@ async def list_user_projects(
     session: UserContext = Depends(verify_session_required),
     page: int = 1,
     limit: int = 12,
-    include_deleted: bool = False,
+    deleted: bool = False,
 ):
     """
     List the projects of the industry the user works in now (their own choice, else their company's) that they own,
     edit or view; a project shared with them is listed under its own industry. Every industry when nobody has chosen
     (and in the legacy single-user mode). Counts and pages are those of the listed industry; `other_industries` counts
-    the user's projects in the others. `include_deleted` keeps the same industry filter.
+    the user's projects in the others. `deleted`: the projects the user deleted instead, in the same industry.
     """
     started_at = time.monotonic()
     user_id = session.get_user_id()
@@ -155,18 +170,18 @@ async def list_user_projects(
 
     async with get_async_db_connection(user_id=user_id) as conn:
         shown = await industry.current_industry(conn, user_id, session.get_org_id())
-        listable = (user_id, user_id, user_id, include_deleted)
+        listable = _DELETED if deleted else _LIVE
 
         # Get total count for pagination
         total_items = await conn.fetchval(
-            f"SELECT COUNT(*) FROM user_mundiai_projects p WHERE {_SHOWN}", *listable, shown
+            f"SELECT COUNT(*) FROM user_mundiai_projects p WHERE {listable} AND {_IN_INDUSTRY}", user_id, shown
         )
         others: list = []
         # A partner company works in one industry: its people are never told about projects in the others.
         if shown is not None and not await industry.locked_industry(conn, session.get_org_id()):
             per_industry = await conn.fetch(
-                f"SELECT p.industry, COUNT(*) AS n FROM user_mundiai_projects p WHERE {_LISTABLE} GROUP BY p.industry",
-                *listable,
+                f"SELECT p.industry, COUNT(*) AS n FROM user_mundiai_projects p WHERE {listable} GROUP BY p.industry",
+                user_id,
             )
             others = industry.other_industries({r["industry"]: r["n"] for r in per_industry}, shown)
 
@@ -178,11 +193,11 @@ async def list_user_projects(
             SELECT p.id, p.title, p.maps, p.created_on, p.soft_deleted_at, p.industry,
                    p.owner_uuid = $1 AS is_owner
             FROM user_mundiai_projects p
-            WHERE {_SHOWN}
-            ORDER BY p.created_on DESC
-            LIMIT $6 OFFSET $7
+            WHERE {listable} AND {_IN_INDUSTRY}
+            ORDER BY {"p.soft_deleted_at" if deleted else "p.created_on"} DESC
+            LIMIT $3 OFFSET $4
             """,
-            *listable,
+            user_id,
             shown,
             limit,
             offset,
@@ -196,16 +211,18 @@ async def list_user_projects(
         ]
 
         map_details_by_id: dict = {}
+        photo_by_map: dict[str, Optional[str]] = {}
         if map_ids_to_fetch:
             map_rows = await conn.fetch(
-                """
-                SELECT id, title, description, last_edited
-                FROM user_mundiai_maps
-                WHERE id = ANY($1) AND soft_deleted_at IS NULL
+                f"""
+                SELECT m.id, m.title, m.description, m.last_edited, {_NEWEST_PHOTO}
+                FROM user_mundiai_maps m
+                WHERE m.id = ANY($1) AND m.soft_deleted_at IS NULL
                 """,
                 map_ids_to_fetch,
             )
             for row in map_rows:
+                photo_by_map[row["id"]] = row["newest_photo"]
                 last_edited_str = (
                     row["last_edited"].isoformat()
                     if isinstance(row["last_edited"], datetime)
@@ -233,7 +250,7 @@ async def list_user_projects(
             projects_response.append(
                 ProjectResponse(
                     id=project_data["id"],
-                    title=project_data["title"],
+                    title=shown_title(project_data["title"], photo_by_map.get((project_data["maps"] or [""])[-1])),
                     maps=project_data["maps"],
                     created_on=created_on_str,
                     most_recent_version=most_recent_map_details,
@@ -257,7 +274,7 @@ async def list_user_projects(
         {
             "page": page,
             "limit": limit,
-            "include_deleted": include_deleted,
+            "deleted": deleted,
             "industry": shown,
             "project_count": len(projects_response),
             "total_items": total_items,
@@ -351,23 +368,26 @@ async def list_project_sources(
 )
 async def get_project_route(
     project: MundiProject = Depends(get_project),
+    session: UserContext = Depends(verify_session_required),
 ):
     async with get_async_db_connection() as conn:
         created_on_str = project.created_on.isoformat()
         most_recent_map_details = None
+        newest_photo = None
 
         maps_value = cast(Sequence[str] | None, project.maps)
         if maps_value and len(maps_value) > 0:
             most_recent_map_id = maps_value[-1]
             map_details = await conn.fetchrow(
-                """
-                SELECT title, description, last_edited
-                FROM user_mundiai_maps
-                WHERE id = $1 AND soft_deleted_at IS NULL
+                f"""
+                SELECT m.title, m.description, m.last_edited, {_NEWEST_PHOTO}
+                FROM user_mundiai_maps m
+                WHERE m.id = $1 AND m.soft_deleted_at IS NULL
                 """,
                 most_recent_map_id,
             )
             if map_details:
+                newest_photo = map_details["newest_photo"]
                 last_edited_str = (
                     map_details["last_edited"].isoformat()
                     if isinstance(map_details["last_edited"], datetime)
@@ -381,11 +401,12 @@ async def get_project_route(
 
         return ProjectResponse(
             id=project.id,
-            title=project.title,
+            title=shown_title(project.title, newest_photo),
             maps=project.maps,
             created_on=created_on_str,
             most_recent_version=most_recent_map_details,
             industry=project.industry,
+            can_edit=may_edit(project, session),
         )
 
 
@@ -941,6 +962,22 @@ async def delete_project(
         }
 
 
+@project_router.post(
+    "/{project_id}/restore",
+    operation_id="restore_project",
+    summary="Put a deleted map back",
+)
+async def restore_project(
+    project: MundiProject = Depends(own_deleted_project),
+    session: UserContext = Depends(verify_session_required),
+):
+    """Lists a deleted project again, as it was: deleting only marks it, so none of its maps, layers or chats are gone."""
+    async with get_async_db_connection(user_id=session.get_user_id()) as conn:
+        await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = NULL WHERE id = $1", project.id)
+    capture_for_session("backend_project_restored", session, {"project_id": project.id})
+    return {"project_id": project.id}
+
+
 def _require_owner(project: MundiProject, session: UserContext, action: str) -> None:
     """403 unless the signed-in user owns the project (with sign-in on; the legacy single-user mode has one user)."""
     if external_auth_enabled() and not project_people.owns(project.owner_uuid, session.get_user_id()):
@@ -1422,19 +1459,19 @@ async def upload_document_to_brain(
     if ext not in DOC_ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(DOC_ALLOWED_EXTENSIONS))}",
+            detail=f"Sage cannot read {ext or 'these'} files. Choose a PDF, Word, Excel, PowerPoint, text or CSV file.",
         )
 
     data = await file.read()
     if len(data) > DOC_MAX_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File size {len(data) / 1024 / 1024:.1f} MB exceeds limit of {DOC_MAX_FILE_SIZE / 1024 / 1024:.0f} MB.",
+            detail=f"This file is {len(data) / 1024 / 1024:.1f} MB; the most Sage can take is {DOC_MAX_FILE_SIZE / 1024 / 1024:.0f} MB.",
         )
     if len(data) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty file.",
+            detail="This file is empty.",
         )
 
     extractors = {
@@ -1450,17 +1487,18 @@ async def upload_document_to_brain(
         except HTTPException:
             raise
         except Exception as e:
+            logger.exception("A %s document could not be read", ext)
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Could not extract text from {ext} file: {e}",
-            )
+                detail="This file could not be read. It may be damaged, or locked with a password.",
+            ) from e
     else:
         text = _extract_text_plain(data)
 
     if not text.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="No text could be extracted from this file.",
+            detail="There are no words in this file that Sage can read. A scanned page is a picture, not text.",
         )
 
     doc_id = uuid.uuid4().hex[:16]

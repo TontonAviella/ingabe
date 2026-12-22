@@ -1,54 +1,47 @@
-import { apiFetch } from '@mundi/ee';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FieldFlights } from '@/components/FieldFlights';
-import { byButton, byText, click, mount, unmountAll } from '@/test/dom';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { FieldFlight } from '@/hooks/useFieldTaps';
+import { byText, findText, mount, unmountAll } from '@/test/dom';
+import { FieldFlights } from './FieldFlights';
 
-vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
-const fetchMock = vi.mocked(apiFetch);
+afterEach(unmountAll);
 
-afterEach(() => {
-  unmountAll();
-  fetchMock.mockReset();
-});
-
-// Roger, 2026-11-22: "I thought you can read orthomosaic and know the date". The file's own day is offered where the
-// day is asked; it becomes the flight day only when the reader takes it.
-describe("the day a photo's own file gives", () => {
-  it('is offered in the words of the server, and taken only when the reader says so', async () => {
-    fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ flown_on: '2026-03-16' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
-    );
-    const said = 'The file says it was made on 16 March 2026. A photo map is often put together some days after the flight.';
-    mount(<FieldFlights layerId="L1" flights={[]} flownOn={null} fileDay={{ day: '2026-03-16', said }} />);
-    await vi.waitFor(() => expect(byText(said)).not.toBeNull());
-    expect(fetchMock).not.toHaveBeenCalled(); // nothing is saved for the reader
-    click(byButton('Use this day') as HTMLButtonElement);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain('/api/layer/L1/field-taps/flown-on');
-    expect(init?.method).toBe('PUT');
-    expect(JSON.parse(String(init?.body))).toEqual({ day: '2026-03-16' });
+describe('one field across flights', () => {
+  const flight = (day_said: string, said: string, own = false): FieldFlight => ({
+    day: day_said,
+    flown: !day_said.startsWith('added'),
+    day_said,
+    photo: `${day_said}.tif`,
+    this: own,
+    measured: true,
+    said,
   });
 
-  it('is only a sentence when the file gives no whole day', async () => {
-    mount(
-      <FieldFlights layerId="L1" flights={[]} flownOn={null} fileDay={{ day: null, said: 'This file does not say when it was flown.' }} />,
-    );
-    await vi.waitFor(() => expect(byText('This file does not say when it was flown.')).not.toBeNull());
-    expect(byButton('Use this day')).toBeNull();
-  });
-
-  it('is not shown once the reader has given the day', async () => {
+  it('sets the flights side by side in the server words, this photo marked', async () => {
     mount(
       <FieldFlights
-        layerId="L1"
-        flights={[]}
-        flownOn="2026-03-14"
-        fileDay={{ day: '2026-03-16', said: 'The file says it was made on 16 March 2026.' }}
+        note="No verdict."
+        flights={[flight('14 March 2026', 'health index (NDVI) 0.45'), flight('2 April 2026', 'health index (NDVI) 0.71', true)]}
       />,
     );
-    await vi.waitFor(() => expect(byText('Day this photo was flown')).not.toBeNull());
-    expect(byButton('Use this day')).toBeNull();
-    expect(byText('The file says it was made on 16 March 2026.')).toBeNull();
+    await findText('No verdict.');
+    const lines = [...document.body.querySelectorAll('li')].map((li) => li.textContent);
+    expect(lines).toEqual(['14 March 2026: health index (NDVI) 0.45', '2 April 2026 (this photo): health index (NDVI) 0.71']);
+  });
+
+  it('says nothing about a field on one flight, and asks no day: that is under the photo, in Layers', async () => {
+    mount(
+      <div>
+        <p>card</p>
+        <FieldFlights flights={[]} />
+      </div>,
+    );
+    await findText('card');
+    expect(document.body.textContent).toBe('card');
+  });
+
+  it('sends a person to Layers when photos added the same day may be other flights', async () => {
+    mount(<FieldFlights flights={[]} notToldApart={2} />);
+    await findText(/^2 other photos of this place were added the same day\. .*say in Layers which day each photo was flown/);
+    expect(byText('This field on each flight')).toBeNull();
   });
 });

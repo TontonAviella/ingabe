@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { type PhotoBands, useSayPhotoBands } from '@/hooks/usePhotoBands';
+import { useMayEdit } from '@/lib/mayEdit';
 
 const UNITS = [
   { id: '', label: 'I do not know the unit' },
@@ -12,6 +14,7 @@ const UNITS = [
  * step away, for the person who flew or processed the photo: one tap on the camera's usual order, or each band
  * named by hand. Shown in place of the question cards, which cannot read such a photo. */
 export function PhotoBandsForm({ layerId, bands }: { layerId: string; bands: PhotoBands }) {
+  const mayEdit = useMayEdit();
   const say = useSayPhotoBands(layerId);
   // Nothing is chosen for the reader: a wrong order gives numbers that look right, so the choice must be theirs.
   const [order, setOrder] = useState<string[] | null>(null);
@@ -39,18 +42,16 @@ export function PhotoBandsForm({ layerId, bands }: { layerId: string; bands: Pho
           know anything about it: the person who flew or processed the photo can add that detail here in a minute. Until then Ingabe shows
           the picture and measures nothing from it, rather than guess.
         </p>
-        {bands.failed && (
-          <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-            The last try to add it did not work.
-          </p>
+        {bands.failed && <Trouble>The last try to add it did not work.</Trouble>}
+        {mayEdit && (
+          <button
+            type="button"
+            className="self-start cursor-pointer rounded-full border border-white/15 px-4 py-2 text-[14px] font-semibold text-fg"
+            onClick={() => setMine(true)}
+          >
+            I flew or processed this photo
+          </button>
         )}
-        <button
-          type="button"
-          className="self-start cursor-pointer rounded-full border border-white/15 px-4 py-2 text-[14px] font-semibold text-fg"
-          onClick={() => setMine(true)}
-        >
-          I flew or processed this photo
-        </button>
       </div>
     );
   }
@@ -136,11 +137,7 @@ export function PhotoBandsForm({ layerId, bands }: { layerId: string; bands: Pho
       >
         Save the band names
       </button>
-      {(say.error || bands.failed) && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {say.error?.message ?? 'The band names could not be written. Try again.'}
-        </p>
-      )}
+      {(say.error || bands.failed) && <Trouble>{say.error?.message ?? 'The band names could not be written. Try again.'}</Trouble>}
     </div>
   );
 }

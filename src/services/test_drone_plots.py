@@ -98,7 +98,7 @@ def test_own_plot_names_and_columns_are_kept(plots):
     assert by_number[6]["tag"] == "6"  # a long name shows as the plot's number on the photo
     assert by_number[1]["attributes"] == {"Farmer": "Farmer 0"}
     rows = list(openpyxl.load_workbook(io.BytesIO(drone_plots.to_xlsx(plots, "Test photo")))["Plots"].values)
-    assert rows[0][1] == "Name on your map" and rows[0][-1] == "Farmer"
+    assert rows[0][1] == "Name" and rows[0][-1] == "Farmer"
     assert rows[1][1] == "A-01" and rows[1][-1] == "Farmer 0"
 
 
@@ -260,3 +260,14 @@ def test_an_empty_answer_from_before_small_photos_were_read_right_is_found_again
     old["geojson"]["features"] = []
     assert drone_plots._from_json(json.dumps(old).encode()) is None
     assert drone_plots._from_json(json.dumps({**old, "reader": 2}).encode()).count == 0  # a true "none here"
+
+
+def test_a_plot_is_drawn_with_its_own_number_whatever_label_was_stored(plots):
+    """Plots renumbered by hand on 17 Dec 2026 kept the old number as their label: for four days 7 of the 17 plots of the
+    Murambi map were drawn with another plot's number."""
+    stored = json.loads(drone_plots._to_json(plots))
+    for feature in stored["geojson"]["features"]:
+        feature["properties"].update(tag="99", name=None)
+    stored["geojson"]["features"][0]["properties"]["name"] = "Maize A"
+    drawn = [p["tag"] for p in drone_plots._from_json(json.dumps(stored).encode()).plots()]
+    assert drawn == ["Maize A", "2", "3", "4", "5", "6"]

@@ -1463,11 +1463,9 @@ def _raster_object_fast_reply(
     delivery_verified = delivery_status == "verified" and bool(
         delivery.get("verified")
     )
-    visible_layer_name = (
-        f"House/Roof Masks - {layer_name}"
-        if requested_building_count
-        else f"Feature Masks - {layer_name}"
-    )
+    from src.tools.raster_object_candidates import review_layer_name  # as the call itself: a heavy module
+
+    visible_layer_name = review_layer_name(layer_name, ["house"] if requested_building_count else [])
     if delivery_verified and rendered_layer_id:
         delivery_sentence = "I added them as a colored mask layer."
     elif delivery_status == "preview_only":

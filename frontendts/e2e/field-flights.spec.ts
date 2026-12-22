@@ -15,10 +15,10 @@ test.describe('A field across the flights of its place', () => {
 
     await page.goto(`/project/${PROJECT}`);
 
-    // the kept field is found from the panel's own list, as a reader finds it
-    await page.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Fields' }).click({ timeout: 30_000 });
-    await page.getByRole('button', { name: /1 field outlined · show/ }).click({ timeout: 30_000 });
-    await page.getByRole('button', { name: /Field 1 · 0\.36 ha/ }).click();
+    // the kept field is found in the list in Fields, as a reader finds it
+    const tools = page.getByRole('navigation', { name: 'Map tools' });
+    await tools.getByRole('button', { name: 'Fields' }).click({ timeout: 30_000 });
+    await page.getByRole('button', { name: /Field 1.*0\.36 ha/ }).click({ timeout: 30_000 });
 
     const heading = page.getByText('This field on each flight');
     await expect(heading).toBeVisible();
@@ -33,13 +33,15 @@ test.describe('A field across the flights of its place', () => {
     await expect(page.getByText(/the flights are given side by side\s+with no verdict/)).toBeVisible();
     await expect(flights.filter({ hasText: /better|worse|improved|declined/i })).toHaveCount(0);
 
-    // the day this photo was flown is the reader's own, shown as they gave it
-    await expect(page.getByLabel('Day this photo was flown')).toHaveValue('2026-04-02');
-
     // the evidence: what the reader saw, kept in test-results/ whether the test passes or not
     const picture = testInfo.outputPath('field-panel.png');
     await page.screenshot({ path: picture });
     await testInfo.attach('field-panel', { path: picture, contentType: 'image/png' });
+
+    // the day each photo was flown is the reader's own, and stands under that photo in Layers
+    await tools.getByRole('button', { name: 'Layers' }).click();
+    await expect(page.getByText('Flown 2 April 2026')).toBeVisible();
+    await expect(page.getByText('Flown 14 March 2026')).toBeVisible();
     expect(pageErrors).toHaveLength(0);
   });
 });

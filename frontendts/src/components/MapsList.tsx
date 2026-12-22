@@ -14,9 +14,9 @@ import { Pagination, PaginationContent, PaginationItem, PaginationLink, Paginati
 
 const PLACEHOLDERS = 4;
 
-/** "Edited 3 days ago", from the map's last edit (or its creation). */
-function editedAgo(project: MapProject): string {
-  const diffSec = Math.floor((Date.now() - new Date(project.most_recent_version?.last_edited || project.created_on).getTime()) / 1000);
+/** "3 days ago". */
+function ago(when: string): string {
+  const diffSec = Math.floor((Date.now() - new Date(when).getTime()) / 1000);
   const [value, unit]: [number, Intl.RelativeTimeFormatUnit] =
     diffSec < 60
       ? [diffSec, 'second']
@@ -25,7 +25,7 @@ function editedAgo(project: MapProject): string {
         : diffSec < 86400
           ? [Math.floor(diffSec / 3600), 'hour']
           : [Math.floor(diffSec / 86400), 'day'];
-  return `Edited ${new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }).format(-value, unit)}`;
+  return new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }).format(-value, unit);
 }
 
 export default function MapsList() {
@@ -46,6 +46,7 @@ export default function MapsList() {
     setShowDeleted,
     createProject,
     deleteProject,
+    restoreProject,
     refetchProjects,
   } = useProjects();
   const industry = useIndustry().data;
@@ -64,11 +65,24 @@ export default function MapsList() {
     }
   };
 
-  const handleDeleteMap = async (projectId: string, event: React.MouseEvent) => {
+  const handlePutBack = async (project: MapProject) => {
+    try {
+      await restoreProject(project.id);
+      toast(`“${project.title}” is back among your maps`);
+    } catch {
+      toast.error("Couldn't put the map back. Try again.", { action: { label: 'Try again', onClick: () => handlePutBack(project) } });
+    }
+  };
+
+  const handleDeleteMap = async (project: MapProject, event: React.MouseEvent) => {
     event.preventDefault(); // the card is a link: deleting must not open the map
     event.stopPropagation();
     try {
-      await deleteProject(projectId);
+      await deleteProject(project.id);
+      toast(`“${project.title}” is deleted`, {
+        duration: 12_000,
+        action: { label: 'Put it back', onClick: () => handlePutBack(project) },
+      });
     } catch {
       toast.error("Couldn't delete the map. Try again.");
     }
@@ -145,37 +159,46 @@ export default function MapsList() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
           {projects.map((project) => {
-            const deleted = project.soft_deleted_at != null;
+            if (project.soft_deleted_at) {
+              // a deleted map opens nothing: its card only says what it was, and puts it back
+              return (
+                <div
+                  key={project.id}
+                  className="flex h-[280px] flex-col justify-between rounded-xl border border-dashed border-line bg-canvas/60 p-4"
+                >
+                  <h3 className="line-clamp-2 text-lg font-semibold text-fg-soft">{project.title}</h3>
+                  <div className="flex flex-col items-start gap-3">
+                    <p className="text-xs text-fg-muted">Deleted {ago(project.soft_deleted_at)}</p>
+                    <Button variant="outline" onClick={() => handlePutBack(project)} aria-label={`Put it back: ${project.title}`}>
+                      Put it back
+                    </Button>
+                  </div>
+                </div>
+              );
+            }
             return (
               <Link
                 to={`/project/${project.id}`}
                 key={project.id}
                 className="group relative block h-[280px] overflow-hidden rounded-xl border border-line bg-panel bg-cover bg-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel"
-                style={
-                  deleted
-                    ? {
-                        backgroundImage:
-                          'repeating-linear-gradient(45deg, var(--color-raised) 0px, var(--color-raised) 10px, var(--color-line) 10px, var(--color-line) 20px)',
-                      }
-                    : { backgroundImage: `url(/api/projects/${project.id}/social.webp)` }
-                }
+                style={{ backgroundImage: `url(/api/projects/${project.id}/social.webp)` }}
               >
                 {/* Darkens the map picture so the title reads on any map. */}
                 <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/10 to-black/60 transition-colors group-hover:via-black/25" />
-                {!deleted && project.is_owner !== false && (
+                {project.is_owner !== false && (
                   <button
                     type="button"
-                    onClick={(e) => handleDeleteMap(project.id, e)}
+                    onClick={(e) => handleDeleteMap(project, e)}
                     aria-label={`Delete ${project.title}`}
                     title="Delete map"
-                    className="absolute top-2 right-2 z-10 cursor-pointer rounded-md bg-canvas/80 p-1.5 text-fg-soft opacity-0 transition-opacity hover:text-bad focus-visible:opacity-100 group-hover:opacity-100"
+                    className="absolute top-2 right-2 z-10 cursor-pointer rounded-md bg-canvas/80 p-1.5 text-fg-soft opacity-0 transition-opacity hover:text-bad focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:p-3 pointer-coarse:opacity-100"
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
                   </button>
                 )}
                 <div className="relative flex h-full flex-col justify-between p-4 text-fg">
                   <h3 className="line-clamp-2 pr-8 text-lg font-semibold">{project.title}</h3>
-                  <p className="text-xs text-fg-soft">{editedAgo(project)}</p>
+                  <p className="text-xs text-fg-soft">Edited {ago(project.most_recent_version?.last_edited || project.created_on)}</p>
                 </div>
               </Link>
             );

@@ -1,25 +1,30 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, ChevronLeft, FileUp, LoaderCircle, Shuffle } from 'lucide-react';
-import { type ExpressionSpecification, type GeoJSONSource, type MapLayerMouseEvent, type Map as MLMap, Popup } from 'maplibre-gl';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, FileUp, LoaderCircle } from 'lucide-react';
+import type { ExpressionSpecification, GeoJSONSource, Map as MLMap } from 'maplibre-gl';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AskSageBox } from '@/components/AskSageBox';
 import {
   AnswerBody,
   AnswerDownloads,
   AnswerTerms,
   AskSageChips,
-  CardButton,
   CardsPanel,
   type PanelTeaser,
   panelOffset,
   panelPadding,
-  readCollapsed,
   StatusIcon,
-  writeCollapsed,
+  useCollapsed,
 } from '@/components/CardAnswer';
 import { CropPicker } from '@/components/CropPicker';
+import type { FieldWork, PickedLand } from '@/components/FieldTaps';
+import { FoundLand, notOwn, onLand } from '@/components/FoundLand';
+import { ToolSlot, useActiveTool, useCardPlace, useInDrawer, useOpenTool } from '@/components/MapDrawer';
 import { PhotoBandsForm } from '@/components/PhotoBands';
+import { BY_PLANTS, PlotList } from '@/components/PlotList';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
+import { Trouble } from '@/components/Trouble';
+import { ANSWER_FILL, ANSWER_SOURCE, ANSWER_SPOTS, useAnswerPlots } from '@/hooks/useAnswerPlots';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
 import {
   type DroneCard,
@@ -33,6 +38,10 @@ import {
   useRemoveFarmRecord,
 } from '@/hooks/useDroneCards';
 import { usePhotoBands } from '@/hooks/usePhotoBands';
+import type { AskSage } from '@/lib/cardAnswer';
+import { deckQuestions, suggested } from '@/lib/deckQuestions';
+import { useMayEdit } from '@/lib/mayEdit';
+import { OPENING_MAX_ZOOM } from '@/lib/openingView';
 import type { MapLayer } from '@/lib/types';
 
 // The question cards for a drone photo, over the map. Everything shown comes
@@ -41,12 +50,12 @@ import type { MapLayer } from '@/lib/types';
 
 const COLLAPSED_KEY = 'ingabe.droneCards.collapsed';
 
-const SOURCE = 'drone-card-overlay';
-const LAYERS = { fill: 'drone-card-fill', casing: 'drone-card-casing', line: 'drone-card-line', label: 'drone-card-label' };
+const SOURCE = ANSWER_SOURCE;
+const LAYERS = { fill: ANSWER_FILL, casing: 'drone-card-casing', line: 'drone-card-line', label: 'drone-card-label' };
 // The rest of the photo is dimmed under the plots an answer points at, so they stand out at a glance.
 const SPOTLIGHT = { source: 'drone-card-spotlight', fill: 'drone-card-spotlight-fill' };
 // Exact spots measured inside those plots (bare soil), drawn bright above everything else.
-const SPOTS = { source: 'drone-card-spots', fill: 'drone-card-spots-fill', line: 'drone-card-spots-line' };
+const SPOTS = { source: 'drone-card-spots', fill: ANSWER_SPOTS, line: 'drone-card-spots-line' };
 // A short word on each plot that matters ("Gaps", "Weeds", "Maize"), dark on caramel so it reads like a tag.
 // Only once plots are big enough to carry one: further out, dozens of tags hide the photo.
 const BADGE_LAYER = 'drone-card-badge';
@@ -55,10 +64,33 @@ const BADGE_MIN_ZOOM = 16;
 // the colour fades so the crop inside shows, and the edge carries the plot.
 const FAR_ZOOM = 14;
 const NEAR_ZOOM = 18;
+// From FADE_ZOOM a plot fills the screen, and by CLOSE_ZOOM its single plants show: a colour that says how many there
+// are must not hide them.
+const FADE_ZOOM = 19.5;
+const CLOSE_ZOOM = 21;
 const EMPTY: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 // The satellite basemap's glyph server has this font; plot numbers show from this zoom on.
 const LABEL_FONT = ['Open Sans Semibold'];
 const LABEL_MIN_ZOOM = 15.5;
+// A plot's name or number; under it, in larger letters, what the answer says of it when it says something ("6,900").
+const PLOT_NAME = ['coalesce', ['get', 'tag'], ['to-string', ['get', 'number']]] as ExpressionSpecification;
+const PLOT_WORDS = [
+  'case',
+  ['has', 'said'],
+  ['format', PLOT_NAME, { 'font-scale': 0.8 }, '\n', {}, ['get', 'said'], {}],
+  PLOT_NAME,
+] as unknown as ExpressionSpecification;
+
+// A count is read first and grows as the plots do; a reason why there is none stays quiet.
+const WORDS_SIZE = [
+  'interpolate',
+  ['linear'],
+  ['zoom'],
+  17.5,
+  ['case', ['has', 'share'], 11, 10],
+  19,
+  ['case', ['has', 'share'], 15, 12],
+] as unknown as ExpressionSpecification;
 
 type Paint<T> = T | ExpressionSpecification;
 type OverlayStyle = {
@@ -66,6 +98,8 @@ type OverlayStyle = {
   /** Fill close in; `farFill` is the fill zoomed out (the same when not given). */
   fillOpacity: Paint<number>;
   farFill?: Paint<number>;
+  /** Fill right over the plants (CLOSE_ZOOM), for a colour that would hide them there. */
+  closeFill?: Paint<number>;
   line: Paint<string>;
   width: Paint<number>;
   /** Plot numbers on the photo. */
@@ -137,6 +171,16 @@ const OVERLAY_STYLE: Record<NonNullable<DroneCardAnswer['overlay']>['kind'], Ove
     numbers: true,
     swatch: { fill: '#F2C14E88', line: '#F2C14E' },
   },
+  // Coloured by its plants a square metre; a plot without a number has only its line, and says why.
+  plant_density: {
+    fill: ['case', ['has', 'share'], BY_PLANTS, '#FFFFFF'] as ExpressionSpecification,
+    fillOpacity: ['case', ['has', 'share'], 0.62, 0],
+    closeFill: ['case', ['has', 'share'], 0.12, 0],
+    line: '#FFFFFF',
+    width: 1.5,
+    numbers: true,
+    swatch: { fill: '#4aa5b0', line: '#FFFFFF' },
+  },
   // Plots with a problem are lit caramel far out; close in they stay lit (the rest of the photo is dimmed)
   // and the bare spots inside show red-orange, a colour nothing else on the photo uses.
   plot_flags: {
@@ -156,22 +200,29 @@ function byZoom<T>(far: Paint<T>, near: Paint<T>): ExpressionSpecification {
   return ['interpolate', ['linear'], ['zoom'], FAR_ZOOM, far, NEAR_ZOOM, near] as ExpressionSpecification;
 }
 
+function fillByZoom(style: OverlayStyle): ExpressionSpecification {
+  const near = byZoom(style.farFill ?? style.fillOpacity, style.fillOpacity);
+  if (style.closeFill === undefined) return near;
+  return [...(near as unknown[]), FADE_ZOOM, style.fillOpacity, CLOSE_ZOOM, style.closeFill] as unknown as ExpressionSpecification;
+}
+
 export function StatusLine({ card }: { card: DroneCard }) {
-  // Ready is the normal case: a card says nothing about its state unless it is new or not (fully) answered yet.
-  if (card.status === 'ready' && !card.new) return null;
+  // An answer says nothing about its state unless it is new, still being worked out, or not there.
+  const answered = card.status === 'ready' || card.status === 'partly';
+  if (answered && !card.new) return null;
   return (
     <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-fg-soft">
       {card.new && (
         <span className="rounded-full bg-caramel px-1.5 py-px text-[10.5px] font-bold uppercase tracking-[0.04em] text-panel">New</span>
       )}
-      <StatusIcon status={card.status} />
-      {card.status !== 'ready' && card.status_label}
+      {!answered && (
+        <>
+          <StatusIcon status={card.status} />
+          {card.status_label}
+        </>
+      )}
     </span>
   );
-}
-
-function DroneCardButton({ card, onOpen }: { card: DroneCard; onOpen: (id: string) => void }) {
-  return <CardButton status={<StatusLine card={card} />} title={card.question} preview={card.preview} onClick={() => onOpen(card.id)} />;
 }
 
 function AddDocument({ layerId, upload }: { layerId: string; upload: NonNullable<DroneCardAnswer['upload']> }) {
@@ -204,11 +255,11 @@ function AddDocument({ layerId, upload }: { layerId: string; upload: NonNullable
         <p className="m-0 text-[13px] leading-snug text-fg-soft">
           {result.kind === 'soil_report' && `Read ${result.soil_samples} soil samples.`}
           {result.kind === 'harvest_records' && `Read ${result.harvests} harvests.`}
-          {result.kind === 'other' && 'This does not look like a soil report or harvest records; nothing was added to the cards.'}
+          {result.kind === 'other' && 'This does not look like a soil report or harvest records; nothing was added to the answers.'}
           {result.warnings.length > 0 && ` Note: ${result.warnings.join(' ')}`}
         </p>
       )}
-      {add.error && <p className="m-0 text-[13px] text-caramel-hi">{add.error.message}</p>}
+      {add.error && <Trouble>{add.error.message}</Trouble>}
     </div>
   );
 }
@@ -247,11 +298,11 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
             {asking === doc.id && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span className="text-[13px]">
-                  Remove this document for good? Its rows leave the cards and the fields they were linked to.
+                  Remove this document for good? Its rows leave the answers and the fields they were linked to.
                 </span>
                 <button
                   type="button"
-                  className={`${small} font-semibold text-caramel-hi`}
+                  className={`${small} font-semibold text-bad`}
                   disabled={remove.isPending}
                   onClick={() => {
                     if (sending.current) return; // a second tap in the same instant sends nothing
@@ -284,14 +335,10 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
       </ul>
       {remove.data && !remove.data.file_deleted && (
         <p className="m-0 text-[13px] text-fg-soft">
-          The document is out of the cards and the fields. Its file could not be deleted from storage just now; Ingabe has noted it.
+          The document is out of the answers and the fields. Its file could not be deleted from storage just now; Ingabe has noted it.
         </p>
       )}
-      {remove.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {remove.error.message}
-        </p>
-      )}
+      {remove.error && <Trouble>{remove.error.message}</Trouble>}
     </div>
   );
 }
@@ -342,75 +389,78 @@ function FieldCheck({
           </div>
         );
       })}
-      {save.error && <p className="m-0 text-[13px] text-caramel-hi">{save.error.message}</p>}
+      {save.error && <Trouble>{save.error.message}</Trouble>}
     </div>
   );
 }
 
+// Where the plots come from, as the server names it: found on the photo, or the reader's own outlined fields.
+const FOUND = 'found';
+const OWN_FIELDS = 'outlined-fields';
+
+const PICK = 'min-h-9 min-w-0 flex-1 cursor-pointer rounded-[10px] border border-line bg-raised px-2 text-[13px] font-semibold text-fg';
+
+/** Where the plots come from, when there is more than one source: on the list of questions and on every plot answer,
+ * since with one field outlined all of them are about that field alone. */
 function Choices({ layerId, choices }: { layerId: string; choices: NonNullable<DroneCardAnswer['choices']> }) {
+  const mayEdit = useMayEdit();
   const choose = useChoosePlotSource(layerId);
+  const chosen = choices.options.find((option) => option.selected);
+  if (!mayEdit) return null; // it is chosen for everyone who opens the map
   return (
-    <div className="flex flex-col gap-2">
-      <span className="text-[13px] font-semibold text-fg-muted">{choices.label}</span>
-      <div className="flex flex-col rounded-[16px] bg-panel border border-white/[0.06]" role="radiogroup" aria-label={choices.label}>
-        {choices.options.map((option) => {
-          const busy = choose.isPending && choose.variables?.source === option.id;
-          return (
-            <button
-              key={option.id}
-              type="button"
-              role="radio"
-              aria-checked={option.selected}
-              disabled={choose.isPending || option.selected}
-              onClick={() => choose.mutate({ href: choices.href, source: option.id })}
-              className="flex items-center justify-between gap-3 min-h-12 px-4 py-2 text-left border-b border-white/[0.07] last:border-b-0 hover:bg-white/[0.03] disabled:cursor-default cursor-pointer"
-            >
-              <span className="flex flex-col">
-                <span className="text-[15px] font-semibold text-fg">{option.label}</span>
-                <span className="text-[13px] text-fg-muted">{option.detail}</span>
-              </span>
-              {busy ? (
-                <LoaderCircle className="size-4 shrink-0 text-caramel animate-spin" />
-              ) : (
-                option.selected && <Check className="size-4 shrink-0 text-caramel" strokeWidth={2.5} />
-              )}
-            </button>
-          );
-        })}
-      </div>
-      {choose.error && <p className="m-0 text-[13px] text-caramel-hi">{choose.error.message}</p>}
+    <div className="flex flex-col gap-1">
+      <label className="flex items-center gap-3 text-[13px] text-fg-muted">
+        <span className="w-[5.5rem] shrink-0">{choices.label}</span>
+        <select
+          className={PICK}
+          value={choose.isPending ? choose.variables.source : chosen?.id}
+          disabled={choose.isPending}
+          onChange={(e) => choose.mutate({ href: choices.href, source: e.target.value })}
+        >
+          {choices.options.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {choose.isPending && <LoaderCircle className="size-4 shrink-0 animate-spin text-caramel" aria-label="Changing the plots" />}
+      </label>
+      {chosen?.detail && <span className="pl-[6.25rem] text-[12px] text-fg-muted">{chosen.detail}</span>}
+      {choose.error && <Trouble>{choose.error.message}</Trouble>}
     </div>
   );
 }
 
 function AnswerView({
   answer,
+  plots,
   layerId,
   onBack,
   onGoTo,
   onAskSage,
 }: {
   answer: DroneCardAnswer;
+  /** The answer's plots on the land: which one is lit, and how to go to one. */
+  plots: ReturnType<typeof useAnswerPlots>;
   layerId: string;
   onBack: () => void;
   onGoTo: (lon: number, lat: number) => void;
   onAskSage: (prompt: string) => void;
 }) {
-  const style = answer.overlay ? OVERLAY_STYLE[answer.overlay.kind] : null;
+  const mayEdit = useMayEdit();
+  const list = answer.plot_list; // it is the legend too
+  const style = answer.overlay && !list ? OVERLAY_STYLE[answer.overlay.kind] : null;
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <button
         type="button"
         onClick={onBack}
         className="self-start inline-flex items-center gap-1 min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
       >
-        <ChevronLeft className="size-5" /> Questions
+        <ChevronLeft className="size-5" /> All answers
       </button>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-caramel">
-          {answer.service} · {answer.service_name}
-        </span>
-        <h3 className="m-0 text-[22px] font-bold leading-tight tracking-[-0.015em] text-fg">{answer.question}</h3>
+      <div className="-mb-2 flex flex-col gap-1">
+        <h3 className="m-0 text-[14px] font-semibold leading-snug text-fg-muted">{answer.question}</h3>
         <StatusLine card={answer} />
       </div>
 
@@ -446,18 +496,31 @@ function AnswerView({
 
       {answer.overlay?.spots && answer.overlay.spots.features.length > 0 && (
         <span className="self-start inline-flex items-center gap-2 rounded-full bg-white/[0.06] border border-white/10 px-3 py-1.5 text-[13px] font-semibold text-fg">
-          <span className="inline-block h-3 w-4 rounded-[3px] bg-[#FF4D1A] border border-fg" />
+          <span className="inline-block h-3 w-4 rounded-[3px] border border-fg" style={{ background: SPOT_COLOUR }} />
           {answer.overlay.spots_legend}
         </span>
       )}
 
-      {answer.choices && <Choices layerId={layerId} choices={answer.choices} />}
+      {/* said on an answer only when it is not about the plots Ingabe found; the choice itself is at the end of the list */}
+      {answer.choices?.options.some((option) => option.selected && option.id !== FOUND) && (
+        <Choices layerId={layerId} choices={answer.choices} />
+      )}
 
-      <AnswerBody answer={answer} onGoTo={onGoTo} />
+      <AnswerBody answer={answer} onGoTo={onGoTo}>
+        {list && (
+          <PlotList
+            list={list}
+            coloured={answer.overlay?.kind === 'plant_density'}
+            lit={plots.lit}
+            onLight={plots.setLit}
+            onOpen={plots.open}
+          />
+        )}
+      </AnswerBody>
 
-      {answer.field_check && <FieldCheck layerId={layerId} check={answer.field_check} onGoTo={onGoTo} />}
+      {mayEdit && answer.field_check && <FieldCheck layerId={layerId} check={answer.field_check} onGoTo={onGoTo} />}
 
-      {answer.upload && <AddDocument layerId={layerId} upload={answer.upload} />}
+      {mayEdit && answer.upload && <AddDocument layerId={layerId} upload={answer.upload} />}
       {answer.documents && answer.documents.length > 0 && <Documents layerId={layerId} documents={answer.documents} />}
 
       <AskSageChips asks={answer.ask_sage} onAsk={onAskSage} label="Ask Sage for more" />
@@ -469,34 +532,100 @@ function AnswerView({
   );
 }
 
+/** What this photo cannot tell: each reason once, with the questions it holds back. Until 2026-12-21 every one of those
+ * questions was a card of its own, seven of them reading "Can't tell yet", one after the other. */
+function CantTell({
+  groups,
+  unfolded,
+  onOpen,
+  onUnfold,
+}: {
+  groups: ReturnType<typeof deckQuestions>['later'];
+  unfolded: boolean;
+  onOpen: (id: string) => void;
+  onUnfold: (unfolded: boolean) => void;
+}) {
+  return (
+    <details className="group" open={unfolded} onToggle={(e) => onUnfold(e.currentTarget.open)}>
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between text-[14px] font-semibold text-fg-soft hover:text-fg [&::-webkit-details-marker]:hidden">
+        What this photo can't tell
+        <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="flex flex-col gap-4 pt-1">
+        {groups.map(({ why, cards }) => (
+          <div key={why} className="flex flex-col">
+            <p className="m-0 pb-1 text-[14px] leading-snug text-fg">{why}</p>
+            {cards.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => onOpen(card.id)}
+                className="min-h-9 cursor-pointer text-left text-[13px] leading-snug text-fg-muted hover:text-fg"
+              >
+                {card.question}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+/** One question of the list, with its answer in a line. */
+function Question({ card, onOpen }: { card: DroneCard; onOpen: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(card.id)}
+      className="flex w-full cursor-pointer items-center gap-3 border-b border-line py-3 pr-1 text-left last:border-b-0 hover:bg-white/[0.04]"
+    >
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-[15px] font-semibold leading-snug text-fg">{card.question}</span>
+        <span className="text-[13px] leading-snug text-fg-muted">{card.preview}</span>
+        <StatusLine card={card} />
+      </span>
+      <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden="true" />
+    </button>
+  );
+}
+
+const about = (photo: DroneDeck['photo'], question: string) => `About the drone photo "${photo.name}": ${question}`;
+const cardsBase = (layerId: string) => `/api/layer/${encodeURIComponent(layerId)}`;
+
 function DeckView({
   deck,
+  asks,
   photos,
   layerId,
+  unfolded,
   onPickPhoto,
   onPickAudience,
   onOpen,
-  onShuffle,
+  onUnfold,
   onAskSage,
 }: {
   deck: DroneDeck;
+  /** Questions for Sage on this photo. */
+  asks: AskSage[];
   photos: MapLayer[];
   layerId: string;
+  /** Whether what the photo can't tell is unfolded. */
+  unfolded: boolean;
   onPickPhoto: (id: string) => void;
   onPickAudience: (id: string) => void;
   onOpen: (id: string) => void;
-  onShuffle: () => void;
+  onUnfold: (unfolded: boolean) => void;
   onAskSage: (prompt: string) => void;
 }) {
-  const [servicesOpen, setServicesOpen] = useState(false);
   const { photo } = deck;
-  const cardsBase = `/api/layer/${encodeURIComponent(layerId)}`;
-  const othersAsked = useOthersAsked(cardsBase);
+  const inDrawer = useInDrawer(); // the farm's name and place are then on the map, and Sage has a side of its own
   // A question of the reader's own goes to Sage on the map (the answer shows there) and is kept to learn from.
   const askOwn = (question: string) => {
-    rememberAsked(cardsBase, question);
-    onAskSage(`About the drone photo "${photo.name}": ${question}`);
+    rememberAsked(cardsBase(layerId), question);
+    onAskSage(about(photo, question));
   };
+  const { answered, later } = deckQuestions(deck);
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
@@ -505,7 +634,7 @@ function DeckView({
             aria-label="Drone photo"
             value={layerId}
             onChange={(e) => onPickPhoto(e.target.value)}
-            className="bg-transparent text-[22px] font-bold tracking-[-0.015em] text-fg outline-none cursor-pointer max-w-full pr-8"
+            className="max-w-full cursor-pointer bg-transparent pr-8 text-[21px] font-bold tracking-[-0.012em] text-fg outline-none"
           >
             {photos.map((p) => (
               <option key={p.id} value={p.id} className="bg-panel text-base">
@@ -514,84 +643,45 @@ function DeckView({
             ))}
           </select>
         ) : (
-          <h2 className="m-0 pr-8 text-[22px] font-bold leading-tight tracking-[-0.015em] text-fg break-words">{photo.name}</h2>
+          !inDrawer && <h2 className="m-0 break-words text-[21px] font-bold leading-tight tracking-[-0.012em] text-fg">{photo.name}</h2>
         )}
-        {photo.place && <span className="text-[13px] text-fg-soft">{photo.place}</span>}
+        {!inDrawer && photo.place && <span className="text-[13px] text-fg-soft">{photo.place}</span>}
         <span className="text-[13px] text-fg-muted">{photo.summary}</span>
       </div>
 
-      <label className="flex items-center gap-2 rounded-[12px] bg-raised px-3 py-1.5">
-        <span className="text-[12px] font-semibold text-fg-muted">Questions for</span>
-        <select
-          value={deck.audience}
-          onChange={(e) => onPickAudience(e.target.value)}
-          aria-label="Who is reading: the questions are asked for this role"
-          className="min-h-8 flex-1 cursor-pointer rounded-[9px] border border-white/10 bg-panel px-2 text-[13px] font-semibold text-fg focus:border-caramel/60 focus:outline-none"
-        >
-          {deck.audiences.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.label}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {/* with fields outlined, the plot questions are about those fields alone: said here, with the way back */}
-      {deck.choices && <Choices layerId={layerId} choices={deck.choices} />}
-
-      <div className="flex flex-col gap-2.5">
-        {deck.for_you.map((card) => (
-          <DroneCardButton key={card.id} card={card} onOpen={onOpen} />
+      <div className="flex flex-col border-t border-line">
+        {answered.map((card) => (
+          <Question key={card.id} card={card} onOpen={onOpen} />
         ))}
-        <button
-          type="button"
-          onClick={onShuffle}
-          className="inline-flex items-center gap-1.5 self-start min-h-8 px-2.5 rounded-full text-[13px] font-semibold text-fg-muted hover:bg-white/5 hover:text-fg cursor-pointer"
-        >
-          <Shuffle className="size-3.5" aria-hidden="true" />
-          Other questions
-        </button>
       </div>
 
-      <div className="flex flex-col gap-2.5">
-        <AskSageChips asks={deck.ask_sage} onAsk={onAskSage} label="Ask Sage" />
-        <AskSageBox othersAsked={othersAsked.data?.questions ?? []} onAsk={askOwn} />
+      {later.length > 0 && <CantTell groups={later} unfolded={unfolded} onOpen={onOpen} onUnfold={onUnfold} />}
+
+      <div className="flex flex-col gap-2 border-t border-line pt-4">
+        <label className="flex items-center gap-3 text-[13px] text-fg-muted">
+          <span className="w-[5.5rem] shrink-0">Written for</span>
+          <select className={PICK} value={deck.audience} onChange={(e) => onPickAudience(e.target.value)}>
+            {deck.audiences.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {deck.choices && <Choices layerId={layerId} choices={deck.choices} />}
       </div>
 
-      <div className="flex flex-col gap-2">
-        <button
-          type="button"
-          aria-expanded={servicesOpen}
-          onClick={() => setServicesOpen(!servicesOpen)}
-          className="flex items-center justify-between min-h-10 text-[15px] font-bold text-fg cursor-pointer"
-        >
-          All {deck.services.length} services
-          <ChevronDown className={`size-5 text-fg-muted transition-transform ${servicesOpen ? 'rotate-180' : ''}`} />
-        </button>
-        {servicesOpen && (
-          <div className="flex flex-col rounded-[18px] bg-canvas border border-line">
-            {deck.services.map((service) =>
-              service.cards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => onOpen(card.id)}
-                  className="flex flex-col gap-0.5 text-left px-4 py-3 border-b border-line last:border-b-0 hover:bg-white/[0.03] cursor-pointer"
-                >
-                  <span className="text-[12px] text-fg-muted">{service.name}</span>
-                  <span className="text-[14px] font-semibold text-fg">{card.question}</span>
-                  <StatusLine card={card} />
-                </button>
-              )),
-            )}
-          </div>
-        )}
-      </div>
+      {!inDrawer && (
+        <>
+          <AskSageChips asks={asks} onAsk={onAskSage} label="Ask Sage" />
+          <AskSageBox othersAsked={[]} onAsk={askOwn} />
+        </>
+      )}
     </div>
   );
 }
 
-/** Draws the open answer's outlines on the map, and says the size of a patch when it is clicked. */
+/** Draws the open answer's outlines on the map. */
 function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bounds: [number, number, number, number] | null) {
   useEffect(() => {
     if (!map) return;
@@ -617,9 +707,11 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
             source: SOURCE,
             minzoom: LABEL_MIN_ZOOM,
             layout: {
-              'text-field': ['coalesce', ['get', 'tag'], ['to-string', ['get', 'number']]],
+              'text-field': PLOT_WORDS,
               'text-font': LABEL_FONT,
-              'text-size': 12,
+              'text-size': WORDS_SIZE,
+              // where two would lie on each other, the count stays and the reason gives way
+              'symbol-sort-key': ['case', ['has', 'share'], 0, 1],
               'symbol-placement': 'point',
               visibility: 'none',
             },
@@ -662,7 +754,7 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
       }
       const style = overlay ? OVERLAY_STYLE[overlay.kind] : OVERLAY_STYLE.outline;
       map.setPaintProperty(LAYERS.fill, 'fill-color', style.fill);
-      map.setPaintProperty(LAYERS.fill, 'fill-opacity', overlay ? byZoom(style.farFill ?? style.fillOpacity, style.fillOpacity) : 0);
+      map.setPaintProperty(LAYERS.fill, 'fill-opacity', overlay ? fillByZoom(style) : 0);
       map.setPaintProperty(LAYERS.casing, 'line-color', '#0B0908');
       map.setPaintProperty(LAYERS.casing, 'line-width', byZoom(0, ['+', style.width, 2.5]));
       map.setPaintProperty(LAYERS.casing, 'line-opacity', 0.45);
@@ -686,33 +778,15 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
     };
   }, [map, answer]);
 
-  // Bring the photo into view when an answer with outlines opens (not again when the same answer refreshes).
-  const hasOverlay = !!answer?.overlay;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the card id decides when to move the map
+  // Bring the photo into view when an answer with outlines opens: not again when the same answer refreshes, or is there
+  // again after a look at Fields.
+  const open = answer?.overlay ? answer.id : null;
+  const seen = useRef<string | null>(null);
   useEffect(() => {
-    if (!map || !hasOverlay || !bounds) return;
-    map.fitBounds(bounds, { padding: panelPadding(), maxZoom: 18, duration: 800 });
-  }, [map, answer?.id, hasOverlay, bounds]);
-
-  // Click a patch: its own label, written by the server. A new answer closes it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: answer only resets the label
-  useEffect(() => {
-    if (!map) return;
-    let popup: Popup | null = null;
-    const onClick = (e: MapLayerMouseEvent) => {
-      const label = e.features?.[0]?.properties?.label;
-      if (!label) return;
-      popup?.remove();
-      popup = new Popup({ closeButton: false, className: 'drone-card-popup' }).setLngLat(e.lngLat).setText(String(label)).addTo(map);
-    };
-    map.on('click', LAYERS.fill, onClick);
-    map.on('click', SPOTS.fill, onClick);
-    return () => {
-      map.off('click', LAYERS.fill, onClick);
-      map.off('click', SPOTS.fill, onClick);
-      popup?.remove();
-    };
-  }, [map, answer]);
+    if (!map || !bounds || open === seen.current) return;
+    seen.current = open;
+    if (open) map.fitBounds(bounds, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, duration: 800 });
+  }, [map, open, bounds]);
 }
 
 const ANSWERED: DroneCard['status'][] = ['ready', 'partly'];
@@ -734,12 +808,6 @@ export function waitingOnPhoto(cards: DroneCard[] | null): { label: string; teas
   return { label, teasers: order.slice(0, 4).map((c) => ({ id: c.id, text: c.question })) };
 }
 
-/** Another mix of questions, for "Other questions". The panel opens on the day's set (seed 0: the server picks the
- * day's), so the questions change each day, not on every page load. */
-function newSeed() {
-  return 1 + Math.floor(Math.random() * 1_000_000);
-}
-
 /** Tells the map whether an answer is drawn on the photo, and that none is once the cards are gone. */
 export function useAnswerOnPhoto(drawn: boolean, tell?: (drawn: boolean) => void) {
   useEffect(() => {
@@ -756,6 +824,12 @@ export function DroneCards({
   chatsHidden = false,
   onAskSage,
   onAnswerOnPhoto,
+  fieldInUse = false,
+  fieldAtWork = null,
+  onPlotPicked,
+  onPlotMoving,
+  onAsks,
+  offer,
 }: {
   map: MLMap | null;
   layers: MapLayer[];
@@ -768,14 +842,32 @@ export function DroneCards({
   onAskSage: (prompt: string) => void;
   /** An answer is drawn on the photo (true) or taken off it (false): whatever else lies on the photo steps aside. */
   onAnswerOnPhoto?: (drawn: boolean) => void;
+  /** One of the reader's own fields is picked or being outlined: its card has the drawer, not the plots found. */
+  fieldInUse?: boolean;
+  /** What the reader is doing with that field on the photo: while its line is there, the plots found step off the land. */
+  fieldAtWork?: FieldWork;
+  /** Told the plot whose card is open in Fields, for the map's question box, as FieldTaps tells the picked field. */
+  onPlotPicked?: (plot: PickedLand | null) => void;
+  /** Told true while that plot's line is being moved: whatever else is on the map steps aside. */
+  onPlotMoving?: (moving: boolean) => void;
+  /** Told the questions for Sage on this photo, for Sage's own side; null when there are none to offer. */
+  onAsks?: (asks: AskSage[] | null) => void;
+  /** The map's question box: where it lists the questions this photo answers, what is typed in it, and what to do when
+   * one of them is taken. */
+  offer?: { slot: HTMLElement | null; typed: string; onTaken: () => void };
 }) {
-  const [seed, setSeed] = useState(0);
+  const openTool = useOpenTool();
+  const inFields = useActiveTool() === 'fields';
   const reader = useReaderRole();
   const photos = useMemo(() => layers.filter((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id)), [layers, hiddenLayerIDs]);
   const [layerId, setLayerId] = useState<string | null>(null);
   const [audience, setAudience] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(COLLAPSED_KEY));
+  // What the reader unfolded stays so when they come back from a card: "What this photo can't tell", "All 17 plots".
+  const [unfolded, setUnfolded] = useState(false);
+  const [allPlots, setAllPlots] = useState(false);
+  useCardPlace('questions', openCard);
+  const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY);
 
   // Follow the photos on the map: keep the chosen one while it is shown, else the first.
   useEffect(() => {
@@ -785,12 +877,62 @@ export function DroneCards({
     }
   }, [photos, layerId]);
 
-  const deck = useDroneDeck(layerId, audience, seed);
-  // The answer is asked with the deck's own seed (the day's set when none was picked), so its question reads the same.
-  const answer = useDroneCardAnswer(layerId, openCard, audience, deck.data?.seed ?? seed);
-  useAnswerOverlay(map, collapsed ? null : (answer.data ?? null), deck.data?.photo.bounds ?? null);
+  const deck = useDroneDeck(layerId, audience, 0); // 0: the server picks the day's wording
+  // The answer is asked with the deck's own seed, so its question reads the same.
+  const answer = useDroneCardAnswer(layerId, openCard, audience, deck.data?.seed ?? 0);
+  // In Fields every plot found is on the land and in the list there, instead of the answer that is open. Nothing draws
+  // itself unasked: they come with the drawer and go with it.
+  const source = deck.data?.choices?.options.find((option) => option.selected);
+  const found = useDroneCardAnswer(
+    layerId,
+    inFields && deck.data && fieldAtWork !== 'line' && source?.id !== OWN_FIELDS ? 'field_outlines' : null,
+    audience,
+    deck.data?.seed ?? 0,
+  ).data;
+  // The plot whose card is open there, and whether its line is being moved.
+  const [plot, setPlot] = useState<{ number: number | null; moving: boolean }>({ number: null, moving: false });
+  const pickPlot = useCallback((number: number | null) => setPlot({ number, moving: false }), []);
+  useEffect(() => {
+    if (fieldInUse) pickPlot(null); // one piece of land at a time
+  }, [fieldInUse, pickPlot]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another photo has other plots
+  useEffect(() => pickPlot(null), [layerId, pickPlot]);
+  const land = useMemo(() => onLand(found ?? null, plot.moving ? plot.number : null), [found, plot]);
+  const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
+  useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
+  const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);
+  const open = inFields ? notOwn(found).find((row) => row.number === plot.number) : undefined;
+  const openName = open?.name ?? null;
+  const at = open && found?.overlay?.geojson.features.find((f) => f.properties?.number === open.number)?.properties;
+  const openAbout =
+    open && at && deck.data
+      ? `About Plot ${open.number}, a plot Ingabe found on the drone photo "${deck.data.photo.name}" (not a field I outlined; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
+      : null;
+  const [openLon, openLat] = at ? [Number(at.lon), Number(at.lat)] : [0, 0];
+  useEffect(() => {
+    onPlotPicked?.(openName && openAbout ? { name: openName, about: openAbout, at: [openLon, openLat] } : null);
+    return () => onPlotPicked?.(null);
+  }, [openName, openAbout, openLon, openLat, onPlotPicked]);
+  const movingPlot = Boolean(open && plot.moving);
+  useEffect(() => {
+    onPlotMoving?.(movingPlot);
+    return () => onPlotMoving?.(false);
+  }, [movingPlot, onPlotMoving]);
   // The one thing asked is what the photo shows: while an answer is drawn on it, the close-look bubbles are not.
-  useAnswerOnPhoto(!collapsed && Boolean(answer.data?.overlay), onAnswerOnPhoto);
+  useAnswerOnPhoto(!inFields && Boolean(drawn?.overlay), onAnswerOnPhoto);
+
+  const othersAsked = useOthersAsked(layerId && deck.data ? cardsBase(layerId) : null).data;
+  const asks = useMemo(
+    () =>
+      deck.data
+        ? [...deck.data.ask_sage, ...(othersAsked?.questions ?? []).map((q) => ({ label: q, prompt: about(deck.data.photo, q) }))]
+        : null,
+    [deck.data, othersAsked],
+  );
+  useEffect(() => {
+    onAsks?.(asks);
+    return () => onAsks?.(null);
+  }, [asks, onAsks]);
 
   // A photo the cards cannot read because its file does not name its bands: the reader is asked which is which.
   const bands = usePhotoBands(layerId, deck.error?.status === 422);
@@ -805,73 +947,118 @@ export function DroneCards({
   // A photo the cards cannot read for another reason (not a raster, too few bands) shows no panel.
   if (!layerId || (deck.error && [400, 404, 422].includes(deck.error.status) && !askBands)) return null;
 
-  const setCollapsedAndSave = (value: boolean) => {
-    setCollapsed(value);
-    writeCollapsed(COLLAPSED_KEY, value);
-  };
-
   const waiting = waitingOnPhoto(deck.data?.for_you ?? null);
+  const offered =
+    offer?.slot && deck.data
+      ? createPortal(
+          suggested(
+            deckQuestions(deck.data).answered,
+            offer.typed,
+            deck.data.for_you.map((card) => card.id),
+          ).map((card) => (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => {
+                offer.onTaken();
+                setOpenCard(card.id);
+                openTool?.('questions');
+              }}
+              className="min-h-11 cursor-pointer rounded-[12px] px-3.5 py-2 text-left text-[14px] leading-snug text-fg hover:bg-white/10 focus-visible:bg-white/10"
+            >
+              {card.question}
+            </button>
+          )),
+          offer.slot,
+        )
+      : null;
   return (
-    <CardsPanel
-      ariaLabel="Questions for this drone photo"
-      hideLabel="Hide the questions"
-      collapsed={collapsed}
-      collapsedLabel={waiting.label}
-      teasers={waiting.teasers}
-      onTeaser={(id) => {
-        setOpenCard(id);
-        setCollapsedAndSave(false);
-      }}
-      onCollapsedChange={setCollapsedAndSave}
-      historyOpen={historyOpen}
-      belowChatsButton={chatsHidden}
-    >
-      {deck.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Ingabe is looking at your photo…</p>}
-      {deck.error?.status === 409 && (
-        <p className="m-0 py-6 text-[15px] text-fg-soft">The photo is still being prepared. The questions will appear when it is ready.</p>
+    <>
+      {offered}
+      {found && !fieldInUse && (
+        <ToolSlot tool="fields">
+          <FoundLand
+            map={map}
+            layerId={layerId}
+            found={found}
+            title={source?.label ?? 'Found by Ingabe'}
+            all={allPlots}
+            onAll={setAllPlots}
+            lit={plots.lit}
+            onLight={plots.setLit}
+            picked={plot.number}
+            onPick={pickPlot}
+            onOpen={plots.open}
+            moving={plot.moving}
+            onMoving={(moving) => setPlot({ number: plot.number, moving })}
+            onAsk={(question) => onAskSage(`${openAbout} ${question}`)}
+          />
+        </ToolSlot>
       )}
-      {askBands && bands.data && <PhotoBandsForm layerId={layerId} bands={bands.data} />}
-      {deck.error && deck.error.status !== 409 && !askBands && <p className="m-0 py-6 text-[15px] text-caramel-hi">{deck.error.message}</p>}
-      {deck.data && !openCard && (
-        <DeckView
-          deck={deck.data}
-          photos={photos}
-          layerId={layerId}
-          onPickPhoto={(id) => {
-            setLayerId(id);
-            setOpenCard(null);
-          }}
-          onPickAudience={(role) => {
-            setAudience(role);
-            reader.save.mutate(role); // the role sticks: on the next photo, visit and in Sage's reports
-          }}
-          onOpen={setOpenCard}
-          onShuffle={() => setSeed(newSeed())}
-          onAskSage={onAskSage}
-        />
-      )}
-      {openCard && answer.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Working out the answer…</p>}
-      {openCard && answer.error && (
-        <div className="flex flex-col gap-3 py-4">
-          <p className="m-0 text-[15px] text-caramel-hi">{answer.error.message}</p>
-          <button
-            type="button"
-            onClick={() => setOpenCard(null)}
-            className="self-start text-[14px] font-semibold text-caramel cursor-pointer"
-          >
-            Back to the questions
-          </button>
-        </div>
-      )}
-      {openCard && answer.data && (
-        <AnswerView
-          answer={answer.data}
-          layerId={layerId}
-          onBack={() => setOpenCard(null)}
-          onGoTo={(lon, lat) => map?.flyTo({ center: [lon, lat], zoom: 18.5, offset: panelOffset(), duration: 900 })}
-          onAskSage={onAskSage}
-        />
-      )}
-    </CardsPanel>
+      <CardsPanel
+        ariaLabel="Answers for this drone photo"
+        hideLabel="Hide the answers"
+        collapsed={collapsed}
+        collapsedLabel={waiting.label}
+        teasers={waiting.teasers}
+        onTeaser={(id) => {
+          setOpenCard(id);
+          setCollapsed(false);
+        }}
+        onCollapsedChange={setCollapsed}
+        historyOpen={historyOpen}
+        belowChatsButton={chatsHidden}
+      >
+        {deck.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Ingabe is looking at your photo…</p>}
+        {deck.error?.status === 409 && (
+          <p className="m-0 py-6 text-[15px] text-fg-soft">The photo is still being prepared. The answers will appear when it is ready.</p>
+        )}
+        {askBands && bands.data && <PhotoBandsForm layerId={layerId} bands={bands.data} />}
+        {deck.error && deck.error.status !== 409 && !askBands && <Trouble className="py-6 text-[15px]">{deck.error.message}</Trouble>}
+        {deck.data && !openCard && (
+          <DeckView
+            deck={deck.data}
+            asks={asks ?? []}
+            photos={photos}
+            layerId={layerId}
+            onPickPhoto={(id) => {
+              setLayerId(id);
+              setOpenCard(null);
+            }}
+            onPickAudience={(role) => {
+              setAudience(role);
+              reader.save.mutate(role); // the role sticks: on the next photo, visit and in Sage's reports
+            }}
+            unfolded={unfolded}
+            onOpen={setOpenCard}
+            onUnfold={setUnfolded}
+            onAskSage={onAskSage}
+          />
+        )}
+        {openCard && answer.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Working out the answer…</p>}
+        {openCard && answer.error && (
+          <div className="flex flex-col gap-3 py-4">
+            <Trouble className="text-[15px]">{answer.error.message}</Trouble>
+            <button
+              type="button"
+              onClick={() => setOpenCard(null)}
+              className="self-start text-[14px] font-semibold text-caramel cursor-pointer"
+            >
+              All answers
+            </button>
+          </div>
+        )}
+        {openCard && answer.data && (
+          <AnswerView
+            answer={answer.data}
+            plots={plots}
+            layerId={layerId}
+            onBack={() => setOpenCard(null)}
+            onGoTo={(lon, lat) => map?.flyTo({ center: [lon, lat], zoom: 18.5, offset: panelOffset(), duration: 900 })}
+            onAskSage={onAskSage}
+          />
+        )}
+      </CardsPanel>
+    </>
   );
 }

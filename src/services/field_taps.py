@@ -38,7 +38,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 import numpy as np
 from affine import Affine
@@ -50,7 +50,7 @@ from scipy import ndimage
 from shapely.errors import ShapelyError
 from shapely.geometry import Point, Polygon, mapping, shape
 from shapely.validation import make_valid
-from shapely.ops import transform as reproject
+from shapely.ops import transform as reproject, unary_union
 
 from src.services import ground_area, photo_bands, stored_files
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
@@ -66,6 +66,8 @@ MAX_LINE_REACH_M = 500  # no corner of a hand-moved line may lie further than th
 MAX_MOVED_HA = 2.0  # a hand-moved outline larger than this is refused: about three times the largest field measured
 MAX_TURNED_DOWN_ROWS = 2000  # turned-down taps kept in full; older ones stay in the count only
 MAX_LINE_POINTS = 600  # a hand-moved line with more points than this is refused
+OWN_LAND = 0.2  # of an outline outside every other field: with less than this, the land is another field's
+SAME_EDGE = 0.05  # of an outline, shared with a neighbour: up to this, two lines drawn along one edge, and nothing to say
 SAME_OUTLINE = 0.9  # two choices that overlap this much are one outline shown twice; the later one is dropped
 EDGE_CHOICE_M = 120.0  # a first-tap choice with this much of itself on the window's border is left out (Test 76)
 SIMPLIFY_M = 0.25  # about two pixels of a window: corners stay, the staircase of pixels goes
@@ -288,8 +290,8 @@ COVER_BATCH = 20  # fields measured between two writes of the record, in the bac
 COVER_RETRY_S = 300  # after a photo could not be read, wait this long before trying again
 COVER_KEEP_WAIT_S = 2.0  # a keep waits this long for its turn to read the photo; past it, the background job measures
 COVER_NOT_CHECKED = (
-    "Not measured on this photo yet: the colour rule was checked on one photo, and how green leaves look depends "
-    "on the camera and the day."
+    "Green cover is not measured on this photo yet: the colour rule was checked on one photo, and how green leaves look "
+    "depends on the camera and the day."
 )
 COVER_MEASURED = (
     "Green cover is the share of the field's ground under living green plants of any kind, crop and weeds alike: "
@@ -523,41 +525,70 @@ async def outlines(s3: Any, bucket: str, photo_key: str, taps: Sequence[Tap],
     return (await outlines_and_left_out(s3, bucket, photo_key, taps, pick))[0]
 
 
-def moved_line(ring: Sequence[Sequence[float]], first_tap: Tap) -> dict[str, Any]:
-    """An outline whose line the reader moved by hand, as {"geometry", "area_ha", "tidied"}: `ring` is its corners
-    as (longitude, latitude), closed or not. A line that crosses itself is tidied here (`tidied` true, and the
-    geometry is the tidied one, which the screen then draws). TapError when nothing around the first tap is left."""
+def _hand_line(ring: Sequence[Sequence[float]], near: Any, too_far: str,
+               the_field: Callable[[list[Polygon]], Optional[Polygon]]) -> tuple[Polygon, bool]:
+    """(the outline a person's corners make, whether it had to be tidied). `ring`: the corners as (longitude,
+    latitude), closed or not. Each must be a real place, not far from `near` (TapError with `too_far`): a hand-moved
+    line adjusts an outline, it does not draw a new one somewhere else."""
     points = [(float(p[0]), float(p[1])) for p in ring]
-    # A corner must be a real place, near the tapped field: a hand-moved line adjusts an outline, it does not
-    # draw a new one somewhere else.
+    west, south, east, north = near.bounds
     reach_lat = MAX_LINE_REACH_M / 111_000
-    reach_lon = reach_lat / max(math.cos(math.radians(first_tap.lat)), 0.01)
+    reach_lon = reach_lat / max(math.cos(math.radians(south)), 0.01)
     for lon, lat in points:
         if not (math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90):
             raise TapError("A corner of the outline is not a place on the map.")
-        if abs(lon - first_tap.lon) > reach_lon or abs(lat - first_tap.lat) > reach_lat:
-            raise TapError(f"A corner is more than {MAX_LINE_REACH_M} m from the spot you tapped. Start again with a new tap.")
+        if not (west - reach_lon <= lon <= east + reach_lon and south - reach_lat <= lat <= north + reach_lat):
+            raise TapError(too_far)
     if len(points) > 1 and points[0] == points[-1]:
         points = points[:-1]
     if not 3 <= len(points) <= MAX_LINE_POINTS:
         raise TapError(f"An outline needs between 3 and {MAX_LINE_POINTS} corners.")
     polygon = Polygon(points)
-    tap = Point(first_tap.lon, first_tap.lat)
-    tidied = not polygon.is_valid
-    if tidied:
-        # A pulled line can slip a hair past its neighbour at a tight bend and make a loop too small to see. That
-        # is the tool's doing, not the reader's: the loops are cut away and the piece around the first tap is the
-        # field. The reader is never asked to repair a crossing.
-        pieces = [g for g in getattr(make_valid(polygon), "geoms", [make_valid(polygon)]) if isinstance(g, Polygon)]
-        polygon = next((Polygon(g.exterior) for g in pieces if g.contains(tap)), Polygon())
-    if polygon.is_empty or polygon.area == 0 or not polygon.contains(tap):
-        raise TapError("The outline no longer covers the spot you first tapped. Use Undo last.")
+    if polygon.is_valid:
+        return polygon, False
+    # A pulled line can slip a hair past its neighbour at a tight bend and make a loop too small to see. That is the
+    # tool's doing, not the reader's: the loops are cut away and one piece is the field. The reader is never asked to
+    # repair a crossing.
+    valid = make_valid(polygon)
+    pieces = [Polygon(g.exterior) for g in getattr(valid, "geoms", [valid]) if isinstance(g, Polygon)]
+    return the_field(pieces) or Polygon(), True
+
+
+def _hand_measured(polygon: Polygon, tidied: bool, most_ha: float, not_its_own: Any = None) -> dict[str, Any]:
     if len(polygon.exterior.coords) - 1 > MAX_LINE_POINTS:
         raise TapError(f"An outline needs between 3 and {MAX_LINE_POINTS} corners.")
-    area_ha = round(ground_area.area_ha(polygon), 3)
-    if area_ha > MAX_MOVED_HA:
-        raise TapError(f"A hand-moved outline can be at most {MAX_MOVED_HA:g} ha; this one is {area_ha:g} ha.")
+    area_ha = round(ground_area.area_ha(polygon if not_its_own is None else polygon.difference(not_its_own)), 3)
+    if area_ha > most_ha:
+        raise TapError(f"A hand-moved outline can be at most {most_ha:g} ha; this one is {area_ha:g} ha.")
     return {"geometry": mapping(polygon), "area_ha": area_ha, "tidied": tidied}
+
+
+def moved_line(ring: Sequence[Sequence[float]], first_tap: Tap) -> dict[str, Any]:
+    """The line of an outline that is not kept yet, moved by hand, as {"geometry", "area_ha", "tidied"}: `ring` is its
+    corners. A line that crosses itself is tidied here (`tidied` true, and the geometry is the tidied one, which the
+    screen then draws). TapError when nothing around the first tap is left."""
+    tap = Point(first_tap.lon, first_tap.lat)
+    polygon, tidied = _hand_line(
+        ring, tap, f"A corner is more than {MAX_LINE_REACH_M} m from the spot you tapped. Start again with a new tap.",
+        lambda pieces: next((g for g in pieces if g.contains(tap)), None))
+    if polygon.is_empty or polygon.area == 0 or not polygon.contains(tap):
+        raise TapError("The outline no longer covers the spot you first tapped. Use Undo last.")
+    return _hand_measured(polygon, tidied, MAX_MOVED_HA)
+
+
+def redrawn_line(ring: Sequence[Sequence[float]], was: dict[str, Any]) -> dict[str, Any]:
+    """The line of a field or plot already on the map, moved by hand to where its edge is; `was` is its outline before.
+    As moved_line, but no spot has to stay inside it: an outline that joins two fields can be drawn in to either. It
+    must still share ground with the outline before, and may be at most twice as large when that one is large. Another
+    field that lies inside it (a hole in `was`) is no part of its size."""
+    before = make_valid(shape(was))
+    polygon, tidied = _hand_line(ring, before, f"A corner is more than {MAX_LINE_REACH_M} m from the field. Use Undo last.",
+                                 lambda pieces: max(pieces, key=lambda g: g.area, default=None))
+    if polygon.is_empty or polygon.intersection(before).area == 0:
+        raise TapError("The line no longer touches the field it belongs to. Use Undo last.")
+    inside = unary_union([Polygon(hole) for g in getattr(before, "geoms", [before]) if isinstance(g, Polygon)
+                          for hole in g.interiors])
+    return _hand_measured(polygon, tidied, max(MAX_MOVED_HA, round(2 * ground_area.area_ha(before), 1)), inside)
 
 
 def _overlap(a: dict[str, Any], b: dict[str, Any]) -> float:
@@ -662,10 +693,12 @@ async def _fill_green_cover(s3: Any, bucket: str, photo_key: str, layer_id: str,
             async with _cover_work:
                 covers = await asyncio.to_thread(
                     green_covers, cog_url, [(row["id"], row["geometry"], row.get("area_ha", 0.0)) for row in todo])
+            measured = {row["id"]: row["geometry"] for row in todo}
             async with _lock(photo_key, layer_id):  # a keep or remove meanwhile is not lost
                 rows, following = await _kept_record(s3, bucket, photo_key, layer_id)
                 for row in rows:
-                    if row["id"] in covers and _cover_missing(row):
+                    # a figure read inside a line that was moved meanwhile is not the field's
+                    if row["id"] in covers and _cover_missing(row) and row["geometry"] == measured[row["id"]]:
                         row["green_cover"] = _stamped(covers[row["id"]])
                 await _store_kept(s3, bucket, photo_key, layer_id, rows, following)
     except Exception:
@@ -689,28 +722,82 @@ def _start_fill(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: st
     return True
 
 
-async def keep(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: Sequence[Tap], pick: int,
+def _take_line(row: dict[str, Any], own: dict[str, Any]) -> None:
+    """Put a person's line (moved_line, redrawn_line) in a field's record. The model's own outline, when there was one,
+    stays beside it."""
+    if not row.get("by_hand") and "geometry" in row:
+        row.update(model_geometry=row["geometry"], model_area_ha=row["area_ha"])
+    row.update(by_hand=True, **own)
+    if "model_geometry" in row:
+        row["model_overlap"] = _overlap(row["model_geometry"], own["geometry"])
+
+
+def _end_where_others_begin(row: dict[str, Any], others: Sequence[dict[str, Any]]) -> Optional[int]:
+    """Cut a field's outline where the other fields begin, so that no land is in two: two lines drawn along one edge then
+    meet exactly there. A field is one piece of land, so of an outline that another field lies across the largest piece is
+    kept. The number of the field it was cut by when it lost more than the hair's breadth two such lines differ by, to
+    say so; TapError when hardly any of the land is left to it."""
+    outline = make_valid(shape(row["geometry"]))
+    lat = outline.representative_point().y
+    drawn = ground_area.in_metres(outline, lat)
+    fields = {other["number"]: ground_area.in_metres(make_valid(shape(other["geometry"])), lat) for other in others}
+    shared = {number: drawn.intersection(field).area for number, field in fields.items()}
+    on = [number for number, area in shared.items() if area >= 0.1]  # square metres: less is only rounding
+    if not on:
+        return None
+    most = max(on, key=lambda number: shared[number])
+    left = ground_area.beside(drawn, [fields[number] for number in on])
+    if not left or left[0].area < OWN_LAND * drawn.area:
+        raise TapError(f"This land is in Field {most} already. Move that field's line first, or remove it.")
+    cut = ground_area.in_degrees(left[0], lat)
+    row.update(geometry=mapping(cut), area_ha=round(ground_area.area_ha(cut), 3))
+    row.pop("green_cover", None)  # it was read inside the line as it was drawn; it is read again in the background
+    return most if drawn.area - left[0].area >= SAME_EDGE * drawn.area else None
+
+
+async def move_line(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str,
+                    ring: Sequence[Sequence[float]], user_id: str) -> Optional[dict[str, Any]]:
+    """Move a kept field's line by hand to its true edge; None when there is no such field. It keeps its number, its
+    name and everything people said of it. What was measured inside the old line goes: its green cover is measured
+    again in the background, and its plants are counted again."""
+    async with _lock(photo_key, layer_id):
+        rows, following = await _kept_record(s3, bucket, photo_key, layer_id)
+        row = next((r for r in rows if r["id"] == outline_id), None)
+        if row is None:
+            return None
+        _take_line(row, await asyncio.to_thread(redrawn_line, ring, row["geometry"]))
+        cut_by = await asyncio.to_thread(_end_where_others_begin, row, [r for r in rows if r is not row])
+        row.update(centre=_centre(row["geometry"]), moved_by=user_id,
+                   moved_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        row.pop("green_cover", None)
+        await _store_kept(s3, bucket, photo_key, layer_id, rows, following)
+    return row if cut_by is None else {**row, "cut_by": cut_by}
+
+
+async def keep(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: Sequence[Tap], pick: Optional[int],
                user_id: str, moved: Optional[Sequence[Sequence[float]]] = None,
                cog_url: Optional[str] = None) -> dict[str, Any]:
     """Keep the outline these taps and this pick give (computed again here). TapError when they give none.
     With `moved`, the reader's hand-moved line is kept instead, marked "by_hand", next to the model's own outline
-    and how much the two overlap, so hand-moved outlines are never counted as the model's. With `cog_url`, on a
+    and how much the two overlap, so hand-moved outlines are never counted as the model's. With `moved` and no pick,
+    the reader drew the field themselves around their tap: there is no outline of the model's. With `cog_url`, on a
     photo the green rule was checked on, the field's green cover is measured and kept with it; if the photo cannot
     be read the field is kept all the same and its cover is measured later, in the background."""
-    if pick not in (0, 1, 2):
+    if pick not in (0, 1, 2) and (pick is not None or moved is None):
         raise TapError("Pick one of the outlines before keeping it.")
-    found = [o for o in await outlines(s3, bucket, photo_key, taps, pick if len(taps) > 1 else None)
-             if o["choice"] == pick]
-    if not found:
-        raise TapError("There is no such outline for these taps.")
-    row = {"id": uuid.uuid4().hex[:12], "geometry": found[0]["geometry"], "area_ha": found[0]["area_ha"],
+    row: dict[str, Any] = {}
+    if pick is not None:
+        found = [o for o in await outlines(s3, bucket, photo_key, taps, pick if len(taps) > 1 else None)
+                 if o["choice"] == pick]
+        if not found:
+            raise TapError("There is no such outline for these taps.")
+        row = {"geometry": found[0]["geometry"], "area_ha": found[0]["area_ha"]}
+    row = {"id": uuid.uuid4().hex[:12], **row,
            "taps": [{"lon": t.lon, "lat": t.lat, "add": t.add} for t in taps], "pick": pick,
            "corrections": len(taps) - 1, "by_hand": False, "kept_by": user_id,
            "kept_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if moved is not None:
-        own = await asyncio.to_thread(moved_line, moved, taps[0])
-        row.update(by_hand=True, model_geometry=row["geometry"], model_area_ha=row["area_ha"],
-                   model_overlap=_overlap(row["geometry"], own["geometry"]), **own)
+        _take_line(row, await asyncio.to_thread(moved_line, moved, taps[0]))
     if cog_url is not None and await cover_checked(s3, bucket, photo_key):
         try:  # not behind a whole background batch: past a short wait the field is kept and measured later
             await asyncio.wait_for(_cover_work.acquire(), COVER_KEEP_WAIT_S)
@@ -727,9 +814,10 @@ async def keep(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: Sequen
         rows, number = await _kept_record(s3, bucket, photo_key, layer_id)
         if len(rows) >= MAX_KEPT_FIELDS:
             raise TapError(f"This photo already has {MAX_KEPT_FIELDS} outlined fields. Remove one to keep another.")
+        cut_by = await asyncio.to_thread(_end_where_others_begin, row, rows)
         row.update(number=number, centre=_centre(row["geometry"]))
         await _store_kept(s3, bucket, photo_key, layer_id, rows + [row], number + 1)
-    return row
+    return row if cut_by is None else {**row, "cut_by": cut_by}
 
 
 async def remove(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str) -> bool:
@@ -746,11 +834,10 @@ async def remove(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id
 MAX_NAME = 40  # letters of a field's own name
 
 
-async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str,
-                     name: str) -> Optional[dict[str, Any]]:
-    """Give a kept field the farm's own name for it ("Block A"), or take the name off with an empty one; None when
-    there is no such field. The field keeps its number: the name is said with it, never in its place. A name needs
-    a letter, since a bare number would read as another field's number."""
+def clean_name(name: str) -> str:
+    """The farm's own name for a field or a plot, as it is kept ("" takes the name off); TapError when it cannot be one.
+    A name is said with the number, never in its place. It needs a letter, since a bare number would read as another
+    field's number."""
     name = unicodedata.normalize("NFKC", name)
     if any(unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs") and not ch.isspace() and ch not in "\u200c\u200d"
            for ch in name):
@@ -767,15 +854,28 @@ async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, outlin
             raise TapError("A name cannot read like a measurement (ha, m², %, plants, cover).")
         if any(ch in clean for ch in "=+@·\"'()[]{}<>:;") or clean[0] == "-":
             raise TapError("Use letters, numbers, spaces and hyphens in a name.")
+    return clean
+
+
+def refuse_taken(name: str, named: Iterable[tuple[str, str]]) -> None:
+    """TapError when another piece of land has this name, in capitals or not. `named`: what each is called by number, and
+    its name."""
+    whose = next((called for called, own in named if name and own.casefold() == name.casefold()), None)
+    if whose is not None:
+        raise TapError(f"{whose} already has this name.")
+
+
+async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str,
+                     name: str) -> Optional[dict[str, Any]]:
+    """Give a kept field the farm's own name for it ("Block A"), or take the name off with an empty one (clean_name);
+    None when there is no such field."""
+    clean = clean_name(name)
     async with _lock(photo_key, layer_id):
         rows, following = await _kept_record(s3, bucket, photo_key, layer_id)
         row = next((r for r in rows if r["id"] == outline_id), None)
         if row is None:
             return None
-        twin = next((r for r in rows if r is not row and clean and str(r.get("name", "")).casefold() == clean.casefold()),
-                    None)
-        if twin is not None:
-            raise TapError(f"Field {twin['number']} already has this name.")
+        refuse_taken(clean, ((f"Field {r['number']}", r["name"]) for r in rows if r is not row and r.get("name")))
         if clean:
             row["name"] = clean
         else:
@@ -822,24 +922,24 @@ async def turn_down(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: S
 
 
 def shown(row: dict[str, Any]) -> dict[str, Any]:
-    """A kept field as a screen is given it: who kept it stays in the record and is not shown to a viewer."""
-    return {k: v for k, v in row.items() if k != "kept_by"}
+    """A kept field as a screen is given it: who kept it and who moved its line stay in the record and are not shown to
+    a viewer."""
+    return {k: v for k, v in row.items() if k not in ("kept_by", "moved_by")}
 
 
 async def state(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: Optional[str] = None) -> dict[str, Any]:
-    """What the screen needs before the first tap. Reads only: on a photo the green rule was not checked on every
-    field says so and no stored figure is shown; on one it was, fields still without a figure are measured in the
+    """What the screen needs before the first tap. Reads only: on a photo the green rule was not checked on, no field
+    shows a figure and "cover_measured" says why, once; on one it was, fields still without a figure are measured in the
     background (with `cog_url`) and "cover_filling" says a job is running, so the screen asks again."""
     prepared = await grid(s3, bucket, photo_key)
     rows = await kept(s3, bucket, photo_key, layer_id) if prepared else []
-    filling = False
-    if rows and not await cover_checked(s3, bucket, photo_key):
-        rows = [{**row, "green_cover": _not_measured(COVER_NOT_CHECKED)} for row in rows]
-    elif rows:
-        missing = [row for row in rows if _cover_missing(row)]
-        rows = [{k: v for k, v in row.items() if k != "green_cover"} if _cover_missing(row) else row for row in rows]
-        filling = bool(missing) and cog_url is not None and _start_fill(s3, bucket, photo_key, layer_id, cog_url)
+    checked = prepared is not None and await cover_checked(s3, bucket, photo_key)
+    missing = checked and any(_cover_missing(row) for row in rows)
+    rows = [row if checked and not _cover_missing(row) else {k: v for k, v in row.items() if k != "green_cover"}
+            for row in rows]
+    filling = missing and cog_url is not None and _start_fill(s3, bucket, photo_key, layer_id, cog_url)
     return {"prepared": prepared is not None, "windows": len(prepared.windows) if prepared else 0,
-            "max_corrections": MAX_CORRECTIONS, "measured": MEASURED, "cover_measured": COVER_MEASURED,
+            "max_corrections": MAX_CORRECTIONS, "measured": MEASURED,
+            "cover_measured": COVER_MEASURED if checked else COVER_NOT_CHECKED,
             "kept": [shown(row) for row in rows], "cover_filling": filling,
             "turned_down": (await _turned_down_record(s3, bucket, photo_key, layer_id))[1] if prepared else 0}

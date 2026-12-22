@@ -165,7 +165,7 @@ async def create_raster_h3_context_layer(
         persisted_layer = await render_h3_risk_layer(
             result,
             meta=meta,
-            layer_name=f"Raster Context - {row['name']}",
+            layer_name=f"Hexagon view of {row['name']}",
             render_3d=args.render_3d,
             bounds=result.get("bbox"),
             analysis_kind="raster_h3_context",

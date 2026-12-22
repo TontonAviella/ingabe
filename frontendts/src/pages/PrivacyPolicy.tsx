@@ -2,7 +2,7 @@ export default function PrivacyPolicy() {
   return (
     <div className="max-w-3xl mx-auto p-8 prose dark:prose-invert">
       <h1>Privacy Policy</h1>
-      <p className="text-sm text-muted-foreground">Last updated: October 2026</p>
+      <p className="text-sm text-muted-foreground">Last updated: December 2026</p>
 
       <h2>1. Who We Are</h2>
       <p>
@@ -23,12 +23,13 @@ export default function PrivacyPolicy() {
       </p>
       <h3>Chat Messages</h3>
       <p>
-        Conversations with the AI assistant (Sage) are stored to maintain chat history within your projects. Messages are sent through
-        OpenRouter to the AI model that answers them (currently NVIDIA Nemotron) and are subject to{' '}
-        <a href="https://openrouter.ai/privacy" target="_blank" rel="noopener noreferrer">
-          OpenRouter's privacy policy
-        </a>{' '}
-        and the model provider's terms.
+        Conversations with the AI assistant (Sage) are stored to maintain chat history within your projects. To answer you, your messages
+        and what Sage reads from your map are sent to Anthropic, whose AI model Claude writes the answer. Documents you add may be sent
+        there to be read, and a piece of a photo is sent there when you ask for a close look at it. What is sent is subject to{' '}
+        <a href="https://www.anthropic.com/legal/commercial-terms" target="_blank" rel="noopener noreferrer">
+          Anthropic's commercial terms
+        </a>
+        .
       </p>
       <h3>Usage Analytics</h3>
       <p>We use privacy-friendly analytics to understand how the platform is used. We do not sell your data to third parties.</p>
@@ -45,13 +46,16 @@ export default function PrivacyPolicy() {
       <p>We share data with:</p>
       <ul>
         <li>
-          <strong>OpenRouter</strong> — chat messages for AI processing
+          <strong>Anthropic</strong>: chat messages, documents and pieces of photos, as described above, for AI processing
         </li>
         <li>
-          <strong>WorkOS</strong> — authentication provider
+          <strong>WorkOS</strong>: authentication provider
         </li>
         <li>
-          <strong>Cloud infrastructure</strong> — hosting providers for storage and compute
+          <strong>PostHog</strong>: usage analytics, such as which pages and buttons are used
+        </li>
+        <li>
+          <strong>Cloud infrastructure</strong>: hosting providers for storage and compute
         </li>
       </ul>
       <p>We do not sell personal data.</p>

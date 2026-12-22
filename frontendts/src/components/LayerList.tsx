@@ -1,25 +1,26 @@
 import { apiFetch } from '@mundi/ee';
-import { useMutation } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, FileText, Plus, SignalLow, Upload } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { FileText, Map as MapIcon, Mountain, Plus, SignalLow, Upload } from 'lucide-react';
 import { Map as MLMap } from 'maplibre-gl';
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ReadyState } from 'react-use-websocket';
 import { toast } from 'sonner';
-
+import { BackgroundPicker } from '@/components/BackgroundPicker';
 import EditableTitle from '@/components/EditableTitle';
 import { LayerListItem } from '@/components/LayerListItem';
+import { PhotoDay } from '@/components/PhotoDay';
 import { ShareProject } from '@/components/ShareProject';
 import UploadDocument from '@/components/UploadDocument';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { sendJson } from '@/lib/apiJson';
+import { useMayEdit } from '@/lib/mayEdit';
 import { serverError } from '@/lib/serverError';
 import type { PaintOverrides } from '../hooks/useLayerPaintOverrides';
 import type { ErrorEntry } from '../lib/frontend-types';
 import type { EphemeralAction, MapData, MapLayer, MapProject } from '../lib/types';
-import { useInDrawer } from './MapDrawer';
+import { drawerPadding, useInDrawer } from './MapDrawer';
 
 interface UploadingFile {
   id: string;
@@ -28,6 +29,13 @@ interface UploadingFile {
   status: 'uploading' | 'completed' | 'error';
   phase?: string;
   error?: string;
+}
+
+/** What the map shows besides its layers: the borders, the hills, and what lies under the farm. */
+export interface GroundChoices {
+  borders: [on: boolean, set: (on: boolean) => void];
+  hills: [on: boolean, set: (on: boolean) => void];
+  background: React.ComponentProps<typeof BackgroundPicker>;
 }
 
 interface LayerListProps {
@@ -42,9 +50,6 @@ interface LayerListProps {
   setSelectedLayer: (layer: MapLayer | null) => void;
   updateMapData: () => void;
   layerSymbols: { [layerId: string]: JSX.Element };
-  zoomHistory: Array<{ bounds: [number, number, number, number] }>;
-  zoomHistoryIndex: number;
-  setZoomHistoryIndex: React.Dispatch<React.SetStateAction<number>>;
   uploadingFiles?: UploadingFile[];
   hiddenLayerIDs: string[];
   toggleLayerVisibility: (layerId: string) => void;
@@ -53,6 +58,7 @@ interface LayerListProps {
   paintOverrides?: PaintOverrides;
   onLayerOpacityChange?: (layerId: string, opacity: number) => void;
   onLayerColorChange?: (layerId: string, color: string) => void;
+  ground: GroundChoices;
 }
 
 const LayerList: React.FC<LayerListProps> = ({
@@ -67,9 +73,6 @@ const LayerList: React.FC<LayerListProps> = ({
   setSelectedLayer,
   updateMapData,
   layerSymbols,
-  zoomHistory,
-  zoomHistoryIndex,
-  setZoomHistoryIndex,
   uploadingFiles,
   hiddenLayerIDs,
   toggleLayerVisibility,
@@ -78,6 +81,7 @@ const LayerList: React.FC<LayerListProps> = ({
   paintOverrides,
   onLayerOpacityChange,
   onLayerColorChange,
+  ground,
 }) => {
   const navigate = useNavigate();
 
@@ -97,16 +101,16 @@ const LayerList: React.FC<LayerListProps> = ({
     if (layerDetails.type === 'raster') {
       return (
         <div
-          className="w-4 h-4 rounded-sm border border-gray-500 flex-shrink-0"
+          className="w-4 h-4 rounded-sm border border-line flex-shrink-0"
           style={{ background: 'linear-gradient(135deg, #4a3326 0%, #a86c35 50%, #e9b987 100%)' }}
-          title="Raster layer"
+          title="Photo"
         />
       );
     }
     if (layerDetails.type === 'point_cloud') {
       return (
         <div className="w-4 h-4 flex items-center justify-center flex-shrink-0">
-          <div className="w-2 h-2 rounded-full bg-cyan-400 shadow-sm" title="Point cloud layer" />
+          <div className="w-2 h-2 rounded-full bg-kivu shadow-sm" title="Point cloud layer" />
         </div>
       );
     }
@@ -124,15 +128,27 @@ const LayerList: React.FC<LayerListProps> = ({
       if (geometryType.includes('line')) {
         return (
           <div className="w-4 h-4 flex items-center flex-shrink-0" title="PostGIS line layer">
-            <div className="h-0.5 w-full rounded-full bg-red-400" />
+            <div className="h-0.5 w-full rounded-full bg-bad" />
           </div>
         );
       }
     }
     // Vector layer — symbol not yet loaded, show neutral placeholder
-    return <div className="w-4 h-4 rounded-sm bg-gray-600 opacity-60 flex-shrink-0" title="Vector layer" />;
+    return <div className="w-4 h-4 rounded-sm bg-fg-subtle opacity-60 flex-shrink-0" title="Shapes" />;
   };
   const [showUploadDocDialog, setShowUploadDocDialog] = useState(false);
+
+  const client = useQueryClient();
+  const putBack = async (mapId: string, layerId: string) => {
+    try {
+      await sendJson(`/api/maps/${mapId}/layer/${layerId}`, 'PUT', {});
+      await client.invalidateQueries({ queryKey: ['project', project.id, 'map', mapId] });
+      await client.invalidateQueries({ queryKey: ['mapStyle', mapId] });
+    } catch (err) {
+      console.error('Error putting a layer back:', err);
+      toast.error("Couldn't put the layer back. Try again.", { action: { label: 'Try again', onClick: () => putBack(mapId, layerId) } });
+    }
+  };
 
   const renameMutation = useMutation({
     mutationFn: async ({ layerId, newName }: { layerId: string; newName: string }) => {
@@ -161,28 +177,33 @@ const LayerList: React.FC<LayerListProps> = ({
   });
 
   const inDrawer = useInDrawer();
+  const mayEdit = useMayEdit();
   return (
     <Card
       className={
         inDrawer
-          ? 'w-full gap-2 rounded-xl border border-line bg-panel py-2'
+          ? '-mx-1 w-auto gap-2 border-0 bg-transparent py-0 shadow-none'
           : 'absolute top-4 left-4 max-h-[60vh] overflow-auto py-2 rounded-xl border border-line bg-panel gap-2 max-w-72 w-full'
       }
     >
-      <CardHeader className="px-2">
-        <CardTitle className="text-base flex justify-between items-center gap-2">
-          <div className="flex items-center gap-2">
-            {isInConversation && readyState !== ReadyState.OPEN && (
-              <span role="status" aria-label="Reconnecting to Sage" title="Reconnecting to Sage" className="text-bad">
-                <SignalLow className="h-4 w-4" aria-hidden="true" />
-              </span>
-            )}
-            <EditableTitle projectId={currentMapData.project_id} title={project?.title} placeholder="Untitled map" />
-            {currentMapData.project_id && <ShareProject projectId={currentMapData.project_id} />}
-          </div>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="px-0">
+      {/* with the drawer the name and Share are on the map (MapHeader), and the connection is said where Sage is asked */}
+      {!inDrawer && (
+        <CardHeader className="px-2">
+          <CardTitle className="text-base flex justify-between items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {isInConversation && readyState !== ReadyState.OPEN && (
+                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-normal text-warn">
+                  <SignalLow className="size-4" aria-hidden="true" />
+                  Reconnecting…
+                </span>
+              )}
+              <EditableTitle projectId={currentMapData.project_id} title={project?.title} placeholder="Untitled map" />
+              {currentMapData.project_id && <ShareProject projectId={currentMapData.project_id} />}
+            </div>
+          </CardTitle>
+        </CardHeader>
+      )}
+      <CardContent className="flex flex-col gap-2 px-0">
         {(currentMapData.layers?.length ?? 0) > 0 ? (
           <ul className="text-sm">
             {(currentMapData.layers ?? []).map((layerDetails: MapLayer) => {
@@ -191,8 +212,9 @@ const LayerList: React.FC<LayerListProps> = ({
               const num_highlighted = 0;
 
               // The picture beside the name already says what kind of layer it is; shapes show how many there are.
+              const counted = String(layerDetails.feature_count ?? '');
               const normalText =
-                layerDetails.type === 'raster' || layerDetails.type === 'point_cloud'
+                layerDetails.type === 'raster' || layerDetails.type === 'point_cloud' || layerDetails.name.split(' ').includes(counted) // "172 photos" says it already
                   ? undefined
                   : num_highlighted > 0
                     ? `${num_highlighted} / ${layerDetails.feature_count ?? '—'}`
@@ -206,7 +228,7 @@ const LayerList: React.FC<LayerListProps> = ({
 
               const getNameClassName = () => {
                 if (hiddenLayerIDs.includes(layerDetails.id)) {
-                  return 'line-through text-fg-muted';
+                  return 'text-fg-muted';
                 }
                 if (hasErrors) {
                   return 'text-bad';
@@ -231,19 +253,18 @@ const LayerList: React.FC<LayerListProps> = ({
                     isVisible={!hiddenLayerIDs.includes(layerDetails.id)}
                     title={errorTitle}
                     opacity={paintOverrides?.[layerDetails.id]?.opacity}
-                    onOpacityChange={onLayerOpacityChange}
+                    onOpacityChange={mayEdit ? onLayerOpacityChange : undefined}
                     currentColor={paintOverrides?.[layerDetails.id]?.color}
-                    onColorChange={layerDetails.type === 'vector' || layerDetails.type === 'postgis' ? onLayerColorChange : undefined}
+                    onColorChange={
+                      mayEdit && (layerDetails.type === 'vector' || layerDetails.type === 'postgis') ? onLayerColorChange : undefined
+                    }
                     onToggleVisibility={(layerId) => {
                       toggleLayerVisibility(layerId);
                     }}
-                    onRename={(layerId, newName) => {
-                      renameMutation.mutate({ layerId, newName });
-                    }}
+                    onRename={mayEdit ? (layerId, newName) => renameMutation.mutate({ layerId, newName }) : undefined}
                     dropdownActions={{
                       'zoom-to-layer': {
-                        label: 'Zoom to layer',
-                        disabled: false,
+                        label: 'Go to this layer',
                         action: async (layerId) => {
                           const layer = currentMapData.layers?.find((l) => l.id === layerId);
                           if (!layer) {
@@ -273,66 +294,72 @@ const LayerList: React.FC<LayerListProps> = ({
                                 [bounds[0], bounds[1]],
                                 [bounds[2], bounds[3]],
                               ],
-                              { padding: 50, animate: true },
+                              { padding: drawerPadding() ?? 50, animate: true },
                             );
                           } else {
-                            toast.info('This layer has no extent to zoom to.');
+                            toast.info('Ingabe does not know where this layer lies.');
                           }
                         },
                       },
-                      'view-attributes': {
-                        label: 'View attributes',
-                        disabled: false,
-                        action: (layerId) => {
-                          const layer = currentMapData.layers?.find((l) => l.id === layerId);
-                          if (!layer) {
-                            toast.error('Layer not found');
-                            return;
-                          }
-                          setSelectedLayer(layer);
-                          setShowAttributeTable(true);
-                        },
-                      },
-                      'delete-layer': {
-                        label: 'Delete layer',
-                        action: (layerId) => {
-                          apiFetch(`/api/maps/${currentMapData.map_id}/layer/${layerId}`, {
-                            method: 'DELETE',
-                            headers: { 'Content-Type': 'application/json' },
-                          })
-                            .then((response) => {
-                              if (response.ok) {
-                                return response.json();
-                              } else {
-                                throw new Error(`Failed to delete layer: ${response.statusText}`);
+                      // a photo or a point cloud has no table of shapes to open
+                      ...(layerDetails.type !== 'raster' &&
+                        layerDetails.type !== 'point_cloud' && {
+                          'view-attributes': {
+                            label: 'Open its table',
+                            action: (layerId) => {
+                              const layer = currentMapData.layers?.find((l) => l.id === layerId);
+                              if (!layer) {
+                                toast.error('Layer not found');
+                                return;
                               }
+                              setSelectedLayer(layer);
+                              setShowAttributeTable(true);
+                            },
+                          },
+                        }),
+                      ...(mayEdit && {
+                        'delete-layer': {
+                          label: 'Remove from this map',
+                          action: (layerId) => {
+                            apiFetch(`/api/maps/${currentMapData.map_id}/layer/${layerId}`, {
+                              method: 'DELETE',
+                              headers: { 'Content-Type': 'application/json' },
                             })
-                            .then((data) => {
-                              toast.success('Layer removed');
-                              // Navigate to the new child map if dag_child_map_id is present
-                              if (data.dag_child_map_id) {
-                                setTimeout(() => {
-                                  navigate(`/project/${project.id}/${data.dag_child_map_id}`);
-                                }, 1000);
-                              } else {
-                                // Fallback: reload the page
-                                window.location.reload();
-                              }
-                            })
-                            .catch((err) => {
-                              console.error('Error deleting layer:', err);
-                              toast.error("Couldn't remove the layer. Try again.");
-                            });
+                              .then((response) => {
+                                if (response.ok) {
+                                  return response.json();
+                                } else {
+                                  throw new Error(`Failed to delete layer: ${response.statusText}`);
+                                }
+                              })
+                              .then((data) => {
+                                // the map without it is a new version of this map; the one before still holds the layer
+                                navigate(`/project/${project.id}/${data.dag_child_map_id}`);
+                                toast(`“${data.layer_name}” is off this map`, {
+                                  duration: 12_000,
+                                  action: { label: 'Put it back', onClick: () => putBack(data.dag_child_map_id, layerId) },
+                                });
+                              })
+                              .catch((err) => {
+                                console.error('Error deleting layer:', err);
+                                toast.error("Couldn't remove the layer. Try again.");
+                              });
+                          },
                         },
-                      },
+                      }),
                     }}
-                  />
+                  >
+                    {/* a file of one value a pixel (heights, a health index) is no picture of a day */}
+                    {layerDetails.type === 'raster' && !layerDetails.metadata?.raster_value_stats_b1 && (
+                      <PhotoDay layerId={layerDetails.id} name={layerDetails.name} />
+                    )}
+                  </LayerListItem>
                 </li>
               );
             })}
           </ul>
         ) : (
-          <p className="text-sm text-fg-muted px-2">No layers yet</p>
+          <p className="text-sm text-fg-muted px-2">Nothing on this map yet.</p>
         )}
 
         {/* Upload Progress section */}
@@ -368,125 +395,67 @@ const LayerList: React.FC<LayerListProps> = ({
             </ul>
           </>
         )}
-      </CardContent>
-      <CardFooter className="flex justify-between items-center px-2">
-        <div className={`flex items-center gap-1 ${zoomHistory.length > 1 ? '' : 'invisible'}`}>
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="p-0.5 hover:cursor-pointer hover:bg-raised"
-                  aria-label="Previous place"
-                  disabled={zoomHistoryIndex <= 0}
-                  onClick={() => {
-                    if (zoomHistoryIndex > 0 && mapRef.current) {
-                      const newIndex = zoomHistoryIndex - 1;
-                      const historyItem = zoomHistory[newIndex];
-                      if (historyItem?.bounds && historyItem.bounds.length === 4) {
-                        const targetBounds = historyItem.bounds;
-                        mapRef.current.fitBounds(
-                          [
-                            [targetBounds[0], targetBounds[1]],
-                            [targetBounds[2], targetBounds[3]],
-                          ],
-                          { animate: true },
-                        );
-                        setZoomHistoryIndex(newIndex);
-                      } else {
-                        console.error('Previous zoom - invalid historyItem or bounds:', historyItem);
-                      }
-                    }
-                  }}
-                >
-                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>Previous place</p>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="p-0.5 hover:cursor-pointer hover:bg-raised"
-                  aria-label="Next place"
-                  disabled={zoomHistoryIndex >= zoomHistory.length - 1}
-                  onClick={() => {
-                    if (zoomHistoryIndex < zoomHistory.length - 1 && mapRef.current) {
-                      const newIndex = zoomHistoryIndex + 1;
-                      const historyItem = zoomHistory[newIndex];
-                      if (historyItem?.bounds && historyItem.bounds.length === 4) {
-                        const targetBounds = historyItem.bounds;
-                        mapRef.current.fitBounds(
-                          [
-                            [targetBounds[0], targetBounds[1]],
-                            [targetBounds[2], targetBounds[3]],
-                          ],
-                          { animate: true },
-                        );
-                        setZoomHistoryIndex(newIndex);
-                      } else {
-                        console.error('Next zoom - invalid historyItem or bounds:', historyItem);
-                      }
-                    }
-                  }}
-                >
-                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>Next place</p>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-        </div>
-        <div className="flex items-center gap-1">
-          <TooltipProvider>
-            <DropdownMenu>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="ghost" aria-label="Add data" className="p-0.5 hover:cursor-pointer hover:bg-raised">
-                      <Plus className="h-4 w-4" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>Add data</p>
-                </TooltipContent>
-              </Tooltip>
-              {/* MVP (Roger, 2026-10-05): drone files first, plus documents for Sage. Satellite data
+        {mayEdit && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2 text-left text-[14px] font-medium text-caramel hover:bg-white/[0.06] hover:text-caramel-hi"
+              >
+                <span className="flex size-5 items-center justify-center">
+                  <Plus className="size-4" aria-hidden="true" />
+                </span>
+                Add a photo or file
+              </button>
+            </DropdownMenuTrigger>
+            {/* MVP (Roger, 2026-10-05): drone files first, plus documents for Sage. Satellite data
                   comes through Sage; connectors for GIS teams (WFS, ESRI, PostGIS, Sheets) are not offered. */}
-              <DropdownMenuContent align="end" className="w-72">
-                <DropdownMenuItem onClick={openDropzone} className="cursor-pointer items-start">
-                  <Upload className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
-                  <span>
-                    <span className="block">Upload drone or map files</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Orthophoto (GeoTIFF), field shapes (KML, GeoJSON, zipped Shapefile) or points (CSV)
-                    </span>
+            <DropdownMenuContent align="start" className="w-72">
+              <DropdownMenuItem onClick={openDropzone} className="cursor-pointer items-start">
+                <Upload className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
+                <span>
+                  <span className="block">Upload drone or map files</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Orthophoto (GeoTIFF), field shapes (KML, GeoJSON, zipped Shapefile) or points (CSV)
                   </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setShowUploadDocDialog(true)} className="cursor-pointer items-start">
-                  <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
-                  <span>
-                    <span className="block">Add documents for Sage</span>
-                    <span className="block text-xs text-muted-foreground">PDF, Word, Excel, PowerPoint, text or CSV</span>
-                  </span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </TooltipProvider>
-        </div>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setShowUploadDocDialog(true)} className="cursor-pointer items-start">
+                <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
+                <span>
+                  <span className="block">Add a document for Sage</span>
+                  <span className="block text-xs text-muted-foreground">PDF, Word, Excel, PowerPoint, text or CSV</span>
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
 
         <UploadDocument isOpen={showUploadDocDialog} onClose={() => setShowUploadDocDialog(false)} projectId={project?.id} />
-      </CardFooter>
+
+        <div className="flex flex-col border-t border-line pt-2">
+          <LayerListItem
+            layerId="borders"
+            name="Borders"
+            normalText="district to village"
+            legendSymbol={<MapIcon className="size-4 text-fg-muted" aria-hidden="true" />}
+            isVisible={ground.borders[0]}
+            nameClassName={ground.borders[0] ? '' : 'text-fg-muted'}
+            onToggleVisibility={() => ground.borders[1](!ground.borders[0])}
+          />
+          <LayerListItem
+            layerId="hills"
+            name="Hills in 3D"
+            legendSymbol={<Mountain className="size-4 text-fg-muted" aria-hidden="true" />}
+            isVisible={ground.hills[0]}
+            nameClassName={ground.hills[0] ? '' : 'text-fg-muted'}
+            onToggleVisibility={() => ground.hills[1](!ground.hills[0])}
+          />
+        </div>
+        <div className="border-t border-line pt-3">
+          <BackgroundPicker {...ground.background} />
+        </div>
+      </CardContent>
     </Card>
   );
 };

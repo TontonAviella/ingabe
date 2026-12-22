@@ -13,7 +13,7 @@ export function IndustryTabs({ counts }: { counts: Partial<Record<IndustryKey, n
   if (!data || !data.can_choose || data.locked || data.industry === null) return null;
 
   return (
-    <div role="tablist" aria-label="Industry" className="flex flex-wrap justify-center gap-2">
+    <div role="tablist" aria-label="Industry" className="flex flex-wrap gap-2">
       {data.options.map((option) => {
         const current = option.key === data.industry;
         const busy = pending === option.key;

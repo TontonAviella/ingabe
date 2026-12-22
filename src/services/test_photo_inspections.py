@@ -3,6 +3,7 @@ Pillow as a camera writes it, DJI's XMP packet), storage keys, camera points. Mi
 
 import hashlib
 import io
+import json
 import time
 
 import pytest
@@ -408,3 +409,17 @@ def test_camera_points_are_small_while_the_whole_farm_is_in_view_unless_someone_
     sizes = [layer["paint"]["circle-radius"] for layer in layers]
     assert sizes[0][:3] == ["interpolate", ["linear"], ["zoom"]] and sizes[0][4] < 2 and sizes[1:] == [9, 6]
     assert layers[0]["paint"]["circle-color"] == "#e11"
+
+
+@pytest.mark.anyio
+async def test_a_projects_inspections_are_those_on_the_maps_it_shows_each_with_its_own_store():
+    own = f"{pi._STORAGE_ROOT}/P1/L1/"
+
+    class Rows:
+        async def fetch(self, sql, project_id):
+            assert "photo_inspection" in sql and project_id == "P1"
+            return [{"layer_id": "L1", "name": "Farm photos", "metadata": json.dumps({"photo_inspection": {"storage_prefix": own}})},
+                    # a record that names another layer's photos is not read as this one's
+                    {"layer_id": "L2", "name": "Copy", "metadata": {"photo_inspection": {"storage_prefix": own}}}]
+
+    assert await pi.on_shown_maps(Rows(), "P1") == [("L1", "Farm photos", own)]

@@ -1,6 +1,8 @@
 import type { GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
 import { drawerPadding } from '@/components/MapDrawer';
+import { Trouble } from '@/components/Trouble';
 import {
   type CheckedSquare,
   type CountChecked,
@@ -260,7 +262,7 @@ export function CountCheck({
   };
 
   const button = 'min-h-11 px-3 rounded-[12px] text-[13px] font-semibold cursor-pointer disabled:opacity-50 sm:min-h-9';
-  const plain = `${button} bg-panel-2 text-fg hover:bg-panel-3`;
+  const plain = `${button} bg-raised text-fg hover:bg-line`;
   const strong = `${button} bg-caramel text-panel hover:bg-caramel-hi`;
 
   return (
@@ -286,17 +288,12 @@ export function CountCheck({
       {stage === 'saved' && saved && (
         <>
           {saved.checked && saved.checked.parts > 1 && <p className="m-0 text-[13px] text-fg-soft">{saved.checked.said}</p>}
-          <details className="text-[12.5px] leading-snug text-fg-soft">
-            <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-9">What this tells you</summary>
-            <p className="m-0 mt-1">{saved.measured}</p>
-          </details>
+          <Fold label="What this tells you">
+            <p>{saved.measured}</p>
+          </Fold>
         </>
       )}
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
       <div className="flex flex-wrap items-center gap-2">
         {(stage === 'marking' || stage === 'saving') && (
           <>

@@ -1,16 +1,19 @@
 import { apiFetch } from '@mundi/ee';
 import type { Map as MLMap } from 'maplibre-gl';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FieldTaps } from '@/components/FieldTaps';
+import { FieldTaps, type FieldWork } from '@/components/FieldTaps';
 import { timing } from '@/components/MyCrop';
 import type { FieldPreparing, FieldTapState, KeptOutline, Tap } from '@/hooks/useFieldTaps';
+import { MayEdit } from '@/lib/mayEdit';
 import type { MapLayer } from '@/lib/types';
-import { byButton, byText, click, mount, unmountAll } from '@/test/dom';
+import { byButton, byText, click, findButton, mount, unmountAll } from '@/test/dom';
 
 // The server is a fake of src/routes/field_tap_routes.py, its rules copied from that file and
 // src/services/field_taps.py: one tap gives up to three outlines (choices 0, 1, 2); more taps need a pick and give
 // that one outline; a kept outline is computed from the taps and the pick; at most `max_corrections` corrections.
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
+vi.mock('sonner', () => ({ toast: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
 
 const LAYER = 'L1';
@@ -28,19 +31,31 @@ const square = (size: number): GeoJSON.Polygon => ({
   ],
 });
 
+/** Whether the boxes around two lines share land. */
+function meet(a: GeoJSON.Polygon, b: GeoJSON.Polygon) {
+  const [[w, s, e, n], [w2, s2, e2, n2]] = [a, b].map((line) => {
+    const [lons, lats] = [0, 1].map((i) => line.coordinates[0].map((c) => c[i]));
+    return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
+  });
+  return w < e2 && w2 < e && s < n2 && s2 < n;
+}
+
 function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial<FieldTapState> = {}) {
   const kept: KeptOutline[] = [];
+  /** The answer to a line just kept or moved: its field, and the one it was cut at. (The real one cuts the line there.) */
+  const answered = (row: KeptOutline) => {
+    const other = kept.find((k) => k !== row && meet(k.geometry, row.geometry));
+    return json({ ...row, ...(other && { cut_by: other.number }) });
+  };
   const asked: { taps: Tap[]; pick: number | null }[] = [];
   const turnedDown: { taps: Tap[]; pick: number | null; reason: string }[] = [];
-  const measured: { first_tap: Tap; moved: [number, number][] }[] = [];
+  const measured: { first_tap: Tap; was?: GeoJSON.Polygon; moved: [number, number][] }[] = [];
   // only my crop: what was asked, and the answers the server gives in turn (the last one is given again after that)
   const cropAsked: { url: string; crop: { lon: number; lat: number }[]; other: { lon: number; lat: number }[] }[] = [];
   const cropAnswers: { status?: number; body: unknown }[] = [];
   // check a square: what was asked, and the checks kept
   const checkAsked: { url: string; square?: [number, number]; shown?: string; wrong?: number[]; missed?: unknown[] }[] = [];
   const checks: { app: number; you: number; wrong: number; missed: number }[] = [];
-  // what the photo's own file says of its day, when the server has something to offer
-  let fileDay: { day: string | null; said: string } | null = null;
   const outlines = (taps: Tap[], pick: number | null) =>
     taps.length === 1
       ? [0, 1, 2].map((choice) => ({ choice, geometry: square(choice + 1), area_ha: 0.1 * (choice + 1) }))
@@ -60,15 +75,22 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
         cover_measured: 'Green cover is the share of the field under living green plants of any kind.',
         kept,
         turned_down: turnedDown.length,
-        file_day: fileDay,
         ...more,
       });
     if (url.endsWith('/moved-line')) {
       measured.push(body);
       // the fake's rules: a line pulled east of longitude 31.5 is refused, as the server refuses one that leaves the
-      // first tap outside; a line with a corner north of latitude -0.75 comes back tidied, as a crossed one does
+      // first tap outside, or no longer touches the field it was; a line with a corner north of latitude -0.75 comes back
+      // tidied, as a crossed one does
       if (body.moved.some((c: [number, number]) => c[0] > 31.5))
-        return json({ detail: 'The outline no longer covers the spot you first tapped. Use Undo last.' }, 422);
+        return json(
+          {
+            detail: body.was
+              ? 'The line no longer touches the field it belongs to. Use Undo last.'
+              : 'The outline no longer covers the spot you first tapped. Use Undo last.',
+          },
+          422,
+        );
       if (body.moved.some((c: [number, number]) => c[1] > -0.75)) return json({ area_ha: 0.33, geometry: square(3), tidied: true });
       return json({ area_ha: 0.42, geometry: { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] }, tidied: false });
     }
@@ -118,18 +140,34 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
       if (body.taps.length > 1 && body.pick === null) return json({ detail: 'Pick one of the outlines before correcting it.' }, 422);
       return json({ outlines: outlines(body.taps, body.pick) });
     }
+    if (url.endsWith('/line') && init?.method === 'PUT') {
+      const field = kept.find((k) => url.includes(`/kept/${k.id}/`)) as KeptOutline;
+      // the fake's rule: a line with a corner south of latitude -2.2 lies on another field's land
+      if (body.moved.some((c: [number, number]) => c[1] < -2.2))
+        return json({ detail: "This land is in Field 9 already. Move that field's line first, or remove it." }, 422);
+      field.geometry = { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] };
+      Object.assign(field, { area_ha: 0.42, by_hand: true });
+      return answered(field);
+    }
+    if (url.includes('/kept/') && init?.method === 'DELETE') {
+      const at = kept.findIndex((k) => url.endsWith(`/kept/${k.id}`));
+      if (at < 0) return json({ detail: 'No such kept outline on this photo' }, 404);
+      return json({ removed: kept.splice(at, 1)[0].id });
+    }
     if (url.endsWith('/kept') && init?.method === 'POST') {
+      if (body.pick === null && !body.moved) return json({ detail: 'Pick one of the outlines before keeping it.' }, 422);
+      const line = body.moved && { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] };
       const row = {
         id: `k${kept.length + 1}`,
-        number: kept.length + 1,
+        number: Math.max(0, ...kept.map((k) => k.number)) + 1,
         centre: [30.5, -1.5],
         ...outlines(body.taps, body.pick).find((o) => o.choice === body.pick),
-        ...(body.moved ? { area_ha: 0.42, by_hand: true, moved: body.moved } : {}),
+        ...(body.moved ? { area_ha: 0.42, by_hand: true, moved: body.moved, geometry: line } : {}),
         corrections: body.taps.length - 1,
         kept_at: 'now',
       } as KeptOutline;
       kept.push(row);
-      return json(row);
+      return answered(row);
     }
     return json({ detail: 'Not Found' }, 404);
   });
@@ -141,10 +179,6 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
     cropAsked,
     cropAnswers,
     checkAsked,
-    /** The server now has a day from the photo's own file to offer. */
-    offer: (day: { day: string | null; said: string }) => {
-      fileDay = day;
-    },
   };
 }
 
@@ -215,6 +249,8 @@ function fakeMap() {
       for (const fn of handlers.get('click') ?? []) fn({ lngLat: { lng: 30.5, lat: -1.5 }, point: { x: 0, y: 0 } });
     },
     drawn: () => sources.get('field-taps') ?? { type: 'FeatureCollection', features: [] },
+    /** The line of a kept field while it is moved. */
+    lineMoved: () => sources.get('move-line')?.features ?? [],
     /** What the only-my-crop step has on the map: its taps and the plants it found. */
     cropDrawn: () => sources.get('my-crop')?.features ?? [],
     /** What the check of the count has on the map: the part, the app's rings and the reader's marks. */
@@ -228,11 +264,23 @@ function fakeMap() {
   };
 }
 
+/** The picked field's card as it reads: its name, then under each label its value and its note; null when none is picked. */
+function card(): Record<string, string> | null {
+  const facts = document.querySelector('dl');
+  if (!facts) return null;
+  const said = [...facts.querySelectorAll('dt')].map((label) => [
+    label.textContent,
+    [...(label.nextElementSibling?.children ?? [])].map((part) => part.textContent).join(' | '),
+  ]);
+  return { name: facts.parentElement?.querySelector('h3')?.textContent ?? '', ...Object.fromEntries(said) };
+}
+
 const photo = { id: LAYER, type: 'raster' } as MapLayer;
 afterEach(() => {
   timing.askAgainMs = 4000;
   unmountAll();
   fetchMock.mockReset();
+  vi.mocked(toast).mockReset();
 });
 
 describe('outlining a field by tapping it', () => {
@@ -274,15 +322,14 @@ describe('outlining a field by tapping it', () => {
     const m = fakeMap();
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton('Outline a field')).not.toBeNull());
-    // closed, the panel is one small row: what was measured shows once it is opened
-    expect(byText(MEASURED)).toBeNull();
     expect(m.listening()).toBe(false);
 
     click(byButton('Outline a field') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.listening()).toBe(true));
-    expect(byText(MEASURED)).not.toBeNull();
+    expect(byText(MEASURED)).toBeNull(); // how sure an outline is belongs to one that is there
     m.tap(30.1, -1.9);
     await vi.waitFor(() => expect(byButton(/^B · 0\.20 ha$/)).not.toBeNull());
+    expect(byText(MEASURED)).not.toBeNull();
     expect(m.drawn().features.filter((f) => f.geometry.type === 'Polygon')).toHaveLength(3);
     // while the three outlines show, a tap on the map does nothing: the reader picks first
     expect(m.listening()).toBe(false);
@@ -309,9 +356,9 @@ describe('outlining a field by tapping it', () => {
     click(byButton('Keep') as HTMLButtonElement);
     // the kept fields fold away behind their count, so a long list never covers the photo
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
-    expect(byText(/Field 1 · 0\.20 ha/)).toBeNull();
+    expect(byButton(/^Field 1\s?0\.20 ha$/)).toBeNull();
     click(byButton(/^1 field outlined · show$/) as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText(/Field 1 · 0\.20 ha/)).not.toBeNull());
+    await vi.waitFor(() => expect(byButton(/^Field 1\s?0\.20 ha$/)).not.toBeNull());
     expect(server.kept).toHaveLength(1);
     expect(server.kept[0].corrections).toBe(0);
     // a kept field is not a turned-down one, and going back a step is not giving up
@@ -399,8 +446,9 @@ describe('outlining a field by tapping it', () => {
     click(byButton('Keep') as HTMLButtonElement);
     await vi.waitFor(() => expect(server.kept).toHaveLength(1));
     expect(has((server.kept[0] as KeptOutline & { moved: number[][] }).moved, 30.5, -0.8)).toBe(true);
-    click((await vi.waitFor(() => byButton(/^1 field outlined · show$/))) as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText(/Field 1 · 0\.42 ha · by hand/)).not.toBeNull());
+    click(await findButton(/^1 field outlined · show$/));
+    click(await findButton(/^Field 1\s?0\.42 ha$/));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 1', Size: '0.42 ha | Line drawn by hand' }));
   });
 
   it('keeps a drag wherever it is let go, ignores a press with no drag, and ends a drag when the button is let go off the map', async () => {
@@ -462,7 +510,7 @@ describe('outlining a field by tapping it', () => {
     const m = fakeMap();
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton('Outline a field')).not.toBeNull());
-    const panel = () => (byButton('Outline a field') ?? byButton('Close'))?.closest('[data-docked]') as HTMLElement;
+    const panel = () => (byButton('Outline a field') ?? byButton('Cancel'))?.closest('[data-docked]') as HTMLElement;
     expect(panel().dataset.docked).toBe('true');
     expect(panel().className).toContain('z-40'); // above Sage's answer, which a narrow screen stretches to the corner
     expect(panel().className).toContain('left-4');
@@ -484,15 +532,15 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton('Outline a field')).not.toBeNull());
     click(byButton('Outline a field') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.listening()).toBe(true));
-    expect(byText(MEASURED)).not.toBeNull();
+    m.tap(30.1, -1.9);
+    await vi.waitFor(() => expect(byText(MEASURED)).not.toBeNull());
     click(byButton('Fold the panel') as HTMLButtonElement);
     await vi.waitFor(() => expect(byText(MEASURED)).toBeNull());
-    expect(byText('Tap inside the field.')).not.toBeNull(); // what to do stays
-    m.tap(30.1, -1.9);
-    await vi.waitFor(() => expect(byButton(/^A · /)).not.toBeNull()); // and so do the choices
+    expect(byText('Which outline is your field?')).not.toBeNull(); // what to do stays
+    expect(byButton(/^A · /)).not.toBeNull(); // and so do the choices
     click(byButton('Show the whole panel') as HTMLButtonElement);
     await vi.waitFor(() => expect(byText(MEASURED)).not.toBeNull());
-    expect(byButton('Close')).not.toBeNull();
+    expect(byButton('Cancel')).not.toBeNull();
   });
 
   it('names a kept field by its number and size when it is clicked, and sends a question about it to Sage', async () => {
@@ -506,16 +554,16 @@ describe('outlining a field by tapping it', () => {
     const named = { ...photo, name: 'Cyampirita' } as MapLayer;
     mount(<FieldTaps map={m.map} layers={[named]} hiddenLayerIDs={[]} onAskSage={(prompt) => asked.push(prompt)} />);
     await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
-    // each kept field carries its number on the map
+    // each kept field carries its name on the map, never a bare number: Ingabe's own plots carry those
     const labels = () =>
       m
         .drawn()
         .features.filter((f) => f.properties?.kind === 'label')
         .map((f) => f.properties?.label);
-    await vi.waitFor(() => expect(labels()).toEqual(['3', '7']));
+    await vi.waitFor(() => expect(labels()).toEqual(['Field 3', 'Field 7']));
 
     m.clickOn('b');
-    await vi.waitFor(() => expect(byText('Field 7 · 200 m² · by hand')).not.toBeNull());
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 7', Size: '200 m² | Line drawn by hand' }));
     const box = document.querySelector('input[aria-label="Ask Sage about Field 7"]') as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set as (v: string) => void;
     setValue.call(box, 'what is planted here?');
@@ -536,7 +584,7 @@ describe('outlining a field by tapping it', () => {
 
     // a click on bare ground lets the field go
     m.clickOn(null);
-    await vi.waitFor(() => expect(byText('Field 7 · 200 m² · by hand')).toBeNull());
+    await vi.waitFor(() => expect(card()).toBeNull());
   });
 
   it('counts only the crop the reader taps in a kept field, waits while the field is read, and shows the rest apart', async () => {
@@ -564,15 +612,15 @@ describe('outlining a field by tapping it', () => {
       { body: found },
     );
     const m = fakeMap();
-    const tapping: boolean[] = [];
-    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={(on) => tapping.push(on)} />);
+    const tapping: FieldWork[] = [];
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={(work) => tapping.push(work)} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     m.clickOn('a');
     await vi.waitFor(() => expect(byButton('Count my crop')).not.toBeNull());
     click(byButton('Count my crop') as HTMLButtonElement);
     await vi.waitFor(() => expect(byText('Tap 3 plants of your crop in Field 3. 0 tapped.')).not.toBeNull());
     // the other cards step aside while the crop is tapped, as they do while a field is outlined
-    expect(tapping.at(-1)).toBe(true);
+    expect(tapping.at(-1)).toBe('line');
 
     // a tap outside the field is not taken; three inside it let the reader go on
     m.tap(35, -1.5);
@@ -617,9 +665,9 @@ describe('outlining a field by tapping it', () => {
 
     // Close takes the dots off the map and returns to the field
     click(byButton('Close') as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha')).not.toBeNull());
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha' }));
     expect(m.cropDrawn()).toHaveLength(0);
-    expect(tapping.at(-1)).toBe(false);
+    expect(tapping.at(-1)).toBe(null);
   });
 
   it('shows the count of a sharp photo with no button to ask for it, and says when it is being made', async () => {
@@ -630,14 +678,25 @@ describe('outlining a field by tapping it', () => {
     const m = fakeMap();
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={() => undefined} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    click(byButton(/^1 field outlined · show$/) as HTMLButtonElement);
+    await vi.waitFor(() => expect(byButton(/^Field 3plants being counted…0\.18 ha$/)).not.toBeNull());
     m.clickOn('a');
-    await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha · counting the plants…')).not.toBeNull());
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'being counted…' }));
     expect(byButton('Count my crop')).toBeNull();
     expect(byButton('Check the count')).toBeNull();
     // the panel asks again by itself until the count is there
     server.kept[0] = { ...server.kept[0], facts: { area_said: '0.18 ha', plants_said: 'about 3,400 plants', checked_said: null } };
     more.plants_counting = false;
-    await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha · about 3,400 plants')).not.toBeNull(), 5_000);
+    await vi.waitFor(() => expect(card()?.Plants).toBe('about 3,400 | Counted from the photo'), 5_000);
+    // a plot whose plants cannot be counted says so, and is not said to have been counted
+    const none = { area_said: '0.18 ha', plants_said: 'plants too small to count yet', checked_said: null, no_number: 'too_small' };
+    server.kept[0] = { ...server.kept[0], facts: none };
+    more.plants_counting = true;
+    unmountAll();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={() => undefined} />);
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    m.clickOn('a');
+    await vi.waitFor(() => expect(card()?.Plants).toBe('too small to count yet'));
   });
 
   it('lets the reader check the count on a part the app chose: rings that are not plants, plants with no ring', async () => {
@@ -654,16 +713,16 @@ describe('outlining a field by tapping it', () => {
       facts: { area_said: '0.18 ha', plants_said: 'about 700 plants', checked_said: null },
     });
     const m = fakeMap();
-    const tapping: boolean[] = [];
-    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={(on) => tapping.push(on)} />);
+    const tapping: FieldWork[] = [];
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={(work) => tapping.push(work)} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     m.clickOn('a');
     await vi.waitFor(() => expect(byButton('Check the count')).not.toBeNull());
-    expect(byText('Field 3 · 0.18 ha · about 700 plants')).not.toBeNull();
+    expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'about 700' });
     click(byButton('Check the count') as HTMLButtonElement);
     const asks = 'The app ringed 3 plants in this part of Field 3. Is every ring on a plant, and every plant in a ring?';
     await vi.waitFor(() => expect(byText(asks)).not.toBeNull());
-    expect(tapping.at(-1)).toBe(true);
+    expect(tapping.at(-1)).toBe('line');
     expect(m.fitted()).toBe(1); // the map goes to the part
     expect(server.checkAsked[0]).toEqual({ url: `/api/layer/${LAYER}/field-taps/kept/a/count-check/square` });
     expect(byButton('Another part')).toBeNull(); // a part cannot be passed over
@@ -725,7 +784,7 @@ describe('outlining a field by tapping it', () => {
     click(byButton('Close') as HTMLButtonElement);
     await vi.waitFor(() => expect(byText('Checked by hand: 2 of 13 parts.')).not.toBeNull());
     expect(m.checkDrawn()).toHaveLength(0);
-    expect(tapping.at(-1)).toBe(false);
+    expect(tapping.at(-1)).toBe(null);
   });
 
   it("shows a field's green cover as the server measured it, or why it was not measured", async () => {
@@ -765,7 +824,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
     m.clickOn('a');
     // whole per cent: the test put a typical field within about 3 points
-    await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha · green cover 62%')).not.toBeNull());
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', 'Green cover': '62%' }));
     const box = document.querySelector('input[aria-label="Ask Sage about Field 3"]') as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set as (v: string) => void;
     setValue.call(box, 'is it weedy?');
@@ -776,15 +835,17 @@ describe('outlining a field by tapping it', () => {
     expect(asked[0]).toContain('Field 3 of my outlined fields: 0.18 ha, green cover 62%, centred');
     // a field it was not measured on shows no figure, and says why
     m.clickOn('b');
-    await vi.waitFor(() => expect(byText('Field 4 · 0.90 ha')).not.toBeNull());
-    expect(byText('Green cover: Not measured for fields over 0.7 ha: it was tested on smaller fields.')).not.toBeNull();
+    const why = 'Not measured for fields over 0.7 ha: it was tested on smaller fields.';
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', Size: '0.90 ha', 'Green cover': why }));
   });
 
   it("shows what the satellite says of a field, in the server's own words, and nothing until a view is kept", async () => {
     const server = fakeServer(true);
-    const said =
-      'From the satellite (Sentinel-2): NDVI 0.59 on 19 Nov, the middle of the 128 whole 10 m squares inside this field. ' +
-      "Soil moisture 67% for 1-10 Nov in the 100 m square under its middle (FAO estimate): the season's level, not this field's own reading.";
+    const seen = {
+      satellite_said: 'NDVI 0.59 on 19 Nov',
+      soil_said: '67% for 1-10 Nov',
+      soil_note: 'The 100 m around it, seen by satellite (FAO estimate)',
+    };
     server.kept.push(
       {
         id: 'a',
@@ -794,7 +855,7 @@ describe('outlining a field by tapping it', () => {
         area_ha: 1.6,
         corrections: 0,
         kept_at: 'then',
-        facts: { area_said: '1.6 ha', plants_said: null, checked_said: null, satellite_note: said },
+        facts: { area_said: '1.6 ha', plants_said: null, checked_said: null, ...seen },
       },
       {
         id: 'b',
@@ -804,17 +865,23 @@ describe('outlining a field by tapping it', () => {
         area_ha: 0.2,
         corrections: 0,
         kept_at: 'then',
-        facts: { area_said: '0.20 ha', plants_said: null, checked_said: null, satellite_note: null },
+        facts: { area_said: '0.20 ha', plants_said: null, checked_said: null, satellite_said: null, soil_said: null, soil_note: null },
       },
     );
     const m = fakeMap();
     mount(<FieldTaps map={m.map} layers={[{ ...photo, name: 'Cyampirita' } as MapLayer]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
     m.clickOn('a');
-    await vi.waitFor(() => expect(byText(said)).not.toBeNull());
+    await vi.waitFor(() =>
+      expect(card()).toEqual({
+        name: 'Field 5',
+        Size: '1.6 ha',
+        Satellite: 'NDVI 0.59 on 19 Nov',
+        'Soil moisture': '67% for 1-10 Nov | The 100 m around it, seen by satellite (FAO estimate)',
+      }),
+    );
     m.clickOn('b');
-    await vi.waitFor(() => expect(byText('Field 6 · 0.20 ha')).not.toBeNull());
-    expect(document.body.textContent).not.toContain('From the satellite');
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 6', Size: '0.20 ha' }));
   });
 
   it('asks again while the server is still measuring green cover, and stops once it is done', async () => {
@@ -844,9 +911,9 @@ describe('outlining a field by tapping it', () => {
       mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
       await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
       m.clickOn('a');
-      await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha')).not.toBeNull()); // no figure yet
+      await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha' })); // no figure yet
       await vi.advanceTimersByTimeAsync(3_100);
-      await vi.waitFor(() => expect(byText('Field 3 · 0.18 ha · green cover 62%')).not.toBeNull());
+      await vi.waitFor(() => expect(card()?.['Green cover']).toBe('62%'));
       await vi.advanceTimersByTimeAsync(10_000);
       expect(asked).toBe(2); // done: no more asking
     } finally {
@@ -861,7 +928,7 @@ describe('outlining a field by tapping it', () => {
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     m.clickOn('a');
-    await vi.waitFor(() => expect(byText('Field 1 · 40 m²')).not.toBeNull()); // not "0.00 ha"
+    await vi.waitFor(() => expect(card()?.Size).toBe('40 m²')); // not "0.00 ha"
 
     click(byButton('Outline a field') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.listening()).toBe(true));
@@ -923,7 +990,7 @@ describe('outlining a field by tapping it', () => {
     });
     m.tap(30.1, -1.9);
     await vi.waitFor(() => expect(byText('Working…')).not.toBeNull());
-    click(byButton('Close') as HTMLButtonElement);
+    click(byButton('Cancel') as HTMLButtonElement);
     await vi.waitFor(() => expect(byButton('Outline a field')).not.toBeNull());
     gate.release?.();
     await new Promise((r) => setTimeout(r, 30));
@@ -932,20 +999,83 @@ describe('outlining a field by tapping it', () => {
     expect(server.turnedDown).toEqual([]); // nothing had been offered, so nothing was turned down
   });
 
-  it('says why when a field could not be removed', async () => {
+  it('removes a field once the reader says so twice, and says why when it could not be', async () => {
+    const server = fakeServer(true);
+    const field = { centre: [30.5, -1.5] as [number, number], geometry: square(1), area_ha: 0.18, corrections: 0, kept_at: 'then' };
+    server.kept.push({ id: 'a', number: 4, ...field }, { id: 'b', number: 5, ...field });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
+    const remove = async (id: string, name: string) => {
+      m.clickOn(id);
+      await vi.waitFor(() => expect(card()?.name).toBe(name));
+      click(byButton('Remove') as HTMLButtonElement);
+      await vi.waitFor(() => expect(byText(`Remove ${name}? Its number will not be used again.`)).not.toBeNull());
+      click(byButton('Remove') as HTMLButtonElement);
+    };
+    await remove('a', 'Field 4');
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    expect(card()).toBeNull();
+    expect(server.kept.map((k) => k.number)).toEqual([5]);
+
+    const answer = fetchMock.getMockImplementation() as NonNullable<ReturnType<typeof fetchMock.getMockImplementation>>;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (init?.method === 'DELETE') server.kept.length = 0; // someone else took it off a moment ago
+      return answer(input, init);
+    });
+    await remove('b', 'Field 5');
+    await vi.waitFor(() => expect(byText('No such kept outline on this photo')).not.toBeNull());
+    expect(card()?.name).toBe('Field 5'); // still there and still selected
+  });
+
+  it('shows a person who may only look what is known of a field, and no button the server would refuse', async () => {
     const server = fakeServer(true);
     server.kept.push({ id: 'a', number: 4, centre: [30.5, -1.5], geometry: square(1), area_ha: 0.18, corrections: 0, kept_at: 'then' });
     const m = fakeMap();
-    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    mount(
+      <MayEdit.Provider value={false}>
+        <FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onAskSage={vi.fn()} />
+      </MayEdit.Provider>,
+    );
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    expect(byButton('Outline a field')).toBeNull();
     m.clickOn('a');
-    await vi.waitFor(() => expect(byText('Field 4 · 0.18 ha')).not.toBeNull());
-    click(byButton('Remove') as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText('Remove Field 4? Its number will not be used again.')).not.toBeNull());
-    // the fake server knows no DELETE route, so it answers 404 "Not Found"
-    click(byButton('Remove') as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText('Not Found')).not.toBeNull());
-    expect(byText('Field 4 · 0.18 ha')).not.toBeNull(); // the field is still there and still selected
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', Size: '0.18 ha' }));
+    for (const change of ['What grows here?', 'Move its line', 'Name it', 'Remove', 'Ask']) expect(byButton(change)).toBeNull();
+    expect(document.querySelector('input')).toBeNull();
+  });
+
+  it('says where a field ends when the land beyond is another field already', async () => {
+    const server = fakeServer(true);
+    const beside: GeoJSON.Polygon = { type: 'Polygon', coordinates: [square(1).coordinates[0].map(([lon, lat]) => [lon + 1.1, lat])] };
+    const field = { centre: [30.5, -1.5] as [number, number], area_ha: 0.18, corrections: 0, kept_at: 'then' };
+    server.kept.push({ id: 'a', number: 3, geometry: square(1), ...field }, { id: 'b', number: 4, geometry: beside, ...field });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    const move = async (east: number) => {
+      m.clickOn('a');
+      click(await findButton('Move its line'));
+      await vi.waitFor(() => expect(m.lineMoved()).not.toEqual([]));
+      const right = Math.max(...server.kept[0].geometry.coordinates[0].map((c) => c[0]));
+      m.draw([right, -1.5], [east, -1.5]);
+      await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
+      click(byButton('Keep this line') as HTMLButtonElement);
+      await vi.waitFor(() => expect(card()?.Size).toBe('0.42 ha | Line drawn by hand'));
+    };
+    await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
+    await move(31.05);
+    expect(toast).not.toHaveBeenCalled(); // there is nothing to say while each has its own land
+    await move(31.3);
+    expect(toast).toHaveBeenCalledExactlyOnceWith('Field 3 ends where Field 4 begins.');
+
+    // one just outlined ends there too
+    m.clickOn(null);
+    click(await findButton('Outline a field'));
+    await vi.waitFor(() => expect(m.listening()).toBe(true));
+    m.tap(30.1, -1.9);
+    click(await findButton(/^A · /));
+    click(await findButton('Keep'));
+    await vi.waitFor(() => expect(toast).toHaveBeenLastCalledWith('Field 5 ends where Field 3 begins.'));
   });
 
   it('tells the server each time offered outlines are not kept, with the reason', async () => {
@@ -956,19 +1086,25 @@ describe('outlining a field by tapping it', () => {
     click(byButton('Outline a field') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.listening()).toBe(true));
 
-    // leaving before any tap is nothing to record
-    click(byButton('Start again') as HTMLButtonElement);
+    // before any tap there is no other place to tap, and leaving is nothing to record
+    expect(byButton('Tap another place')).toBeNull();
+    click(byButton('Cancel') as HTMLButtonElement);
+    click(await findButton('Outline a field'));
+    await vi.waitFor(() => expect(m.listening()).toBe(true));
     m.tap(30.1, -1.9);
     await vi.waitFor(() => expect(byButton('None of these')).not.toBeNull());
     click(byButton('None of these') as HTMLButtonElement);
     await vi.waitFor(() => expect(server.turnedDown).toHaveLength(1));
+    // the reader can draw it now; leaving instead is not told as a second refusal of the same tap
+    click(await findButton('Cancel'));
+    click(await findButton('Outline a field'));
 
     await vi.waitFor(() => expect(m.listening()).toBe(true));
     m.tap(30.2, -1.9);
     await vi.waitFor(() => expect(byButton(/^B · /)).not.toBeNull());
     click(byButton(/^B · /) as HTMLButtonElement);
     await vi.waitFor(() => expect(byText('Your field: 0.20 ha')).not.toBeNull());
-    click(byButton('Close') as HTMLButtonElement);
+    click(byButton('Cancel') as HTMLButtonElement);
     await vi.waitFor(() => expect(server.turnedDown).toHaveLength(2));
 
     expect(server.turnedDown.map((t) => [t.reason, t.pick, t.taps.length, t.taps[0].lon])).toEqual([
@@ -976,6 +1112,121 @@ describe('outlining a field by tapping it', () => {
       ['closed', 1, 1, 30.2],
     ]);
     expect(server.kept).toEqual([]);
+  });
+
+  it('lets the reader draw the field themselves when none of the outlines is it', async () => {
+    const server = fakeServer(true);
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    click(await findButton('Outline a field'));
+    await vi.waitFor(() => expect(m.listening()).toBe(true));
+    m.tap(30.1, -1.9);
+    click(await findButton('None of these'));
+
+    // a square lies around the tapped spot, its corners to be pulled to the field's own; untouched it is no field
+    await vi.waitFor(() => expect(byText(/^Drag each dot to a corner of your field\./)).not.toBeNull());
+    const dots = () => m.drawn().features.filter((f) => f.properties?.kind === 'corner');
+    expect(dots()).toHaveLength(4);
+    const outline = m.drawn().features.find((f) => f.geometry.type === 'Polygon')?.geometry as GeoJSON.Polygon;
+    const east = outline.coordinates[0].map((c) => c[0]);
+    expect((Math.max(...east) + Math.min(...east)) / 2).toBeCloseTo(30.1, 6);
+    expect((Math.max(...east) - Math.min(...east)) * 111_320).toBeLessThan(101); // never a farm wide
+    expect(((await findButton('Keep this line')) as HTMLButtonElement).disabled).toBe(true);
+
+    m.draw([30.1, -1.9], [29.9, -2.1]); // the south-west corner, pulled away: the tapped spot stays inside
+    await vi.waitFor(() => expect(server.measured).toHaveLength(1));
+    expect(server.measured[0].first_tap).toEqual({ lon: 30.1, lat: -1.9, add: true });
+    await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
+    click(byButton('Keep this line') as HTMLButtonElement);
+    await vi.waitFor(() => expect(server.kept).toHaveLength(1));
+    expect(server.kept[0].by_hand).toBe(true);
+    const sent = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/kept') && init?.method === 'POST')?.[1]?.body;
+    expect(JSON.parse(String(sent))).toMatchObject({ pick: null, taps: [{ lon: 30.1, lat: -1.9, add: true }] });
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+  });
+
+  it('lets the reader draw the field where a tap finds no outline at all', async () => {
+    const server = fakeServer(true);
+    const answer = fetchMock.getMockImplementation() as NonNullable<ReturnType<typeof fetchMock.getMockImplementation>>;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/outline')) return answer(input, init);
+      return new Response(JSON.stringify({ outlines: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    click(await findButton('Outline a field'));
+    await vi.waitFor(() => expect(m.listening()).toBe(true));
+    m.tap(30.1, -1.9);
+    await vi.waitFor(() => expect(byText('No outline found under that tap. Tap the field again, or draw it yourself.')).not.toBeNull());
+    expect(server.turnedDown.map((t) => t.reason)).toEqual(['no_outline']);
+    click(await findButton('Draw it myself'));
+    await vi.waitFor(() => expect(m.drawn().features.filter((f) => f.properties?.kind === 'corner')).toHaveLength(4));
+    click(byButton('Cancel') as HTMLButtonElement);
+    await vi.waitFor(() => expect(byButton('Outline a field')).not.toBeNull());
+    expect(server.turnedDown).toHaveLength(1); // the same tap is not told twice
+  });
+
+  it("moves a kept field's line to its true edge: nothing changes until it is kept, and the old line never comes back in between", async () => {
+    const server = fakeServer(true);
+    server.kept.push({ id: 'a', number: 3, centre: [30.5, -1.5], geometry: square(1), area_ha: 0.18, corrections: 0, kept_at: 'then' });
+    const m = fakeMap();
+    const tapping: FieldWork[] = [];
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={(work) => tapping.push(work)} />);
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    m.clickOn('a');
+    click(await findButton('Move its line'));
+    await vi.waitFor(() => expect(byText('Drag a dot to the true corner. Drag the line itself to add a corner.')).not.toBeNull());
+    expect(tapping.at(-1)).toBe('line'); // the rest of the screen steps aside
+    const outlines = () => m.drawn().features.filter((f) => f.geometry.type === 'Polygon');
+    await vi.waitFor(() => expect(outlines()).toHaveLength(0)); // its line is the one being moved, not two
+    expect(m.lineMoved().filter((f) => f.properties?.kind === 'corner')).toHaveLength(4);
+    expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(true);
+
+    // cancelled: the field is as it was
+    m.draw([31, -1.5], [31.2, -1.5]);
+    await vi.waitFor(() => expect(server.measured).toHaveLength(1));
+    expect(server.measured[0].was).toEqual(square(1)); // the server weighs the new line against the old one, not against a tap
+    click(byButton('Cancel') as HTMLButtonElement);
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha' }));
+    expect(m.lineMoved()).toEqual([]);
+    expect(outlines()).toHaveLength(1);
+
+    // the server's reason is shown word for word, and such a line cannot be kept
+    click(byButton('Move its line') as HTMLButtonElement);
+    await vi.waitFor(() => expect(m.lineMoved()).not.toEqual([]));
+    m.draw([31, -1.5], [31.7, -1.5]);
+    await vi.waitFor(() => expect(byText('The line no longer touches the field it belongs to. Use Undo last.')).not.toBeNull());
+    expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(true);
+    click(byButton('Undo last') as HTMLButtonElement);
+    await vi.waitFor(() => expect(server.measured).toHaveLength(3));
+
+    // and one the server refuses when it is to be kept stays in the reader's hand, to be moved on
+    m.draw([30, -2], [29.9, -2.3]);
+    await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
+    click(byButton('Keep this line') as HTMLButtonElement);
+    await vi.waitFor(() => expect(byText("This land is in Field 9 already. Move that field's line first, or remove it.")).not.toBeNull());
+    expect(m.lineMoved()).not.toEqual([]);
+    click(byButton('Undo last') as HTMLButtonElement);
+    await vi.waitFor(() => expect(byText(/^This land is in Field 9/)).toBeNull());
+
+    m.draw([31, -1.5], [31.2, -1.5]);
+    await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
+    click(byButton('Keep this line') as HTMLButtonElement);
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.42 ha | Line drawn by hand' }));
+    const line = (outlines()[0].geometry as GeoJSON.Polygon).coordinates[0];
+    expect(Math.max(...line.map((c) => c[0]))).toBeCloseTo(31.2, 6);
+    expect(m.lineMoved()).toEqual([]);
+  });
+
+  it('leaves the presses on the map to a plot whose line is being moved', async () => {
+    const server = fakeServer(true);
+    server.kept.push({ id: 'a', number: 3, centre: [30.5, -1.5], geometry: square(1), area_ha: 0.18, corrections: 0, kept_at: 'then' });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} paused />);
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    m.clickOn('a');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(card()).toBeNull();
   });
 
   it('stops offering corrections after the number the server allows', async () => {
@@ -1009,8 +1260,8 @@ describe('outlining a field by tapping it', () => {
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
     click(byButton(/^2 fields outlined · show$/) as HTMLButtonElement);
-    await vi.waitFor(() => expect(byButton(/^Field 7 · 1\.6 ha · by hand$/)).not.toBeNull());
-    click(byButton(/^Field 7 · 1\.6 ha · by hand$/) as HTMLButtonElement);
+    await vi.waitFor(() => expect(byButton(/^Field 7\s?1\.6 ha$/)).not.toBeNull());
+    click(byButton(/^Field 7\s?1\.6 ha$/) as HTMLButtonElement);
     // its outline is fitted into the room beside the drawer: a centre alone left a large field running off the screen
     const [box, how] = m.cameras()[0];
     expect(box).toEqual([
@@ -1030,22 +1281,10 @@ describe('outlining a field by tapping it', () => {
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     click(byButton(/^1 field outlined · show$/) as HTMLButtonElement);
-    await vi.waitFor(() => expect(byButton(/^Field 7 · 1\.6 ha$/)).not.toBeNull());
-    click(byButton(/^Field 7 · 1\.6 ha$/) as HTMLButtonElement);
+    await vi.waitFor(() => expect(byButton(/^Field 7\s?1\.6 ha$/)).not.toBeNull());
+    click(byButton(/^Field 7\s?1\.6 ha$/) as HTMLButtonElement);
     expect(m.eases()).toHaveLength(1);
     expect(m.eases()[0].center).toEqual([30.25, -1.75]);
     expect(m.eases()[0].zoom).toBeUndefined();
-  });
-
-  it("offers the day the photo's own file gives, where the flight day is asked", async () => {
-    const server = fakeServer(true);
-    server.kept.push({ id: 'b', number: 7, centre: [30.25, -1.75], geometry: square(2), area_ha: 0.02, corrections: 0, kept_at: 'then' });
-    server.offer({ day: '2026-03-14', said: 'The file says its pictures were taken on 14 March 2026.' });
-    const m = fakeMap();
-    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
-    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
-    m.clickOn('b');
-    await vi.waitFor(() => expect(byText('The file says its pictures were taken on 14 March 2026.')).not.toBeNull());
-    expect(byButton('Use this day')).not.toBeNull();
   });
 });

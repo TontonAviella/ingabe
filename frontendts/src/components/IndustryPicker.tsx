@@ -171,7 +171,7 @@ export default function IndustryPicker({ data, onClose }: { data: IndustryState;
               ? `Each map belongs to one industry. Switching changes what you see and where your new maps go, only for you${
                   company ? `: ${company.name}'s industry stays as it is` : ''
                 }.`
-              : 'Ingabe reads drone and satellite pictures for two industries. Choose yours and Ingabe opens with what matters to it. Each map belongs to one industry; you can switch from the sidebar at any time.'}
+              : 'Ingabe reads drone and satellite pictures for two industries. Choose yours and Ingabe opens with what matters to it. Each map belongs to one industry; you can switch above your maps at any time.'}
           </p>
         </div>
 
@@ -241,7 +241,7 @@ export default function IndustryPicker({ data, onClose }: { data: IndustryState;
         <footer className="sticky bottom-0 -mx-5 mt-8 flex flex-col items-center gap-3 bg-gradient-to-t from-canvas via-canvas to-transparent px-5 pb-2 pt-6 sm:-mx-8 sm:flex-row sm:justify-between sm:px-8 lg:-mx-12 lg:px-12">
           <p className="text-center text-[12px] text-fg-subtle sm:text-left">
             {save.isError ? (
-              <span className="text-[#E9A27A]">{(save.error as Error).message}</span>
+              <span className="text-bad">{(save.error as Error).message}</span>
             ) : chosen ? (
               <>
                 Hover a world to see how Ingabe reads it. <span className="text-fg-muted">Double-click to choose at once.</span>

@@ -10,6 +10,7 @@ from src.dependencies.session import (
     verify_session_required,
 )
 from src.dag import ForkReason
+from src.services.project_people import can_work_on_project, owns
 from src.utils import generate_id
 
 logger = logging.getLogger(__name__)
@@ -35,10 +36,7 @@ def _can_access_project(project_row, user_id: str) -> bool:
 
 def _can_edit_project(project_row, user_id: str) -> bool:
     """Check if user can edit a project (owner or editor)."""
-    if str(project_row["owner_uuid"]) == user_id:
-        return True
-    editors = project_row.get("editor_uuids") or []
-    return user_id in [str(u) for u in editors]
+    return can_work_on_project(project_row["owner_uuid"], project_row.get("editor_uuids"), user_id)
 
 
 async def forked_map(
@@ -160,6 +158,21 @@ async def get_map(
         return MundiMap(**{k: v for k, v in dict(row).items() if k in map_cols})
 
 
+async def _projects_with_layer(conn, layer_id: str) -> list:
+    """The projects whose maps hold this layer, as rows for the two checks above. Any one of them can give the right to
+    look at it, or to change it."""
+    return await conn.fetch(
+        """
+        SELECT p.owner_uuid, p.editor_uuids, p.viewer_uuids
+        FROM user_mundiai_projects p
+        WHERE p.soft_deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM user_mundiai_maps m
+                      WHERE m.project_id = p.id AND m.soft_deleted_at IS NULL AND $1 = ANY(m.layers))
+        """,
+        layer_id,
+    )
+
+
 async def get_layer(
     layer_id: str = Path(...),
     session: UserContext = Depends(verify_session_required),
@@ -181,20 +194,7 @@ async def get_layer(
 
         # Owner can always access their own layer
         if str(layer_row["owner_uuid"]) != user_id:
-            # Check if the layer is on a map in a project the user can access
-            project_row = await conn.fetchrow(
-                """
-                SELECT p.owner_uuid, p.editor_uuids, p.viewer_uuids, p.link_accessible
-                FROM user_mundiai_projects p
-                JOIN user_mundiai_maps m ON m.project_id = p.id
-                WHERE $1 = ANY(m.layers)
-                  AND p.soft_deleted_at IS NULL
-                  AND m.soft_deleted_at IS NULL
-                LIMIT 1
-                """,
-                layer_id,
-            )
-            if not project_row or not _can_access_project(project_row, user_id):
+            if not any(_can_access_project(row, user_id) for row in await _projects_with_layer(conn, layer_id)):
                 raise HTTPException(404, f"Layer {layer_id} not found")
 
         return MapLayer(**dict(layer_row))
@@ -229,6 +229,11 @@ def _editing_allowed() -> bool:
     return (os.environ.get("MUNDI_AUTH_MODE") or "edit").lower() == "edit"
 
 
+def may_edit(project: MundiProject, session: UserContext) -> bool:
+    """Whether the guards below let this user change the project: the page shows its editing buttons by it."""
+    return _editing_allowed() and can_work_on_project(project.owner_uuid, project.editor_uuids, session.get_user_id())
+
+
 async def edit_project(
     project_id: str = Path(...),
     session: UserContext = Depends(verify_session_required),
@@ -248,6 +253,23 @@ async def edit_project(
         return MundiProject(**dict(project_row))
 
 
+async def own_deleted_project(
+    project_id: str = Path(...),
+    session: UserContext = Depends(verify_session_required),
+) -> MundiProject:
+    """Get a project this user deleted. Only its owner deletes a project, so only its owner may put it back."""
+    if not _editing_allowed():
+        raise HTTPException(status_code=403, detail="Editing disabled in view_only mode")
+
+    async with async_read_conn("own_deleted_project") as conn:
+        project_row = await conn.fetchrow(
+            "SELECT * FROM user_mundiai_projects WHERE id = $1 AND soft_deleted_at IS NOT NULL", project_id
+        )
+        if not project_row or not owns(project_row["owner_uuid"], session.get_user_id()):
+            raise HTTPException(404, "You have no deleted map at this address")
+        return MundiProject(**dict(project_row))
+
+
 async def edit_layer(
     layer_id: str = Path(...),
     session: UserContext = Depends(verify_session_required),
@@ -261,17 +283,7 @@ async def edit_layer(
     if str(layer.owner_uuid) == user_id:
         return layer
     async with async_read_conn("edit_layer", user_id=user_id) as conn:
-        rows = await conn.fetch(
-            """
-            SELECT p.owner_uuid, p.editor_uuids
-            FROM user_mundiai_projects p
-            JOIN user_mundiai_maps m ON m.project_id = p.id
-            WHERE $1 = ANY(m.layers)
-              AND p.soft_deleted_at IS NULL
-              AND m.soft_deleted_at IS NULL
-            """,
-            layer_id,
-        )
+        rows = await _projects_with_layer(conn, layer_id)
     if not any(_can_edit_project(row, user_id) for row in rows):
         raise HTTPException(403, "You do not have edit access to this layer")
     return layer

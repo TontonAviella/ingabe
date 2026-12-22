@@ -28,7 +28,7 @@ import random
 import time
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import numpy as np
 import rasterio
@@ -64,6 +64,7 @@ logger = logging.getLogger(__name__)
 
 _model: Any = None
 _kept: dict[str, dict[int, np.ndarray]] = {}
+_one_run = asyncio.Lock()  # a run uses the processor for minutes, and every correction of the plots starts one
 
 
 @dataclass(frozen=True)
@@ -269,8 +270,8 @@ async def save_examples(s3: Any, bucket: str, project_id: str, plot_set: str, ex
 # --- Kept fingerprints and running jobs -------------------------------------------------------
 
 def store_key(photo_key: str, plots: drone_plots.PlotSet) -> str:
-    """One set of fingerprints per photo, plot set and model."""
-    return f"{_STORE_PREFIX}|{photo_key}|{plots.source}|{plots.found_at}|{MODEL_SHA256[:16]}"
+    """One set of fingerprints per photo, set of outlines and model."""
+    return f"{_STORE_PREFIX}|{photo_key}|{plots.outlines_id}|{MODEL_SHA256[:16]}"
 
 
 def _object_key(key: str) -> str:
@@ -311,9 +312,20 @@ def _partial_key(key: str) -> str:
     return _object_key(key + "|partial")
 
 
-def start(s3: Any, bucket: str, key: str, cog_key: str, plots: drone_plots.PlotSet) -> background_jobs.Job:
-    """Fingerprint every plot in the background, once, resuming from the last checkpoint of a failed run; the
-    running or failed job is returned."""
+async def still_true(s3: Any, bucket: str, photo_key: str, plots: drone_plots.PlotSet) -> dict[int, np.ndarray]:
+    """The fingerprints made on the plots as Ingabe found them, of those whose outline nobody has changed since."""
+    if not plots.version:
+        return {}
+    before = await load(s3, bucket, store_key(photo_key, replace(plots, version=""))) or {}
+    as_found = {p["number"] for p in plots.plots() if not (p.get("line") or p.get("gave_to"))}
+    return {number: vector for number, vector in before.items() if number in as_found}
+
+
+def start(s3: Any, bucket: str, key: str, cog_key: str, plots: drone_plots.PlotSet,
+          known: Optional[Callable[[], Awaitable[dict[int, np.ndarray]]]] = None) -> background_jobs.Job:
+    """Fingerprint every plot in the background, once, resuming from the last checkpoint of a failed run; the running or
+    failed job is returned. `known` gives those made already on outlines that are the same. It is asked when this run's
+    turn comes: the run before it may have just made them."""
     store = get_s3_client()
 
     def photo_url() -> str:
@@ -332,8 +344,9 @@ def start(s3: Any, bucket: str, key: str, cog_key: str, plots: drone_plots.PlotS
 
     async def work(progress: background_jobs.Progress) -> None:
         path = await asyncio.to_thread(ensure_model, store, bucket)
-        done = await asyncio.to_thread(earlier)
-        prints = await asyncio.to_thread(fingerprint_plots, photo_url, plots, path, progress, done, checkpoint)
+        async with _one_run:
+            done = {**(await known() if known else {}), **await asyncio.to_thread(earlier)}
+            prints = await asyncio.to_thread(fingerprint_plots, photo_url, plots, path, progress, done, checkpoint)
         await s3.put_object(Bucket=bucket, Key=_object_key(key), Body=_to_bytes(prints),
                             ContentType="application/octet-stream")
         _kept[key] = prints

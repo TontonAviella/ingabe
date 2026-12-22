@@ -79,6 +79,6 @@ describe('IndustryPicker', () => {
     mount(<IndustryPicker data={{ ...MEMBER, industry: null, source: null, company: null }} onClose={vi.fn()} />);
     await findButton(/^Choose your industry/);
     expect(byButton(/^Keep /)).toBeNull();
-    expect(document.body.textContent).toContain('Each map belongs to one industry; you can switch from the sidebar at any time.');
+    expect(document.body.textContent).toContain('Each map belongs to one industry; you can switch above your maps at any time.');
   });
 });

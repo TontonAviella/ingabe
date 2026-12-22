@@ -13,8 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Fold } from '@/components/Fold';
 import { drawerPadding, useInDrawer } from '@/components/MapDrawer';
 import type { AnswerDownload, AnswerItem, AnswerProgress, AnswerTerm, AskSage, CardAnswerCore } from '@/lib/cardAnswer';
+import { useMayEdit } from '@/lib/mayEdit';
 
 // The pieces every card panel over the map shares: the drone photo cards (DroneCards.tsx) and the tower cards
 // (towers/TowerCards.tsx). Everything shown comes from the server; these only lay it out.
@@ -100,17 +102,9 @@ function SureBars({ bars }: { bars: number }) {
   );
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1 px-4 py-3 border-b border-white/[0.07] last:border-b-0">
-      <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-fg-muted">{label}</span>
-      {children}
-    </div>
-  );
-}
-
 export function AskSageChips({ asks, onAsk, label }: { asks: AskSage[]; onAsk: (prompt: string) => void; label: string }) {
-  if (asks.length === 0) return null;
+  const mayEdit = useMayEdit();
+  if (asks.length === 0 || !mayEdit) return null;
   return (
     <div className="flex flex-col gap-2">
       <span className="text-[13px] font-semibold text-fg-muted">{label}</span>
@@ -179,30 +173,40 @@ function ItemRow({ item }: { item: AnswerItem }) {
   );
 }
 
-/** What and where (with its places and facts), why it matters, what to do and how sure: the body of every answer.
+/** An answer's first sentence, which is said large, and the rest of it. */
+function firstSentence(what: string): [string, string] {
+  const end = what.search(/[.!?]\s+(?=[A-Z0-9])/);
+  return end < 0 ? [what, ''] : [what.slice(0, end + 1), what.slice(end + 1).trim()];
+}
+
+/** The body of every answer: the answer itself in one large sentence, what shows it (`children`: a list, a legend), the
+ * places to go, what to do, and how sure it is. Why it matters and the rest of the reasons open on a tap.
  * `openItem` gives a panel's own action for a place (see itemAction). */
 export function AnswerBody({
   answer,
   onGoTo,
   openItem,
+  children,
 }: {
   answer: CardAnswerCore;
   onGoTo: (lon: number, lat: number) => void;
   openItem?: (item: AnswerItem) => (() => void) | null;
+  children?: React.ReactNode;
 }) {
+  const [first, rest] = firstSentence(answer.what);
+  const { how_sure: sure } = answer;
+  const [reason, ...otherReasons] = sure.because;
   return (
-    <div className="flex flex-col rounded-[18px] bg-panel border border-white/[0.06]">
-      <Section label="What and where">
-        <p className="m-0 text-[15px] leading-snug text-fg">{answer.what}</p>
-        {answer.progress && (
-          <div className="mt-2">
-            <Progress progress={answer.progress} />
-          </div>
-        )}
-      </Section>
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <p className="m-0 text-[21px] font-bold leading-[1.25] tracking-[-0.012em] text-fg">{first}</p>
+        {rest && <p className="m-0 text-[15px] leading-snug text-fg-soft">{rest}</p>}
+        {answer.progress && <Progress progress={answer.progress} />}
+      </div>
+      {children}
       {answer.items.length > 0 && (
-        <div className="flex flex-col py-1 border-b border-white/[0.07]">
-          <span className="px-4 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.05em] text-fg-muted">Go here first</span>
+        <div className="flex flex-col">
+          <span className="pb-1 text-[14px] font-semibold text-fg">Go here first</span>
           {answer.items.map((item) => {
             // One photo can be listed twice (once per part), so the id alone is not a key.
             const key = `${item.id} ${item.detail}`;
@@ -212,13 +216,13 @@ export function AnswerBody({
                 key={key}
                 type="button"
                 onClick={action}
-                className="flex items-center justify-between gap-3 min-h-11 px-4 py-1.5 text-left hover:bg-white/[0.04] cursor-pointer"
+                className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 py-1.5 text-left hover:bg-white/[0.06]"
               >
                 <ItemRow item={item} />
                 <ChevronRight className="size-4 shrink-0 text-fg-muted" />
               </button>
             ) : (
-              <div key={key} className="flex items-center justify-between gap-3 min-h-11 px-4 py-1.5">
+              <div key={key} className="flex min-h-11 items-center justify-between gap-3 px-2 py-1.5">
                 <ItemRow item={item} />
               </div>
             );
@@ -226,7 +230,7 @@ export function AnswerBody({
         </div>
       )}
       {answer.facts.length > 0 && (
-        <div className="flex flex-col px-4 py-2 border-b border-white/[0.07]">
+        <div className="flex flex-col">
           {answer.facts.map((fact) => (
             <div key={fact.label} className="flex justify-between gap-3 py-1 text-[14px]">
               <span className="text-fg-muted">{fact.label}</span>
@@ -235,24 +239,28 @@ export function AnswerBody({
           ))}
         </div>
       )}
-      <Section label="Why it matters">
-        <p className="m-0 text-[15px] leading-snug text-fg">{answer.why}</p>
-      </Section>
-      <Section label="What to do">
-        <p className="m-0 text-[15px] leading-snug text-fg">{answer.todo}</p>
-      </Section>
-      <Section label="How sure">
-        <div className="flex items-center gap-2.5">
-          <SureBars bars={answer.how_sure.bars} />
-          <span className="text-[15px] font-bold text-fg">{answer.how_sure.label}</span>
-        </div>
-        <ul className="m-0 mt-1 pl-4 list-disc text-[13px] leading-snug text-fg-muted">
-          {answer.how_sure.because.map((reason) => (
-            <li key={reason}>{reason}</li>
-          ))}
-        </ul>
-        {answer.how_sure.surer && <p className="m-0 mt-1 text-[13px] leading-snug text-caramel-hi">To be surer: {answer.how_sure.surer}</p>}
-      </Section>
+      <div className="flex flex-col gap-1">
+        <span className="text-[14px] font-semibold text-fg">What to do</span>
+        <p className="m-0 text-[14px] leading-snug text-fg-soft">{answer.todo}</p>
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="flex items-center gap-2 text-[14px] font-semibold text-fg">
+          How sure: {sure.label.toLowerCase()}
+          <SureBars bars={sure.bars} />
+        </span>
+        {reason && <p className="m-0 text-[14px] leading-snug text-fg-soft">{reason}</p>}
+        <Fold label="More about this answer">
+          {otherReasons.length > 0 && (
+            <ul className="m-0 flex list-disc flex-col gap-1 pl-4">
+              {otherReasons.map((other) => (
+                <li key={other}>{other}</li>
+              ))}
+            </ul>
+          )}
+          {sure.surer && <p>To be surer: {sure.surer}</p>}
+          <p>{answer.why}</p>
+        </Fold>
+      </div>
     </div>
   );
 }
@@ -320,21 +328,29 @@ export function AnswerTerms({ terms }: { terms: AnswerTerm[] }) {
   );
 }
 
-/** Whether a panel was last left hidden (per panel, in this browser). */
-export function readCollapsed(key: string): boolean {
-  try {
-    return localStorage.getItem(key) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function writeCollapsed(key: string, collapsed: boolean) {
-  try {
-    localStorage.setItem(key, collapsed ? '1' : '0');
-  } catch {
-    /* private window: the choice holds for this session */
-  }
+/** Whether a panel of cards is hidden, and how to hide or show it: kept per panel, in this browser.
+ *
+ * In the map's one drawer a panel is never hidden by itself: the drawer holds it and closes it. A "hidden" saved before
+ * the drawer existed does not count there. It did until 2026-12-21, and with no button left to undo it, every answer was
+ * read in the drawer and none was ever drawn on the photo. */
+export function useCollapsed(key: string): [boolean, (collapsed: boolean) => void] {
+  const inDrawer = useInDrawer();
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(key) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const save = (value: boolean) => {
+    setCollapsed(value);
+    try {
+      localStorage.setItem(key, value ? '1' : '0');
+    } catch {
+      /* private window: the choice holds for this session */
+    }
+  };
+  return [collapsed && !inDrawer, save];
 }
 
 /** A question the hidden panel shows on its button, so the reader sees what is waiting before opening it. */

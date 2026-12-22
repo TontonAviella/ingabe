@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from src.routes import drone_card_routes as routes
-from src.services import background_jobs, photo_context, satellite_view
+from src.services import background_jobs, photo_context, place_readings, satellite_view
 
 BOX = [30.41749, -1.7009, 30.43148, -1.69289]
 
@@ -150,3 +150,36 @@ async def test_a_photo_with_no_place_or_wider_than_one_farm_starts_nothing(warm)
     routes._warm_satellite_view(types.SimpleNamespace(layer_id=layer.layer_id, bounds=[29.0, -3.0, 31.0, -1.0]))
     await _settled(layer)
     assert state["made"] == 0 and date.today()  # nothing was read
+
+
+@pytest.mark.anyio
+async def test_the_places_own_readings_are_asked_for_once_with_the_list_and_not_again_at_once_when_they_fail(monkeypatch):
+    layer_id, centre, asked, up = "Lplace" + str(time.time_ns()), (30.4245, -1.6969), [], [False]
+    key = photo_context.readings_job_key(layer_id)
+
+    def refresh(lon, lat, today):
+        asked.append((lon, lat, today))
+        if not up[0]:
+            raise RuntimeError("could not be read: soil estimate")
+
+    monkeypatch.setattr(place_readings, "refresh", refresh)
+    nothing = place_readings.Readings()
+
+    async def listed(readings=nothing):
+        job = routes._warm_place_readings(layer_id, centre, readings)
+        while (now := background_jobs.status(key)) is not None and now.state == "running":
+            await asyncio.sleep(0.01)
+        return job
+
+    try:
+        assert (await listed()).state == "running"  # the list says it is being read, and is asked again
+        assert asked == [(*centre, date.today())]
+        assert (await listed()).state == "failed" and len(asked) == 1  # the list's next asking leaves it alone
+        failed = background_jobs.status(key)
+        background_jobs._jobs[key] = background_jobs.Job("failed", 0, 1, failed.started - routes.SATELLITE_RETRY_MINUTES * 60 - 1)
+        up[0] = True
+        assert (await listed()).state == "running" and len(asked) == 2
+        whole = place_readings.Readings({"ph": {}}, place_readings.Water(1.2, date(2026, 11, 6), date(2026, 12, 16)))
+        assert await listed(whole) is None and len(asked) == 2
+    finally:
+        background_jobs._jobs.pop(key, None)

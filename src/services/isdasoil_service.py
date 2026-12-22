@@ -35,6 +35,7 @@ from rasterio.env import Env as RasterioEnv
 from rasterio.windows import from_bounds
 
 from src.services import disk_memo
+from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +257,7 @@ def _read_point_from_source(url: str, lon: float, lat: float, buffer_m: float) -
         GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
         CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
         GDAL_HTTP_MERGE_CONSECUTIVE_RANGES="YES",
+        **GDAL_HTTP_TIMEOUTS,
     ):
         with rasterio.open(url) as src:
             window = from_bounds(west, south, east, north, src.transform)

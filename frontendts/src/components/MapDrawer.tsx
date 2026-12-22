@@ -1,6 +1,22 @@
-import { CircleHelp, Layers3, MessageCircle, Pentagon, X } from 'lucide-react';
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { ClipboardList, Layers3, MessageCircle, X } from 'lucide-react';
+import type { Map as MLMap } from 'maplibre-gl';
+import {
+  type ComponentType,
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { HomeLink, RAIL, railItem, WIDE_PX } from '@/components/Rail';
+import { useMayEdit } from '@/lib/mayEdit';
 
 // One drawer for the map's tools, so nothing lies on the photo.
 //
@@ -11,19 +27,39 @@ import { createPortal } from 'react-dom';
 // On for everyone since 2026-11-19 (Roger: the many unordered panels made it hard to see the map and its
 // analysis). The old placing is still one address away on a device, while the drawer proves itself: open any
 // map with ?drawer=0 to turn the drawer off there and ?drawer=1 to turn it on again.
+//
+// Since 2026-12-21 this is the map's only rail (Roger: the icons and panels did not say what they were). Before, the
+// app's own rail stood beside it with four icons that had no names, two of them for the same thing. In the order a
+// person needs them: what the photo tells, the land plot by plot, a question of one's own, what the map shows.
 
 export type Tool = 'layers' | 'questions' | 'fields' | 'sage';
 
-/** From this width (Tailwind's `lg`) the drawer is a column beside the map; narrower, a sheet over its lower half:
- * a column would leave a tablet held upright a map too narrow to read. */
-const WIDE_PX = 1024;
 const SWITCH_KEY = 'ingabe.oneDrawer';
 const TOOL_KEY = 'ingabe.oneDrawer.tool';
-const TOOLS: { id: Tool; label: string; icon: typeof Layers3; nothing: string }[] = [
-  { id: 'layers', label: 'Layers', icon: Layers3, nothing: 'No layers on this map yet.' },
-  { id: 'questions', label: 'Questions', icon: CircleHelp, nothing: 'Questions show here for a drone photo or a tower inspection.' },
-  { id: 'fields', label: 'Fields', icon: Pentagon, nothing: 'Outlining fields is not available for this photo.' },
-  { id: 'sage', label: 'Sage', icon: MessageCircle, nothing: '' },
+
+/** Land seen from above, divided into plots. */
+function Plots({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M4 5l16-1 1 15-18 1zM12 4.5l.5 15M3.5 13l8.7-.5M12.2 9.5l8.2-.5" />
+    </svg>
+  );
+}
+
+const TOOLS: { id: Tool; label: string; icon: ComponentType<{ className?: string }>; nothing: string }[] = [
+  { id: 'questions', label: 'Answers', icon: ClipboardList, nothing: 'Answers show here for a drone photo or a tower inspection.' },
+  { id: 'fields', label: 'Fields', icon: Plots, nothing: 'Outlining fields is not available for this photo.' },
+  { id: 'sage', label: 'Ask Sage', icon: MessageCircle, nothing: '' },
+  { id: 'layers', label: 'Layers', icon: Layers3, nothing: 'Nothing on this map yet.' },
 ];
 
 /** Whether this device shows the one drawer: yes, unless it asked for the old placing. `?drawer=0` / `?drawer=1`
@@ -58,6 +94,37 @@ export function useOpenTool(): ((tool: Tool) => void) | null {
   return drawer?.on ? drawer.open : null;
 }
 
+/** The tool the drawer shows; null when it is closed, or when there is no drawer. */
+export function useActiveTool(): Tool | null {
+  const drawer = useContext(DrawerContext);
+  return drawer?.on ? drawer.active : null;
+}
+
+/** A card that takes the place of a tool's list is read from its top, and the list comes back where it was left. `card`:
+ * the one that is open; null: the list. */
+export function useCardPlace(tool: Tool, card: string | null, ofPage?: Drawer) {
+  const around = useContext(DrawerContext);
+  const box = (ofPage ?? around)?.slots[tool];
+  const open = useRef(card);
+  const left = useRef(0);
+  useEffect(() => {
+    let height = 0;
+    const keep = () => {
+      if (!box || open.current !== null) return;
+      const shorter = box.scrollHeight < height;
+      height = box.scrollHeight;
+      if (!shorter) left.current = box.scrollTop; // else the page moved it: the list has just made way for the card
+    };
+    box?.addEventListener('scroll', keep, { passive: true });
+    return () => box?.removeEventListener('scroll', keep);
+  }, [box]);
+  useLayoutEffect(() => {
+    if (open.current === card) return;
+    open.current = card;
+    if (box) box.scrollTop = card === null ? left.current : 0;
+  }, [box, card]);
+}
+
 /** true inside the drawer: a tool then fills the drawer's width in the page's flow and does not place itself. */
 export function useInDrawer(): boolean {
   return useContext(DrawerContext)?.on ?? false;
@@ -65,34 +132,133 @@ export function useInDrawer(): boolean {
 
 // Whether the drawer is open now, for code outside React that moves the map (drawerPadding).
 let openNow = false;
+// Phones: how many pixels higher the map stands than with nothing over its lower half (useMapAboveSheet).
+let raised = 0;
+
+/** Phones: the open sheet, or the card of a thing on the map, covers the lower half; otherwise the question box is there. */
+const roomOnPhone = (covered: boolean) => ({
+  top: 70,
+  bottom: covered ? Math.round(window.innerHeight * 0.5) + 90 : 130,
+  left: 20,
+  right: 20,
+});
+
+const DOT_PX = 12; // a dot, whole, with its edge
+
+/** From the middle of a phone's map to the middle of the part above what covers it. */
+const halfUp = () => (roomOnPhone(true).bottom - roomOnPhone(false).bottom) / 2;
 
 /** Room to leave around what the map is moved to show, with the one drawer; null when the drawer is off (the
- * old panels then say their own room). Wide screens: the drawer is beside the map, so the room is even. Phones:
- * the open sheet covers the lower half, so what is shown is fitted into the part above it. */
-export function drawerPadding(): { top: number; bottom: number; left: number; right: number } | null {
+ * old panels then say their own room). Wide screens: the drawer is beside the map, and at the foot of the map is the
+ * question box (AskBar). `covered`: whether something covers a phone's lower half; by itself, whether the sheet is open.
+ * To be asked for only to move the map: it is then taken to stand in this room. */
+export function drawerPadding(covered = openNow): { top: number; bottom: number; left: number; right: number } | null {
   if (!WANTED) return null;
-  if (window.innerWidth >= WIDE_PX) return { top: 60, bottom: 60, left: 60, right: 60 };
-  return { top: 70, bottom: (openNow ? Math.round(window.innerHeight * 0.5) : 0) + 90, left: 20, right: 20 };
+  const phone = window.innerWidth < WIDE_PX;
+  raised = phone && covered ? halfUp() : 0;
+  return phone ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: 60 };
+}
+
+/** Phones: a tool's sheet, or the card of a thing tapped on the map (`over`: which), covers the lower half of the map. What was
+ * in the middle goes to the middle of the part above, so the farm stays in view and the next thing on it can be tapped; once
+ * nothing is over the map it comes back. `look`: the place whose card is open; as long as it is on the screen, the map goes only
+ * as far as keeps it in view. */
+export function useMapAboveSheet(map: RefObject<MLMap | null>, over: Tool | 'card' | null, look: [number, number] | null) {
+  const [lon, lat] = look ?? [];
+  useEffect(() => {
+    const m = map.current;
+    if (!WANTED || window.innerWidth >= WIDE_PX || !m) return;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      if (m.isMoving()) {
+        m.once('moveend', wait);
+        return;
+      }
+      let height = over ? halfUp() : 0;
+      const place = over && lon !== undefined && lat !== undefined ? m.project([lon, lat]) : null;
+      if (place && place.x >= 0 && place.x <= window.innerWidth && place.y >= 0 && place.y <= window.innerHeight) {
+        const { top, bottom } = roomOnPhone(true);
+        const y = place.y + raised; // with the map not raised
+        height = Math.min(Math.max(height, y - (window.innerHeight - bottom)), y - top - DOT_PX);
+      }
+      const from = raised;
+      const up = height - from;
+      if (Math.abs(up) < 1) return;
+      m.panBy([0, up], {
+        duration: 300,
+        easing: (time) => {
+          const way = time * (2 - time);
+          raised = from + way * up; // a finger can stop it before it has arrived
+          return way;
+        },
+      });
+      if (!m.isMoving()) raised = height; // where the reader wants no animation it has arrived already
+    };
+    // A move under way arrives first: a second one would leave the map somewhere between the two. It also ends when another
+    // takes its place, and that one is under way only once whoever asked for it has done so.
+    const wait = () => {
+      next = setTimeout(settle);
+    };
+    settle();
+    return () => {
+      clearTimeout(next);
+      m.off('moveend', wait);
+    };
+  }, [map, over, lon, lat]);
+  // another map starts with nothing over it
+  useEffect(
+    () => () => {
+      raised = 0;
+    },
+    [],
+  );
+}
+
+/** One thing is open at a time: the card of a thing tapped on the map gives way to a piece of land picked, to a line being
+ * drawn and, on a phone, to a tool whose sheet would lie over it; it goes with its layer. Ask Sage keeps it: it is what is
+ * asked about. */
+export function useCardGivesWay(
+  close: () => void,
+  { tool, land, drawing, gone }: { tool: Tool | null; land: string | null; drawing: boolean; gone: boolean },
+) {
+  const sheet = WANTED && window.innerWidth < WIDE_PX && tool !== 'sage' ? tool : null;
+  useEffect(() => {
+    if (sheet) close();
+  }, [sheet, close]);
+  useEffect(() => {
+    if (land) close();
+  }, [land, close]);
+  useEffect(() => {
+    if (drawing || gone) close();
+  }, [drawing, gone, close]);
 }
 
 // Read once, as the app loads: the router may rewrite the address (dropping ?drawer=1) before a map is shown.
 const WANTED = oneDrawerWanted();
 
+/** Whether the page at this address is a map with this rail. */
+export function hasMapRail(pathname: string): boolean {
+  return WANTED && pathname.startsWith('/project/');
+}
+
 export function useMapDrawer(): Drawer {
   const on = WANTED;
-  const [active, setActiveState] = useState<Tool | null>(() => {
+  const mayEdit = useMayEdit();
+  const [kept, setKept] = useState<Tool | null>(() => {
+    // the first time, what the photo tells shows beside it; on a phone the farm is seen first, whole
+    const first = window.innerWidth >= WIDE_PX ? 'questions' : null;
     try {
-      const kept = localStorage.getItem(TOOL_KEY);
-      // the first time, the layers show, as they always did; "none" is a drawer the reader closed
-      return kept === 'none' ? null : (TOOLS.find((t) => t.id === kept)?.id ?? 'layers');
+      const last = localStorage.getItem(TOOL_KEY); // "none" is a drawer the reader closed
+      return last === 'none' ? null : (TOOLS.find((t) => t.id === last)?.id ?? first);
     } catch {
-      return 'layers';
+      return first;
     }
   });
+  const active = kept === 'sage' && !mayEdit ? 'questions' : kept; // a viewer has no Ask Sage (MapDrawer)
   openNow = on && active !== null;
   const [slots, setSlots] = useState<Partial<Record<Tool, HTMLElement>>>({});
   const setActive = useCallback((tool: Tool | null) => {
-    setActiveState(tool);
+    setKept(tool);
     try {
       localStorage.setItem(TOOL_KEY, tool ?? 'none');
     } catch {
@@ -107,19 +273,7 @@ export function useMapDrawer(): Drawer {
   }, []);
   const open = useCallback((tool: Tool) => setActive(tool), [setActive]);
   const close = useCallback(() => setActive(null), [setActive]);
-  const toggle = useCallback(
-    (tool: Tool) =>
-      setActiveState((now) => {
-        const next = now === tool ? null : tool;
-        try {
-          localStorage.setItem(TOOL_KEY, next ?? 'none');
-        } catch {
-          // as above
-        }
-        return next;
-      }),
-    [],
-  );
+  const toggle = useCallback((tool: Tool) => setActive(active === tool ? null : tool), [setActive, active]);
   return useMemo(() => ({ on, active, open, toggle, close, slots, setSlot }), [on, active, open, toggle, close, slots, setSlot]);
 }
 
@@ -128,42 +282,41 @@ export function MapDrawerProvider({ drawer, children }: { drawer: Drawer; childr
 }
 
 /** A tool of the map. Drawer on: its content is shown in the drawer under `tool` (kept mounted while another
- * tool shows, so nothing typed or opened is lost). Drawer off: the content is rendered where it stands. */
+ * tool shows, so nothing typed or opened is lost). Drawer off: the content is rendered where it stands. A tool that
+ * breaks says so in its own place: the map and the other tools go on. */
 export function ToolSlot({ tool, children }: { tool: Tool; children: ReactNode }) {
   const drawer = useContext(DrawerContext);
-  if (!drawer?.on) return <>{children}</>;
+  const content = <ErrorBoundary part={TOOLS.find((t) => t.id === tool)?.label}>{children}</ErrorBoundary>;
+  if (!drawer?.on) return content;
   const slot = drawer.slots[tool];
-  return slot ? createPortal(children, slot) : null;
+  return slot ? createPortal(content, slot) : null;
 }
-
-const tab = 'flex size-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[12px] text-[10px] font-semibold';
 
 /** The rail of tools and the one drawer beside the map. Wide screens: a column left of the map. Phones and upright tablets: a bar of
  * the same tools along the bottom and the drawer as a sheet above it, at most half the screen. */
 export function MapDrawer({ drawer }: { drawer: Drawer }) {
-  const shown = TOOLS.find((t) => t.id === drawer.active) ?? null;
+  const mayEdit = useMayEdit();
+  const tools = TOOLS.filter((t) => mayEdit || t.id !== 'sage'); // Sage answers those who work on the map
+  const shown = tools.find((t) => t.id === drawer.active) ?? null;
   const rail = useRef<HTMLElement>(null);
   return (
     <div
       className="z-40 flex max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:flex-col-reverse lg:h-screen lg:shrink-0 lg:flex-row"
       data-testid="map-drawer"
     >
-      <nav
-        ref={rail}
-        aria-label="Map tools"
-        className="flex shrink-0 items-center gap-1 border-line bg-panel p-1.5 max-lg:justify-around max-lg:border-t lg:flex-col lg:border-r"
-      >
-        {TOOLS.map(({ id, label, icon: Icon }) => (
+      <nav ref={rail} aria-label="Map tools" className={RAIL}>
+        <HomeLink />
+        {tools.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             type="button"
-            className={`${tab} ${drawer.active === id ? 'bg-caramel/20 text-caramel' : 'text-fg-soft hover:bg-white/[0.06] hover:text-fg'}`}
+            className={railItem(drawer.active === id)}
             aria-pressed={drawer.active === id}
             data-tab={id}
             title={drawer.active === id ? `Close ${label}` : label}
             onClick={() => drawer.toggle(id)}
           >
-            <Icon className="size-5" aria-hidden="true" />
+            <Icon className="size-5" />
             {label}
           </button>
         ))}
@@ -173,10 +326,10 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
         className={`${shown ? 'flex' : 'hidden'} min-h-0 flex-col border-line bg-canvas text-fg max-lg:max-h-[50vh] max-lg:rounded-t-[18px] max-lg:border-t lg:w-[380px] lg:border-r`}
       >
         <div className="flex shrink-0 items-center justify-between px-4 pt-3 pb-1">
-          <h2 className="m-0 text-[15px] font-semibold">{shown?.label}</h2>
+          <h2 className="m-0 text-[17px] font-semibold">{shown?.label}</h2>
           <button
             type="button"
-            className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg"
+            className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg max-lg:-my-1 max-lg:-mr-2 max-lg:size-11"
             aria-label="Close the drawer"
             title="Close, to see the whole map"
             onClick={() => {
@@ -188,7 +341,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
             <X className="size-4" aria-hidden="true" />
           </button>
         </div>
-        {TOOLS.map(({ id, nothing }) => (
+        {tools.map(({ id, nothing }) => (
           <div
             key={id}
             ref={(element) => drawer.setSlot(id, element)}

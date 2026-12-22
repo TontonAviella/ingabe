@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { UserPlus, X } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { Trouble } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { dayMonth } from '@/lib/dates';
 
 // "Share": who a project is shared with, and for its owner, sharing it with a colleague (someone in one of their
 // organizations, from the People page) as editor or viewer, or with anyone by email as a guest: this project only,
@@ -33,7 +35,7 @@ export interface ProjectPeople {
   guest_days?: number[];
 }
 
-const until = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const until = (iso: string) => dayMonth(new Date(iso));
 type Change =
   | { kind: 'share'; email: string; role: Role }
   | { kind: 'remove'; userId: string }
@@ -129,7 +131,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
         </DialogHeader>
 
         {isLoading && <p className="text-sm text-gray-400">Loading…</p>}
-        {error && <p className="text-sm text-red-400">{(error as Error).message}</p>}
+        {error && <Trouble>{(error as Error).message}</Trouble>}
 
         {data && (
           <div className="flex flex-col gap-4">

@@ -16,7 +16,18 @@ import pytest
 
 from src.database.pool import _build_postgres_url
 from src.dependencies.session import ServiceUserContext, verify_session_required
-from src.services import count_check, field_prepare, field_taps, my_crop, photo_plots, plant_finder
+from src.services import (
+    count_check,
+    drone_plots,
+    field_checks,
+    field_flights,
+    field_prepare,
+    field_taps,
+    my_crop,
+    photo_plots,
+    plant_finder,
+    plot_corrections,
+)
 from src.services.test_field_taps import CRS, GRID, NORTH, WEST, WINDOW_ARRAY, RecordedShapeModel, _tap
 from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
@@ -82,6 +93,9 @@ async def photo():
             await conn.execute("DELETE FROM user_mundiai_projects WHERE id = $1", ids["project"])
             for item in store.list_objects_v2(Bucket=bucket, Prefix=_store_folder(ids["key"]) + "/").get("Contents", []):
                 store.delete_object(Bucket=bucket, Key=item["Key"])
+            # the next test's photo has the same key: neither this one's file nor what was read in it may be its own
+            for key in (ids["key"], field_flights.file_day_key(ids["key"])):
+                store.delete_object(Bucket=bucket, Key=key)
     finally:
         await conn.close()
 
@@ -158,10 +172,10 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     assert kept.json()["area_ha"] == corrected.json()["outlines"][0]["area_ha"] and kept.json()["corrections"] == 1
     # who kept it stays in the record: the answer to the keep is what the screen is shown, as in the state
     assert "kept_by" not in kept.json()
-    # this photo is not marked as one the green rule was checked on: the field says so, and nothing is measured
+    # this photo is not marked as one the green rule was checked on: that is said once, and nothing is measured
     shown = (await client.get(base)).json()
-    assert shown["cover_measured"] == field_taps.COVER_MEASURED and shown["cover_filling"] is False
-    assert shown["kept"][0]["green_cover"] == {"share": None, "why_not": field_taps.COVER_NOT_CHECKED}
+    assert shown["cover_measured"] == field_taps.COVER_NOT_CHECKED and shown["cover_filling"] is False
+    assert "green_cover" not in shown["kept"][0]
     assert [k["id"] for k in (await client.get(base)).json()["kept"]] == [kept.json()["id"]]
 
     square = [[t.lon, t.lat] for t in (_tap(50, 0), _tap(72, 0), _tap(72, 20), _tap(50, 20))]
@@ -174,10 +188,15 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     # tap comes back as the outline to draw, smaller than the square
     assert crossed.status_code == 200 and crossed.json()["tidied"] is True
     assert 0 < crossed.json()["area_ha"] < measured.json()["area_ha"] and measured.json()["tidied"] is False
-    by_hand = await client.post(f"{base}/kept", json={**_json(_tap(60, 10), pick=0), "moved": square})
+    drawn = {**_json(_tap(60, 10), pick=0), "moved": square}
+    again = await client.post(f"{base}/kept", json=drawn)  # the same land as the one just kept
+    assert again.status_code == 422, again.text
+    assert again.json()["detail"] == "This land is in Field 1 already. Move that field's line first, or remove it."
+    assert (await client.delete(f"{base}/kept/{kept.json()['id']}")).status_code == 200
+    by_hand = await client.post(f"{base}/kept", json=drawn)
     assert by_hand.status_code == 200, by_hand.text
     assert by_hand.json()["by_hand"] is True and by_hand.json()["area_ha"] == measured.json()["area_ha"]
-    assert (await client.delete(f"{base}/kept/{by_hand.json()['id']}")).status_code == 200
+    assert "cut_by" not in by_hand.json()  # it has its land to itself
 
     turned = await client.post(f"{base}/turned-down", json={**_json(_tap(60, 10)), "reason": "none_of_these"})
     assert turned.status_code == 200, turned.text
@@ -187,8 +206,152 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     assert state["turned_down"] == 1 and len(state["kept"]) == 1
 
     assert (await client.delete(f"{base}/kept/nope")).status_code == 404
-    assert (await client.delete(f"{base}/kept/{kept.json()['id']}")).status_code == 200
+    assert (await client.delete(f"{base}/kept/{by_hand.json()['id']}")).status_code == 200
     assert (await client.get(base)).json()["kept"] == []
+
+
+def _ring(east, south, wide=20, high=20):
+    """A rectangle's corners, in metres from the prepared photo's north-west corner."""
+    return [[t.lon, t.lat] for t in (_tap(east, south), _tap(east + wide, south), _tap(east + wide, south + high), _tap(east, south + high))]
+
+
+@pytest.mark.anyio
+async def test_a_kept_fields_line_is_moved_and_a_field_is_drawn_by_the_person(client, photo, taps_on):
+    ids = await photo()
+    base = f"/api/layer/{ids['layer']}/field-taps"
+    _as(ids["owner"])
+    kept = (await client.post(f"{base}/kept", json=_json(_tap(60, 10), pick=0))).json()
+    line = f"{base}/kept/{kept['id']}/line"
+    # the size of the moved line is read before it is kept, from the outline that is on the map
+    sized = await client.post(f"{base}/moved-line", json={"was": kept["geometry"], "moved": _ring(62, 0)})
+    assert sized.status_code == 200, sized.text
+    moved = await client.put(line, json={"moved": _ring(62, 0)})
+    assert moved.status_code == 200, moved.text
+    assert (moved.json()["id"], moved.json()["number"]) == (kept["id"], kept["number"])
+    assert moved.json()["area_ha"] == sized.json()["area_ha"] and moved.json()["by_hand"] is True and "moved_by" not in moved.json()
+    away = await client.put(line, json={"moved": _ring(300, 300)})
+    assert away.status_code == 422 and "no longer touches" in away.json()["detail"]
+    assert (await client.put(f"{base}/kept/nope/line", json={"moved": _ring(62, 0)})).status_code == 404
+    assert (await client.post(f"{base}/moved-line", json={"moved": _ring(62, 0)})).status_code == 422  # moved from what?
+    # an outline that is no outline is refused as it comes in: a corner off the globe, a line of three points, too many
+    ring = kept["geometry"]["coordinates"][0]
+    for bad in ([[*ring[:-1], [200, -2], ring[0]]], [ring[:3]], [[ring[0]] * 5_001], []):
+        was = {"type": "Polygon", "coordinates": bad}
+        assert (await client.post(f"{base}/moved-line", json={"was": was, "moved": _ring(62, 0)})).status_code == 422
+
+    # drawn with no pick, over the edge of the first: it ends where that one begins, and is told so once
+    drawn = await client.post(f"{base}/kept", json={**_json(_tap(90, 10)), "moved": _ring(78, 0, wide=27)})
+    assert drawn.status_code == 200, drawn.text
+    assert drawn.json()["by_hand"] is True and drawn.json()["number"] == 2 and "model_geometry" not in drawn.json()
+    assert drawn.json()["cut_by"] == 1 and drawn.json()["area_ha"] == pytest.approx(0.046, abs=0.001)  # 82 to 105 m
+    rows = (await client.get(base)).json()["kept"]
+    assert [row["area_ha"] for row in rows] == [moved.json()["area_ha"], drawn.json()["area_ha"]]
+    assert not any("cut_by" in row for row in rows)
+    _as(VIEWER)
+    assert (await client.put(line, json={"moved": _ring(60, 0)})).status_code in (403, 404)
+    measuring = {"was": kept["geometry"], "moved": _ring(62, 0)}
+    assert (await client.post(f"{base}/moved-line", json=measuring)).status_code in (403, 404)  # work for a line they cannot keep
+
+
+@pytest.fixture
+def found_plots(client):
+    """Two plots Ingabe found on a photo: Plot 1 in its first 20 m, Plot 2 from 40 m to 60 m east. Gives the plots as every
+    answer and download has them, by what each is called."""
+    kept = []
+
+    def find(ids):
+        features = [{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[*_ring(east, 0), _ring(east, 0)[0]]]},
+                     "properties": {"number": number, "name": None, "area_ha": 0.04, "greenness": 0.1, "bare_share": 0.1,
+                                    "group": drone_plots.UNKNOWN, "confidence": 0.5, "lon": 30.0, "lat": -2.0}}
+                    for number, east in ((1, 0), (2, 40))]
+        found = drone_plots.PlotSet(geojson={"type": "FeatureCollection", "features": features}, found_at=RUN_TAG, seconds=1.0,
+                                    source="found", read_m_per_px=0.5)
+        get_s3_client().put_object(Bucket=get_bucket_name(), Key=drone_plots._store_key(ids["key"]), Body=drone_plots._to_json(found))
+        checks = (field_checks.plot_set_id(ids["key"], found), field_checks.outlined_set_id(ids["key"], ids["layer"]))
+        kept.extend([drone_plots._store_key(ids["key"]), plot_corrections._key(ids["key"], ids["layer"], RUN_TAG),
+                     *(field_checks._key(ids["project"], plot_set) for plot_set in checks)])
+
+        async def plots():
+            answer = await client.get(f"/api/layer/{ids['layer']}/plots.geojson")
+            assert answer.status_code == 200, answer.text
+            return {f["properties"]["tag"]: f["properties"] for f in answer.json()["features"]}
+
+        return plots
+
+    yield find
+    for key in kept:
+        get_s3_client().delete_object(Bucket=get_bucket_name(), Key=key)
+
+
+@pytest.mark.anyio
+async def test_a_person_puts_the_plots_ingabe_found_right(client, photo, taps_on, found_plots):
+    ids = await photo()
+    plots = found_plots(ids)
+    plot = f"/api/layer/{ids['layer']}/plots"
+    _as(VIEWER)
+    assert (await client.patch(f"{plot}/1", json={"off": True})).status_code in (403, 404)
+    _as(ids["owner"])
+    assert list(await plots()) == ["1", "2"]
+    assert (await client.patch(f"{plot}/1", json={"off": True})).status_code == 200
+    assert list(await plots()) == ["2"]  # no field, so in no download and no answer
+    assert (await client.post(f"{plot}/1/check", json={"crop": "beans"})).status_code == 404  # nothing is said of it either
+    assert (await client.patch(f"{plot}/1", json={"off": False})).status_code == 200
+    moved = await client.patch(f"{plot}/2", json={"line": _ring(40, 0, wide=10), "name": "Kwa Mama"})
+    assert moved.status_code == 200, moved.text
+    now = await plots()
+    # the photo itself is not in this store: the person's line holds all the same, with nothing measured inside it
+    assert now["Kwa Mama"]["area_ha"] == pytest.approx(0.02, rel=0.05) and now["Kwa Mama"]["greenness"] is None
+    assert now["1"]["area_ha"] == 0.04
+    assert (await client.patch(f"{plot}/2", json={"line": None, "name": None})).status_code == 200
+    assert (await plots())["2"]["area_ha"] == 0.04
+    away = await client.patch(f"{plot}/2", json={"line": _ring(300, 300)})
+    assert away.status_code == 422 and "no longer touches" in away.json()["detail"]
+    assert (await client.patch(f"{plot}/2", json={"name": "Plot 9"})).status_code == 422
+    assert (await client.patch(f"{plot}/9", json={"off": True})).status_code == 404
+    # what grows there is said, and taken off again
+    said = await client.post(f"{plot}/2/check", json={"crop": "beans"})
+    assert said.status_code == 200 and said.json()["checks"] == 1, said.text
+    assert (await client.post(f"{plot}/2/check", json={"crop": None})).json()["checks"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("pick", [None, 0], ids=["drawn", "from a tap"])
+async def test_a_field_among_the_plots_has_its_own_land_name_and_crop_and_gives_the_land_back(client, photo, taps_on, found_plots,
+                                                                                              monkeypatch, pick):
+    from src.services import drone_vision
+
+    monkeypatch.setattr(drone_vision, "closeup_of_plot", lambda url, feature: b"jpg")
+    ids = await photo()
+    plots = found_plots(ids)
+    plot, taps = f"/api/layer/{ids['layer']}/plots", f"/api/layer/{ids['layer']}/field-taps"
+    _as(ids["owner"])
+    # from the middle of Plot 1 over the whole of Plot 2: that plot is this field now
+    drawn = await client.post(f"{taps}/kept", json={**_json(_tap(60, 10), pick=pick), "moved": _ring(10, 0, wide=51)})
+    assert drawn.status_code == 200, drawn.text
+    assert sorted(await plots()) == ["1", "Field 1"]
+    # its line moved back off it: Plot 2 is there again, and Plot 1 has the half beside the field
+    assert (await client.put(f"{taps}/kept/{drawn.json()['id']}/line", json={"moved": _ring(10, 0, wide=25)})).status_code == 200
+    now = await plots()
+    assert {tag: props["area_ha"] for tag, props in now.items()} == {
+        "1": pytest.approx(0.02, abs=0.001), "2": 0.04, "Field 1": pytest.approx(0.05, abs=0.001)}
+
+    # one name for one piece of land, whichever kind it is
+    name = f"{taps}/kept/{drawn.json()['id']}/name"
+    assert (await client.patch(f"{plot}/2", json={"name": "Kwa Mama"})).status_code == 200
+    refused = await client.put(name, json={"name": "kwa mama"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "Plot 2 already has this name."
+    assert (await client.put(name, json={"name": "Nursery"})).status_code == 200
+    refused = await client.patch(f"{plot}/1", json={"name": "nursery"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "Field 1 already has this name."
+
+    # what grows in the field is one answer, whether said among the plots or in Fields
+    said = await client.post(f"{plot}/{drone_plots.FIELDS_FROM + 1}/check", json={"crop": "beans", "also": ["maize"]})
+    assert said.status_code == 200, said.text
+    (field,) = (await client.get(taps)).json()["kept"]
+    assert field["facts"]["crops"] == ["beans", "maize"] and field["facts"]["name"] == "Nursery · field 1"
+
+    assert (await client.delete(f"{taps}/kept/{field['id']}")).status_code == 200
+    assert {tag: props["area_ha"] for tag, props in (await plots()).items()} == {"1": 0.04, "Kwa Mama": 0.04}
 
 
 @pytest.mark.anyio
@@ -518,10 +681,9 @@ async def test_the_photos_own_file_is_asked_for_its_day_and_the_reader_decides(c
     from rasterio.io import MemoryFile
     from rasterio.transform import from_origin
 
-    from src.services import field_flights
-
     # other tests' photos share this one's storage key and have no file: their failed read must not hold this one off
     monkeypatch.setattr(field_flights, "FILE_DAY_RETRY_SECONDS", 0)
+    monkeypatch.setattr(field_flights, "FILE_DAY_WAIT_SECONDS", 20)  # a busy computer may need more than an answer waits
     ids = await photo()
     with MemoryFile() as memory:
         with memory.open(driver="GTiff", width=4, height=4, count=1, dtype="uint8", crs="EPSG:4326",
@@ -529,18 +691,15 @@ async def test_the_photos_own_file_is_asked_for_its_day_and_the_reader_decides(c
             ds.write(np.zeros((1, 4, 4), dtype="uint8"))
             ds.update_tags(TIFFTAG_DATETIME="2026:03:16 08:30:00")
         get_s3_client().put_object(Bucket=get_bucket_name(), Key=ids["key"], Body=memory.read())
-    base = f"/api/layer/{ids['layer']}/field-taps"
+    asked = f"/api/layer/{ids['layer']}/field-taps/flown-on"
     _as(ids["owner"])
-    state = (await client.get(base)).json()
+    state = (await client.get(asked)).json()
     # the day the file was written is offered in those words, and is not taken as the flight day
-    assert state["file_day"]["day"] == "2026-03-16" and "it was made on 16 March 2026" in state["file_day"]["said"]
-    assert state["flown_on"] is None
-    assert (await client.put(f"{base}/flown-on", json={"day": state["file_day"]["day"]})).json() == {
-        "flown_on": "2026-03-16"}
-    after = (await client.get(base)).json()
-    assert after["flown_on"] == "2026-03-16" and after["file_day"] is None  # the reader's word now; nothing offered
-    # what the file said is kept by the photo's key, which other tests reuse: it is taken away again
-    get_s3_client().delete_object(Bucket=get_bucket_name(), Key=field_flights.file_day_key(ids["key"]))
+    assert state["file_day"]["day"] == "2026-03-16" and "Flown on 16 March 2026? The file was made that day" in state["file_day"]["said"]
+    assert state["flown_on"] is None and state["said"] is None
+    assert (await client.put(asked, json={"day": state["file_day"]["day"]})).json() == {"flown_on": "2026-03-16"}
+    # the reader's word now; nothing offered
+    assert (await client.get(asked)).json() == {"flown_on": "2026-03-16", "said": "16 March 2026", "file_day": None}
 
 
 @pytest.mark.anyio
@@ -549,9 +708,8 @@ async def test_the_file_as_it_was_added_is_read_before_the_apps_copy_and_a_failu
     from rasterio.io import MemoryFile
     from rasterio.transform import from_origin
 
-    from src.services import field_flights
-
     monkeypatch.setattr(field_flights, "FILE_DAY_RETRY_SECONDS", 0)
+    monkeypatch.setattr(field_flights, "FILE_DAY_WAIT_SECONDS", 20)  # a busy computer may need more than an answer waits
     ids = await photo()
     added_as = f"test/field_taps/added-{ids['layer']}.tif"
     store, bucket = get_s3_client(), get_bucket_name()
@@ -567,19 +725,56 @@ async def test_the_file_as_it_was_added_is_read_before_the_apps_copy_and_a_failu
         await conn.execute("UPDATE map_layers SET s3_key = $2 WHERE layer_id = $1", ids["layer"], added_as)
     finally:
         await conn.close()
-    base = f"/api/layer/{ids['layer']}/field-taps"
+    asked = f"/api/layer/{ids['layer']}/field-taps/flown-on"
     _as(ids["owner"])
-    state = (await client.get(base)).json()
+    state = (await client.get(asked)).json()
     # the app's copy holds no day; the file as it was added does, and it is the one read
-    assert state["file_day"] == {"day": "2026-03-14", "said": "The file says its pictures were taken on 14 March 2026."}
+    assert state["file_day"] == {"day": "2026-03-14", "said": "Flown on 14 March 2026? The file says its pictures were taken that day."}
     store.delete_object(Bucket=bucket, Key=field_flights.file_day_key(ids["key"]))
 
     async def storage_down(*args, **kwargs):
         raise OSError("storage is down")
 
     monkeypatch.setattr(field_flights, "day_in_file", storage_down)
-    again = await client.get(base)
-    assert again.status_code == 200 and again.json()["file_day"] is None and "kept" in again.json()
+    again = await client.get(asked)
+    assert again.status_code == 200 and again.json() == {"flown_on": None, "said": None, "file_day": None}
+
+
+@pytest.mark.anyio
+async def test_the_day_of_the_drones_photos_on_the_same_map_is_offered(client, photo, taps_on):
+    """Murambi, 22 Dec 2026: the map said it did not know its day while its 172 photos lay on it, all of one day."""
+    from src.services import photo_inspections
+    from src.utils import get_async_s3_client
+
+    ids = await photo()
+    photos_id = f"LP{RUN_TAG}{uuid.uuid4().hex[:4]}"[:12]
+    prefix = photo_inspections.storage_prefix(ids["project"], photos_id)
+    conn = await _admin()
+    try:
+        west, south, east, north = 29.51, -2.04, 29.53, -2.02
+        await conn.execute("UPDATE map_layers SET bounds = $2 WHERE layer_id = $1", ids["layer"], [west, south, east, north])
+        facts = [photo_inspections.PhotoFacts(
+            sha256=f"{n:064x}", filename=f"DJI_{n:04d}.JPG", width=10, height=10, taken_at=f"2026-11-30T09:{n:02d}:00",
+            lat=(south + north) / 2, lon=(west + east) / 2, altitude_m=None, relative_altitude_m=None,
+            gimbal_pitch=-90.0, gimbal_yaw=None, flight_yaw=None, make=None, model=None) for n in range(12)]
+        await photo_inspections.save_facts(await get_async_s3_client(), get_bucket_name(), prefix, facts)
+        await conn.execute(
+            "INSERT INTO map_layers (layer_id, owner_uuid, name, type, metadata, bounds, source_map_id) "
+            "VALUES ($1, $2::uuid, '12 photos', 'vector', $3::jsonb, $4, $5)", photos_id, ids["owner"],
+            json.dumps({"photo_inspection": {"storage_prefix": prefix}}), [west, south, east, north], ids["map"])
+        await conn.execute("UPDATE user_mundiai_maps SET layers = layers || $2::text[] WHERE id = $1", ids["map"], [photos_id])
+        _as(ids["owner"])
+        day = f"/api/layer/{ids['layer']}/field-taps/flown-on"
+        state = (await client.get(day)).json()
+        assert state == {"flown_on": None, "said": None, "file_day": {
+            "day": "2026-11-30", "said": "Flown on 30 November 2026? The 12 drone photos of this place were taken that day."}}
+        # taken, it is the reader's word, and one who knows better can say another day
+        for said, in_words in (("2026-11-30", "30 November 2026"), ("2026-11-29", "29 November 2026")):
+            assert (await client.put(day, json={"day": said})).json() == {"flown_on": said}
+            assert (await client.get(day)).json() == {"flown_on": said, "said": in_words, "file_day": None}
+    finally:
+        await conn.execute("DELETE FROM map_layers WHERE layer_id = $1", photos_id)
+        await conn.close()
 
 
 @pytest.mark.anyio
@@ -592,14 +787,15 @@ async def test_a_field_is_followed_on_the_other_flights_of_its_place_by_the_day_
     _as(ids["owner"])
     kept = (await client.post(f"{base}/kept", json=_json(_tap(60, 10), pick=0))).json()
     first = (await client.get(base)).json()
-    assert first["flown_on"] is None and first["kept"][0]["facts"]["flights"] == []  # one photo: nothing about flights
+    assert first["kept"][0]["facts"]["flights"] == []  # one photo: nothing about flights
     # this test photo has no file in storage: it could not be read, so it is not said to hold no date
-    assert first["file_day"] is None
+    assert (await client.get(f"{base}/flown-on")).json() == {"flown_on": None, "said": None, "file_day": None}
     # the day of the flight is the reader's to give; not a day to come, and not a viewer's to give
     assert (await client.put(f"{base}/flown-on", json={"day": "2999-01-01"})).status_code == 422
     assert (await client.put(f"{base}/flown-on", json={"day": "soon"})).status_code == 422
     assert (await client.put(f"{base}/flown-on", json={"day": "2026-04-02"})).json() == {"flown_on": "2026-04-02"}
-    assert (await client.get(base)).json()["file_day"] is None  # the reader's word stands: nothing more is offered
+    # the reader's word stands: nothing more is offered
+    assert (await client.get(f"{base}/flown-on")).json() == {"flown_on": "2026-04-02", "said": "2 April 2026", "file_day": None}
     _as(VIEWER)
     assert (await client.put(f"{base}/flown-on", json={"day": "2026-04-03"})).status_code == 403
     _as(ids["owner"])
@@ -627,7 +823,7 @@ async def test_a_field_is_followed_on_the_other_flights_of_its_place_by_the_day_
 
         monkeypatch.setattr(field_health, "asked", asked)
         state = (await client.get(base)).json()
-        assert state["flown_on"] == "2026-04-02" and state["flights_measuring"] is False and state["flights_note"]
+        assert state["flights_measuring"] is False and state["flights_note"]
         assert state["photos_not_told_apart"] == 0
         flights = state["kept"][0]["facts"]["flights"]
         assert [(f["day_said"], f["this"], f["photo"]) for f in flights] == [

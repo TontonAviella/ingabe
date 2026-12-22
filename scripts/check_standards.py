@@ -29,6 +29,9 @@ Checks (rule id -> invariant in CODING_STANDARDS.md):
   shadow-package    HW  a module directly under src/ named like a dependency in
                         requirements.txt; src/ has no __init__.py, so pytest puts
                         it on sys.path and `import <dependency>` loads ours
+  ui-colour         HW  a class on the screen that types a colour (`bg-[#B23A2E]`,
+                        `text-red-400`) instead of naming its role (frontendts/
+                        src/index.css), or an alert written in the action colour
 
 Existing debt is listed in scripts/standards_baseline.json. The baseline is a
 ratchet:
@@ -408,6 +411,36 @@ def check_render_thresholds_ts() -> list[Violation]:
     return found
 
 
+# The greys are left out: index.css makes every grey scale of Tailwind the app's own.
+_TYPED_COLOUR = re.compile(
+    r"[\w:!/-]*-(?:\[#[0-9a-fA-F]{3,8}\]|(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|"
+    r"purple|fuchsia|pink|rose)-\d{2,3})(?:/\d+)?(?![\w-])"
+)
+_ALERT_AS_ACTION = re.compile(r'role="alert"[^>]*\btext-caramel(?:-hi)?\b')
+
+
+def check_ui_colours() -> list[Violation]:
+    """One colour, one meaning: what can be pressed is caramel, what went wrong is `bad`, and so on. A colour typed into a
+    class drifts from the others (seven reds said "something went wrong", 2026-12-22)."""
+    out: list[Violation] = []
+    for p in _iter_files(RENDER_TS_DIRS, (".tsx",)):
+        if p.name.endswith(".test.tsx"):
+            continue
+        for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            for m in _TYPED_COLOUR.finditer(line):
+                out.append(Violation(
+                    "ui-colour", _rel(p), lineno, m.group(0),
+                    f"`{m.group(0)}` types a colour; name its role (text-fg-muted, bg-panel, text-bad, bg-caramel, …: "
+                    "frontendts/src/index.css)",
+                ))
+            if _ALERT_AS_ACTION.search(line):
+                out.append(Violation(
+                    "ui-colour", _rel(p), lineno, "alert in caramel",
+                    "what went wrong is said with <Trouble> (components/Trouble.tsx); caramel is what can be pressed",
+                ))
+    return out
+
+
 def _normalised_body_hash(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, int] | None:
     body = list(fn.body)
     if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
@@ -669,6 +702,7 @@ def collect() -> list[Violation]:
         + check_private_imports()
         + check_render_thresholds_py()
         + check_render_thresholds_ts()
+        + check_ui_colours()
         + check_duplicate_bodies()
         + check_caplog_fixture()
         + check_zero_as_missing()

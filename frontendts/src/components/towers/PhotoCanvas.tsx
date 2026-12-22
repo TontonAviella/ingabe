@@ -561,12 +561,12 @@ export function PhotoCanvas({
         <p className="absolute inset-x-0 top-1/2 m-0 text-center text-[15px] text-fg-soft pointer-events-none">Loading the photo…</p>
       )}
       {shown === 'failed' && (
-        <p role="alert" className="absolute inset-x-6 top-1/2 m-0 text-center text-[15px] text-caramel-hi">
+        <p role="alert" className="absolute inset-x-6 top-1/2 m-0 text-center text-[15px] text-bad">
           The photo could not be loaded.
         </p>
       )}
       {shown === 'turned' && natural && (
-        <p role="alert" className="absolute inset-x-6 top-1/3 m-0 rounded-[14px] bg-canvas/90 p-4 text-center text-[15px] text-caramel-hi">
+        <p role="alert" className="absolute inset-x-6 top-1/3 m-0 rounded-[14px] bg-canvas/90 p-4 text-center text-[15px] text-bad">
           This photo shows here as {natural[0]} × {natural[1]} pixels, but the server measured it as {width} × {height}. Boxes drawn on it
           would land in the wrong place, so marking is off for this photo.
         </p>

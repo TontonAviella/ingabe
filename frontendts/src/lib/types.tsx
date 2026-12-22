@@ -15,6 +15,8 @@ export interface MapProject {
   industry?: 'agriculture' | 'telecom';
   // The signed-in user owns it: only the owner deletes or shares it (absent: not said, treat as owner).
   is_owner?: boolean;
+  // The signed-in user may change it (its owner and its editors); a viewer only looks (absent: not said).
+  can_edit?: boolean;
 }
 
 // GET /api/projects/ (list_user_projects, src/routes/project_routes.py). The server decides which industry the list

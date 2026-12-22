@@ -8,7 +8,7 @@ import { expect, type Page, test } from '@playwright/test';
 const PROJECT = 'PE2EFLIGHTS1';
 const LINE = 'No connection. The map will finish loading when it returns.';
 
-// The drawer's row of tools (Layers, Questions, Fields, Sage): there once the map's page is up.
+// The rail of tools (Answers, Fields, Ask Sage, Layers): there once the map's page is up.
 const tools = (page: Page) => page.getByRole('navigation', { name: 'Map tools' });
 
 test('a dropped connection is one line, and it leaves when the connection returns', async ({ page, context }, testInfo) => {
@@ -21,8 +21,7 @@ test('a dropped connection is one line, and it leaves when the connection return
   await page.waitForTimeout(3000); // the first tiles are in
 
   await context.setOffline(true);
-  // look at ground not loaded yet, several times: many tiles are asked for and none arrives. (The zoom
-  // buttons are under the browser's own "You are offline" bar, which must not block them.)
+  // look at ground not loaded yet, several times: many tiles are asked for and none arrives
   await page.getByRole('button', { name: 'Zoom in' }).click();
   await page.waitForTimeout(1000);
   await page.getByRole('button', { name: 'Zoom out' }).click();
@@ -43,6 +42,17 @@ test('a dropped connection is one line, and it leaves when the connection return
   await page.screenshot({ path: testInfo.outputPath('connection-back.png') });
 });
 
+test('the list of maps says it too, at its top, until the connection returns', async ({ page, context }) => {
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Ingabe' }).waitFor({ timeout: 30_000 });
+  const line = page.getByText('No connection. This page may be out of date until it returns.');
+  await expect(line).toHaveCount(0);
+  await context.setOffline(true);
+  await expect(line).toBeVisible();
+  await context.setOffline(false);
+  await expect(line).toHaveCount(0);
+});
+
 // The same weak connection, for everything that is not the map: a request that never arrives was shown in the
 // browser's own words ("Failed to fetch") in the field panel, the cards and Sage, and a gateway's in its own
 // ("Bad Gateway", "Request failed (502)").
@@ -55,7 +65,7 @@ test('requests that never arrive are said in plain words, in Sage too', async ({
 
   // the browser still believes it is online, as a phone with one bar does: nothing gets through
   await page.route('**/*', (route) => route.abort('internetdisconnected'));
-  await tools(page).getByRole('button', { name: 'Sage' }).click();
+  await tools(page).getByRole('button', { name: 'Ask Sage' }).click();
   const ask = page.getByRole('textbox', { name: 'Ask Sage', exact: true }); // Sage's own box, not the cards'
   await ask.fill('How healthy is this field?');
   await ask.press('Enter');
@@ -75,7 +85,7 @@ test('a gateway error is a plain line with its number', async ({ page }, testInf
   await page.route('**/api/**', (route) =>
     route.fulfill({ status: 502, contentType: 'text/html', body: '<html><h1>502 Bad Gateway</h1></html>' }),
   );
-  await tools(page).getByRole('button', { name: 'Sage' }).click();
+  await tools(page).getByRole('button', { name: 'Ask Sage' }).click();
   const ask = page.getByRole('textbox', { name: 'Ask Sage', exact: true }); // Sage's own box, not the cards'
   await ask.fill('How healthy is this field?');
   await ask.press('Enter');

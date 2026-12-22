@@ -1,29 +1,31 @@
 import { fetchMaybeAuth } from '@mundi/ee';
-import { AlertTriangle, FileText, Loader2, Upload } from 'lucide-react';
+import { FileText, Loader2, Upload } from 'lucide-react';
 import React, { useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { Trouble } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.xlsx', '.pptx', '.txt', '.md', '.csv'];
+const KINDS = 'PDF, Word, Excel, PowerPoint, text or CSV';
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
 const ACCEPT_STRING = ALLOWED_EXTENSIONS.join(',');
 
 function validateFile(f: File): string | null {
   const parts = f.name.split('.');
   if (parts.length < 2 || !parts[parts.length - 1]) {
-    return `File has no extension. Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`;
+    return `Ingabe cannot tell what kind of file this is. Choose a ${KINDS} file.`;
   }
   const ext = `.${parts.pop()!.toLowerCase()}`;
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
-    return `Unsupported file type "${ext}". Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`;
+    return `Sage cannot read ${ext} files. Choose a ${KINDS} file.`;
   }
   if (f.size > MAX_FILE_SIZE) {
-    return `File size ${(f.size / 1024 / 1024).toFixed(1)} MB exceeds limit of 50 MB.`;
+    return `This file is ${(f.size / 1024 / 1024).toFixed(1)} MB; the most Sage can take is 50 MB.`;
   }
   if (f.size === 0) {
-    return 'File is empty.';
+    return 'This file is empty.';
   }
   return null;
 }
@@ -84,12 +86,10 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
       }
 
       const result = await response.json();
-      toast.success(`"${result.title}" uploaded to Brain. Sage can now search it.`);
+      toast.success(`Sage can use “${result.title}” now.`);
       handleClose();
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Upload failed';
-      setError(message);
-      toast.error(message);
+      setError(err instanceof Error ? err.message : 'The document could not be added. Try again in a moment.');
     } finally {
       setLoading(false);
     }
@@ -99,14 +99,12 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Upload Document to Brain</DialogTitle>
-          <DialogDescription>
-            Upload a document so Sage can search its contents. Supports PDF, Word, Excel, PowerPoint, and text files.
-          </DialogDescription>
+          <DialogTitle>Add a document for Sage</DialogTitle>
+          <DialogDescription>Sage can then search it and use what it says in its answers.</DialogDescription>
         </DialogHeader>
 
         <div
-          className="border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors hover:border-blue-400 hover:bg-blue-50/5"
+          className="border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors hover:border-caramel hover:bg-caramel/5"
           role="button"
           tabIndex={0}
           onClick={() => fileInputRef.current?.click()}
@@ -130,7 +128,7 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
           />
           {file ? (
             <div className="flex items-center justify-center gap-2">
-              <FileText className="h-5 w-5 text-blue-500" />
+              <FileText className="h-5 w-5 text-caramel" />
               <div className="text-left">
                 <p className="text-sm font-medium truncate max-w-[280px]">{file.name}</p>
                 <p className="text-xs text-muted-foreground">{formatSize(file.size)}</p>
@@ -139,18 +137,13 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
           ) : (
             <div className="space-y-2">
               <Upload className="h-8 w-8 mx-auto text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">Click or drag a file here</p>
-              <p className="text-xs text-muted-foreground">PDF, DOCX, XLSX, PPTX, TXT, MD, CSV (max 50 MB)</p>
+              <p className="text-sm text-muted-foreground">Choose a file, or drop it here</p>
+              <p className="text-xs text-muted-foreground">{KINDS}, up to 50 MB</p>
             </div>
           )}
         </div>
 
-        {error && (
-          <div className="flex items-start gap-2 text-red-500 text-sm">
-            <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error && <Trouble>{error}</Trouble>}
 
         <DialogFooter>
           <Button variant="ghost" onClick={handleClose} disabled={loading}>
@@ -160,10 +153,10 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                Uploading...
+                Adding…
               </>
             ) : (
-              'Upload to Brain'
+              'Add'
             )}
           </Button>
         </DialogFooter>

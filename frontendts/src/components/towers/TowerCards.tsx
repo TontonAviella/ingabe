@@ -10,12 +10,13 @@ import {
   CardButton,
   CardsPanel,
   panelOffset,
-  readCollapsed,
   StatusIcon,
-  writeCollapsed,
+  useCollapsed,
 } from '@/components/CardAnswer';
+import { useCardPlace } from '@/components/MapDrawer';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
 import type { SageLink } from '@/components/SageReply';
+import { Trouble } from '@/components/Trouble';
 import { PhotoMarking } from '@/components/towers/PhotoMarking';
 import { photosToCheckNow, useInspectionPhotos, useScan, useTowerCardAnswer, useTowerCards } from '@/hooks/useTowers';
 import type { AnswerItem } from '@/lib/cardAnswer';
@@ -102,7 +103,8 @@ export function TowerCards({
     reader.save.mutate(role);
   };
   const [openCard, setOpenCard] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(COLLAPSED_KEY));
+  useCardPlace('questions', openCard);
+  const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY);
   const [marking, setMarking] = useState<{ index: number; note: string | null } | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -161,11 +163,6 @@ export function TowerCards({
     return index < 0 ? null : () => setMarking({ index, note: null });
   };
 
-  const setCollapsedAndSave = (value: boolean) => {
-    setCollapsed(value);
-    writeCollapsed(COLLAPSED_KEY, value);
-  };
-
   return (
     <>
       <CardsPanel
@@ -174,7 +171,7 @@ export function TowerCards({
         hideLabel={`Hide the ${heading.toLowerCase()}`}
         collapsed={collapsed}
         collapsedLabel={heading}
-        onCollapsedChange={setCollapsedAndSave}
+        onCollapsedChange={setCollapsed}
         historyOpen={historyOpen}
         belowChatsButton={chatsHidden}
       >
@@ -235,12 +232,8 @@ export function TowerCards({
                 {searching ? <LoaderCircle className="size-4 animate-spin" /> : <ScanSearch className="size-4" />}
                 {searching ? 'Finding the next photo to check…' : 'Check photos'}
               </button>
-              {photos.error && <p className="m-0 text-[13px] text-caramel-hi">{photos.error.message}</p>}
-              {searchError && (
-                <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-                  {searchError}
-                </p>
-              )}
+              {photos.error && <Trouble>{photos.error.message}</Trouble>}
+              {searchError && <Trouble>{searchError}</Trouble>}
             </div>
 
             {scan.data && scan.data.parts.length > 0 && scan.data.scanned < scan.data.photos && (
@@ -252,7 +245,7 @@ export function TowerCards({
               </p>
             )}
             {cards.isPending && !noCards && <p className="m-0 py-2 text-[15px] text-fg-soft">Loading the checks…</p>}
-            {cards.error && !noCards && <p className="m-0 py-2 text-[15px] text-caramel-hi">{cards.error.message}</p>}
+            {cards.error && !noCards && <Trouble className="py-2 text-[15px]">{cards.error.message}</Trouble>}
             {cards.data && (
               <div className="flex flex-col gap-2.5">
                 {cards.data.cards.map((card) => (
@@ -271,7 +264,7 @@ export function TowerCards({
         {openCard && answer.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Working out the answer…</p>}
         {openCard && answer.error && (
           <div className="flex flex-col gap-3 py-4">
-            <p className="m-0 text-[15px] text-caramel-hi">{answer.error.message}</p>
+            <Trouble className="text-[15px]">{answer.error.message}</Trouble>
             <button
               type="button"
               onClick={() => setOpenCard(null)}

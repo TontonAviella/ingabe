@@ -35,6 +35,13 @@ describe('a layer row', () => {
     expect(unnamedControls()).toEqual([]);
   });
 
+  it('says what a press on the eye will do, and says it once', async () => {
+    await row({ isVisible: false });
+    const eye = document.querySelector('button[aria-label="Show layer Cyampirita_Orthophoto"]');
+    expect(eye).not.toBeNull();
+    expect(eye?.hasAttribute('aria-pressed')).toBe(false); // "Show layer, not pressed" leaves one to work out which it is
+  });
+
   it('shows the name alone for a drone photo', async () => {
     await row({ normalText: undefined });
     expect(document.body.textContent ?? '').not.toMatch(/Raster|EPSG/);

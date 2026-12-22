@@ -122,7 +122,7 @@ def test_checks_stay_with_outlined_fields_but_not_with_plots_found_again():
     # plots Ingabe found again are new polygons under old numbers: their checks must not carry over
     assert field_checks.checks_set_id("photo.tif", found) != field_checks.checks_set_id("photo.tif", later)
     assert field_checks.checks_set_id("photo.tif", found) == field_checks.plot_set_id("photo.tif", found)
-    # a kept field never changes and its number is never reused: its checks stay when other fields come and go
+    # a kept field's number is never reused: its checks stay when other fields come and go
     fields = dataclasses.replace(found, source=drone_plots.OUTLINED_FIELDS_NAME)
     fields_later = dataclasses.replace(later, source=drone_plots.OUTLINED_FIELDS_NAME)
     assert (field_checks.checks_set_id("photo.tif", fields, "layer-1")

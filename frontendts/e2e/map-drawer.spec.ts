@@ -18,11 +18,13 @@ test.describe('One drawer for the map tools', () => {
     await expect(page.getByRole('button', { name: /Hide panels|Show panels/ })).toHaveCount(0);
 
     await tools.getByRole('button', { name: 'Fields' }).click();
-    await drawer.getByRole('button', { name: /1 field outlined · show/ }).click({ timeout: 30_000 });
-    await drawer.getByRole('button', { name: /Field 1 · 0\.36 ha/ }).click();
+    await drawer.getByRole('button', { name: /Field 1.*0\.36 ha/ }).click({ timeout: 30_000 });
     const flights = drawer.getByText('This field on each flight').locator('xpath=following-sibling::ul[1]').getByRole('listitem');
     await expect(flights.nth(0)).toHaveText('14 March 2026: health index (NDVI) 0.50', { timeout: 30_000 });
     await expect(flights.nth(1)).toHaveText('2 April 2026 (this photo): health index (NDVI) 0.80', { timeout: 30_000 });
+
+    // which farm this is, and who else may see it, stay at the top of the map whatever the drawer shows
+    await expect(page.getByRole('button', { name: 'Share' })).toBeVisible();
 
     // beside the map, not on it: the drawer ends where the map begins
     const map = page.locator('.map-container');
@@ -33,7 +35,7 @@ test.describe('One drawer for the map tools', () => {
     // one tool at a time: another tool takes the drawer, and the field's panel is put away, not lost
     await tools.getByRole('button', { name: 'Layers' }).click();
     await expect(drawer.getByText('This field on each flight')).toBeHidden();
-    await expect(drawer.locator('[data-tool="layers"]').getByRole('button', { name: 'Share' })).toBeVisible();
+    await expect(drawer.locator('[data-tool="layers"]').getByRole('button', { name: 'Add a photo or file' })).toBeVisible();
     await tools.getByRole('button', { name: 'Fields' }).click();
     await expect(flights.nth(0)).toBeVisible();
 
@@ -61,7 +63,7 @@ test.describe('One drawer for the map tools', () => {
     // a tap must reach the photo: legends and close-look bubbles are put away, as they were before the drawer
     await expect(onMap).toHaveClass(/hidden/);
     await expect(drawer.getByText('Tap inside the field.')).toBeVisible();
-    await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+    await drawer.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(onMap).toHaveClass(/contents/);
   });
 
@@ -70,12 +72,14 @@ test.describe('One drawer for the map tools', () => {
   test("Sage's side offers questions to start from, with the question box under them", async ({ page }, testInfo) => {
     await page.goto(`/project/${PROJECT}?drawer=1`);
     const drawer = page.getByTestId('map-drawer');
-    await drawer.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Sage' }).click({ timeout: 30_000 });
+    await drawer.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Ask Sage' }).click({ timeout: 30_000 });
     const sage = drawer.locator('[data-tool="sage"]');
     await expect(sage.getByRole('heading', { name: 'What do you want to know?' })).toBeVisible();
-    const first = sage.getByRole('button', { name: 'How healthy are the crops on this photo?' });
+    // the photo's own questions (the server writes them from what it shows), each asked with one tap
+    const questions = sage.getByRole('button', { name: /\?$/ });
+    const first = questions.first();
     await expect(first).toBeVisible();
-    await expect(sage.getByRole('button', { name: 'Has it rained enough around this farm this season?' })).toBeVisible();
+    await expect(questions.nth(1)).toBeVisible();
 
     // one box, at the foot of the column, with a button that sends: nothing to send yet, so it waits
     const box = sage.getByRole('textbox', { name: 'Ask Sage' });
@@ -114,6 +118,40 @@ test.describe('One drawer for the map tools', () => {
   });
 });
 
+// A map can be shared with someone to look at. Until 2026-12-22 they were shown every button that changes it, and refused at
+// each press.
+test('who may only look reads every answer, and is offered nothing they would be refused', async ({ page }) => {
+  await page.route(`**/api/projects/${PROJECT}`, async (route) => {
+    const answer = await route.fetch(); // the same farm, as the server tells it to such a person
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), can_edit: false } });
+  });
+  await page.goto(`/project/${PROJECT}?drawer=1`);
+  const drawer = page.getByTestId('map-drawer');
+  const tools = drawer.getByRole('navigation', { name: 'Map tools' });
+  await expect(tools.getByRole('button', { name: 'Answers' })).toBeVisible({ timeout: 30_000 });
+  await expect(tools.getByRole('button', { name: 'Ask Sage' })).toHaveCount(0);
+  await tools.getByRole('button', { name: 'Fields' }).click();
+  await drawer.getByRole('button', { name: /Field 1.*0\.36 ha/ }).click({ timeout: 30_000 });
+  await expect(drawer.getByRole('heading', { name: 'Field 1' })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: /^(Outline a field|What grows here\?|Move its line|Name it|Remove)$/ })).toHaveCount(0);
+  await tools.getByRole('button', { name: 'Layers' }).click();
+  await expect(drawer.getByRole('button', { name: /^Hide layer / }).first()).toBeVisible(); // what is shown is theirs to choose
+  await expect(drawer.getByRole('button', { name: 'Add a photo or file' })).toHaveCount(0);
+});
+
+// Some browsers cannot draw a map (no graphics acceleration): until 2026-12-22 the land was then black, with no word.
+test('a browser that cannot draw the map says so, and the answers still open', async ({ page }) => {
+  await page.addInitScript(() => {
+    const own = HTMLCanvasElement.prototype.getContext as (...args: unknown[]) => unknown;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+      return String(args[0]).startsWith('webgl') ? null : own.apply(this, args);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  await page.goto(`/project/${PROJECT}`);
+  await expect(page.getByText(/This browser can't draw the map/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Answers' })).toBeVisible();
+});
+
 test.describe('One drawer on a narrow screen', () => {
   test.use({ viewport: { width: 390, height: 780 } });
 
@@ -126,8 +164,7 @@ test.describe('One drawer on a narrow screen', () => {
     expect(bar && bar.y + bar.height >= 770 && bar.width >= 380).toBe(true);
 
     await tools.getByRole('button', { name: 'Fields' }).click();
-    await drawer.getByRole('button', { name: /1 field outlined · show/ }).click({ timeout: 30_000 });
-    await drawer.getByRole('button', { name: /Field 1 · 0\.36 ha/ }).click();
+    await drawer.getByRole('button', { name: /Field 1.*0\.36 ha/ }).click({ timeout: 30_000 });
     await expect(drawer.getByText('This field on each flight')).toBeVisible();
     // the sheet takes at most half the screen (and the bar): the upper half of the map stays free
     const sheet = await drawer.boundingBox();
@@ -136,5 +173,26 @@ test.describe('One drawer on a narrow screen', () => {
     const picture = testInfo.outputPath('drawer-phone.png');
     await page.screenshot({ path: picture });
     await testInfo.attach('drawer-phone', { path: picture, contentType: 'image/png' });
+  });
+
+  test('an answer is read from its top, and the list is back where it was left', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 560 });
+    await page.goto(`/project/${PROJECT}?drawer=1`);
+    const drawer = page.getByTestId('map-drawer');
+    await drawer.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Answers' }).click({ timeout: 30_000 });
+    const list = drawer.locator('[data-tool="questions"]');
+    await list.getByText("What this photo can't tell").click({ timeout: 30_000 });
+    const last = list.locator('details button').last();
+    await last.scrollIntoViewIfNeeded();
+    const place = () => list.evaluate((box) => box.scrollTop);
+    const left = await place();
+    expect(left).toBeGreaterThan(50);
+
+    await last.click();
+    const back = list.getByRole('button', { name: 'All answers' });
+    await expect(back).toBeInViewport({ timeout: 30_000 });
+    await back.click();
+    await expect(last).toBeInViewport(); // still unfolded
+    expect(Math.abs((await place()) - left)).toBeLessThanOrEqual(1);
   });
 });

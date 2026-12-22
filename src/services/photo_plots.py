@@ -1,5 +1,5 @@
-"""Which plots a drone photo uses: the reader's own plot map when one is chosen, else the fields the reader
-outlined on the photo by tapping (when there are any), else the plots Ingabe found.
+"""Which plots a drone photo uses: the reader's own plot map when one is chosen, or only the fields they outlined on the
+photo by tapping, else the plots Ingabe found as people left them (plot_corrections), their own fields among them.
 
 One home for this choice, so the question cards and Sage number the same plots the same way.
 """
@@ -7,7 +7,6 @@ One home for this choice, so the question cards and Sage number the same plots t
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import hashlib
 import json
 import logging
@@ -17,7 +16,7 @@ from src.database.models import MapLayer
 from src.database.rwanda_reader import RWANDA_INTERNAL_CONNECTION_NAME
 from shapely.geometry import shape
 
-from src.services import drone_plots, field_taps
+from src.services import drone_plots, field_taps, plot_corrections
 from src.structures import async_read_conn
 
 logger = logging.getLogger(__name__)
@@ -25,8 +24,8 @@ logger = logging.getLogger(__name__)
 PLOT_MAP_KEY = "plot_map_layer_id"  # in the photo layer's metadata: the reader's chosen plot source
 # Besides a map layer's id, the chosen source can be one of these two. With nothing chosen the plots are the ones
 # Ingabe found, also when the reader has outlined fields (Roger, 2026-11-19: one outlined field must not empty the
-# analysis of a whole photo; from 2026-11-13 until then a kept field made the fields the plots). FIELDS is how a
-# reader chooses their own fields, FOUND how they go back.
+# analysis of a whole photo; from 2026-11-13 until then a kept field made the fields the plots); since 2026-12-22 the
+# outlined fields are plots among them. FIELDS is how a reader keeps to their own fields alone, FOUND how they go back.
 FIELDS = drone_plots.OUTLINED_FIELDS
 FOUND = "found"
 FIELDS_NAME = drone_plots.OUTLINED_FIELDS_NAME
@@ -115,16 +114,10 @@ async def _field_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str, 
 
 async def _with_field_names(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any],
                             plots: drone_plots.PlotSet) -> drone_plots.PlotSet:
-    """The outlined fields' plots carrying the names the reader gave them (properties.field_name). Names are laid
-    over the measured plots when they are read and are no part of them: naming a field must not measure the plots
-    again, which would throw away every fingerprint and look made on them."""
+    """The outlined fields' plots carrying the names the reader gave them (properties.field_name)."""
     names = {row["number"]: row["name"] for row in await field_taps.kept(s3, bucket, photo_key(metadata), layer_id)
              if row.get("name")}
-    if not names:
-        return plots
-    features = [{**f, "properties": {**f["properties"], "field_name": names[f["properties"]["number"]]}}
-                if f["properties"]["number"] in names else f for f in plots.geojson["features"]]
-    return dataclasses.replace(plots, geojson={**plots.geojson, "features": features})
+    return drone_plots.named(plots, names)
 
 
 async def plots_from_chosen_map(
@@ -142,7 +135,7 @@ async def plots_from_chosen_map(
         mine = f"{photo_key(metadata)}|{layer_id}"  # per photo layer: copies of a photo keep their own fields
         before = _fields_version.get(mine)
         if before and before != version:
-            await drone_plots.forget_map_plots(s3, bucket, photo_key(metadata), before)
+            await drone_plots.forget_version(s3, bucket, photo_key(metadata), before)
         _fields_version[mine] = version
     try:
         plots = await drone_plots.load_map_plots(
@@ -173,10 +166,17 @@ async def outlined_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str
     return plots
 
 
+async def found_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any], cog_url: str,
+                      found: Optional[drone_plots.PlotSet] = None) -> Optional[drone_plots.PlotSet]:
+    """The plots Ingabe found on this photo as the people of this layer left them; None while none were looked for yet."""
+    found = found or await drone_plots.load_plots(s3, bucket, photo_key(metadata))
+    return None if found is None else await plot_corrections.as_left(s3, bucket, photo_key(metadata), layer_id, found, cog_url)
+
+
 async def current_plots(s3: Any, bucket: str, layer_id: str, bounds: Optional[list[float]], metadata: dict[str, Any],
                         user_id: str, cog_url: str) -> Optional[drone_plots.PlotSet]:
     """The photo's plots as the cards use them: from the plot source the reader chose (a plot map, or the fields
-    they outlined), else those Ingabe found (None if not yet)."""
+    they outlined alone), else found_plots (None if not yet)."""
     fields = await outlined_fields(s3, bucket, layer_id, metadata)
     maps = [fields] if fields else []
     if metadata.get(PLOT_MAP_KEY) not in (None, FIELDS, FOUND) and bounds:
@@ -186,4 +186,4 @@ async def current_plots(s3: Any, bucket: str, layer_id: str, bounds: Optional[li
         plots, _, _ = await plots_from_chosen_map(s3, bucket, layer_id, metadata, user_id, cog_url, maps)
         if plots is not None:
             return plots
-    return await drone_plots.load_plots(s3, bucket, photo_key(metadata))
+    return await found_plots(s3, bucket, layer_id, metadata, cog_url)

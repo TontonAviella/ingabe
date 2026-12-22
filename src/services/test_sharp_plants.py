@@ -292,3 +292,34 @@ async def test_the_asker_waits_for_a_small_plots_count_and_gets_the_number(sharp
     found, job = await plant_finder.wait_counted(store, "b", "photo", "cog", later, seconds=0)
     assert found is None and job is not None and job.state == "running"
     assert await _finished(plant_finder.counting_key("photo")) is None
+
+
+@pytest.mark.anyio
+async def test_a_count_kept_before_the_rule_is_filled_in_once_from_its_own_answer(sharp, monkeypatch):
+    """The photo's record of counts held no more than the number until 21 Dec 2026. What was seen is read from each
+    plot's own answer, once; nothing is counted again, and a count whose answer is gone is no count."""
+    store = Store()
+    plots = [_plot(0, 0, 1400, 1400, pixel_m=PIXEL_M, number=1), _plot(1400, 0, 2800, 1400, pixel_m=PIXEL_M, number=2)]
+    found = [_count(sharp, plot) for plot in plots]
+    for plot, one in zip(plots, found):
+        await plant_finder.save_found(store, "b", "photo", plot, one)
+    key, names = plant_finder._index_key("photo"), [plant_finder.answer_key("photo", plot) for plot in plots]
+    full = json.loads(store.kept[key])
+    old = {name: {k: v for k, v in entry.items() if k not in ("seen", "other_green", "per_ha", "bare_share")} for name, entry in full.items()}
+    store.kept[key] = json.dumps(old).encode()
+    del store.kept[names[1]]
+    puts = []
+    put = store.put_object
+
+    async def counting(**kwargs):
+        puts.append(kwargs["Key"])
+        await put(**kwargs)
+
+    monkeypatch.setattr(store, "put_object", counting, raising=False)
+    counts = await plant_finder.counted(store, "b", "photo")
+    assert counts == {names[0]: full[names[0]]} and counts[names[0]]["seen"] == found[0].seen
+    assert found[0].bare_share is not None and counts[names[0]]["bare_share"] == found[0].bare_share
+    assert await plant_finder.counted(store, "b", "photo") == counts and puts == [key]  # filled in once
+    # and a new count joins the record without waiting for itself
+    await asyncio.wait_for(plant_finder.note_counted(store, "b", "photo", plots[1], found[1]), 5)
+    assert set(await plant_finder.counted(store, "b", "photo")) == set(names)

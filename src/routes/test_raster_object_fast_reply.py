@@ -54,7 +54,7 @@ def test_raster_object_reply_discloses_candidate_cap() -> None:
     assert "colored mask layer" in reply
     assert "capped at 500" in reply
     assert "not the final house count" in reply
-    assert "layer `House/Roof Masks - Cyampirita_Orthophoto`" in reply
+    assert "layer `Houses found in Cyampirita_Orthophoto`" in reply
     assert "layer Lobjects123" in reply
     assert "Object Candidates" not in reply
     assert "500 houses" not in reply

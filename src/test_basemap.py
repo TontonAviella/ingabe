@@ -1,6 +1,6 @@
 import pytest
 
-from src.dependencies.base_map import get_base_map_provider
+from src.dependencies.base_map import OpenStreetMapProvider, get_base_map_provider
 from src.routes import basemap_routes
 
 
@@ -257,3 +257,14 @@ async def test_the_stand_in_for_a_basemap_preview_that_cannot_be_drawn_is_kept_b
 
     assert reply.media_type == "image/png"
     assert reply.headers.get("cache-control") == "no-cache"
+
+
+async def test_every_background_offered_has_its_name_and_draws_itself():
+    """What the picker shows is a word a person reads, and nothing offered needs a key: a background whose maker began to
+    stamp "API KEY REQUIRED" on every tile stood in the list until 2026-12-21, and maps may still have it saved."""
+    provider = OpenStreetMapProvider()
+    offered = provider.get_available_styles()
+    assert set(provider.get_style_display_names()) == set(offered)
+    assert not any(name.startswith("carto") for name in offered)
+    for old in ("carto_dark", "carto_voyager"):
+        assert (await provider.get_base_style(old))["name"] == "OpenStreetMap"

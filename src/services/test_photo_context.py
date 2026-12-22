@@ -4,6 +4,7 @@ vision survey, kept fingerprints, plots named from the pictures and plots checke
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import threading
 import uuid
 
@@ -97,6 +98,17 @@ async def test_crops_come_from_the_fingerprints_and_checks_and_the_survey_keeps_
     assert looks.checked == frozenset(CHECKS)
     assert looks.record == field_checks.Record(right=1, named=1, unsure=1)  # plot 4 right; plot 8 unsure (2 bananas)
     assert looks.picture_record == field_checks.Record(right=3, named=3, unsure=2)
+
+
+async def test_what_the_survey_saw_counts_only_of_plots_that_are_on_the_map(photo, monkeypatch):
+    """The survey's looks were paid for on the plots as they were found. One a person has taken off since is no plot."""
+    monkeypatch.setenv("DRONE_VISION_SURVEY", "1")
+    s3, metadata, plots, plot_set = photo
+    _keep_survey(s3, metadata, plots)
+    left = dataclasses.replace(plots, taken_off=(5,), geojson={**plots.geojson, "features": [
+        f for f in plots.geojson["features"] if f["properties"]["number"] != 5]})
+    looks = await _looks(s3, metadata, left)
+    assert sorted(looks.survey.looks) == [1, 2, 3, 4, 6, 7, 8, 9, 10]
 
 
 async def test_sage_names_the_crop_the_cards_show(photo):

@@ -31,31 +31,40 @@ export interface KeptOutline {
   corrections: number;
   /** true: the reader moved the line by hand; the area is of their line, not the model's. */
   by_hand?: boolean;
+  /** Only in the answer to a line just kept or moved: the field it was cut at, since no land is in two fields. Missing when
+   * that changed nothing one would see. */
+  cut_by?: number;
   /** The farm's own name for the field ("Block A"), when the reader gave one. Said with the number, never instead. */
   name?: string;
   kept_at: string;
   /** Share of the field under living green plants (0..1), or why it was not measured. Missing until measured. */
   green_cover?: { share: number | null; why_not: string | null };
-  /** What is known of the field in the words the cards and Sage use too (src/services/field_facts.py). */
-  facts?: {
-    name?: string;
-    area_said: string;
-    plants_said: string | null;
-    /** What a person said grows in the field ("beans and Irish potato"), and the same as crop ids, main crop first. */
-    crops_said?: string | null;
-    crops?: string[];
-    checked_said: string | null;
-    health_said?: string | null;
-    health_note?: string | null;
-    temperature_said?: string | null;
-    temperature_note?: string | null;
-    /** What the photo's kept satellite view says of this field (its own NDVI where it holds enough whole 10 m
-     * squares, the soil moisture of the 100 m square it sits in), or why it has no figure. Missing until a view is kept. */
-    satellite_note?: string | null;
-    records_said?: string[];
-    /** The field's same outline on the other flights of its place, oldest first, this photo's line among them. */
-    flights?: FieldFlight[];
-  };
+  facts?: LandFacts;
+}
+
+/** What is known of a field or a plot, in the words the cards and Sage use too (src/services/field_facts.py). */
+export interface LandFacts {
+  name?: string;
+  area_said: string;
+  plants_said: string | null;
+  /** Why there is no number; `plants_said` then says it in words. */
+  no_number?: string | null;
+  /** What a person said grows there ("beans and Irish potato"), and the same as crop ids, main crop first. */
+  crops_said?: string | null;
+  crops?: string[];
+  checked_said: string | null;
+  health_said?: string | null;
+  health_note?: string | null;
+  temperature_said?: string | null;
+  temperature_note?: string | null;
+  /** What the photo's kept satellite view says of this land: its own NDVI where it holds enough whole 10 m squares, and
+   * the soil moisture of the 100 m square it sits in. Missing until a view is kept. */
+  satellite_said?: string | null;
+  soil_said?: string | null;
+  soil_note?: string | null;
+  records_said?: string[];
+  /** The same outline on the other flights of its place, oldest first, this photo's line among them. */
+  flights?: FieldFlight[];
 }
 
 /** One flight of a field, as the server says it (src/services/field_flights.py). */
@@ -118,11 +127,6 @@ export interface FieldTapState {
   /** What can be said to grow in a field, and how many crops one field can hold. */
   crop_options?: { id: string; label: string; alone?: boolean }[];
   max_crops?: number;
-  /** The day this photo was flown, as the reader gave it (ISO); null until given. */
-  flown_on?: string | null;
-  /** What the photo's own file says of its day, in the server's words, while the reader has given none: `day` (ISO)
-   * is offered for the reader to take as the flight day; null `day` is a sentence only (a month, or no date at all). */
-  file_day?: { day: string | null; said: string } | null;
   /** How the flights of a field are to be read, written by the server. */
   flights_note?: string;
   /** Photos of this place added the same day as this one, with no flight day given: not known to be other flights. */
@@ -182,9 +186,14 @@ export interface MovedLine {
   tidied?: boolean;
 }
 
-/** The area of an outline whose line the reader moved by hand; rejects with the server's reason when it is no outline. */
-export function measureMovedLine(layerId: string, firstTap: Tap, moved: Corner[]): Promise<MovedLine> {
-  return sendJson(`${url(layerId)}/moved-line`, 'POST', { first_tap: firstTap, moved });
+/** The area of an outline whose line the reader moved by hand; rejects with the server's reason when it is no outline.
+ * `from`: what the line was, the tap an outline was made from or the outline already on the map. */
+export function measureMovedLine(
+  layerId: string,
+  from: { first_tap: Tap } | { was: GeoJSON.Polygon },
+  moved: Corner[],
+): Promise<MovedLine> {
+  return sendJson(`${url(layerId)}/moved-line`, 'POST', { ...from, moved });
 }
 
 /** A tap on a plant or on something that is not one, as longitude and latitude. */
@@ -298,35 +307,36 @@ export function useLinkFieldRecord(layerId: string | null) {
   const client = useQueryClient();
   return useMutation<{ row: string; field: number | null }, ServerError, { row: string; field_id: string; linked: boolean }>({
     mutationFn: (body) => sendJson(`${recordsUrl(layerId as string)}/link`, 'POST', body),
-    onSuccess: () => {
-      client.invalidateQueries({ queryKey: ['field-records', layerId] });
-      fieldsChanged(client, layerId);
-    },
+    onSuccess: () => landChanged(client, layerId),
   });
 }
 
-/** The kept fields changed: they are also the plots the question cards read, so those are asked again too. */
-function fieldsChanged(client: QueryClient, layerId: string | null) {
-  client.invalidateQueries({ queryKey: ['field-taps', layerId] });
-  client.invalidateQueries({ queryKey: ['field-records', layerId] });
-  client.invalidateQueries({ queryKey: ['drone-cards', layerId] });
-  client.invalidateQueries({ queryKey: ['drone-card-answer', layerId] });
+const ABOUT_THE_LAND = ['field-taps', 'field-records', 'drone-cards', 'drone-card-answer'];
+
+/** Something about a field or a plot changed: the Fields panel, the documents linked to it, the questions and their
+ * answers all say it, so all are asked again. Resolves once `first` is back: what is on the screen then follows without
+ * a moment of the old in between, and does not wait for the rest. */
+export function landChanged(client: QueryClient, layerId: string | null, first: 'field-taps' | 'drone-card-answer' = 'field-taps') {
+  const again = (key: string) => client.invalidateQueries({ queryKey: [key, layerId] });
+  for (const key of ABOUT_THE_LAND) if (key !== first) void again(key);
+  return again(first);
 }
 
 export function useKeepOutline(layerId: string | null) {
   const client = useQueryClient();
-  return useMutation<KeptOutline, ServerError, { taps: Tap[]; pick: number; moved?: Corner[] }>({
+  // no pick: the reader drew the field themselves around their tap, and `moved` is their line
+  return useMutation<KeptOutline, ServerError, { taps: Tap[]; pick: number | null; moved?: Corner[] }>({
     mutationFn: (body) => sendJson<KeptOutline>(`${url(layerId as string)}/kept`, 'POST', body),
-    onSuccess: () => fieldsChanged(client, layerId),
+    onSuccess: () => landChanged(client, layerId),
   });
 }
 
-/** Say the day this photo was flown (null: take it off). A field's flights are put in order by it everywhere. */
-export function useSayFlownOn(layerId: string | null) {
+/** Move the line of a kept field to its true edge. It keeps its number, name and crop; its size and count follow. */
+export function useMoveFieldLine(layerId: string | null) {
   const client = useQueryClient();
-  return useMutation<{ flown_on: string | null }, ServerError, string | null>({
-    mutationFn: (day) => sendJson(`${url(layerId as string)}/flown-on`, 'PUT', { day }),
-    onSuccess: () => fieldsChanged(client, layerId),
+  return useMutation<KeptOutline, ServerError, { id: string; moved: Corner[] }>({
+    mutationFn: ({ id, moved }) => sendJson<KeptOutline>(`${url(layerId as string)}/kept/${id}/line`, 'PUT', { moved }),
+    onSuccess: () => landChanged(client, layerId),
   });
 }
 
@@ -335,7 +345,7 @@ export function useNameField(layerId: string | null) {
   const client = useQueryClient();
   return useMutation<KeptOutline, ServerError, { id: string; name: string }>({
     mutationFn: ({ id, name }) => sendJson<KeptOutline>(`${url(layerId as string)}/kept/${id}/name`, 'PUT', { name }),
-    onSuccess: () => fieldsChanged(client, layerId),
+    onSuccess: () => landChanged(client, layerId),
   });
 }
 
@@ -344,7 +354,7 @@ export function useNameCrops(layerId: string | null) {
   const client = useQueryClient();
   return useMutation<{ number: number; crops: string[] }, ServerError, { id: string; crops: string[] }>({
     mutationFn: ({ id, crops }) => sendJson(`${url(layerId as string)}/kept/${id}/crops`, 'PUT', { crops }),
-    onSuccess: () => fieldsChanged(client, layerId),
+    onSuccess: () => landChanged(client, layerId),
   });
 }
 
@@ -355,6 +365,6 @@ export function useRemoveOutline(layerId: string | null) {
       const res = await apiFetch(`${url(layerId as string)}/kept/${id}`, { method: 'DELETE' });
       if (!res.ok) throw await serverError(res);
     },
-    onSuccess: () => fieldsChanged(client, layerId),
+    onSuccess: () => landChanged(client, layerId),
   });
 }

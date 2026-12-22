@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INDUSTRY_KEY, type IndustryKey, type IndustryState } from '@/components/IndustryGate';
 import IndustryPicker from '@/components/IndustryPicker';
 import MapsList from '@/components/MapsList';
-import { ProjectsProvider, useProjects } from '@/contexts/ProjectsContext';
+import { ProjectsProvider } from '@/contexts/ProjectsContext';
 import type { ProjectList } from '@/lib/types';
 import { byButton, byText, click, findButton, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
 
@@ -28,6 +28,7 @@ interface FakeProject {
   id: string;
   industry: IndustryKey;
   deleted?: boolean;
+  shared?: boolean; // someone else's, shared with the reader
 }
 
 let world: { industry: IndustryKey | null; projects: FakeProject[] };
@@ -50,9 +51,9 @@ function industryState(): IndustryState {
 function projectList(url: URL): ProjectList {
   const page = Number(url.searchParams.get('page') ?? 1);
   const limit = Number(url.searchParams.get('limit') ?? 12);
-  const includeDeleted = url.searchParams.get('include_deleted') === 'true';
+  const deleted = url.searchParams.get('deleted') === 'true';
   const shown = world.industry;
-  const listable = world.projects.filter((p) => includeDeleted || !p.deleted);
+  const listable = world.projects.filter((p) => (deleted ? p.deleted && !p.shared : !p.deleted));
   const listed = listable.filter((p) => shown === null || p.industry === shown);
   return {
     projects: listed.slice((page - 1) * limit, page * limit).map((p) => ({
@@ -61,6 +62,7 @@ function projectList(url: URL): ProjectList {
       maps: [],
       created_on: '2026-10-12T08:00:00Z',
       soft_deleted_at: p.deleted ? '2026-10-12T09:00:00Z' : undefined,
+      is_owner: !p.shared,
       industry: p.industry,
     })),
     total_pages: Math.ceil(listed.length / limit),
@@ -87,8 +89,7 @@ function projects(industry: IndustryKey, n: number, prefix: string): FakeProject
 let client: QueryClient;
 function Probe() {
   client = useQueryClient();
-  const { allProjects } = useProjects();
-  return <div data-testid="recent">{allProjects.map((p) => p.id).join(',')}</div>;
+  return null;
 }
 
 function renderHome(picker = false) {
@@ -183,6 +184,12 @@ beforeEach(() => {
       }
       return json(200, projectList(url));
     }
+    const one = url.pathname.match(/^\/api\/projects\/([^/]+)(\/restore)?$/);
+    const project = one && world.projects.find((p) => p.id === one[1]);
+    if (project && (init?.method === 'DELETE' || (init?.method === 'POST' && one[2]))) {
+      project.deleted = init.method === 'DELETE';
+      return json(200, { project_id: project.id });
+    }
     return json(404, { detail: `No route ${path}` });
   });
 });
@@ -236,8 +243,6 @@ describe('the home lists the maps of the industry the user works in now', () => 
     expect(puts.map(([, init]) => JSON.parse(String(init?.body)).industry)).toEqual(['agriculture']);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await vi.waitFor(() => expect(tabs()).toEqual(['*Agriculture 2', 'Telecom Towers 1']));
-    // The sidebar's recent maps follow the switch too.
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="recent"]')?.textContent).toBe('A1,A2'));
   });
 
   it('goes back to page 1 when the industry changes, and never asks for page 2 of the new one', async () => {
@@ -254,8 +259,6 @@ describe('the home lists the maps of the industry the user works in now', () => 
     const after = calls.slice(before).filter((u) => u.startsWith('/api/projects/?'));
     expect(after.length).toBeGreaterThan(0);
     expect(after.every((u) => u.includes('page=1&'))).toBe(true);
-    // The sidebar's recent maps follow the switch too.
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="recent"]')?.textContent).toBe('A1,A2'));
   });
 
   it('opens page 1 again when switching back to an industry left on page 2', async () => {
@@ -328,7 +331,7 @@ describe('the home lists the maps of the industry the user works in now', () => 
     await vi.waitFor(() => expect(pageCalls().length).toBeGreaterThan(before), { timeout: 3000 });
   });
 
-  it('keeps the industry when showing recently deleted maps', async () => {
+  it('lists the deleted maps of the industry by themselves, each with its way back', async () => {
     world.projects = [
       { id: 'T1', industry: 'telecom' },
       { id: 'T2', industry: 'telecom', deleted: true },
@@ -338,9 +341,16 @@ describe('the home lists the maps of the industry the user works in now', () => 
     await showing('Telecom Towers', 1);
     click(await findButton('Recently deleted'));
     await findText('Recently deleted', 'h1');
-    await vi.waitFor(() => expect(tabs()).toContain('*Telecom Towers 2'));
-    expect(listCalls().some((u) => u.includes('include_deleted=true'))).toBe(true);
+    await findText('T2');
+    expect(byText('T1')).toBeNull(); // it is not deleted
     expect(byText('A1')).toBeNull();
+    expect(document.querySelector('a[href="/project/T2"]')).toBeNull(); // nothing opens there: until 2026-12-22 "not found"
+
+    click(await findButton(/^Put it back/));
+    await findText('Nothing deleted recently');
+    expect(toast).toHaveBeenCalledWith('“T2” is back among your maps');
+    click(await findButton('Back to maps'));
+    await showing('Telecom Towers', 2);
   });
 
   it('lists every industry when nobody has chosen', async () => {
@@ -363,6 +373,57 @@ describe('the home lists the maps of the industry the user works in now', () => 
     click(await findButton('Try again'));
     await showing('Telecom Towers', 1);
     expect(byText('T1')).not.toBeNull();
+  });
+});
+
+describe('a map deleted from the home', () => {
+  // Until 2026-12-22 one tap on the bin deleted a map with no question asked and no way back in the app.
+  it('can be put back from the note that says it is deleted', async () => {
+    world.projects = projects('telecom', 2, 'T');
+    renderHome();
+    await showing('Telecom Towers', 2);
+    click(document.querySelector('button[aria-label="Delete T1"]') as Element);
+    await showing('Telecom Towers', 1);
+    expect(byText('T1')).toBeNull();
+    const [said, { action }] = vi.mocked(toast).mock.calls.at(-1) as unknown as [
+      string,
+      { action: { label: string; onClick: () => void } },
+    ];
+    expect([said, action.label]).toEqual(['“T1” is deleted', 'Put it back']);
+    action.onClick();
+    await showing('Telecom Towers', 2);
+    expect(byText('T1')).not.toBeNull();
+  });
+
+  it('stays among the deleted when it could not be put back, says so in plain words, and can be tried again', async () => {
+    world.projects = [{ id: 'T1', industry: 'telecom', deleted: true }];
+    renderHome();
+    click(await findButton('Recently deleted'));
+    await findText('T1');
+    const server = fetchMock.getMockImplementation() as typeof apiFetch;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input).endsWith('/restore') ? json(500, { detail: 'boom' }) : server(input, init),
+    );
+    click(await findButton(/^Put it back/));
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't put the map back. Try again.", expect.anything()));
+    expect(byText('T1')).not.toBeNull();
+    expect(byText('Nothing deleted recently')).toBeNull();
+
+    fetchMock.mockImplementation(server);
+    const [, { action: again }] = vi.mocked(toast.error).mock.calls.at(-1) as unknown as [
+      string,
+      { action: { label: string; onClick: () => void } },
+    ];
+    expect(again.label).toBe('Try again');
+    again.onClick();
+    await findText('Nothing deleted recently');
+  });
+
+  it('is only ever one of your own', async () => {
+    world.projects = [{ id: 'T1', industry: 'telecom', shared: true }];
+    renderHome();
+    await showing('Telecom Towers', 1);
+    expect(document.querySelector('button[aria-label="Delete T1"]')).toBeNull();
   });
 });
 

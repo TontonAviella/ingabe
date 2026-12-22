@@ -1,9 +1,11 @@
 import { apiFetch } from '@mundi/ee';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import legendSymbol, { type RenderElement } from 'legend-symbol-ts';
+import { TroubleBox } from '@/components/Trouble';
+import { useMayEdit } from '@/lib/mayEdit';
 import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
+import { chosenBackground, keepBackground } from '../lib/background';
 import { StyleBridge } from '../lib/StyleBridge';
-import { BasemapControl } from './BasemapControl';
 
 function renderTree(tree: RenderElement | null): JSX.Element | null {
   if (!tree) return null;
@@ -129,9 +131,9 @@ import {
   EyeOff,
   History,
   Layers3,
-  MousePointerClick,
   PanelRightOpen,
   Send,
+  SignalLow,
   Square,
   X,
 } from 'lucide-react';
@@ -150,31 +152,61 @@ import { Download } from 'react-bootstrap-icons';
 import { ReadyState } from 'react-use-websocket';
 import { toast } from 'sonner';
 import { AdminLevelsOverlay } from '@/components/AdminLevelsOverlay';
+import { AskBar } from '@/components/AskBar';
 import AttributeTable from '@/components/AttributeTable';
+import { panelPadding } from '@/components/CardAnswer';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
 import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
-import { FieldTaps } from '@/components/FieldTaps';
+import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork, type PickedLand } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
-import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import {
+  drawerPadding,
+  MapDrawer,
+  MapDrawerProvider,
+  ToolSlot,
+  useCardGivesWay,
+  useCardPlace,
+  useMapAboveSheet,
+  useMapDrawer,
+} from '@/components/MapDrawer';
+import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
+import { WIDE_PX } from '@/components/Rail';
 import { TerrainOverlay } from '@/components/TerrainOverlay';
 import { TowerCards } from '@/components/towers/TowerCards';
 import { Input } from '@/components/ui/input';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import VersionVisualization from '@/components/VersionVisualization';
+import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
+import { rememberAsked } from '@/hooks/useAskedQuestions';
+import { useKeptSwitch } from '@/hooks/useKeptSwitch';
+import { useOffline } from '@/hooks/useOffline';
+import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
+import { type Asked, asSent, boxSays } from '@/lib/askAbout';
+import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
+import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
+import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
 import { sageStarters } from '@/lib/sageStarters';
-import { drawnAtZoom } from '@/lib/tappedFeature';
+import { MOST_ZOOM } from '@/lib/showOutline';
+import { tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
 import { hideInStyle, isHiddenSource } from '../lib/layerVisibility';
 import { isServerTileFailure, reportMapHealth, stopWatchingGraphics, watchGraphics } from '../lib/mapHealth';
-import { isConnectionFailure, NO_CONNECTION, serverFailureMessage } from '../lib/mapLoadError';
+import {
+  isConnectionFailure,
+  layerFailureMessage,
+  NO_CONNECTION,
+  noMapMessage,
+  PART_NOT_LOADED,
+  refusedWithoutWords,
+  serverFailureMessage,
+} from '../lib/mapLoadError';
 import { serverError } from '../lib/serverError';
 import type {
   Conversation,
@@ -213,15 +245,14 @@ interface MapLibreMapProps {
   invalidateProjectData: () => void;
   uploadingFiles?: UploadingFile[];
   hiddenLayerIDs: string[];
+  /** The hidden layers a person switched off, without those that are off only to keep the photo clear. */
+  layersSwitchedOff: string[];
   toggleLayerVisibility: (layerId: string) => void;
   mapRef: React.RefObject<MLMap | null>;
   replayEphemeralLayers?: () => void;
   activeActions: EphemeralAction[];
   setActiveActions: React.Dispatch<React.SetStateAction<EphemeralAction[]>>;
   streamingText?: string;
-  zoomHistory: Array<{ bounds: [number, number, number, number] }>;
-  zoomHistoryIndex: number;
-  setZoomHistoryIndex: React.Dispatch<React.SetStateAction<number>>;
   addError: (message: string, shouldOverrideMessages?: boolean, sourceId?: string) => void;
   dismissError: (errorId: string) => void;
   errors: ErrorEntry[];
@@ -235,8 +266,6 @@ const BASEMAP_SOURCE_IDS = new Set([
   'openstreetmap',
   'esri-satellite',
   'esri-topo',
-  'carto-dark',
-  'carto-voyager',
   // OpenFreeMap vector style uses these source IDs:
   'ne2_shaded',
   'openmaptiles',
@@ -300,15 +329,13 @@ export default function MapLibreMap({
   openDropzone,
   uploadingFiles,
   hiddenLayerIDs,
+  layersSwitchedOff,
   toggleLayerVisibility,
   mapRef,
   replayEphemeralLayers,
   activeActions,
   setActiveActions,
   streamingText,
-  zoomHistory,
-  zoomHistoryIndex,
-  setZoomHistoryIndex,
   addError,
   dismissError,
   errors,
@@ -320,22 +347,46 @@ export default function MapLibreMap({
   useFollowProjectIndustry(project.industry);
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const localMapRef = useRef<MLMap | null>(null);
-  const basemapControlRef = useRef<BasemapControl | null>(null);
   const styleBridgeRef = useRef<StyleBridge | null>(null);
   const deckOverlayRef = useRef<any>(null);
   // Incremented each time the map is destroyed/recreated so dependent effects
   // (controls, basemap, click handler) re-attach to the new map instance.
   const [mapInstanceId, setMapInstanceId] = useState(0);
-  const [tappingField, setTappingField] = useState(false);
+  // the reader is at work on the photo itself: outlining a field, or moving the line of one or of a plot Ingabe found
+  const [fieldAtWork, setFieldAtWork] = useState<FieldWork>(null);
+  const [movingPlot, setMovingPlot] = useState(false);
+  const tappingField = fieldAtWork !== null || movingPlot;
+  const tappingRef = useRef(tappingField);
+  tappingRef.current = tappingField;
   // an answer to a question is drawn on the photo: the close-look bubbles step off it, as while a field is outlined
   const [answerOnPhoto, setAnswerOnPhoto] = useState(false);
+  const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
+  const [fieldInUse, setFieldInUse] = useState(false); // a field is being outlined, or one is picked
+  // the land whose card is open in Fields, one of the reader's fields or a plot Ingabe found: the question box asks about it
+  const [pickedField, setPickedField] = useState<PickedLand | null>(null);
+  const [pickedPlot, setPickedPlot] = useState<PickedLand | null>(null);
+  const picked = pickedField ?? pickedPlot;
+  const [photoAsks, setPhotoAsks] = useState<AskSage[] | null>(null);
+  const [noMap, setNoMap] = useState<string | null>(null); // why this browser shows no map at all
+  const [place, setPlace] = useState<string[]>([]);
+  const borders = useKeptSwitch('mundi.adminOutlines', true);
+  const hills = useKeptSwitch('mundi.terrain3d', false);
+  const [background, setBackground] = useState<string | null>(null); // chosen since the map was read
   // The one drawer beside the map (components/MapDrawer.tsx), when this device asked for it: the tools then live
   // in it and nothing is placed over the photo.
   const drawer = useMapDrawer();
+  const closeDrawer = useRef(drawer.close);
+  closeDrawer.current = drawer.close;
+  const mayEdit = useMayEdit();
   const narrowScreen = useIsMobile();
   const { on: oneDrawer, open: openTool } = drawer;
-  const showFields = useCallback(() => openTool('fields'), [openTool]);
-  // hasZoomed is tracked via hasZoomedRef (line ~1087) to avoid triggering setStyle re-runs
+  const onFieldInUse = useCallback(
+    (inUse: boolean) => {
+      setFieldInUse(inUse);
+      if (inUse && oneDrawer) openTool('fields');
+    },
+    [oneDrawer, openTool],
+  );
   const [layerSymbols, setLayerSymbols] = useState<{
     [layerId: string]: JSX.Element;
   }>({});
@@ -527,109 +578,99 @@ export default function MapLibreMap({
   // This is more robust than imperatively adding/removing layers because
   // setStyle() handles all the internal bookkeeping atomically.
   // biome-ignore lint/correctness/useExhaustiveDependencies: paint overrides are read from a mutable ref at action time.
-  const handleBasemapChange = useCallback(
-    async (newBasemap: string) => {
-      const map = localMapRef.current;
-      if (!map) return;
+  const handleBasemapChange = useCallback(async (newBasemap: string) => {
+    const map = localMapRef.current;
+    if (!map) return;
 
-      // Parse map ID from URL
-      const pathParts = window.location.pathname.split('/');
-      const urlMapId = pathParts.length > 3 ? pathParts[3] : mapId;
-
-      try {
-        // 1. Fetch the new basemap style from the lightweight endpoint
-        const response = await apiFetch(`/api/basemaps/${newBasemap}/style.json`);
-        if (!response.ok) {
-          console.error('Failed to fetch basemap style:', await response.text());
-          return;
-        }
-        const newBasemapStyle = await response.json();
-
-        // 2. Build a merged style: new basemap sources/layers + existing overlay sources/layers
-        const currentStyle = map.getStyle();
-        if (!currentStyle) return;
-
-        // Separate overlay sources/layers from basemap ones
-        const overlaySources: Record<string, SourceSpecification> = {};
-        const overlayLayers: LayerSpecification[] = [];
-
-        if (currentStyle.sources) {
-          for (const [id, src] of Object.entries(currentStyle.sources)) {
-            if (!BASEMAP_SOURCE_IDS.has(id)) {
-              overlaySources[id] = src as SourceSpecification;
-            }
-          }
-        }
-        if (currentStyle.layers) {
-          for (const layer of currentStyle.layers) {
-            const src = 'source' in layer ? layer.source : undefined;
-            if (typeof src === 'string' && BASEMAP_SOURCE_IDS.has(src)) continue;
-            overlayLayers.push(layer as LayerSpecification);
-          }
-        }
-
-        // 3. Compose merged style
-        const mergedSources: Record<string, SourceSpecification> = {};
-        const mergedLayers: LayerSpecification[] = [];
-
-        // New basemap sources and layers
-        for (const [id, src] of Object.entries(newBasemapStyle.sources || {})) {
-          mergedSources[id] = src as SourceSpecification;
-        }
-        for (const layer of newBasemapStyle.layers || []) {
-          mergedLayers.push(layer as LayerSpecification);
-        }
-
-        // Overlay sources and layers (on top)
-        for (const [id, src] of Object.entries(overlaySources)) {
-          mergedSources[id] = src;
-        }
-        for (const layer of overlayLayers) {
-          mergedLayers.push(layer);
-        }
-
-        // Inject paint overrides so they survive the setStyle diff
-        const mergedStyle = {
-          ...currentStyle,
-          sources: mergedSources,
-          layers: mergedLayers,
-          // Use glyphs/sprite from new basemap if available, fall back to current
-          glyphs: newBasemapStyle.glyphs || currentStyle.glyphs,
-          sprite: newBasemapStyle.sprite || currentStyle.sprite,
-          metadata: {
-            ...(currentStyle.metadata || {}),
-            current_basemap: newBasemap,
-          },
-        };
-        injectOverridesIntoStyle(mergedStyle, paintOverridesRef.current);
-        hideInStyle(mergedStyle, hiddenLayerIDsRef.current);
-
-        // Preserve projection
-        const currentProjection = map.getProjection();
-
-        // 4. Apply with setStyle — MapLibre diffs and updates atomically
-        map.setStyle(mergedStyle);
-
-        // Re-apply non-mercator projection
-        if (currentProjection?.type && currentProjection.type !== 'mercator') {
-          map.once('style.load', () => {
-            map.setProjection(currentProjection);
-          });
-        }
-
-        // 5. Persist basemap choice to DB (fire-and-forget, don't block UI)
-        apiFetch(`/api/maps/${urlMapId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ basemap: newBasemap }),
-        }).catch((err) => console.error('Failed to persist basemap:', err));
-      } catch (error) {
-        console.error('Error switching basemap:', error);
-        toast.error('Failed to switch basemap. Please try again.');
+    try {
+      // 1. Fetch the new basemap style from the lightweight endpoint
+      const response = await apiFetch(`/api/basemaps/${newBasemap}/style.json`);
+      if (!response.ok) {
+        console.error('Failed to fetch basemap style:', await response.text());
+        return;
       }
-    },
-    [mapId],
-  );
+      const newBasemapStyle = await response.json();
+
+      // 2. Build a merged style: new basemap sources/layers + existing overlay sources/layers
+      const currentStyle = map.getStyle();
+      if (!currentStyle) return;
+
+      // Separate overlay sources/layers from basemap ones
+      const overlaySources: Record<string, SourceSpecification> = {};
+      const overlayLayers: LayerSpecification[] = [];
+
+      if (currentStyle.sources) {
+        for (const [id, src] of Object.entries(currentStyle.sources)) {
+          if (!BASEMAP_SOURCE_IDS.has(id)) {
+            overlaySources[id] = src as SourceSpecification;
+          }
+        }
+      }
+      if (currentStyle.layers) {
+        for (const layer of currentStyle.layers) {
+          const src = 'source' in layer ? layer.source : undefined;
+          if (typeof src === 'string' && BASEMAP_SOURCE_IDS.has(src)) continue;
+          overlayLayers.push(layer as LayerSpecification);
+        }
+      }
+
+      // 3. Compose merged style
+      const mergedSources: Record<string, SourceSpecification> = {};
+      const mergedLayers: LayerSpecification[] = [];
+
+      // New basemap sources and layers
+      for (const [id, src] of Object.entries(newBasemapStyle.sources || {})) {
+        mergedSources[id] = src as SourceSpecification;
+      }
+      for (const layer of newBasemapStyle.layers || []) {
+        mergedLayers.push(layer as LayerSpecification);
+      }
+
+      // Overlay sources and layers (on top)
+      for (const [id, src] of Object.entries(overlaySources)) {
+        mergedSources[id] = src;
+      }
+      for (const layer of overlayLayers) {
+        mergedLayers.push(layer);
+      }
+
+      // Inject paint overrides so they survive the setStyle diff
+      const mergedStyle = {
+        ...currentStyle,
+        sources: mergedSources,
+        layers: mergedLayers,
+        // Use glyphs/sprite from new basemap if available, fall back to current
+        glyphs: newBasemapStyle.glyphs || currentStyle.glyphs,
+        sprite: newBasemapStyle.sprite || currentStyle.sprite,
+        metadata: {
+          ...(currentStyle.metadata || {}),
+          current_basemap: newBasemap,
+        },
+      };
+      injectOverridesIntoStyle(mergedStyle, paintOverridesRef.current);
+      hideInStyle(mergedStyle, hiddenLayerIDsRef.current);
+
+      // Preserve projection
+      const currentProjection = map.getProjection();
+
+      // 4. Apply with setStyle — MapLibre diffs and updates atomically
+      map.setStyle(mergedStyle);
+
+      // Re-apply non-mercator projection
+      if (currentProjection?.type && currentProjection.type !== 'mercator') {
+        map.once('style.load', () => {
+          map.setProjection(currentProjection);
+        });
+      }
+
+      // 5. This person's choice, on this device: the map itself, which others open too, is not changed
+      keepBackground(newBasemap);
+      setBackground(newBasemap);
+    } catch (error) {
+      console.error('Error switching basemap:', error);
+      toast.error("Couldn't change the background. Try again.");
+    }
+  }, []);
 
   // Function to get the appropriate icon for an action
   const getActionIcon = (action: string) => {
@@ -700,6 +741,10 @@ export default function MapLibreMap({
   }, [isCancelling, mapId, queryClient]);
 
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
+  const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped
+  useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature ? 'card' : null), selectedFeature ? tappedAt : (picked?.at ?? null));
+  usePickedDot(mapRef.current, selectedFeature);
+  useCardPlace('fields', picked?.name ?? null, drawer);
 
   const selectFeature = useCallback(
     (feat: MapGeoJSONFeature | null) => {
@@ -725,6 +770,16 @@ export default function MapLibreMap({
       });
     },
     [mapRef],
+  );
+  const itsLayer = selectedFeature?.source;
+  useCardGivesWay(
+    useCallback(() => selectFeature(null), [selectFeature]),
+    {
+      tool: drawer.active,
+      land: picked?.name ?? null,
+      drawing: tappingField,
+      gone: Boolean(itsLayer && mapData && (hiddenLayerIDs.includes(itsLayer) || !mapData.layers?.some((l) => l.id === itsLayer))),
+    },
   );
 
   const UPDATE_KUE_POINTER_MSEC = 40;
@@ -944,6 +999,7 @@ export default function MapLibreMap({
       };
 
       const newMap = new MLMap(mapOptions);
+      setNoMap(null);
       localMapRef.current = newMap;
       watchGraphics(newMap.getCanvas());
       if (mapRef.current !== undefined) {
@@ -1095,7 +1151,7 @@ export default function MapLibreMap({
               map_id: mapId,
               http_status: e.error.status,
             });
-            addError('Session expired. Please refresh the page to sign in again.', true);
+            addError(refusedWithoutWords(401), true);
             return;
           }
           // Non-auth 4xx errors: show the user the message
@@ -1106,23 +1162,15 @@ export default function MapLibreMap({
               source_id: 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : null,
               http_status: e.error.status,
             });
-            // Read the body of the error
+            // the server's own words for a reader; anything else (a gateway's page, a list of faults) is not for one
             (async () => {
-              const bodyStr = await e.error.body.text();
+              let detail: unknown;
               try {
-                const bodyObj = JSON.parse(bodyStr);
-
-                if ('detail' in bodyObj) {
-                  const detail = bodyObj.detail;
-                  addError(typeof detail === 'string' ? detail : JSON.stringify(detail), true);
-                } else if ('message' in bodyObj && bodyObj['message'] === 'try refresh token') {
-                  addError('Session expired, please refresh the page', true);
-                } else {
-                  addError(bodyStr, true);
-                }
-              } catch {
-                addError(bodyStr, true);
+                detail = JSON.parse(await e.error.body.text()).detail;
+              } catch (why) {
+                console.warn('A refused map request gave no words', why);
               }
+              addError(typeof detail === 'string' ? detail : serverFailureMessage(e.error.status), true);
             })();
           } else if (e.error.status == 502 && e.error.message.indexOf('.mvt') !== -1) {
             // This just means database is slow
@@ -1133,7 +1181,7 @@ export default function MapLibreMap({
               source_id: sourceId,
               http_status: e.error.status,
             });
-            addError('PostGIS query took 60+ seconds, database might be overloaded', true, sourceId);
+            addError(layerFailureMessage(502), true, sourceId);
           } else if (e.error.status == 422 && e.error.message.indexOf('.mvt') !== -1) {
             // Layer query is structurally incompatible with vector tile rendering
             // (e.g. non-integer id column, invalid geometry). Actionable by the user.
@@ -1144,7 +1192,7 @@ export default function MapLibreMap({
               source_id: sourceId,
               http_status: e.error.status,
             });
-            addError("This layer's query is incompatible with the map renderer. Ask Sage to recreate it.", true, sourceId);
+            addError(layerFailureMessage(422), true, sourceId);
           } else if (e.error.status == 500 && e.error.message.indexOf('.mvt') !== -1) {
             // Potentially an error with the query
             const sourceId = 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : undefined;
@@ -1154,7 +1202,7 @@ export default function MapLibreMap({
               source_id: sourceId,
               http_status: e.error.status,
             });
-            addError('PostGIS query errored while executing, either re-create a new query or contact support', true, sourceId);
+            addError(layerFailureMessage(500), true, sourceId);
           } else {
             // Unknown type of error?
             trackError('map_renderer_error', e.error, {
@@ -1162,7 +1210,7 @@ export default function MapLibreMap({
               map_id: mapId,
               http_status: e.error.status,
             });
-            // a background map's tile (Esri, OSM, CARTO): a gap in someone else's map is not ours to report
+            // a background map's tile (Esri, OSM): a gap in someone else's map is not ours to report
             const sourceId = 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : undefined;
             if (sourceId && BASEMAP_SOURCE_IDS.has(sourceId)) return;
             addError(serverFailureMessage(e.error.status), true, sourceId);
@@ -1171,7 +1219,7 @@ export default function MapLibreMap({
           // Non-AJAXError path: MapLibre often emits plain Error for tile requests.
           const sourceId = 'sourceId' in e && typeof e.sourceId === 'string' ? e.sourceId : undefined;
           // Suppress basemap tile errors (cloud gaps, network timeouts,
-          // rate limiting from external tile providers like Esri, OSM, CARTO, etc.)
+          // rate limiting from external tile providers like Esri, OSM, etc.)
           if (sourceId && BASEMAP_SOURCE_IDS.has(sourceId)) return;
           const msg = (e as any)?.error?.message as string | undefined;
           if (typeof msg === 'string') {
@@ -1184,7 +1232,7 @@ export default function MapLibreMap({
                 source_id: sourceId,
                 http_status: code,
               });
-              addError('Vector tiles are still generating. Please refresh in a moment. This will take 2-3 minutes.', true, sourceId);
+              addError('This layer is still being prepared. It takes 2 to 3 minutes: refresh the page then.', true, sourceId);
               return;
             }
             if (code === 403) {
@@ -1228,7 +1276,8 @@ export default function MapLibreMap({
             map_id: mapId,
             source_id: sourceId,
           });
-          addError('Error loading map data: ' + (msg ?? 'Unknown error'), true, sourceId);
+          console.error('Map error:', msg, sourceId);
+          addError(PART_NOT_LOADED, true, sourceId);
         }
       });
 
@@ -1252,7 +1301,7 @@ export default function MapLibreMap({
         project_id: project.id,
         map_id: mapId,
       });
-      addError('Failed to initialize map: ' + (err instanceof Error ? err.message : String(err)), true);
+      setNoMap(noMapMessage(err instanceof Error ? err.message : String(err)));
     }
   }, [addError, pointCloudLayers, createPointCloudLayer, mapRef]); // listen to point cloud layers
 
@@ -1261,23 +1310,12 @@ export default function MapLibreMap({
     const map = mapRef.current;
     if (!map) return;
 
-    const onClick = (e: any) => {
-      // Use a small bounding box around the click point so that line-only
-      // layers (polygons rendered as outlines without a fill) are still
-      // clickable when the user clicks inside the polygon area.
-      const tolerance = 5;
-      const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
-        [e.point.x - tolerance, e.point.y - tolerance],
-        [e.point.x + tolerance, e.point.y + tolerance],
-      ];
-      const features = drawnAtZoom(map.queryRenderedFeatures(bbox), map.getZoom());
-      // Find the first feature that belongs to one of our layers (L-prefixed IDs)
-      const appFeature = features.find((f) => typeof f.source === 'string' && f.source.startsWith('L') && f.source.length === 12);
-      if (appFeature) {
-        selectFeature(appFeature);
-      } else {
-        selectFeature(null);
-      }
+    const onClick = (e: maplibregl.MapMouseEvent) => {
+      if (tappingRef.current) return; // the tap is for the line being drawn
+      const thing = tappedThing(map, e.point, [ANSWER_FILL, outlineFill(FIELDS_SOURCE)]);
+      selectFeature(thing);
+      setTappedAt([e.lngLat.lng, e.lngLat.lat]);
+      if (thing && window.innerWidth < WIDE_PX) closeDrawer.current(); // the sheet would lie over the thing's card
     };
 
     map.on('click', onClick);
@@ -1390,6 +1428,8 @@ export default function MapLibreMap({
     queryFn: async () => {
       const url = new URL(`/api/maps/${mapId}/style.json`, window.location.origin);
       url.searchParams.set('only_show_inline_sources', 'true');
+      const background = chosenBackground();
+      if (background) url.searchParams.set('basemap', background);
       const response = await apiFetch(url.toString());
       if (!response.ok) {
         throw await serverError(response);
@@ -1417,35 +1457,31 @@ export default function MapLibreMap({
     return availableBasemaps[0] || '';
   }, [styleData, availableBasemaps]);
 
-  // Add basemap control when map and basemaps are available.
-  // mapInstanceId ensures re-creation after the map is destroyed/recreated.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mapInstanceId is an intentional trigger-only dep
+  // Under the zoom buttons, the way back from anywhere: the view the map opened with.
+  const layersNow = useRef(mapData?.layers);
+  layersNow.current = mapData?.layers;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new map instance needs the button again
   useEffect(() => {
     const map = localMapRef.current;
-    if (!map || availableBasemaps.length === 0) return;
-
-    // Use current basemap from style or default to first available
-    const initialBasemap = currentBasemap || availableBasemaps[0];
-    // Create control with a no-op callback initially to avoid dependency issues
-    const basemapControl = new BasemapControl(availableBasemaps, initialBasemap, basemapDisplayNames, () => undefined);
-    basemapControlRef.current = basemapControl;
-    map.addControl(basemapControl, 'top-right');
-    // Immediately update with the real callback
-    basemapControl.updateCallback(handleBasemapChange);
-
+    if (!map) return;
+    const [name, says] = farmProject ? ['Whole farm', 'Show the whole farm'] : ['Whole map', 'Show everything on the map'];
+    const whole = new MapButton({ icon: WHOLE, name, says }, () => {
+      const box = openingBox(layersNow.current ?? []);
+      if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, bearing: 0, pitch: map.getPitch(), duration: 700 });
+    });
+    map.addControl(whole, 'top-right');
     return () => {
-      basemapControlRef.current = null;
       try {
-        map.removeControl(basemapControl);
-      } catch (_) {
-        /* already removed */
+        map.removeControl(whole);
+      } catch {
+        /* the map is gone already */
       }
     };
-  }, [availableBasemaps, currentBasemap, basemapDisplayNames, handleBasemapChange, mapInstanceId]);
+  }, [mapInstanceId, farmProject]);
 
   // Track whether initial zoom has been performed — using a ref avoids
   // re-triggering the setStyle effect when this flag changes.
-  const hasZoomedRef = useRef(false);
+  const openedRef = useRef<MLMap | null>(null); // the map that was put on its farm
 
   // The hidden layers, for code that must read them without running again when they change.
   const hiddenLayerIDsRef = useRef(hiddenLayerIDs);
@@ -1522,24 +1558,23 @@ export default function MapLibreMap({
           map.setProjection(currentProjection);
         });
       }
-
-      // If we haven't zoomed yet, zoom to the style's center and zoom level
-      if (!hasZoomedRef.current) {
-        if (styleData.center && styleData.zoom !== undefined) {
-          map.jumpTo({
-            center: styleData.center,
-            zoom: styleData.zoom,
-            pitch: styleData.pitch || 0,
-            bearing: styleData.bearing || 0,
-          });
-        }
-        hasZoomedRef.current = true;
-      }
     } catch (err) {
       console.error('Error updating style:', err);
       addError('The map did not update. ' + (err instanceof Error ? err.message : String(err)), true);
     }
   }, [styleData, addError, mapId, project.id]); // Only re-run when actual style data changes
+
+  // Open on the farm when the map's style and its layers are both here (see openingView): once for each map, as adding a
+  // point cloud makes the map anew.
+  useEffect(() => {
+    const map = localMapRef.current;
+    if (!map || !styleData || !mapData || openedRef.current === map) return;
+    openedRef.current = map;
+    const box = openingBox(mapData.layers ?? []);
+    const view = { pitch: styleData.pitch || 0, bearing: styleData.bearing || 0 };
+    if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, animate: false, ...view });
+    else if (styleData.center && styleData.zoom !== undefined) map.jumpTo({ center: styleData.center, zoom: styleData.zoom, ...view });
+  }, [styleData, mapData]);
 
   // Load legend symbols separately — depends on mapData but should NOT
   // trigger a full setStyle() call (which wipes paint overrides).
@@ -1813,29 +1848,29 @@ export default function MapLibreMap({
     void sendMessage(prompt);
   };
 
+  /** The question box is done with: empty, and a phone puts its keyboard away. */
+  const leaveAskBox = () => {
+    setInputValue('');
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  };
+
+  /** A question typed on the map: kept with the photo to learn what people ask, and sent. */
+  const askOwn = (question: string) => {
+    const photo = (mapData?.layers ?? []).find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id));
+    if (photo) rememberAsked(`/api/layer/${encodeURIComponent(photo.id)}`, question);
+    leaveAskBox();
+    askSage(asSent(question, asked));
+  };
+
   // Handle input submission
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     // with the one drawer the box is a form: Enter submits it, like its send button
     if (oneDrawer) return;
     if (e.key === 'Enter' && inputValue.trim()) {
-      sendMessage(inputValue);
+      sendMessage(asSent(inputValue, underChat));
       setInputValue('');
     }
   };
-
-  // Update basemap control when basemap changes
-  useEffect(() => {
-    if (basemapControlRef.current && currentBasemap) {
-      basemapControlRef.current.updateBasemap(currentBasemap);
-    }
-  }, [currentBasemap]);
-
-  // Update basemap control callback when handleBasemapChange changes
-  useEffect(() => {
-    if (basemapControlRef.current) {
-      basemapControlRef.current.updateCallback(handleBasemapChange);
-    }
-  }, [handleBasemapChange]);
 
   // Effect to log when attribute table is opened/closed
   useEffect(() => {
@@ -1863,6 +1898,10 @@ export default function MapLibreMap({
   const criticalErrors = errors.filter((e) => e.shouldOverrideMessages);
   // where they are said: see the strip on the map below
   const errorsOnMap = oneDrawer ? drawer.active !== 'sage' : narrowScreen;
+  // While the browser knows it has no connection that is one line on the map, for as long as it is so: what then fails to
+  // load fails for that reason and is not said again.
+  const offline = useOffline();
+  const troubles = offline ? criticalErrors.filter((e) => e.message !== NO_CONNECTION) : criticalErrors;
 
   // The chat as the photo screen sees it: it asks Sage here and shows the answer next to the photo.
   const sageLink: SageLink = {
@@ -1878,19 +1917,34 @@ export default function MapLibreMap({
 
   const sageBusy = sageWorking(sageLink.waiting, streamingText, activeActions, criticalErrors);
   const photoOnMap = (mapData?.layers ?? []).some((l) => l.type === 'raster');
-  // In the drawer the column is narrow and its title already says Sage: the words must fit beside the button.
-  const askAbout = farmProject ? 'this photo, a plot or a place…' : 'this photo, the map or a place…';
-  const askPlaceholder = conversationId !== null ? 'Continue this chat…' : `${oneDrawer ? 'Ask about' : 'Ask Sage about'} ${askAbout}`;
-
+  const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
   // A camera point of a photo inspection shows its photo in the feature panel.
   const selectedPhotoUrl = selectedFeature ? inspectionPhotoUrl(selectedFeature.source, selectedFeature.properties) : null;
+  const asked: Asked = { tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'), land: picked, farm: farmProject };
+  const underChat: Asked = { ...asked, inChat: conversationId !== null };
 
   return (
     <MapDrawerProvider drawer={drawer}>
       {oneDrawer && <MapDrawer drawer={drawer} />}
       <div className={`relative map-container ${className} grow min-w-0 max-h-screen`} style={{ width, height }}>
         <div ref={mapContainerRef} style={{ width: '100%', height: '100%', minHeight: '100vh' }} className="bg-slate-950" />
-        <AdminLevelsOverlay key={`admin-${mapInstanceId}`} map={mapRef.current} projectId={project.id} quiet={mapQuiet} />
+        <AdminLevelsOverlay
+          key={`admin-${mapInstanceId}`}
+          map={mapRef.current}
+          projectId={project.id}
+          photos={photosAt}
+          quiet={mapQuiet}
+          lines={borders[0]}
+          onPlace={oneDrawer ? setPlace : undefined}
+        />
+        {oneDrawer && !tappingField && <MapHeader projectId={project.id} title={project.title} place={place} />}
+        {noMap && (
+          <div className="absolute inset-0 z-10 grid place-items-center p-6">
+            <div className="max-w-[26rem]">
+              <TroubleBox>{noMap}</TroubleBox>
+            </div>
+          </div>
+        )}
         {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
         <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
           <MapLegends key={mapInstanceId} map={mapRef.current} />
@@ -1904,6 +1958,12 @@ export default function MapLibreMap({
               chatsHidden={chatsHidden}
               onAskSage={askSage}
               onAnswerOnPhoto={setAnswerOnPhoto}
+              fieldInUse={fieldInUse}
+              fieldAtWork={fieldAtWork}
+              onPlotPicked={setPickedPlot}
+              onPlotMoving={setMovingPlot}
+              onAsks={setPhotoAsks}
+              offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
             />
           </ToolSlot>
           <ToolSlot tool="questions">
@@ -1911,7 +1971,8 @@ export default function MapLibreMap({
               key={`towers-${mapInstanceId}`}
               map={mapRef.current}
               layers={mapData?.layers ?? []}
-              hiddenLayerIDs={hiddenLayerIDs}
+              // on a farm the checks of single photos come with the places they were taken from, when Layers shows those
+              hiddenLayerIDs={farmProject ? hiddenLayerIDs : layersSwitchedOff}
               historyOpen={mobileWorkspacePanel === 'history'}
               chatsHidden={chatsHidden}
               onAskSage={askSage}
@@ -1922,33 +1983,20 @@ export default function MapLibreMap({
             key={`close-look-${mapInstanceId}`}
             map={mapRef.current}
             layers={mapData?.layers ?? []}
-            hiddenLayerIDs={hiddenLayerIDs}
+            hiddenLayerIDs={layersSwitchedOff}
             quiet={tappingField || answerOnPhoto}
           />
         </div>
-        {/* With the one drawer Sage's side may be closed: what went wrong is still said on the map, where it
-            always was (at the top on a narrow screen, clear of the sheet). Not while Sage's side is open:
-            it says it there, and twice is noise. Without the drawer, on a phone: Sage's card sits under the
-            field bar there and the line was half covered, so it is said at the top instead. */}
-        {errorsOnMap && criticalErrors.length > 0 && (
-          <div
-            role="alert"
-            className="absolute bottom-10 left-1/2 z-30 flex w-[min(92%,34rem)] -translate-x-1/2 flex-col gap-1.5 max-lg:top-16 max-lg:bottom-auto"
-          >
-            {criticalErrors.map((error) => (
-              <div
-                key={error.id}
-                className="flex items-start justify-between gap-3 rounded-[14px] border border-[#C2410C]/40 bg-panel px-3 py-2 shadow-lg"
-              >
-                <span className="text-[14px] leading-snug text-[#F3C9B4]">{error.message}</span>
-                <button
-                  type="button"
-                  onClick={() => dismissError(error.id)}
-                  className="shrink-0 cursor-pointer text-[12px] font-semibold text-caramel-hi hover:underline"
-                >
-                  Dismiss
-                </button>
-              </div>
+        {/* What went wrong is said under the map's name, beside the buttons that move the map. (Until 2026-12-22 at the
+            foot, which the question box now covers, and on a phone over those buttons.) Not while Sage's side is open:
+            it says it there, and twice is noise. */}
+        {(offline || (errorsOnMap && troubles.length > 0)) && (
+          <div className="absolute top-20 left-3 z-30 flex w-[min(34rem,calc(100%-5.25rem))] flex-col gap-1.5">
+            {offline && <TroubleBox>{NO_CONNECTION}</TroubleBox>}
+            {(errorsOnMap ? troubles : []).map((error) => (
+              <TroubleBox key={error.id} onDismiss={() => dismissError(error.id)}>
+                {error.message}
+              </TroubleBox>
             ))}
           </div>
         )}
@@ -1970,12 +2018,26 @@ export default function MapLibreMap({
             map={mapRef.current}
             layers={mapData?.layers ?? []}
             hiddenLayerIDs={hiddenLayerIDs}
-            onTapping={setTappingField}
-            onBusy={oneDrawer ? showFields : undefined}
+            onTapping={setFieldAtWork}
+            onBusy={onFieldInUse}
+            onPicked={setPickedField}
             onAskSage={askSage}
+            answerOnPhoto={answerOnPhoto}
+            plotPicked={pickedPlot !== null}
+            paused={movingPlot}
           />
         </ToolSlot>
-        <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} />
+        <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
+        {oneDrawer && mayEdit && drawer.active !== 'sage' && !tappingField && (
+          <AskBar
+            placeholder={boxSays(asked)}
+            value={inputValue}
+            onChange={setInputValue}
+            onAsk={askOwn}
+            slot={setOfferSlot}
+            drawerOpen={drawer.active !== null}
+          />
+        )}
 
         {/* Render the attribute table if showAttributeTable is true */}
         {selectedLayer && (
@@ -2014,9 +2076,6 @@ export default function MapLibreMap({
                   setSelectedLayer={setSelectedLayer}
                   updateMapData={invalidateMapData}
                   layerSymbols={layerSymbols}
-                  zoomHistory={zoomHistory}
-                  zoomHistoryIndex={zoomHistoryIndex}
-                  setZoomHistoryIndex={setZoomHistoryIndex}
                   uploadingFiles={uploadingFiles}
                   hiddenLayerIDs={hiddenLayerIDs}
                   toggleLayerVisibility={toggleLayerVisibility}
@@ -2025,6 +2084,16 @@ export default function MapLibreMap({
                   paintOverrides={paintOverrides}
                   onLayerOpacityChange={setLayerOpacity}
                   onLayerColorChange={setLayerColor}
+                  ground={{
+                    borders,
+                    hills,
+                    background: {
+                      names: availableBasemaps,
+                      labels: basemapDisplayNames,
+                      current: background ?? currentBasemap,
+                      onChoose: (name) => void handleBasemapChange(name),
+                    },
+                  }}
                 />
               </ToolSlot>
             </div>
@@ -2053,24 +2122,26 @@ export default function MapLibreMap({
           </button>
         )}
         {selectedFeature && (
-          <FeaturePanel
-            layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
-            properties={selectedFeature.properties}
-            photoUrl={selectedPhotoUrl}
-            onZoom={() => {
-              if (selectedFeature.geometry && mapRef.current) {
-                const feature_bbox = bbox(selectedFeature.geometry);
-                mapRef.current.fitBounds(
-                  [
-                    [feature_bbox[0], feature_bbox[1]],
-                    [feature_bbox[2], feature_bbox[3]],
-                  ],
-                  { padding: 50, duration: 1000 },
-                );
-              }
-            }}
-            onClose={() => selectFeature(null)}
-          />
+          <div className={`contents ${oneDrawer && drawer.active ? 'max-lg:hidden' : ''}`}>
+            <FeaturePanel
+              layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
+              properties={selectedFeature.properties}
+              photoUrl={selectedPhotoUrl}
+              onZoom={() => {
+                if (selectedFeature.geometry && mapRef.current) {
+                  const feature_bbox = bbox(selectedFeature.geometry);
+                  mapRef.current.fitBounds(
+                    [
+                      [feature_bbox[0], feature_bbox[1]],
+                      [feature_bbox[2], feature_bbox[3]],
+                    ],
+                    { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
+                  );
+                }
+              }}
+              onClose={() => selectFeature(null)}
+            />
+          </div>
         )}
         {/* Without the drawer: Sage's answer is a card over the map. It steps aside only while a field is being
             outlined: with "Hide panels" it stays, since a question asked about a field still needs its answer seen.
@@ -2084,7 +2155,7 @@ export default function MapLibreMap({
               waiting={sageLink.waiting}
               streamingText={streamingText}
               actions={activeActions}
-              errors={criticalErrors}
+              errors={troubles}
               errorsElsewhere={errorsOnMap}
               cancelling={isCancelling}
               onCancel={() => setIsCancelling(true)}
@@ -2102,28 +2173,22 @@ export default function MapLibreMap({
               className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (inputValue.trim()) void sendMessage(inputValue);
+                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
               }}
             >
+              {conversationId !== null && readyState !== ReadyState.OPEN && (
+                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
+                  <SignalLow className="size-4" aria-hidden="true" />
+                  Reconnecting…
+                </span>
+              )}
               <Input
-                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
-                placeholder={askPlaceholder}
+                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
+                placeholder={boxSays(underChat)}
                 aria-label="Ask Sage"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
               />
-              {selectedFeature && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span onClick={() => selectFeature(null)} className="px-2 hover:cursor-pointer text-gray-400 hover:text-gray-200">
-                      <MousePointerClick className="h-6 w-6 inline-block" />
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>Sage can see your selected feature</p>
-                  </TooltipContent>
-                </Tooltip>
-              )}
               {sageBusy ? (
                 <button
                   type="button"
@@ -2154,23 +2219,11 @@ export default function MapLibreMap({
           >
             <Input
               className={`flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none`}
-              placeholder={askPlaceholder}
+              placeholder={boxSays(underChat)}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
             />
-            {selectedFeature && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span onClick={() => selectFeature(null)} className={`px-2 hover:cursor-pointer text-gray-400 hover:text-gray-200`}>
-                    <MousePointerClick className="h-6 w-6 inline-block" />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>Sage can see your selected feature</p>
-                </TooltipContent>
-              </Tooltip>
-            )}
           </div>
         )}
       </div>
@@ -2204,19 +2257,20 @@ export default function MapLibreMap({
               setConversationId(id);
             }}
             activeActions={activeActions}
-            farmControls={farmProject}
+            // who the answers are written for is said once: with the photo's answers, where there is a photo
+            farmControls={farmProject && !photoOnMap}
             // the drawer has its own close button: a second one here would do the same thing
             onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
             busy={sageBusy}
             pendingQuestion={pendingText(pendingQuestion, held)}
-            starters={sageStarters(farmProject, photoOnMap)}
+            starters={sageStarters(farmProject, photoOnMap, photoAsks)}
             onAsk={(question) => void sendMessage(question)}
             live={
               <SageLive
                 waiting={sageLink.waiting}
                 streamingText={streamingText}
                 actions={activeActions}
-                errors={criticalErrors}
+                errors={troubles}
                 errorsElsewhere={errorsOnMap}
                 onDismissError={dismissError}
               />

@@ -41,18 +41,41 @@ describe('what was tapped on the map', () => {
     expect(byText('65-75%')).toBeNull(); // the blue it was once drawn in
   });
 
-  it('reads anything else as a short list, shows a camera point its photo, and names its two buttons', async () => {
+  it('reads anything else as a short list, and names its two buttons', async () => {
     const onZoom = vi.fn();
     const onClose = vi.fn();
-    mount(<FeaturePanel properties={{ name: 'Plot 3', crop: 'Maize' }} photoUrl="/photo.jpg" onZoom={onZoom} onClose={onClose} />);
+    mount(<FeaturePanel properties={{ name: 'Plot 3', crop: 'Maize' }} onZoom={onZoom} onClose={onClose} />);
     await findText('On the map'); // the layer is no longer on the map
     expect(byText('Plot 3')).not.toBeNull();
     expect(byText('Crop')).not.toBeNull();
-    expect(document.querySelector('img[alt="The photo taken here"]')).not.toBeNull();
     click(byButton('Zoom to it') as HTMLButtonElement);
     click(byButton('Close') as HTMLButtonElement);
     expect(onZoom).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(unnamedControls()).toEqual([]);
+  });
+
+  it("shows a photo's dot the photo, when and from how high it was taken, and its file; no keys, no angles", async () => {
+    const onClose = vi.fn();
+    const properties = {
+      sha256: 'a'.repeat(64),
+      photo_key: `inspections/P1/L1/${'a'.repeat(64)}.jpg`,
+      filename: 'DJI_0042.JPG',
+      width: 8064,
+      height: 6048,
+      taken_at: '2026-11-30T16:07:50',
+      lat: -1.9442949444444446,
+      lon: 30.12449330555556,
+      relative_altitude_m: 29.955,
+      gimbal_pitch: -90,
+      make: 'DJI',
+    };
+    mount(<FeaturePanel layerName="172 photos" properties={properties} photoUrl="/photo.jpg" onZoom={nothing} onClose={onClose} />);
+    await findText('Photo');
+    expect(document.querySelector('img[alt="The photo taken here"]')).not.toBeNull();
+    const rows = [...document.querySelectorAll('dl > div')].map((row) => [...row.children].map((c) => c.textContent).join(': '));
+    expect(rows).toEqual(['Taken: 30 Nov 2026, 16:07', 'Height: 30 m above take-off', 'File: DJI_0042.JPG']);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

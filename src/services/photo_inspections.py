@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Iterable, Optional
 
 from src.services import answer_levels, stored_files
+from src.services.shown_maps import SHOWN_MAPS_SQL
 
 # The switch: photo inspections are off unless PHOTO_INSPECTIONS is set to a true value.
 _SWITCH = "PHOTO_INSPECTIONS"
@@ -355,6 +356,27 @@ def stored_prefix(layer_metadata: dict, layer_id: str) -> Optional[str]:
     if not isinstance(prefix, str) or not _is_layers_prefix(prefix, layer_id):
         return None
     return prefix
+
+
+# A project's photo inspections on the maps it shows (shown_maps): one removed from the map, though still on an older
+# version, is not an inspection of the project any more.
+_ON_SHOWN_MAPS_SQL = f"""
+SELECT DISTINCT l.layer_id, l.name, l.metadata
+  FROM map_layers l
+  JOIN ({SHOWN_MAPS_SQL}) s ON l.layer_id = ANY(s.layers)
+ WHERE s.project_id = $1 AND l.type = 'vector' AND l.metadata ? 'photo_inspection'
+"""
+
+
+async def on_shown_maps(conn: Any, project_id: str) -> list[tuple[str, str, str]]:
+    """(layer, name, storage prefix) of each photo inspection on the maps this project shows, as `conn` may see them."""
+    found = []
+    for row in await conn.fetch(_ON_SHOWN_MAPS_SQL, project_id):
+        metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"] or {})
+        prefix = stored_prefix(metadata, row["layer_id"])
+        if prefix is not None:
+            found.append((row["layer_id"], row["name"], prefix))
+    return found
 
 
 async def forget_if_unused(conn: Any, s3: Any, bucket: str, prefix: str, layer_id: str) -> list[str]:

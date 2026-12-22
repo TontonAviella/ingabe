@@ -25,12 +25,12 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
 4a. Of the three outlines, one that covers nearly the same ground as an earlier one (overlap 0.9 or more) is
    dropped. None is dropped for being small: fields drawn by hand on Cyampirita go down to 0.008 ha.
 6. A kept outline is computed again on the server from the taps. The one shape a browser may send is a line the
-   reader moved by hand (rule 9); it is stored beside the model's outline, never in its place.
+   reader moved or drew by hand (rule 9); the model's outline, when there is one, stays beside it.
 7. Areas are hectares on the ellipsoid (`ground_area.area_ha`): map area, as seen from above. On a slope the ground
    surface is larger (6% at 20 degrees); the caveat text says so.
 8. The text about what was measured comes from `field_taps.MEASURED`; screens do not write their own.
 9. The reader may move the line of the picked outline by its corners ("Move the line"): the outline shows a dot
-   on each corner (`FieldTaps.handles`: points within 1 m of a straight side are not corners; at most 24). A press
+   on each corner (`useLineMove.handles`: points within 1 m of a straight side are not corners; at most 24). A press
    on a dot (within 28 px, a finger's width) takes hold of that corner, the drag moves it by as far as the finger
    goes, and letting go anywhere ends the drag; the two sides that meet there stay straight. A press on a side away
    from the dots makes a corner there and drags it. A corner let go on its neighbour (within 12 px) is removed.
@@ -50,6 +50,16 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    first tap ("Use Undo last"), one over 2 ha, and one further than 500 m from the tap. Kept, it is
    marked `by_hand`, with the model's outline, the model's area and the overlap of the two on the same record.
    A hand-moved outline is the reader's, not the model's: it is never counted in a test of the model.
+9a. A kept field's line can be moved too, at any time (`move_line`, 2026-12-22): fields change, and a line kept in a
+   hurry is not lost work. The field keeps its number, name and crop. What was measured inside the old line goes: green
+   cover is measured again in the background (never written if the line moves meanwhile), and the plants are counted
+   again. Here no first tap has to stay inside; the limits are those of `redrawn_line`
+   (`PLOT_CORRECTIONS_RULES.md`, rule 7). A line kept or moved over another field ends where that field begins
+   (rule 6 there): no land is in two fields.
+9b. Where the model gives no outline, or none that is right, the person draws the field: a square opens around their
+   tap in the same tool, and they pull it to the edges. Kept with no pick, it is `by_hand` and has no model outline.
+   Its tap counts as one the model did not serve (rule 10: `none_of_these`, or `no_outline`); leaving the drawing is
+   not a second refusal of that tap.
 10. Every answered tap that ends without a kept outline is recorded with its reason (`none_of_these`,
    `started_again`, `closed`, `no_outline`), so the share of taps that are kept can be counted. Kept outlines
    that were later removed are not turned-down taps.
@@ -62,12 +72,11 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    under its own number (Field 7 is plot 7). With nothing chosen the plots are the ones Ingabe found, also when
    fields are kept (Roger, 2026-11-19: one outlined field must not empty the analysis of a whole photo; from
    2026-11-13 until then a kept field made the fields the plots). So Field 7 and Plot 7 can be two pieces of land
-   on one photo: Sage's `count_plants_in_plot` must be told which (`outlined_field`), says so when the same number
-   exists in both, and `get_drone_photo_findings` lists the person's fields apart from the plots. Keeping
-   or removing a field makes a new measured plot set (greenness, bare spots and fingerprints are measured again),
-   but a person's crop checks stay with their field: a kept field never changes shape and its number is never
-   reused (`field_checks.checks_set_id`). A photo holds at most 500 kept fields. With `DRONE_VISION_SURVEY=1`
-   every new plot set would be surveyed again at two paid calls a plot; the survey is off by default.
+   on one photo: Sage's `count_plants_in_plot` must be told which (`outlined_field`), and says so when the same number
+   exists in both. Since 2026-12-22 the kept fields are also among the plots Ingabe found, with their land taken out
+   of them (`PLOT_CORRECTIONS_RULES.md`, rules 4 and 5): before, a field was in its own list alone and its land was in
+   no answer, or in two. A person's crop checks stay with their field whatever its line: its number is never reused
+   (`field_checks.checks_set_id`). A photo holds at most 500 kept fields.
 
 13. A hand-moved corner must be a real place within 500 m of the first tap; anything else is refused in plain
    words. Kept and turned-down records are read, changed and written as one step per photo, so two keeps at the
@@ -87,8 +96,9 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    was measured: on a photo marked as checked (`scripts/mark_cover_checked.py`, run only after a pre-registered
    test of the rule on that photo passed; the mark names the test and the threshold, and a mark for another
    threshold counts as none), for fields of 0.007 to 0.7 ha no wider than 150 m, on photos in metres with 2.5 to
-   4.5 cm pixels. Elsewhere the field says why not and shows no figure. Shown in whole per cent. Cyampirita is the
-   one photo checked (Tests 77 and 78). What it means is said by the server (`COVER_MEASURED`).
+   4.5 cm pixels. Elsewhere there is no figure: a field too large, too small or too narrow says so on its card; on a
+   photo that was not checked no field does, and the panel says why once (`cover_measured`). Shown in whole per cent.
+   Cyampirita is the one photo checked (Tests 77 and 78). What it means is said by the server (`COVER_MEASURED`).
 18. Opening a photo only reads. A field's cover is measured when it is kept (one read at a time); fields still
    without a figure are measured in the background, one job per photo layer, 20 fields between two writes, the
    photo opened once a batch with the network timeouts every photo read uses. The state says `cover_filling` while
@@ -100,8 +110,8 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
    (`_fields_prefix`). The prepared windows and the cover mark belong to the stored image, which copies of a layer
    share. A field kept on one copy of a photo never appears on another copy, in the cards or to Sage; a person's
    checks on outlined fields are kept per layer too (`field_checks.checks_set_id`).
-20. A hand-moved outline may be at most 2 ha. The answers to keeping a field and to turning taps down leave out
-   who did it, as the state does.
+20. A hand-moved outline may be at most 2 ha. The answers to keeping a field, moving its line and turning taps down
+   leave out who did it, as the state does.
 21. Only my crop (`src/services/my_crop.py`, route `POST .../kept/{id}/my-crop`): in a kept field the reader taps 3
    to 10 plants of their crop and 3 to 10 green things that are not; of the plants the plant finder boxed, one is
    "their crop" when its look (DINOv2-small, the square read at 784 px, the 3 x 3 patches around the plant) lies
@@ -216,13 +226,19 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     The field keeps its number: the name is said with it ("Block A · field 7", `field_facts.name`) on the panel,
     the cards' labels and to Sage, and the number stays the label on the photo and in the cards' sentences. A name
     may not read as a field's number once the words for a field are taken off ("Field 8", "Block 3"), read like
-    a measurement (ha, m², %, plants, cover), repeat another field's name on the photo, or hold marks other than
+    a measurement (ha, m², %, plants, cover), repeat the name of another field or plot on the map, or hold marks other than
     letters, numbers, spaces and hyphens (so it cannot start a spreadsheet formula, hide a character, or close a
     quote in a question for Sage); it is at most 40 letters; an empty name takes it off. The panel's "Ask Sage"
     sends the field's number only: Sage reads the name from its own findings, as data. A document
     that uses the same name is offered for the field (rule 26), never linked by the name. Names are laid over
     the measured plots when they are read (`photo_plots._with_field_names`, `properties.field_name`) and are no
     part of them: naming a field measures nothing again, so fingerprints, looks, counts, cover and checks stay.
+28. The day a photo was flown is a fact of the photo, not of a field: it is asked, said and changed under the photo's
+    name in Layers (`PhotoDay.tsx`, `GET`/`PUT .../field-taps/flown-on`), and a field's card only sets the field's
+    flights side by side by it. Until a person gives a day, the one its file holds, the drone's own photos of the
+    place agree on (`field_flights.day_of_photos`: a set with 10 or more photos taken straight down over the map, all
+    of one day) or its name says is offered as a question with where it comes from, and is taken only by a "Yes":
+    a camera's clock can be wrong. Two days among the photos offer nothing. A layer that is no farm photo says nothing.
 
 ## What was measured (plans/PLAN_RWANDA_CROPS.md, 2026-11-12)
 

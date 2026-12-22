@@ -54,77 +54,91 @@ Ingabe is a map you use in your web browser, with an assistant called **Sage** t
 
 ## 2. Signing In
 
-- Open Ingabe in your browser. If you are not signed in, it sends you to the sign-in page automatically.
-- If your session expires while you are on a map, a **Sign in** button appears; click it to continue.
-- **Your organization:** the left sidebar shows your organization's name and your role (Owner, Admin or Member). Click it to switch between your organizations or your **Personal workspace**.
-- **Sign out:** click your name or picture in the left sidebar, then **Sign out**.
+- Open Ingabe in your browser. If you are not signed in, it takes you to the sign-in page.
+- If your session ends while you are on a map, a **Sign in** button appears; click it to go on.
+- **Team**, at the foot of the rail on Home, shows the teams you belong to and your role in each (Owner, Admin or Member). Pick the one you work for now, or **Yourself, in no team**. The people of your team are one click further.
+- **Account**, beside it, holds your industry and **Sign out**.
 
 ---
 
 ## 3. Your Maps
 
-After signing in you see your maps for the industry you work in (Agriculture or Telecom Towers), for
-example **Your Telecom Towers maps (3 projects)**: a grid of the map projects you own or that were shared with you
-in that industry (12 per page). The sidebar's recent maps follow the same industry.
+**Home** shows your maps: those you made and those shared with you, 12 on a page, in the industry you work in (Agriculture or Telecom Towers).
 
-- **Switch industry:** click **Your industry** in the left sidebar and pick another. Switching changes only what
-  you see and where your new maps go; it does not change your company's industry or anyone else's view. A company's
-  industry is only where its members start until they choose their own.
-- **Maps in other industries** are not deleted or hidden for good: a line under the title says how many there are
-  (for example "1 Agriculture map is in another industry"), and a map's link still opens it.
-- Before anyone has chosen an industry, the list shows every industry.
+- **Another industry:** click its tab above the maps. Each tab says how many maps it holds. This changes only what you see and where your new maps go. It does not change your team's industry or what anyone else sees.
+- Before you have chosen an industry, you see the maps of all of them. To choose, open **Account** → **Your industry…**.
 
 | Action | How |
 |--------|-----|
-| Create a map | Click **New Map**. It belongs to the industry you are looking at. |
-| Open a map | Click its card or **Open** |
-| Delete a map | Hover over the card and click the red trash icon. There is no confirmation step. |
-| See deleted maps | Tick **Show recently deleted** (same industry). Deleted maps can be seen but not restored from the app. |
+| Make a map | **New map**. It belongs to the industry you are looking at. |
+| Open a map | Click its card |
+| Delete a map | Click the bin in the corner of its card (your own maps only). A note says it is deleted; **Put it back** on that note undoes it. |
+| Bring a deleted map back | **Recently deleted**, then **Put it back** on its card. It returns with its layers and its chats. |
 
-Each card shows a preview of the map, its name and when it was last edited.
+Each card shows a picture of the map, its name and when it was last edited.
 
 ---
 
 ## 4. The Map Workspace
 
 ```
-+--------------------------------------------------------------------+
-| [Sidebar] | Layer panel   |          Map            |  Chat panel   |
-|  Home     | Map title     |                         |  (Sage)       |
-|  Recent   | Layers        |  District › Sector ›    |  Previous     |
-|  maps     |               |  Cell › Village         |  chats        |
-|  Org      | Previous/Zoom/|                         |  Map history  |
-|  Account  | Next   [+]    |  [Message to Sage]      |  New Chat     |
-+--------------------------------------------------------------------+
++-----------+----------------------+--------------------------------------+
+| Home      | Answers           x  | Name of the map   [Share]       [+]  |
+|           |                      | District › Sector › Cell › Village   |
+| Answers   | What this photo      |                                 [-]  |
+| Fields    | tells, one line      |                             compass  |
+| Ask Sage  | for each question    |            the land           Whole  |
+| Layers    |                      |                               farm   |
+|           |                      |    [ Ask about this photo…     ^ ]   |
++-----------+----------------------+--------------------------------------+
+   the rail    what you opened        the map
 ```
 
-### Left sidebar
-**Home**, your three most recently edited maps, your organization, and your account menu. Collapse or expand it with the arrow.
+The **rail** is at the left; on a phone it runs along the bottom. Each name on it opens one thing beside the map. Click the same name again, or the **x**, to see the whole map.
 
-### Layer panel
-- **Map title:** click to rename; it saves after a second.
-- **Connection light:** green when the map is connected to Sage, red when not.
-- **Layers:** every layer on the map (see [Section 6](#6-working-with-layers)).
-- **Previous location / Zoom / Next location:** move between the places you have looked at.
-- **+ (Add data):** see [Section 5](#5-adding-data).
+| On the rail | What it holds |
+|-------------|---------------|
+| **Home** | All your maps |
+| **Answers** | What the photo on this map tells you |
+| **Fields** | Every plot and field, with its size and what is known of it |
+| **Ask Sage** | Your chats with the assistant |
+| **Layers** | Everything that decides what the map shows |
 
-### The map
-- Zoom buttons are at the top right, the scale bar at the bottom left.
-- **Choose basemap** (globe icon): Satellite (default), OpenStreetMap, OpenFreeMap, Topographic, Dark Matter or Voyager. Your choice is saved with the map.
-- **District, sector, cell and village outlines** are drawn on the map and follow the zoom: districts when zoomed out, then sectors, cells and villages as you zoom in. The ladder at the top (**District › Sector › Cell › Village**) shows the current level. Hover over a unit to see its name, the units it belongs to, and its vegetation index (NDVI) for the latest week. When a level has no values of its own, it shows the value of the level above and says so. Turn the outlines off or on with the map button at the top right.
-- **Click a feature** to see its attributes, zoom to it, or deselect it. While a feature is selected, Sage can see it and will use it as the place you mean.
-- A **Legend** box appears when a visible layer has one.
+### At the top of the map
+The map's name (click it to change it), the place it lies in, and **Share**: who else may look at this map or work on it. Someone who may only look sees the answers, the fields and the layers, without the buttons that change them.
 
-### Chat panel (Sage)
-- Type your question in the box at the bottom of the map and press Enter. **Cancel** stops Sage's current answer.
-- The right-hand panel lists **Previous chats**, the map's history (which layers Sage or you added or removed, and when), and **New Chat**.
-- On small screens, open the chat history and the layer panel with the buttons at the edge of the screen.
+### Answers
+Questions people ask of a farm, each with its answer in one line. Click one to read more; where there is something to see, it is drawn on the land. What the photo cannot tell comes after them, once for each reason. **Written for** sets the reader: farmer, insurer, agronomist or scientist.
+
+### Fields
+The plots Ingabe found on the photo and the fields outlined by hand. While Fields is open they are drawn on the land. Click one, in the list or on the map, to open its card.
+
+Ingabe does not see everything a person on the ground knows, so you can put each one right:
+
+| On the card | What it does |
+|-------------|--------------|
+| **What grows here?** | You say the crops |
+| **Move its line** | You drag the corners to where the edge really is |
+| **Name it** | Your own name for it. It keeps its number too. |
+| **Not a field** | Takes the plot out of every answer. **Put it back** undoes it. |
+
+To add a field Ingabe missed, click **Outline a field** and tap inside it. Choose the outline that fits, or **None of these** to draw it yourself, then **Keep**. Before you keep it, **This part too** and **Not this part** correct it with a tap.
+
+Your word wins. Sizes, plant counts, answers and downloads follow the lines, names and crops you give. No land is counted twice: a field you outline takes its land from the plots it lies on, and it ends where another field begins. No two fields or plots can have the same name.
+
+### Ask Sage
+Questions to start from, your recent chats and the box to ask in (see [Section 7](#7-sage-your-assistant)). You can also ask from the box at the foot of the map, without opening anything. While Sage works, the button in the box stops it.
+
+### The map itself
+- At the right: **+** and **−**, the compass, and **Whole farm**, which brings all of your land into view. The scale is at the bottom left.
+- Click a shape, a point or a photo's dot to see what it holds. The dot is amber while it is open, and the question box says that a question is about it. Close its card to ask about something else.
+- A **Legend** appears when something on the map needs one.
 
 ---
 
 ## 5. Adding Data
 
-Click **+** in the layer panel:
+Open **Layers** and click **Add a photo or file**:
 
 ### Upload drone or map files
 Orthophotos, field shapes or points. You can also drag files onto the map.
@@ -137,9 +151,9 @@ Orthophotos, field shapes or points. You can also drag files onto the map.
 | Point clouds | LAS/LAZ |
 | Images | JPEG, PNG |
 
-Files can be up to 5 GB. If an upload is interrupted, Ingabe offers to resume it. Progress shows in the layer panel under **UPLOADING**.
+Files can be up to 5 GB. If an upload is interrupted, Ingabe offers to resume it. Its progress shows in **Layers**.
 
-### Add documents for Sage
+### Add a document for Sage
 Reports, policies or guides Sage can read and quote: PDF, DOCX, XLSX, PPTX, TXT, MD or CSV, up to 50 MB. They go into the Knowledge Brain ([Section 16](#16-the-knowledge-brain)), not onto the map.
 
 Satellite imagery, weather, soil and other Rwanda data are not added from this menu: ask Sage, and it adds them to the map for you.
@@ -148,17 +162,29 @@ Satellite imagery, weather, soil and other Rwanda data are not added from this m
 
 ## 6. Working with Layers
 
-| Action | How | Saved? |
-|--------|-----|--------|
-| Rename | Click the layer name and type | Yes |
-| Hide / show | Hover over the layer's symbol; it becomes an eye icon | No, only in your browser tab |
-| Transparency | Hover over the layer; drag the slider (0–100%) | Yes |
-| Colour | **…** menu → **Change color** (shapes only) | Yes |
-| Zoom to layer | **…** menu → **Zoom to layer** | — |
-| See attributes | **…** menu → **View attributes** | — |
-| Delete | **…** menu → **Delete layer**. There is no confirmation step. | — |
+In **Layers** everything on the map has its own line, with an eye and a **…** menu.
 
-**Attributes table:** 100 features per page, with **Previous** / **Next**. Empty values show as *null*. Press Esc to close it.
+| Action | How | Who sees the change |
+|--------|-----|--------|
+| Hide or show it | The eye | Only you, on this device |
+| Rename it | Click its name and type | Everyone on this map |
+| Make it lighter or stronger | **…** → **Strength** | Everyone on this map |
+| Change its colour | **…** → **Colour** (shapes and points) | Everyone on this map |
+| Bring it into view | **…** → **Go to this layer** | Only you |
+| Read its table | **…** → **Open its table** (shapes and points) | Only you |
+| Take it off the map | **…** → **Remove from this map**. **Put it back** on the note that follows undoes it. | Everyone on this map |
+
+**The day a photo was flown** stands under the photo. When the file or the drone's own photos give a day, Ingabe offers it: say **Yes**, or **Another day**. Once the days are known, a field's card shows each flight side by side.
+
+Below the layers is the ground they lie on. These three are kept on your device; other people keep their own.
+
+- **Borders:** the lines of districts, sectors, cells and villages. They follow the zoom: districts when you are far out, villages when you are close. Point at a unit around the farm to see its name, the units it belongs to and its vegetation index (NDVI) for the latest week. When a unit has no value of its own, it shows that of the unit above and says so.
+- **Hills in 3D:** the shape of the land.
+- **Background:** Satellite, Streets, Light streets or Terrain.
+
+**Changes to this map**, at the foot, lists what was added, removed or changed, and when.
+
+**The table** shows 100 rows a page, with **Previous** and **Next**. Press Esc to close it.
 
 To change how a layer is coloured beyond one colour (for example, colour fields by NDVI), ask Sage: *"colour the sectors layer by NDVI"*.
 
@@ -179,9 +205,9 @@ Ask Sage in plain language. It finds the right data, runs the analysis, adds lay
 
 ### Tips
 - **Name the place, or select it on the map.** Sector and cell names repeat in different districts; add the district (*"Busasamana in Nyanza"*).
-- **Ask for your view.** Insurance reports can be written for a farmer, an insurer, an agronomist or a scientist: *"explain it for a farmer"*. Without that, Sage uses your organization's default view.
+- **Ask for your view.** Insurance reports can be written for a farmer, an insurer, an agronomist or a scientist: *"explain it for a farmer"*. Without that, Sage uses your team's usual view.
 - **Ask where a number comes from.** Sage names its data source and you can ask for the date of the data.
-- **Some things Sage cannot do:** count buildings on the basemap, identify which crop is growing, or draw buffers and clip layers. Ask it what it can do instead.
+- **Some things Sage cannot do:** count buildings on the background picture, identify which crop is growing, or draw buffers and clip layers. Ask it what it can do instead.
 
 ---
 
@@ -192,7 +218,7 @@ Upload your orthophoto ([Section 5](#5-adding-data)), then ask Sage about it by 
 | Your file | What Sage can do |
 |-----------|-----------------|
 | **Any raster** | Describe it: area in hectares, bands, capture date, and a check that it is placed in the right location. Read the value at a point, the spread of values, or statistics inside a field shape. |
-| **Ordinary colour photo (RGB)** | Estimate greenness and crop cover with GRVI, a colour-only index (this is *not* NDVI). Outline likely objects (houses, roads, trees) as a screening mask to review, not a final count. Group the image into hexagon cells that flag areas to inspect. |
+| **Ordinary colour photo (RGB)** | Estimate greenness and crop cover with GRVI, a colour-only index (this is *not* NDVI). Outline likely objects (houses, roads, trees) as a screening mask to review, not a final count. Group the image into hexagon cells that flag areas to inspect. When the photo is sharp enough to show single plants, **Fields** also says about how many plants each plot holds. |
 | **NDVI or NDRE raster** | Give a plain-language health verdict for the crop and stage, find clusters of stressed plants, compare two flights (with the rainfall between them), and score an insurance trigger from two flights (triggers at 60 out of 100). |
 | **Elevation model (DEM/DSM)** | Describe it and read values. |
 | **Multispectral (5+ bands)** | Describe it and read values. Sage asks which band is which; computing NDVI from separate bands is not available yet. |
@@ -312,9 +338,9 @@ Every map has Rwanda's 30 districts, 416 sectors, 2,148 cells and the villages.
 
 ## 16. The Knowledge Brain
 
-The Brain holds what your organization knows: fields, farmers, policies, claims, seasons, and the documents you add.
+The Brain holds what your team knows: fields, farmers, policies, claims, seasons, and the documents you add.
 
-- **Add documents:** **+** → **Add documents for Sage** ([Section 5](#5-adding-data)).
+- **Add documents:** **Layers** → **Add a photo or file** → **Add a document for Sage** ([Section 5](#5-adding-data)).
 - *"What do we know about Cyampirita?"*: searches the Brain.
 - *"Which fields are under this policy?"*, *"Who owns the fields in Huye?"*: follows the links between entities.
 - *"How has the NDVI of Cyampirita changed?"*: the history of one value, with drops flagged.
@@ -344,10 +370,16 @@ The Brain holds what your organization knows: fields, farmers, policies, claims,
 ## 18. Common Workflows
 
 ### Check a field from a drone flight
-1. **+** → **Upload drone or map files** and choose the orthophoto.
+1. **Layers** → **Add a photo or file** → **Upload drone or map files**, and choose the orthophoto.
 2. Ask: *"Describe Farm_A_Orthophoto"* to confirm its area, date and location.
 3. Ask: *"How healthy is the crop in Farm_A_Orthophoto?"*
 4. If it is an NDVI raster: *"Where are the stressed patches?"*, then after the next flight *"What changed between the two flights?"*
+
+### Make the fields match the ground
+1. Open **Fields** and click a plot whose line, crop or name is not right.
+2. **Move its line** to the true edge, say **What grows here?**, or mark it **Not a field**.
+3. **Outline a field** for each one Ingabe missed.
+4. Open **Answers** again: sizes and counts follow what you said. A plot whose line moved is counted again, which can take a few minutes.
 
 ### Check a district or sector
 1. Ask: *"Show me Gatsibo"*.
@@ -359,8 +391,8 @@ The Brain holds what your organization knows: fields, farmers, policies, claims,
 2. Ask: *"How reliable is the rainfall record there?"*
 3. Ask: *"Compare Bugesera's sectors"* to see which are worst affected.
 
-### Build your organization's memory
-1. **+** → **Add documents for Sage** for policies, field reports and guides.
+### Build your team's memory
+1. **Layers** → **Add a photo or file** → **Add a document for Sage** for policies, field reports and guides.
 2. Ask Sage questions that use them: *"What does our maize policy say about dry spells?"*
 3. Record events as they happen: *"Note that Kabeza was replanted on 3 October"*.
 
@@ -372,8 +404,11 @@ The Brain holds what your organization knows: fields, farmers, policies, claims,
 |---------|-----------|
 | Map is blank after signing in | Wait a few seconds, then refresh the page |
 | Upload fails | Check the file type ([Section 5](#5-adding-data)); Shapefiles must be zipped; files must be under 5 GB |
-| "No layers to display." | Add data with **+**, or ask Sage to show a place |
-| The connection light is red / Sage does not answer | Check your internet connection and refresh the page |
+| "Nothing on this map yet." | **Layers** → **Add a photo or file**, or ask Sage to show a place |
+| "No connection" | Check your internet connection. The map goes on by itself when it returns. |
+| "Fields stopped working", or another part | Click **Load it again**. The rest of the map still works, and Ingabe was told what went wrong. |
+| "This browser can't draw the map" | Turn on graphics acceleration in the browser's settings, or use another browser |
+| Sage does not answer | Check your internet connection, then refresh the page |
 | "Sign in to continue" | Your session expired; click **Sign in** |
 | Sage says the data is not available | Some data has gaps or is not updated yet; ask for the date of the latest data or a nearby place or time |
 
@@ -383,12 +418,13 @@ The Brain holds what your organization knows: fields, farmers, policies, claims,
 
 | Term | Meaning |
 |------|---------|
-| **Basemap** | The background map (satellite, streets or terrain) |
-| **Brain** | Ingabe's store of your organization's knowledge and documents |
+| **Background** | The picture under your layers (satellite, streets or terrain) |
+| **Brain** | Ingabe's store of your team's knowledge and documents |
 | **DEM / DSM** | Elevation models of the ground / surface |
 | **GeoTIFF** | An image file that knows where on Earth it belongs |
 | **GRVI** | A greenness index from ordinary colour photos (not NDVI) |
-| **Layer** | One dataset on the map |
+| **Layer** | One thing on the map: a photo, a set of shapes or points |
+| **Plot / field** | A plot is a piece of land Ingabe found on the photo; a field is one a person outlined |
 | **NDVI** | Normalized Difference Vegetation Index: plant health from 0 (bare) to 1 (dense) |
 | **Orthophoto** | A drone image corrected so it lines up with the map |
 | **Season A / B** | Rwanda's two main growing seasons (from mid-September and mid-February) |

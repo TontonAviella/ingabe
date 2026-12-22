@@ -4,14 +4,17 @@ import type { Accept } from 'react-dropzone';
 import { useDropzone } from 'react-dropzone';
 import { useNavigate, useParams } from 'react-router-dom';
 import useWebSocket from 'react-use-websocket';
+import { drawerPadding } from './MapDrawer';
 import MapLibreMap from './MapLibreMap';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut } from '@mundi/ee';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
+import { useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
+import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
 import { createTurns, sendPiece, stoppedWaiting, waitForOutcome } from '@/lib/uploadTransfer';
 import { fileAnalytics, track, trackDuration, trackError } from '../lib/analytics';
@@ -157,8 +160,6 @@ export default function ProjectView() {
   const [activeActions, setActiveActions] = useState<EphemeralAction[]>([]);
   const [streamingText, setStreamingText] = useState<string>('');
   const streamingTurnId = useRef<string | null>(null);
-  const [zoomHistory, setZoomHistory] = useState<Array<{ bounds: [number, number, number, number] }>>([]);
-  const [zoomHistoryIndex, setZoomHistoryIndex] = useState(-1);
   const mapRef = useRef<MLMap | null>(null);
   const processedBoundsActionIds = useRef<Set<string>>(new Set());
   // Sage-created tile/geojson layers. Held in a ref so StyleBridge can replay
@@ -496,24 +497,6 @@ export default function ProjectView() {
               return;
             }
             processedBoundsActionIds.current.add(action.action_id);
-            // Save current bounds to history before zooming
-            const currentBounds = mapRef.current.getBounds();
-            const currentBoundsArray: [number, number, number, number] = [
-              currentBounds.getWest(),
-              currentBounds.getSouth(),
-              currentBounds.getEast(),
-              currentBounds.getNorth(),
-            ];
-
-            // Add both current bounds and new bounds to history in a single update
-            setZoomHistory((prev) => {
-              const historyUpToCurrent = prev.slice(0, zoomHistoryIndex + 1);
-              return [...historyUpToCurrent, { bounds: currentBoundsArray }, { bounds: action.bounds as [number, number, number, number] }];
-            });
-
-            // Update index to point to the final new bounds (current + 2 positions)
-            setZoomHistoryIndex((prev) => prev + 2);
-
             // Zoom to new bounds
             const [west, south, east, north] = action.bounds;
             mapRef.current.fitBounds(
@@ -521,7 +504,7 @@ export default function ProjectView() {
                 [west, south],
                 [east, north],
               ],
-              { animate: true, padding: 50 },
+              { animate: true, padding: drawerPadding() ?? 50 },
             );
           }
 
@@ -643,7 +626,7 @@ export default function ProjectView() {
         addError('Failed to process update from server.', false);
       }
     }
-  }, [lastMessage, addError, zoomHistoryIndex, invalidateMapData, queryClient, projectId, versionId]);
+  }, [lastMessage, addError, invalidateMapData, queryClient, projectId, versionId]);
 
   // Browsers cap parallel HTTP requests to one origin at 6. Going higher just
   // queues the extras. 6 is the right ceiling for chunked backend uploads.
@@ -1195,6 +1178,7 @@ export default function ProjectView() {
     [projectId, versionId, uploadFile],
   );
 
+  const mayEdit = project?.can_edit !== false;
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     onDrop,
     onDropRejected: (fileRejections) => {
@@ -1204,13 +1188,11 @@ export default function ProjectView() {
     },
     noClick: true, // Prevent opening the file dialog when clicking
     accept: DROPZONE_ACCEPT,
+    noDrag: !mayEdit,
   });
 
-  // Let them hide certain layers client-side only
-  const [hiddenLayerIDs, setHiddenLayerIDs] = useState<string[]>([]);
-  const toggleLayerVisibility = (layerId: string) => {
-    setHiddenLayerIDs((prev) => (prev.includes(layerId) ? prev.filter((id) => id !== layerId) : [...prev, layerId]));
-  };
+  const farm = (project?.industry ?? 'agriculture') === 'agriculture';
+  const { hidden: hiddenLayerIDs, byPerson: layersSwitchedOff, toggle: toggleLayerVisibility } = useHiddenLayers(mapData?.layers, farm);
 
   // If the session is known and the user is definitively not signed in (session
   // expired or never signed in), show a sign-in prompt instead of an infinite spinner.
@@ -1257,40 +1239,40 @@ export default function ProjectView() {
   }
 
   return (
-    <div {...getRootProps()} className={`flex grow ${isDragActive ? 'file-drag-active' : ''}`}>
-      {/* Dropzone */}
-      <input {...getInputProps()} />
+    <MayEdit.Provider value={mayEdit}>
+      <div {...getRootProps()} className={`flex grow ${isDragActive ? 'file-drag-active' : ''}`}>
+        {/* Dropzone */}
+        <input {...getInputProps()} />
 
-      {/* Interactive Map Section */}
-      <MapLibreMap
-        mapId={loadState.versionId}
-        height="100%"
-        project={loadState.project}
-        mapData={mapData}
-        mapTree={mapTree || null}
-        conversationId={effectiveConversationId}
-        conversations={conversations || []}
-        conversationsEnabled={conversationsEnabled}
-        setConversationId={setConversationId}
-        readyState={readyState}
-        openDropzone={open}
-        uploadingFiles={uploadingFiles}
-        hiddenLayerIDs={hiddenLayerIDs}
-        toggleLayerVisibility={toggleLayerVisibility}
-        mapRef={mapRef}
-        replayEphemeralLayers={replayEphemeralLayers}
-        activeActions={activeActions}
-        setActiveActions={setActiveActions}
-        streamingText={streamingText}
-        zoomHistory={zoomHistory}
-        zoomHistoryIndex={zoomHistoryIndex}
-        setZoomHistoryIndex={setZoomHistoryIndex}
-        addError={addError}
-        dismissError={dismissError}
-        errors={errors}
-        invalidateProjectData={invalidateProjectData}
-        invalidateMapData={invalidateMapData}
-      />
-    </div>
+        {/* Interactive Map Section */}
+        <MapLibreMap
+          mapId={loadState.versionId}
+          height="100%"
+          project={loadState.project}
+          mapData={mapData}
+          mapTree={mapTree || null}
+          conversationId={effectiveConversationId}
+          conversations={conversations || []}
+          conversationsEnabled={conversationsEnabled}
+          setConversationId={setConversationId}
+          readyState={readyState}
+          openDropzone={open}
+          uploadingFiles={uploadingFiles}
+          hiddenLayerIDs={hiddenLayerIDs}
+          layersSwitchedOff={layersSwitchedOff}
+          toggleLayerVisibility={toggleLayerVisibility}
+          mapRef={mapRef}
+          replayEphemeralLayers={replayEphemeralLayers}
+          activeActions={activeActions}
+          setActiveActions={setActiveActions}
+          streamingText={streamingText}
+          addError={addError}
+          dismissError={dismissError}
+          errors={errors}
+          invalidateProjectData={invalidateProjectData}
+          invalidateMapData={invalidateMapData}
+        />
+      </div>
+    </MayEdit.Provider>
   );
 }

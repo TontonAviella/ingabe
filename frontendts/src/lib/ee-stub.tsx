@@ -44,8 +44,8 @@ export function OptionalAuth({ children }: React.PropsWithChildren) {
 }
 
 // ── AccountMenu ─────────────────────────────────────────────────────────
-export function AccountMenu(): React.ReactNode | null {
-  return IS_WORKOS ? <WorkOSAccountMenu /> : null;
+export function AccountMenu({ children }: React.PropsWithChildren): React.ReactNode | null {
+  return IS_WORKOS ? <WorkOSAccountMenu>{children}</WorkOSAccountMenu> : null;
 }
 
 // ── OrgSwitcher ────────────────────────────────────────────────────────

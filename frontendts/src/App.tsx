@@ -1,16 +1,18 @@
 import { cogProtocol } from '@geomatico/maplibre-cog-protocol';
 import maplibregl from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AppSidebar } from '@/components/app-sidebar';
+import { lazy, Suspense, useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { IndustryGate } from '@/components/IndustryGate';
-import { SidebarProvider } from '@/components/ui/sidebar';
+import { IndustryGate, YourIndustry } from '@/components/IndustryGate';
+import { hasMapRail } from '@/components/MapDrawer';
+import { HomeLink, RAIL } from '@/components/Rail';
+import { TroubleBox } from '@/components/Trouble';
 import { Toaster } from '@/components/ui/sonner';
 import { ProjectsProvider } from './contexts/ProjectsContext';
+import { useOffline } from './hooks/useOffline';
 import './App.css';
-import { OptionalAuth, Provider, RequireAuth } from '@mundi/ee';
+import { AccountMenu, OptionalAuth, OrgSwitcher, Provider, RequireAuth, useIsSignedOut } from '@mundi/ee';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Lazy-loaded route components — each gets its own chunk
@@ -32,6 +34,44 @@ function RouteLoader() {
   );
 }
 
+/** The rail of every page but a map, whose own holds its tools (MapDrawer): the way home, and at its foot who you are.
+ * Nobody signed in, nothing to open: no rail. */
+function AppRail({ here }: { here: string }) {
+  if (useIsSignedOut()) return null;
+  return (
+    <nav aria-label="Ingabe" className={`${RAIL} sticky z-40 max-lg:bottom-0 lg:top-0 lg:h-screen`}>
+      <HomeLink here={here === '/'} />
+      <div className="contents lg:mt-auto lg:flex lg:flex-col lg:gap-1">
+        <OrgSwitcher />
+        <AccountMenu>
+          <YourIndustry />
+        </AccountMenu>
+      </div>
+    </nav>
+  );
+}
+
+/** A page beside its rail; on phones and upright tablets above it. Without a connection the page says so at its top; a
+ * map says it itself, under the farm's name (MapLibreMap). */
+function Page({ children }: React.PropsWithChildren) {
+  const { pathname } = useLocation();
+  const own = hasMapRail(pathname);
+  const offline = useOffline() && !own;
+  return (
+    <div className={`flex min-h-svh w-full ${own ? '' : 'max-lg:flex-col-reverse'}`}>
+      {own ? null : <AppRail here={pathname} />}
+      <main className={`flex min-w-0 grow ${offline ? 'flex-wrap content-start' : ''}`}>
+        {offline && (
+          <div className="w-full p-3 pb-0">
+            <TroubleBox>No connection. This page may be out of date until it returns.</TroubleBox>
+          </div>
+        )}
+        {children}
+      </main>
+    </div>
+  );
+}
+
 function AppContent() {
   useEffect(() => {
     const protocol = new Protocol();
@@ -45,10 +85,8 @@ function AppContent() {
 
   return (
     <BrowserRouter>
-      <SidebarProvider className="z-50">
-        <ProjectsProvider>
-          <AppSidebar />
-
+      <ProjectsProvider>
+        <Page>
           <IndustryGate />
           <ErrorBoundary>
             <Suspense fallback={<RouteLoader />}>
@@ -96,8 +134,8 @@ function AppContent() {
               </Routes>
             </Suspense>
           </ErrorBoundary>
-        </ProjectsProvider>
-      </SidebarProvider>
+        </Page>
+      </ProjectsProvider>
     </BrowserRouter>
   );
 }
@@ -119,33 +157,14 @@ const queryClient = new QueryClient({
   },
 });
 
-function OfflineBanner() {
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  useEffect(() => {
-    const goOffline = () => setIsOffline(true);
-    const goOnline = () => setIsOffline(false);
-    window.addEventListener('offline', goOffline);
-    window.addEventListener('online', goOnline);
-    return () => {
-      window.removeEventListener('offline', goOffline);
-      window.removeEventListener('online', goOnline);
-    };
-  }, []);
-  if (!isOffline) return null;
-  return (
-    <div className="pointer-events-none fixed top-0 left-0 right-0 z-[9999] bg-destructive text-destructive-foreground text-center py-2 text-sm font-medium">
-      You are offline. Some features may be unavailable.
-    </div>
-  );
-}
-
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Provider>
-        <OfflineBanner />
         <AppContent />
-        <Toaster />
+        {/* at the top: at the bottom of a map it lies on the question box */}
+        {/* under the name of the map, which stands at the top */}
+        <Toaster position="top-center" offset={{ top: 76 }} mobileOffset={{ top: 84 }} />
       </Provider>
     </QueryClientProvider>
   );

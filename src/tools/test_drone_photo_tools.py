@@ -3,6 +3,8 @@ the person asked for the other green."""
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 from pathlib import Path
 import types
 import re
@@ -103,3 +105,96 @@ def test_no_answer_tells_anyone_to_fly():
     for name in files:
         said = re.findall(r"(?i)\bre-?fly\b|\bfly (?:again|a|the|lower|higher|with)\b|nearer to midday", (root / name).read_text())
         assert not said, f"{name}: {said}"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("green", [False, True])
+async def test_sage_gives_no_number_where_most_of_the_green_is_not_known_to_be_crop(monkeypatch, green):
+    """Plot 6 of the Murambi photo: 184 crop plants known among 3,468 green things on ground 98% bare. The count says
+    "221", and about ten times as many seedlings stood there (2026-12-21)."""
+    from src.services import photo_context, photo_plots, plant_finder, sharp_plants
+
+    feature = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[[29, -2], [29.0002, -2], [29.0002, -1.9998], [29, -2]]]},
+               "properties": {"number": 6, "area_ha": 0.033, "bare_share": 0.982}}
+    plots = types.SimpleNamespace(source="found", count=1, geojson={"features": [feature]})
+    points = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [29.0001, -1.99995]}, "properties": {"kind_code": k}} for k in (0, 1)]}
+    found = plant_finder.PlantsFound(
+        plot=6, plants=221, other_green=3284, plot_area_m2=332.0, counted_area_m2=332.0, counted_share=1.0, per_ha=6660, squares=9,
+        squares_counted=9, squares_refused=0, squares_unreadable=0, cm_per_px=0.3, method=sharp_plants.METHOD, done_at="", points=points, seen=184)
+    drawn = []
+
+    def answers(value):
+        async def answer(*_, **__):
+            return value
+        return answer
+
+    @contextlib.asynccontextmanager
+    async def action(_, words, bounds=None):
+        payload = types.SimpleNamespace(updates={})
+        yield payload
+        drawn.append((words, payload.updates["add_geojson_layer"]))
+
+    monkeypatch.setattr(tools, "_photo", answers(({"metadata": {"cog_key": "cog"}, "layer_id": "L1", "bounds": None}, None)))
+    monkeypatch.setattr(tools, "get_async_s3_client", answers(None))
+    monkeypatch.setattr(tools, "get_bucket_name", lambda: "b")
+    monkeypatch.setattr(photo_context, "cog_url", answers("url"))
+    monkeypatch.setattr(photo_plots, "outlined_plots", answers(None))
+    monkeypatch.setattr(photo_plots, "current_plots", answers(plots))
+    monkeypatch.setattr(plant_finder, "load_found", answers(found))
+    monkeypatch.setattr(plant_finder, "note_counted", answers(None))
+    monkeypatch.setattr(tools, "_crop_seen", answers(None))
+    monkeypatch.setattr(tools, "_checked_by_a_person", answers(None))
+    monkeypatch.setattr(tools, "kue_ephemeral_action", action)
+    meta = types.SimpleNamespace(user_uuid="u", session=None, project_id="P", conversation_id=1)
+    said = await tools.count_plants_in_plot(
+        tools.CountPlantsArgs(layer_id="L1", plot_number=6, outlined_field=False, show_other_green=green), meta)
+    assert said["say_it_as"] == "plants too small to count yet"
+    assert "221" not in str(said) and "184" not in str({k: v for k, v in said.items() if k != "plants_ringed"})
+    if not green:
+        assert said["status"] == "no_number" and "under about 10 cm wide" in said["why"] and drawn == []
+        return
+    # asked where the weeds are: the green is drawn, still with no number of plants
+    assert said["status"] == "success" and said["plants_about"] is None and said["plants_per_ha_in_counted_part"] is None
+    words, layer = drawn[0]
+    assert words == "Drawing the green seen in Plot 6" and "plants too small to count yet" in str(layer)
+
+
+@pytest.mark.anyio
+async def test_sage_follows_the_person_on_which_plots_there_are(monkeypatch):
+    """A plot the person took off is no plot, and their own fields, once among the plots, are not told a second time."""
+    from src.services import drone_plots, photo_context, photo_plots
+
+    def feature(number, **more):
+        return {"type": "Feature", "geometry": None, "properties": {"number": number, "area_ha": 0.1, **more}}
+
+    plots = drone_plots.PlotSet(
+        geojson={"features": [feature(1), feature(3), feature(drone_plots.FIELDS_FROM + 1, field=1)]}, found_at="t",
+        seconds=0, source="found", read_m_per_px=0.5, version="v1", taken_off=(2,))
+
+    def answers(value):
+        async def answer(*_, **__):
+            return value
+        return answer
+
+    monkeypatch.setattr(tools, "_photo", answers(({"metadata": {"cog_key": "cog"}, "layer_id": "L1", "bounds": None}, None)))
+    monkeypatch.setattr(tools, "get_async_s3_client", answers(None))
+    monkeypatch.setattr(tools, "get_bucket_name", lambda: "b")
+    monkeypatch.setattr(photo_context, "cog_url", answers("url"))
+    monkeypatch.setattr(photo_plots, "outlined_plots", answers(None))
+    monkeypatch.setattr(photo_plots, "current_plots", answers(plots))
+    meta = types.SimpleNamespace(user_uuid="u", session=None, project_id="P", conversation_id=1)
+
+    async def asked(number):
+        return (await tools.count_plants_in_plot(
+            tools.CountPlantsArgs(layer_id="L1", plot_number=number, outlined_field=False, show_other_green=False), meta))["error"]
+
+    assert await asked(2) == "Plot 2 is taken off: a person said it is no field. It can be put back in Fields."
+    assert await asked(9) == "No plot 9 on this photo (plots 1-3)."  # never the number a joined field has inside Ingabe
+    here = types.SimpleNamespace(plots=plots)
+    assert await tools._own_fields_apart({"metadata": {}, "layer_id": "L1"}, meta, here) is None
+
+    none_left = dataclasses.replace(plots, geojson={"features": []}, taken_off=(1, 2, 3))
+    monkeypatch.setattr(photo_plots, "current_plots", answers(none_left))
+    assert await asked(3) == "Plot 3 is taken off: a person said it is no field. It can be put back in Fields."
+    assert await asked(9) == "No plot 9 on this photo (it has no plot)."

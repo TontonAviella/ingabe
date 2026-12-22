@@ -1,15 +1,19 @@
 import { LoaderCircle } from 'lucide-react';
+import { Trouble } from '@/components/Trouble';
 import type { useStartCloseLook } from '@/hooks/useCloseLook';
+import { useMayEdit } from '@/lib/mayEdit';
 
 /** The one way a close look starts: a person asks for it, told first that parts of the photo go to an AI model
  * outside Ingabe. Until 2026-12-16 it started by itself when a map or a photo was opened. */
 export function AskCloseLook({ working, start, of }: { working: boolean; start: ReturnType<typeof useStartCloseLook>; of: string }) {
+  const mayEdit = useMayEdit();
   if (working || start.isPending)
     return (
       <p role="status" className="m-0 flex items-center gap-2 text-[13px] text-fg-muted">
         <LoaderCircle className="size-4 animate-spin text-caramel" aria-hidden="true" /> A close look at {of} is on its way…
       </p>
     );
+  if (!mayEdit) return null;
   return (
     <div className="flex shrink-0 flex-col items-start gap-1.5">
       <button
@@ -22,11 +26,7 @@ export function AskCloseLook({ working, start, of }: { working: boolean; start: 
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
         Sends pictures from {of} to Claude, an AI model outside Ingabe. It says what a person should check.
       </p>
-      {start.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {start.error.message}
-        </p>
-      )}
+      {start.error && <Trouble>{start.error.message}</Trouble>}
     </div>
   );
 }

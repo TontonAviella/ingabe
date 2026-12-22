@@ -1,4 +1,5 @@
 import { apiFetch } from '@mundi/ee';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
 import { MapDrawer, MapDrawerProvider, useMapDrawer } from '@/components/MapDrawer';
@@ -13,10 +14,12 @@ const photos: MapLayer = { id: 'L2', name: 'tower', type: 'vector', metadata: { 
 function Screen({ layer }: { layer: MapLayer }) {
   const drawer = useMapDrawer();
   return (
-    <MapDrawerProvider drawer={drawer}>
-      <MapDrawer drawer={drawer} />
-      <CloseLookBubbles map={null} layers={[layer]} hiddenLayerIDs={[]} />
-    </MapDrawerProvider>
+    <MemoryRouter>
+      <MapDrawerProvider drawer={drawer}>
+        <MapDrawer drawer={drawer} />
+        <CloseLookBubbles map={null} layers={[layer]} hiddenLayerIDs={[]} />
+      </MapDrawerProvider>
+    </MemoryRouter>
   );
 }
 

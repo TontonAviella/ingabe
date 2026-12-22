@@ -86,11 +86,10 @@ export function grabbed(ring: Pixel[], press: Pixel, within: number): { ring: Pi
   return { ring: next, index: on.index + 1, added: true };
 }
 
-/** The ring without corner `index` when it was let go on top of a neighbour (within `within`): dragging a corner
- * onto the next one removes it. Otherwise the ring as it is. Never leaves fewer than 3 corners. */
-export function merged<T>(ring: T[], places: Pixel[], index: number, within: number): T[] {
-  if (ring.length <= 3) return ring;
-  const n = ring.length;
+/** Whether corner `index` was let go on top of a neighbour (within `within`): dragging a corner onto the next one
+ * removes it. Never when that would leave fewer than 3 corners. */
+export function onNeighbour(places: Pixel[], index: number, within: number): boolean {
+  const n = places.length;
   const near = (other: number) => distance(places[index], places[other]) <= within;
-  return near((index + 1) % n) || near((index + n - 1) % n) ? ring.filter((_, i) => i !== index) : ring;
+  return n > 3 && (near((index + 1) % n) || near((index + n - 1) % n));
 }

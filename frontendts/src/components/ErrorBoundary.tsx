@@ -4,22 +4,22 @@ import { reportBrowserError } from '../lib/browserErrors';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
-  fallback?: React.ReactNode;
+  /** The name of a part that may break by itself while the rest of the page goes on. Without it, the page broke. */
+  part?: string;
 }
 
 interface ErrorBoundaryState {
   hasError: boolean;
-  error: Error | null;
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error };
+  static getDerivedStateFromError(): ErrorBoundaryState {
+    return { hasError: true };
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
@@ -37,31 +37,40 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   render() {
-    if (this.state.hasError) {
-      if (this.props.fallback) {
-        return this.props.fallback;
-      }
-
-      return (
-        <div className="flex flex-col items-center justify-center min-h-[50vh] p-8 text-center">
-          <div className="bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 rounded-lg p-6 max-w-md">
-            <h2 className="text-lg font-semibold text-red-800 dark:text-red-200 mb-2">Something went wrong</h2>
-            <p className="text-sm text-red-600 dark:text-red-400 mb-4">{this.state.error?.message || 'An unexpected error occurred.'}</p>
-            <button
-              type="button"
-              onClick={() => {
-                this.setState({ hasError: false, error: null });
-                window.location.reload();
-              }}
-              className="px-4 py-2 bg-red-600 text-white rounded-md text-sm hover:bg-red-700 transition-colors"
-            >
-              Reload page
-            </button>
-          </div>
+    if (!this.state.hasError) return this.props.children;
+    const { part } = this.props;
+    const Title = part ? 'h3' : 'h2';
+    return (
+      <div
+        role="alert"
+        className={
+          part
+            ? 'flex flex-col gap-3 px-1 py-2 text-fg'
+            : 'flex min-h-[50vh] w-full flex-col items-center justify-center gap-4 p-8 text-center text-fg'
+        }
+      >
+        <div className="flex max-w-sm flex-col gap-2">
+          <Title className={`m-0 font-bold ${part ? 'text-[15px]' : 'text-[20px]'}`}>{part ?? 'This page'} stopped working</Title>
+          <p className="m-0 text-[14px] leading-snug text-fg-soft">
+            What went wrong was reported to Ingabe. Loading the page again usually brings it back.
+          </p>
         </div>
-      );
-    }
-
-    return this.props.children;
+        <div className="flex items-center gap-5">
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="min-h-11 cursor-pointer rounded-[10px] bg-caramel px-4 text-[14px] font-semibold text-canvas hover:bg-caramel-hi"
+          >
+            Load it again
+          </button>
+          {/* a page that breaks each time it loads must not hold anyone: the address is asked for afresh */}
+          {!part && (
+            <a href="/" className="inline-flex min-h-11 items-center text-[14px] font-semibold text-caramel">
+              All your maps
+            </a>
+          )}
+        </div>
+      </div>
+    );
   }
 }

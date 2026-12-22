@@ -1,3 +1,5 @@
+import type { MapGeoJSONFeature, Map as MLMap, PointLike } from 'maplibre-gl';
+
 /**
  * The features under a tap that the map is drawing at this zoom, topmost first.
  *
@@ -8,4 +10,35 @@
  */
 export function drawnAtZoom<T extends { layer: { minzoom?: number; maxzoom?: number } }>(features: T[], zoom: number): T[] {
   return features.filter((f) => (f.layer.minzoom ?? 0) <= zoom && zoom < (f.layer.maxzoom ?? Number.POSITIVE_INFINITY));
+}
+
+type Point = { x: number; y: number };
+
+// A tap reaches a little around itself, so that a dot is not missed by a finger's width, nor a shape drawn as a line only.
+const REACH_PX = 5;
+
+/** The things of the reader's own layers (their ids: L and eleven signs) drawn where the map was tapped, topmost first. */
+function layerThings(map: MLMap, { x, y }: Point): MapGeoJSONFeature[] {
+  const near: [PointLike, PointLike] = [
+    [x - REACH_PX, y - REACH_PX],
+    [x + REACH_PX, y + REACH_PX],
+  ];
+  const own = map.queryRenderedFeatures(near).filter((f) => typeof f.source === 'string' && /^L.{11}$/.test(f.source));
+  return own.length ? drawnAtZoom(own, map.getZoom()) : own;
+}
+
+/** The small thing a tap was aimed at: a photo's dot, a place, a line. It comes before the land it lies on, so whoever
+ * opens a card for a piece of land asks this first: one tap opens one card. */
+export function smallThingAt(map: MLMap, point: Point): MapGeoJSONFeature | null {
+  return layerThings(map, point).find((f) => !f.geometry.type.endsWith('Polygon')) ?? null;
+}
+
+/** What a tap is about among the reader's layers: the small thing aimed at, else a layer's shape, unless a piece of land
+ * with a card of its own (drawn in one of `land`'s layers) lies there. */
+export function tappedThing(map: MLMap, point: Point, land: string[]): MapGeoJSONFeature | null {
+  const small = smallThingAt(map, point);
+  if (small) return small;
+  const layers = land.filter((id) => map.getLayer(id));
+  if (layers.length && map.queryRenderedFeatures([point.x, point.y], { layers }).length) return null;
+  return layerThings(map, point)[0] ?? null;
 }

@@ -1,13 +1,15 @@
 import { apiFetch } from '@mundi/ee';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Mountain } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 // Ingabe serves two industries (Power Grid was removed on 2026-10-27). The first time someone signs in, before
 // anything else, they pick theirs from two miniature worlds (the same dioramas as nozalabs.rw), so "farms" or
 // "towers" is never a guess. The choice is
-// saved on the account (/api/user/industry) and switched in one tap from the home's industry tabs or the sidebar's
-// "Your industry" menu (the full-screen picker is only the first choice). A switch changes
+// saved on the account (/api/user/industry) and switched in one tap from the home's industry tabs (the full-screen
+// picker is the first choice, and says what each industry covers under Account, "Your industry…"). A switch changes
 // only the user's own view, also for a company's owners and admins. Members of a company that has an industry start
 // in it (its default) and are never asked, but can switch too.
 
@@ -26,7 +28,7 @@ export interface IndustryState {
 }
 
 export const INDUSTRY_KEY = ['user', 'industry'];
-export const OPEN_INDUSTRY_PICKER = 'ingabe:choose-industry';
+const OPEN_INDUSTRY_PICKER = 'ingabe:choose-industry';
 
 const IndustryPicker = lazy(() => import('@/components/IndustryPicker'));
 
@@ -45,8 +47,7 @@ export function useIndustry() {
   });
 }
 
-// One request per target industry at a time, shared by every caller (the tabs, the sidebar menu, a map that mounts
-// twice): on 2026-10-22 opening a Telecom map sent the same switch twice within a second.
+// One request per target industry at a time, shared by every caller (the tabs, a map that mounts twice): on 2026-10-22 opening a Telecom map sent the same switch twice within a second.
 const switching = new Map<IndustryKey, Promise<IndustryState>>();
 
 /** Switches the user's industry to `wanted` (saved on the account) and reloads the lists; resolves with the saved
@@ -94,7 +95,7 @@ export function useSwitchIndustry() {
 }
 
 /** One industry at a time: opening a project of another industry switches the user into the project's (saved on
- * the account like a sidebar switch), so the sidebar, the lists, the cards and Sage all say the same industry. Once
+ * the account like a switch of one's own), so the tabs, the lists, the cards and Sage all say the same industry. Once
  * per project and industry; nothing when signed out or in the legacy single-user mode. */
 export function useFollowProjectIndustry(projectIndustry: IndustryKey | null | undefined) {
   const { data } = useIndustry();
@@ -125,7 +126,7 @@ export function useIndustryKnown(): boolean {
   return !data || !data.can_choose || data.industry !== null;
 }
 
-/** Asks a signed-in user which industry they work in, once, before anything else; also reopened from the sidebar. */
+/** Asks a signed-in user which industry they work in, once, before anything else; also reopened from Account. */
 export function IndustryGate() {
   const { data, isError, refetch, isFetching } = useIndustry();
   const [reopened, setReopened] = useState(false);
@@ -160,5 +161,18 @@ export function IndustryGate() {
     <Suspense fallback={<div className="fixed inset-0 z-[10000] bg-canvas" />}>
       <IndustryPicker data={data} onClose={() => setReopened(false)} />
     </Suspense>
+  );
+}
+
+/** "Your industry…" in the account's menu: what each industry covers, and that a change is only for oneself. The one-tap
+ * switch is over the maps (IndustryTabs). */
+export function YourIndustry() {
+  const { data } = useIndustry();
+  if (!data || !data.can_choose || data.locked || data.industry === null) return null;
+  return (
+    <DropdownMenuItem onSelect={() => window.dispatchEvent(new Event(OPEN_INDUSTRY_PICKER))} className="cursor-pointer">
+      <Mountain className="mr-2 h-4 w-4" aria-hidden="true" />
+      Your industry…
+    </DropdownMenuItem>
   );
 }

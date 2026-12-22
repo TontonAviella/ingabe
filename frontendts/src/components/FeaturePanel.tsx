@@ -1,6 +1,8 @@
 import { X, ZoomIn } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { featureFieldRows, featureReading } from '@/lib/featureFields';
+import { photoRows } from '@/lib/inspectionPhoto';
 
 // What was tapped on the map, in one quiet card. A hexagon of the satellite view leads with its reading (the
 // figure, what it means, the day it is for) and keeps the rest small under it; anything else is a short list of
@@ -25,25 +27,39 @@ export function FeaturePanel({
   onClose: () => void;
 }) {
   const reading = properties ? featureReading(properties) : null;
-  const rows = properties ? featureFieldRows(properties).filter((row) => !reading?.said.includes(row.key)) : [];
+  const rows = !properties
+    ? []
+    : photoUrl
+      ? photoRows(properties)
+      : featureFieldRows(properties).filter((row) => !reading?.said.includes(row.key));
+  // the Escape key closes it, unless it is meant for something being typed
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !(e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) close.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const button =
-    'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
+    'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
   return (
     <section
       aria-label="What you tapped"
-      className="absolute bottom-10 left-4 z-[1] flex max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
+      className="absolute bottom-24 left-4 z-[1] flex max-lg:bottom-32 max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
       style={{ fontFamily: PANEL_FONT }}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={layerName}>
-          {layerName ?? 'On the map'}
+          {photoUrl ? 'Photo' : (layerName ?? 'On the map')}
         </span>
-        <span className="-my-1 -mr-1 flex">
+        <span className="-my-1 -mr-1 max-lg:-my-2.5 max-lg:-mr-2.5 flex">
           <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>
-            <ZoomIn className="size-3.5" aria-hidden="true" />
+            <ZoomIn className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
           </button>
           <button type="button" className={button} aria-label="Close" title="Close" onClick={onClose}>
-            <X className="size-3.5" aria-hidden="true" />
+            <X className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
           </button>
         </span>
       </div>

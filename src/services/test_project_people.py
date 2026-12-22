@@ -234,3 +234,10 @@ async def test_a_guest_never_sees_other_peoples_sage_chats(team):
     finally:
         async with get_async_db_connection() as conn:
             await conn.execute("DELETE FROM conversations WHERE id = $1", chat)
+
+
+def test_the_owner_and_the_editors_may_change_a_project_and_a_viewer_only_looks():
+    owner, editor, viewer = (f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2, 3))
+    may = lambda user, editors: project_people.can_work_on_project(uuid.UUID(owner), editors, user)  # noqa: E731
+    assert may(owner, None) and may(editor, [uuid.UUID(editor)]) and not may(viewer, [uuid.UUID(editor)])
+    assert not may(editor, None) and not may(editor, [])

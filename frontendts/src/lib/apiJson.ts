@@ -10,7 +10,7 @@ export async function getJson<T>(url: string): Promise<T> {
 }
 
 /** Sends `body` as JSON and returns the server's JSON answer (undefined for 204 No Content). */
-export async function sendJson<T>(url: string, method: 'POST' | 'PUT', body: unknown): Promise<T> {
+export async function sendJson<T>(url: string, method: 'POST' | 'PUT' | 'PATCH', body: unknown): Promise<T> {
   const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },

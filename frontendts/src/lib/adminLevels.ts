@@ -1,5 +1,6 @@
 import type { Map as MLMap } from 'maplibre-gl';
 import type { AdminLevel } from '@/hooks/useRwandaApi';
+import { dayMonthYear } from '@/lib/dates';
 
 // Admin outlines follow the zoom: each level appears once its units are
 // roughly 70-90 px across (sector ~58 km2, cell ~11 km2, village ~1.6 km2).
@@ -9,13 +10,6 @@ const LEVEL_MIN_ZOOM: Array<[AdminLevel, number]> = [
   ['sector', 9.5],
   ['district', 0],
 ];
-
-export const LEVEL_NAMES: Record<AdminLevel, string> = {
-  district: 'District',
-  sector: 'Sector',
-  cell: 'Cell',
-  village: 'Village',
-};
 
 export function levelForZoom(zoom: number): AdminLevel {
   return (LEVEL_MIN_ZOOM.find(([, min]) => zoom >= min) ?? ['district', 0])[0];
@@ -31,7 +25,5 @@ export function viewBbox(map: MLMap): string {
 export function formatWeek(weekStart?: string | null): string | null {
   if (!weekStart) return null;
   const d = new Date(`${weekStart}T00:00:00Z`);
-  return Number.isNaN(d.getTime())
-    ? weekStart
-    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return Number.isNaN(d.getTime()) ? weekStart : dayMonthYear(d, 'UTC');
 }

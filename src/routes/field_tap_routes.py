@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated, Any, Optional, cast
+from typing import Annotated, Any, Literal, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -28,8 +28,10 @@ from src.services import (
     industry,
     my_crop,
     photo_context,
+    photo_inspections,
     photo_plots,
     plant_finder,
+    plot_corrections,
     record_links,
 )
 from src.structures import async_read_conn, get_async_db_connection
@@ -52,17 +54,32 @@ class TapsIn(BaseModel):
 
 
 Corner = tuple[Annotated[float, Field(allow_inf_nan=False)], Annotated[float, Field(allow_inf_nan=False)]]
+# An outline's corners as (longitude, latitude), as a person drew them or moved them by hand.
+HandLine = Annotated[list[Corner], Field(min_length=3, max_length=field_taps.MAX_LINE_POINTS + 1)]
 
 
 class KeepIn(TapsIn):
-    moved: Optional[list[Corner]] = Field(
-        default=None, min_length=3, max_length=field_taps.MAX_LINE_POINTS + 1,
-        description="the outline's corners as (longitude, latitude) after the reader moved its line by hand")
+    moved: Optional[HandLine] = None  # with no pick: the reader drew the field themselves around their tap
+
+
+Spot = tuple[Annotated[float, Field(ge=-180, le=180)], Annotated[float, Field(ge=-90, le=90)]]
+
+
+class OutlineIn(BaseModel):
+    """An outline as the map holds it (a GeoJSON polygon: its line first, then the fields inside it, each closed)."""
+
+    type: Literal["Polygon"]
+    coordinates: list[Annotated[list[Spot], Field(min_length=4, max_length=5_000)]] = Field(min_length=1, max_length=50)
 
 
 class MovedLineIn(BaseModel):
-    first_tap: TapIn
-    moved: list[Corner] = Field(min_length=3, max_length=field_taps.MAX_LINE_POINTS + 1)
+    first_tap: Optional[TapIn] = None  # the first tap of an outline that is not kept yet
+    was: Optional[OutlineIn] = None  # or the outline before, for a field or a plot that is on the map
+    moved: HandLine
+
+
+class LineIn(BaseModel):
+    moved: HandLine
 
 
 class PlaceIn(BaseModel):
@@ -142,25 +159,6 @@ async def get_field_taps(layer: MapLayer = Depends(get_layer),
         s3, bucket, key, metadata, cog_url, [row for row in state["kept"] if not (row.get("facts") or {}).get("plants_said")])
     # photos of this place added the same day with no flight day given: not known to be other flights
     state["photos_not_told_apart"] = unsure
-    given = field_flights.flown_on(layer.metadata_dict or {})
-    state["flown_on"] = given.isoformat() if given else None
-    # what the photo's own file says of its day, offered to a reader who has not given one (never taken for them)
-    state["file_day"] = None
-    if given is None:
-        added_as, name = cast(Optional[str], layer.s3_key), cast(Optional[str], layer.name)
-        names = ((layer.metadata_dict or {}).get("original_filename"), name)
-        try:
-            copies = [cog_url] if cog_url else []
-            if added_as and added_as != key:  # the file as it was added comes before the app's copy of it
-                copies.insert(0, await s3.generate_presigned_url(
-                    "get_object", Params={"Bucket": bucket, "Key": added_as}, ExpiresIn=900))
-            read, in_file = await field_flights.day_in_file(s3, bucket, key, copies)
-        except Exception as why:  # noqa: BLE001 - the fields are still shown, and the day is asked as before
-            # no traceback: a storage error's words can hold a signed link
-            logger.warning("field taps: the photo's file could not be asked for its day (%s)", type(why).__name__)
-            read, in_file = False, None
-        state["file_day"] = field_flights.file_day_offered(
-            in_file, names, datetime.now(timezone.utc).date() + timedelta(days=1), file_read=read)
     state["crop_options"], state["max_crops"] = field_checks.options(), field_checks.MAX_CROPS
     state["flights_note"] = field_flights.NOTE
     state["flights_measuring"] = any(entry["said"] == field_flights.NOT_YET
@@ -180,6 +178,53 @@ async def _plant_count(s3: Any, bucket: str, key: str, metadata: dict[str, Any],
     except Exception:  # the fields are still shown, without a count
         logger.exception("field taps: the plants of the kept fields could not be counted")
         return False, False
+
+
+async def _day_in_file(s3: Any, bucket: str, layer: MapLayer, key: str) -> tuple[bool, Optional[tuple[date, str]]]:
+    """field_flights.day_in_file for this photo: the file as it was added is asked before the app's copy of it."""
+    added_as = cast(Optional[str], layer.s3_key)
+    try:
+        copies = [await photo_context.cog_url(s3, bucket, layer.metadata_dict or {})]
+        if added_as and added_as != key:
+            copies.insert(0, await s3.generate_presigned_url(
+                "get_object", Params={"Bucket": bucket, "Key": added_as}, ExpiresIn=900))
+        return await field_flights.day_in_file(s3, bucket, key, copies)
+    except Exception as why:  # noqa: BLE001 - the day is then asked without an offer from the file
+        # no traceback: a storage error's words can hold a signed link
+        logger.warning("flight day: the photo's file could not be asked for its day (%s)", type(why).__name__)
+        return False, None
+
+
+async def _day_of_drone_photos(s3: Any, bucket: str, layer: MapLayer, user_id: str) -> Optional[tuple[date, int]]:
+    """The day of the photos a drone took of this place, when the project has them (field_flights.day_of_photos)."""
+    try:
+        async with async_read_conn("field_taps.drone_photos", user_id=user_id) as conn:
+            project_id = await photo_context.project_of(conn, layer.layer_id)
+            sets = await photo_inspections.on_shown_maps(conn, project_id) if project_id else []
+        photos = [await photo_inspections.load_facts(s3, bucket, prefix) or [] for _, _, prefix in sets]
+        return field_flights.day_of_photos(photos, layer.bounds)
+    except Exception:  # the day is then asked without an offer from the photos
+        logger.exception("flight day: the drone's photos of layer %s's place could not be asked for it", layer.layer_id)
+        return None
+
+
+@router.get("/layer/{layer_id}/field-taps/flown-on", operation_id="get_photo_flight_day")
+async def get_photo_flight_day(layer: MapLayer = Depends(get_layer),
+                               session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """The day this photo was flown as a person gave it, and in words; until one is given, the day its own file or
+    the drone's photos of the place say, which is offered and never taken by itself."""
+    key = await _photo_key(layer)
+    given = field_flights.flown_on(layer.metadata_dict or {})
+    if given is not None:
+        return {"flown_on": given.isoformat(), "said": field_flights.day_said(given, True), "file_day": None}
+    s3, bucket = await get_async_s3_client(), get_bucket_name()
+    (read, in_file), photos = await asyncio.gather(
+        _day_in_file(s3, bucket, layer, key), _day_of_drone_photos(s3, bucket, layer, session.get_user_id()))
+    names = ((layer.metadata_dict or {}).get("original_filename"), cast(Optional[str], layer.name))
+    # a day ahead of the server's clock by a time zone is still today somewhere
+    offered = field_flights.file_day_offered(in_file, names, datetime.now(timezone.utc).date() + timedelta(days=1),
+                                             file_read=read, photos=photos)
+    return {"flown_on": None, "said": None, "file_day": offered}
 
 
 class FlownIn(BaseModel):
@@ -273,20 +318,8 @@ async def _with_facts(rows: list[dict[str, Any]], s3: Any, bucket: str, key: str
                                           {n: field_checks.said(check.crops) for n, check in named.items()})
     except Exception:
         logger.exception("field taps: the facts of the kept fields could not be read")
-    return [{**row, "facts": {"name": known[row["id"]].name, "area_said": known[row["id"]].area_said, "plants_said": known[row["id"]].plants_said,
-                              "crops_said": known[row["id"]].crops_said,
-                              "crops": list(named[row["number"]].crops) if row["number"] in named else [],
-                              "checked_said": known[row["id"]].checked_said,
-                              "health_said": known[row["id"]].health_said,
-                              "health_note": (field_health.health_note(known[row["id"]].health_from)
-                                              if known[row["id"]].health_said else None),
-                              "temperature_said": known[row["id"]].temperature_said,
-                              "temperature_note": (field_health.temperature_note(known[row["id"]].temperature_from)
-                                                   if known[row["id"]].temperature_said else None),
-                              "satellite_note": known[row["id"]].satellite_note,
-                              "flights": list(known[row["id"]].flights),
-                              "records_said": list(known[row["id"]].records_said)}} if row["id"] in known else row
-            for row in rows]
+    return [{**row, "facts": field_facts.for_card(known[row["id"]], named[row["number"]].crops if row["number"] in named else ())}
+            if row["id"] in known else row for row in rows]
 
 
 class LinkIn(BaseModel):
@@ -356,10 +389,8 @@ async def outline_field_from_taps(body: TapsIn, layer: MapLayer = Depends(get_la
 async def keep_field_outline(body: KeepIn, layer: MapLayer = Depends(edit_layer),
                              session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """Keep the outline these taps and this pick give. The outline is computed again here, never taken from the
-    browser."""
+    browser, unless the reader moved its line by hand or, with no pick, drew the field themselves."""
     key = await _photo_key(layer)
-    if body.pick is None:
-        raise HTTPException(422, "Pick one of the outlines before keeping it.")
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         row = await field_taps.keep(s3, bucket, key, layer.layer_id, _taps(body), body.pick, session.get_user_id(),
@@ -370,15 +401,35 @@ async def keep_field_outline(body: KeepIn, layer: MapLayer = Depends(edit_layer)
 
 
 @router.post("/layer/{layer_id}/field-taps/moved-line", operation_id="measure_moved_field_line")
-async def measure_moved_field_line(body: MovedLineIn, layer: MapLayer = Depends(get_layer),
+async def measure_moved_field_line(body: MovedLineIn, layer: MapLayer = Depends(edit_layer),
                                    session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """The area of an outline whose line the reader moved by hand, or why it cannot be an outline."""
     await _photo_key(layer)
-    tap = field_taps.Tap(lon=body.first_tap.lon, lat=body.first_tap.lat, add=True)
     try:
+        if body.was is not None:
+            return await asyncio.to_thread(field_taps.redrawn_line, body.moved, body.was.model_dump())
+        if body.first_tap is None:
+            raise HTTPException(422, "Say which outline was moved: its first tap, or its line before.")
+        tap = field_taps.Tap(lon=body.first_tap.lon, lat=body.first_tap.lat, add=True)
         return await asyncio.to_thread(field_taps.moved_line, body.moved, tap)
     except field_taps.TapError as e:
         raise HTTPException(422, str(e)) from None
+
+
+@router.put("/layer/{layer_id}/field-taps/kept/{outline_id}/line", operation_id="move_field_line")
+async def move_field_line(outline_id: str, body: LineIn, layer: MapLayer = Depends(edit_layer),
+                          session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """Move a kept field's line by hand to its true edge. The field keeps its number, name and crop; its size and its
+    plant count follow the new line."""
+    key = await _photo_key(layer)
+    try:
+        row = await field_taps.move_line(await get_async_s3_client(), get_bucket_name(), key, layer.layer_id, outline_id,
+                                         body.moved, session.get_user_id())
+    except field_taps.TapError as e:
+        raise HTTPException(422, str(e)) from None
+    if row is None:
+        raise HTTPException(404, "No such kept outline on this photo")
+    return field_taps.shown(row)
 
 
 @router.post("/layer/{layer_id}/field-taps/turned-down", operation_id="turn_down_field_outlines")
@@ -414,8 +465,9 @@ async def name_field_outline(outline_id: str, body: NameIn, layer: MapLayer = De
     panel, the cards and to Sage, and a document that uses the same name is offered for the field, never linked."""
     key = await _photo_key(layer)
     try:
-        row = await field_taps.name_field(await get_async_s3_client(), get_bucket_name(), key, layer.layer_id,
-                                          outline_id, body.name)
+        s3, bucket = await get_async_s3_client(), get_bucket_name()
+        row = await plot_corrections.name_field(s3, bucket, key, layer.layer_id, await photo_context.cog_url(
+            s3, bucket, layer.metadata_dict or {}), outline_id, body.name)
     except field_taps.TapError as e:
         raise HTTPException(422, str(e)) from None
     if row is None:

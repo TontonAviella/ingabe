@@ -27,11 +27,8 @@ interface ProjectsContextValue {
   // Actions
   createProject: () => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
+  restoreProject: (projectId: string) => Promise<void>;
   refetchProjects: () => void;
-
-  // All projects for sidebar (recent projects)
-  allProjects: MapProject[];
-  allProjectsLoading: boolean;
 }
 
 const ProjectsContext = createContext<ProjectsContextValue | undefined>(undefined);
@@ -71,13 +68,13 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === industry && previousQuery?.queryKey[3] === showDeleted ? previous : undefined,
     queryFn: async () => {
-      const response = await apiFetch(`/api/projects/?page=${currentPage}&limit=12&include_deleted=${showDeleted}`);
+      const response = await apiFetch(`/api/projects/?page=${currentPage}&limit=12&deleted=${showDeleted}`);
       if (!response.ok) {
         const error = new Error(`Failed to fetch projects: ${response.status} ${response.statusText}`);
         trackError('project_list_fetch_failed', error, {
           http_status: response.status,
           page: currentPage,
-          include_deleted: showDeleted,
+          deleted: showDeleted,
         });
         throw error;
       }
@@ -86,7 +83,7 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
       } catch (error) {
         trackError('project_list_parse_failed', error, {
           page: currentPage,
-          include_deleted: showDeleted,
+          deleted: showDeleted,
         });
         throw error;
       }
@@ -103,28 +100,6 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
   }, [listedIndustry, industry, queryClient]);
   // Until the list arrives, the header names the industry being loaded (its label from the server's options).
   const loadingLabel = industryQuery.data?.options.find((option) => option.key === industry)?.label ?? null;
-
-  // Query for all projects (for sidebar recent projects)
-  const { data: allProjectsData, isLoading: allProjectsLoading } = useQuery<ProjectList>({
-    queryKey: ['projects', 'all', industry],
-    enabled: listsEnabled,
-    queryFn: async () => {
-      const response = await apiFetch('/api/projects/');
-      if (!response.ok) {
-        const error = new Error(`Failed to fetch all projects: ${response.status} ${response.statusText}`);
-        trackError('project_sidebar_fetch_failed', error, {
-          http_status: response.status,
-        });
-        throw error;
-      }
-      try {
-        return await response.json();
-      } catch (error) {
-        trackError('project_sidebar_parse_failed', error);
-        throw error;
-      }
-    },
-  });
 
   // Mutation for creating projects
   const createProjectMutation = useMutation({
@@ -187,6 +162,22 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
     },
   });
 
+  // Mutation for putting a deleted project back
+  const restoreProjectMutation = useMutation({
+    mutationFn: async (projectId: string) => {
+      const response = await apiFetch(`/api/projects/${projectId}/restore`, { method: 'POST' });
+      if (!response.ok) {
+        const error = new Error(`Failed to put map back: ${response.status} ${response.statusText}`);
+        trackError('project_restore_failed', error, { project_id: projectId, http_status: response.status });
+        throw error;
+      }
+      track('project_restored', { project_id: projectId });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+  });
+
   const value: ProjectsContextValue = {
     currentPage,
     showDeleted,
@@ -211,12 +202,12 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
     deleteProject: async (projectId: string) => {
       await deleteProjectMutation.mutateAsync(projectId);
     },
+    restoreProject: async (projectId: string) => {
+      await restoreProjectMutation.mutateAsync(projectId);
+    },
     refetchProjects: () => {
       refetchProjects();
     },
-
-    allProjects: allProjectsData?.projects || [],
-    allProjectsLoading: allProjectsLoading || waitingForIndustry,
   };
 
   return <ProjectsContext.Provider value={value}>{children}</ProjectsContext.Provider>;

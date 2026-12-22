@@ -582,7 +582,7 @@ describe('photo screen: parts the trained models scan', () => {
 
     click(await findButton('Technician'));
     await vi.waitFor(() => expect(called('GET', `${photoUrl(SHA)}/questions?audience=technician`)).toBeDefined());
-    click(await findButton(/All questions/));
+    click(await findButton(/All answers/));
     click(await findButton(/What is on the tower\?/));
     await findText('Is this a panel antenna?', 'h2');
     await findText(/A close look: a fibre splice closure, not an antenna/, 'p');
@@ -784,7 +784,11 @@ describe('tower cards panel', () => {
     expect(byText('2 photos')).not.toBeNull();
     click(await findButton('Technician'));
     click(await findText('Which photos still need checking?'));
-    await findText(server.photosToCheck().what);
+    // the answer's first sentence is said large, the rest under it
+    const { what } = server.photosToCheck();
+    const first = what.slice(0, what.indexOf('. ') + 1);
+    await findText(first);
+    expect(byText(what.slice(first.length + 1))).not.toBeNull();
     // The second photo has no GPS position: tapping it opens the photo, never the map at 0, 0.
     click(await findButton(/^DJI_0002\.JPG/));
     await findText(/^Photo 2 of 2/);

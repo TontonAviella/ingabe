@@ -3,9 +3,9 @@ import { formatWeek } from '@/lib/adminLevels';
 
 type Props = Record<string, unknown> | null | undefined;
 
-/** Hover card for an admin unit: its name and parents, and its district's NDVI,
- * saying when the value is shared by every unit of a finer level. Projects of industries without vegetation
- * analysis (Telecom) get the names only. */
+/** Names the unit under the pointer and what it belongs to. A district also gets its latest NDVI; a sector, cell or
+ * village does not: that number is its whole district's, and beside a village's name it reads as the village's own.
+ * Projects of industries without vegetation analysis (Telecom) get the names only. */
 export function AdminUnitTooltip({
   district,
   unit,
@@ -20,40 +20,28 @@ export function AdminUnitTooltip({
   vegetation?: boolean;
 }) {
   if (!district) return null;
-  const ndvi = district.mean_ndvi;
-  const unitLevel = unit?.level as AdminLevel | undefined;
+  const level = unit?.level as AdminLevel | undefined;
   const parents = unit ? [unit.cell, unit.sector].filter(Boolean).join(', ') : '';
-  const sharedNote = unitLevel ? (district[`shared_note_${unitLevel}`] as string | undefined) : undefined;
+  const ndvi = district.mean_ndvi;
   const week = formatWeek(district.week_start as string | null | undefined);
   return (
     <div
-      className="absolute bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 px-3 py-2 rounded-md shadow-lg text-xs pointer-events-none z-10 max-w-64"
+      className="pointer-events-none absolute z-10 max-w-64 rounded-[12px] border border-line bg-panel/95 px-3 py-2 text-[12px] text-fg shadow-lg"
       style={{ left: x + 10, top: y + 10 }}
     >
-      {unit && unitLevel ? (
-        <>
-          <div className="font-semibold">
-            {String(unit.name)} {unitLevel}
-          </div>
-          <div className="text-gray-600 dark:text-gray-400 mb-1">
-            {parents ? `${parents}, ` : ''}
-            {String(district.district)} district
-          </div>
-        </>
-      ) : (
-        <div className="font-semibold mb-1">{String(district.district)} district</div>
-      )}
-      {!vegetation ? null : typeof ndvi === 'number' ? (
-        <>
-          <div>
-            Vegetation index (NDVI): <span className="font-semibold">{ndvi.toFixed(2)}</span> — {String(district.ndvi_label)}
-          </div>
-          {week && <div className="text-gray-600 dark:text-gray-400">Week of {week}</div>}
-          {sharedNote && <div className="mt-1 text-gray-600 dark:text-gray-400">{sharedNote}</div>}
-        </>
-      ) : (
-        <div className="text-gray-600 dark:text-gray-400">No vegetation data yet</div>
-      )}
+      <div className="font-semibold">{unit && level ? `${unit.name} ${level}` : `${district.district} district`}</div>
+      {unit && level ? (
+        <div className="text-fg-muted">
+          {parents ? `${parents}, ` : ''}
+          {String(district.district)} district
+        </div>
+      ) : vegetation ? (
+        <div className="text-fg-muted">
+          {typeof ndvi === 'number'
+            ? `Greenness (NDVI) ${ndvi.toFixed(2)}: ${String(district.ndvi_label).toLowerCase()}${week ? `, week of ${week}` : ''}`
+            : 'No greenness measured yet'}
+        </div>
+      ) : null}
     </div>
   );
 }

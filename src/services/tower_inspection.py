@@ -46,7 +46,6 @@ from src.services.example_finder_pictures import (
     check_photo_size,
 )
 from src.services.photo_inspections import PhotoFacts
-from src.services.shown_maps import SHOWN_MAPS_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -967,17 +966,6 @@ def is_earlier_same_site(current: Sequence[PhotoFacts], other: Sequence[PhotoFac
     return distance_m(here, there) <= SAME_SITE_M and then[1] < now[0]
 
 
-# The project's other photo inspections on the maps it shows (shown_maps, the rule the tower routes use): one removed
-# from the map, though still on an older version, is not an earlier inspection of the project any more.
-_INSPECTIONS_SQL = f"""
-SELECT DISTINCT l.layer_id, l.name, l.metadata
-  FROM map_layers l
-  JOIN ({SHOWN_MAPS_SQL}) s ON l.layer_id = ANY(s.layers)
- WHERE s.project_id = $1 AND l.type = 'vector'
-   AND l.metadata ? 'photo_inspection' AND l.layer_id <> $2
-"""
-
-
 @dataclass(frozen=True)
 class Earlier:
     """The same site inspected before, in this project."""
@@ -991,12 +979,10 @@ async def earlier_inspection(conn: Any, redis: Any, s3: Any, bucket: str, curren
     """The latest earlier inspection of the same site in the current inspection's project that has something counted
     by you. `conn` sees what the reader may see (row security)."""
     candidates = []
-    for row in await conn.fetch(_INSPECTIONS_SQL, current.project_id, current.layer_id):
-        metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"] or {})
-        prefix = photo_inspections.stored_prefix(metadata, row["layer_id"])
-        photos = None if prefix is None else await inspection_photos(s3, bucket, prefix)
+    for layer_id, name, prefix in await photo_inspections.on_shown_maps(conn, current.project_id):
+        photos = None if layer_id == current.layer_id else await inspection_photos(s3, bucket, prefix)
         if photos is not None and is_earlier_same_site(current.photos, photos):
-            candidates.append((_taken_span(photos), row["layer_id"], row["name"], photos))
+            candidates.append((_taken_span(photos), layer_id, name, photos))
     for _, layer_id, name, photos in sorted(candidates, key=lambda c: c[0], reverse=True):
         earlier = await load_inspection(redis, s3, bucket, current.project_id, layer_id, name, photos, parts)
         if any(i.at_least is not None for i in inventory(earlier, parts).values()):

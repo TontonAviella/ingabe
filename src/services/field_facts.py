@@ -13,13 +13,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict, dataclass
-from typing import Any, Optional
+from dataclasses import asdict, dataclass, replace
+from typing import Any, Optional, Sequence
 
 from shapely.geometry import shape
 from shapely.validation import make_valid
 
-from src.services import count_check, drone_plots, field_flights, field_health, field_taps, plant_finder
+from src.services import (
+    count_check,
+    drone_plots,
+    field_flights,
+    field_health,
+    field_taps,
+    plant_finder,
+    satellite_view,
+    sharp_plants,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,24 +62,52 @@ def name(number: int, of_outlined: bool, own: Optional[str] = None) -> str:
 
 
 def own_name(props: dict[str, Any]) -> Optional[str]:
-    """The reader's own name for a plot: from their map ("name"), or given to a field they outlined
-    ("field_name", laid over the plots when read: photo_plots)."""
+    """The reader's own name for a plot: from their map ("name"), or given to it here ("field_name", laid over the plots
+    when read: photo_plots, plot_corrections)."""
     return props.get("name") or props.get("field_name")
+
+
+def name_of(props: dict[str, Any], of_outlined: bool = False) -> str:
+    """What a plot of a set is called (`name`). A field a person outlined is "Field 7" among the plots Ingabe found too,
+    where it has joined them under a number of its own (plot_corrections)."""
+    field = props.get("field")
+    return name(field or props["number"], of_outlined or field is not None, own_name(props))
+
+
+def kept_field(rows: Sequence[dict[str, Any]], feature: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The field a person outlined that this plot is (same number, same line), among `rows`; None for any other plot."""
+    props = feature["properties"]
+    number = props.get("field") or props["number"]
+    row = next((r for r in rows if r["number"] == number), None)
+    return row if row is not None and same_field(row["geometry"], feature["geometry"]) else None
 
 
 def area_said(area_ha: float) -> str:
     """A field's size as it is said everywhere: whole hectares from 10 ha, a decimal from 1 ha, two from 0.05 ha,
-    and square metres below that (the frontend's `ha` in FieldTaps.tsx words an outline being drawn the same way)."""
+    and square metres below that (frontendts/src/lib/hectares.ts words an outline being drawn the same way)."""
     if area_ha >= 10:
         return f"{area_ha:.0f} ha"
     if area_ha >= 1:
         return f"{area_ha:.1f} ha"
     if area_ha >= 0.05:
         return f"{area_ha:.2f} ha"
+    return _square_metres(area_ha)
+
+
+def _square_metres(area_ha: float) -> str:
     m2 = area_ha * 10_000
     if m2 < 10:
         return "under 10 m²"
     return f"{round(m2, -1) if m2 >= 100 else round(m2):,.0f} m²"
+
+
+def _in_one_unit(facts: list[FieldFacts]) -> list[FieldFacts]:
+    """The fields of one photo, their sizes in one unit so they can be compared: on Murambi "0.08 ha" stood above
+    "450 m²" (2026-12-21). Square metres, where some of them are said so and none reaches a hectare."""
+    small = [area_said(f.area_ha).endswith("m²") for f in facts]
+    if not any(small) or all(small) or max(f.area_ha for f in facts) >= 1:
+        return facts
+    return [replace(f, area_said=_square_metres(f.area_ha)) for f in facts]
 
 
 def about(count: int) -> int:
@@ -90,6 +127,27 @@ def plants_said(count: int, counted_share: Optional[float] = None) -> str:
     return f"about {about(count):,} plant{'' if about(count) == 1 else 's'}{part}"
 
 
+# What is said in place of a count where most of the green is not known as crop plants (sharp_plants.no_number). What the
+# other green is (grass, weeds, bushes, a crop the counter does not know) is not known, and not said.
+NO_NUMBER_SAID = {sharp_plants.TOO_SMALL: "plants too small to count yet",
+                  sharp_plants.OTHER_GREEN: "too much other green to count"}
+
+
+def no_number(count: dict[str, Any], bare_share: Optional[float] = None) -> Optional[str]:
+    """Why a count (a plot's answer, or its entry in the photo's record) is not given as a number, else None. The rule is
+    the sharp counter's own, so another count always gives its number. `bare_share`: the plot's own, for a count made
+    before the counter measured it."""
+    if count.get("seen") is None:
+        return None
+    return sharp_plants.no_number(count["seen"], count["other_green"],
+                                  bare_share if count.get("bare_share") is None else count["bare_share"])
+
+
+def rate_said(plants_per_m2: float) -> str:
+    """Plants a square metre as they are said: whole plants, and tenths under 3 (a count is not surer than that)."""
+    return f"{plants_per_m2:.0f}" if plants_per_m2 >= 3 else f"{plants_per_m2:.1f}"
+
+
 @dataclass(frozen=True)
 class FieldFacts:
     number: int
@@ -99,8 +157,10 @@ class FieldFacts:
     kept_id: Optional[str] = None  # the field's id on the field panel, when the reader outlined it
     green_cover: Optional[float] = None  # share of the field under green plants, where it was measured and checked
     cover_said: Optional[str] = None
-    plants_about: Optional[int] = None  # the plant finder's count, once someone asked for it
-    plants_said: Optional[str] = None
+    plants_about: Optional[int] = None  # the plant finder's count, when it gives one
+    plants_said: Optional[str] = None  # that count, or why the plot has none (NO_NUMBER_SAID); None: not counted yet
+    no_number: Optional[str] = None  # which of those reasons
+    plants_per_m2: Optional[float] = None  # of the part counted, on a photo whose plots are counted by themselves
     counted_share: Optional[float] = None  # the share of the field where plants could be counted
     crops_said: Optional[str] = None  # what a person said grows in it (field_checks): "beans and Irish potato"
     checked_said: Optional[str] = None  # a person's own check of that count, in parts the app chose
@@ -117,19 +177,37 @@ class FieldFacts:
     # them (field_flights); () when this photo is the only one of the place
     flights: tuple[dict[str, Any], ...] = ()
     # from the satellite view kept for the photo (satellite_view.of_fields): the field's own NDVI where it holds enough
-    # whole 10 m squares ("satellite NDVI 0.52 on 19 Nov"), and the sentences that say it with the soil moisture of
-    # the 100 m square it sits in, or why the field has no figure of its own. None while no view is kept
+    # whole 10 m squares ("satellite NDVI 0.52 on 19 Nov"), and the soil moisture of the 100 m square it sits in
     satellite_said: Optional[str] = None
-    satellite_note: Optional[str] = None
+    soil_said: Optional[str] = None
 
     def shown(self) -> dict[str, Any]:
         return asdict(self)
 
 
+def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
+    """What a plot's or a field's card shows, in the words every surface uses. `crops`: the ids of the crops a person
+    named in it."""
+    return {"name": facts.name, "area_said": facts.area_said, "plants_said": facts.plants_said, "no_number": facts.no_number,
+            "crops_said": facts.crops_said, "crops": list(crops), "checked_said": facts.checked_said,
+            "health_said": facts.health_said,
+            "health_note": field_health.health_note(facts.health_from) if facts.health_said else None,
+            "temperature_said": facts.temperature_said,
+            "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
+            "satellite_said": facts.satellite_said and facts.satellite_said.removeprefix("satellite "),
+            "soil_said": facts.soil_said, "soil_note": satellite_view.SOIL_AROUND if facts.soil_said else None,
+            "flights": list(facts.flights), "records_said": list(facts.records_said)}
+
+
 def said(facts: FieldFacts) -> str:
     """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · satellite NDVI 0.52 on 19 Nov"."""
-    parts = [facts.name, facts.area_said, facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said,
-             facts.temperature_said, facts.satellite_said]
+    return " · ".join(part for part in (facts.name, facts.area_said, known(facts)) if part)
+
+
+def known(facts: FieldFacts) -> str:
+    """That line after the field's name and size."""
+    parts = [facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said, facts.temperature_said,
+             facts.satellite_said]
     return " · ".join(part for part in parts if part)
 
 
@@ -143,10 +221,14 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
            records: Optional[dict[int, list[str]]] = None,
            health: Optional[field_health.FieldHealth] = None,
            flights: Optional[list[dict[str, Any]]] = None, this_photo: Optional[dict[str, Any]] = None,
-           satellite: Optional[tuple[Optional[str], Optional[str]]] = None,
-           crops: Optional[dict[int, str]] = None) -> FieldFacts:
+           satellite: Optional[satellite_view.FieldWords] = None,
+           crops: Optional[dict[int, str]] = None, bare_share: Optional[float] = None) -> FieldFacts:
     cover_said = f"green cover {round(cover * 100)}%" if cover is not None else None
-    counted = plants_said(count["plants"], count.get("counted_share")) if count else None
+    why_none = no_number(count, bare_share) if count else None
+    given = None if why_none else count
+    counted = (NO_NUMBER_SAID[why_none] if why_none
+               else plants_said(given["plants"], given.get("counted_share")) if given else None)
+    per_ha = given.get("per_ha") if given and given.get("seen") is not None else None
     own = (field_flights.line(this_photo.get("name"), this_photo.get("metadata") or {}, this_photo.get("uploaded"),
                               [cover_said, counted,
                                *field_flights.facts_of(health, health.index_from if health else None,
@@ -154,7 +236,7 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
                               this=True, nothing="nothing measured on this photo yet")
            if flights and this_photo else None)
     return FieldFacts(
-        satellite_said=satellite[0] if satellite else None, satellite_note=satellite[1] if satellite else None,
+        satellite_said=satellite.ndvi if satellite else None, soil_said=satellite.soil if satellite else None,
         flights=field_flights.with_this(own, flights or []),
         health_said=health.said if health else None, ndvi=health.ndvi if health else None,
         ndre=health.ndre if health else None, temperature_said=health.temperature_said if health else None,
@@ -163,8 +245,9 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
         number=number, name=label, area_ha=area_ha, area_said=area_said(area_ha),
         kept_id=row["id"] if row is not None else None,
         green_cover=cover, cover_said=cover_said,
-        plants_about=about(count["plants"]) if count else None, plants_said=counted,
-        counted_share=count.get("counted_share") if count else None,
+        plants_about=about(given["plants"]) if given else None, plants_said=counted, no_number=why_none,
+        plants_per_m2=per_ha / 10_000 if per_ha is not None else None,
+        counted_share=given.get("counted_share") if given else None,
         crops_said=(crops or {}).get(number),
         checked_said=check["said"] if check else None, records_said=tuple((records or {}).get(number, ())))
 
@@ -195,11 +278,16 @@ async def _kept_and_counts(s3: Any, bucket: str, photo_key: str,
     return rows, covered, counts
 
 
-def _count_of(counts: dict[str, dict[str, Any]], number: int, geometry: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """The photo's count of one field: made on its own outline (same number, same line), on whichever surface."""
+def _count_of(counts: dict[str, dict[str, Any]], numbers: Sequence[int], geometry: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The photo's count of one plot: made on its own outline (a number it goes by, the same line), on whichever
+    surface. A field a person outlined goes by its own number, and by another among the plots Ingabe found."""
     return next((_counted(entry) for entry in counts.values()
-                 if entry.get("number") == number and isinstance(entry.get("geometry"), dict)
+                 if entry.get("number") in numbers and isinstance(entry.get("geometry"), dict)
                  and same_field(entry["geometry"], geometry)), None)
+
+
+def _numbers_of(props: dict[str, Any]) -> tuple[int, ...]:
+    return (props["number"], props["field"]) if props.get("field") else (props["number"],)
 
 
 async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: Any,
@@ -207,7 +295,7 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                    health: Optional[dict[str, field_health.FieldHealth]] = None,
                    flights: Optional[dict[str, list[dict[str, Any]]]] = None,
                    this_photo: Optional[dict[str, Any]] = None,
-                   satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
+                   satellite: Optional[dict[str, satellite_view.FieldWords]] = None,
                    crops: Optional[dict[int, str]] = None) -> list[FieldFacts]:
     """The facts of every plot in a plot set, in the set's order. The reader's kept fields bring green cover and
     checks; a plot bears them only when it is that field (same number, same outline). `records`: what the farm's
@@ -216,21 +304,19 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
     said grows in each plot of this set (field_checks.said_by_plot)."""
     rows, covered, counts = await _kept_and_counts(s3, bucket, photo_key, layer_id)
     of_outlined = outlined(plots)
-    by_number = {row["number"]: row for row in rows}
     out: list[FieldFacts] = []
     for feature in plots.geojson["features"]:
         props = feature["properties"]
-        row = by_number.get(props["number"])
-        if row is not None and not same_field(row["geometry"], feature["geometry"]):
-            row = None
-        count = _count_of(counts, props["number"], feature["geometry"])
-        out.append(_facts(props["number"], name(props["number"], of_outlined, own_name(props)), props["area_ha"], row,
+        row = kept_field(rows, feature)
+        count = _count_of(counts, _numbers_of(props), feature["geometry"])
+        out.append(_facts(props["number"], name_of(props, of_outlined), props["area_ha"], row,
                           field_taps.cover_share(row) if row is not None and covered else None, count,
                           await _check(s3, bucket, photo_key, layer_id, row, count), records,
                           (health or {}).get(field_health.key_of(feature["geometry"])),
                           (flights or {}).get(field_health.key_of(feature["geometry"])), this_photo,
-                          (satellite or {}).get(field_health.key_of(feature["geometry"])), crops))
-    return out
+                          (satellite or {}).get(field_health.key_of(feature["geometry"])), crops,
+                          props.get("bare_share")))
+    return _in_one_unit(out)
 
 
 async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
@@ -238,7 +324,7 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
                   health: Optional[dict[str, field_health.FieldHealth]] = None,
                   flights: Optional[dict[str, list[dict[str, Any]]]] = None,
                   this_photo: Optional[dict[str, Any]] = None,
-                  satellite: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
+                  satellite: Optional[dict[str, satellite_view.FieldWords]] = None,
                   crops: Optional[dict[int, str]] = None) -> dict[str, FieldFacts]:
     """The facts of the reader's kept fields, by field id, for the field panel: read from the fields themselves and
     the photo's record of counts, so nothing is measured and no plot set is built. A count is the field's when it
@@ -246,11 +332,11 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
     rows, covered, counts = await _kept_and_counts(s3, bucket, photo_key, layer_id)
     out: dict[str, FieldFacts] = {}
     for row in rows:
-        count = _count_of(counts, row["number"], row["geometry"])
+        count = _count_of(counts, (row["number"], drone_plots.FIELDS_FROM + row["number"]), row["geometry"])
         out[row["id"]] = _facts(row["number"], name(row["number"], True, row.get("name")), row.get("area_ha") or 0.0, row,
                                 field_taps.cover_share(row) if covered else None, count,
                                 await _check(s3, bucket, photo_key, layer_id, row, count), records,
                                 (health or {}).get(field_health.key_of(row["geometry"])),
                                 (flights or {}).get(field_health.key_of(row["geometry"])), this_photo,
                                 (satellite or {}).get(field_health.key_of(row["geometry"])), crops)
-    return out
+    return dict(zip(out, _in_one_unit(list(out.values()))))

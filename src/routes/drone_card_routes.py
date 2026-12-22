@@ -24,6 +24,7 @@ from src.database.models import LAYER_TYPE_RASTER, MapLayer
 from src.dependencies.dag import edit_layer, get_layer
 from src.dependencies.redis_client import get_async_redis
 from src.dependencies.session import UserContext, verify_session_required
+from src.routes.field_tap_routes import HandLine
 from src.services import (
     band_names,
     asked_questions,
@@ -36,9 +37,12 @@ from src.services import (
     drone_vision,
     farm_records,
     field_checks,
+    field_taps,
     industry,
     photo_context,
     photo_plots,
+    place_readings,
+    plot_corrections,
     reader_roles,
     record_links,
     satellite_view,
@@ -130,6 +134,21 @@ def _warm_satellite_view(layer: MapLayer, asked: bool = False) -> None:
     background_jobs.start(key, work)
 
 
+def _warm_place_readings(layer_id: str, centre: tuple[float, float], readings: place_readings.Readings) -> Optional[background_jobs.Job]:
+    """Read what the open sources say of the photo's place while its questions are being listed, so that the list gives
+    the figures by its next asking: some seconds of remote reads, once. After a failure the list leaves it for
+    SATELLITE_RETRY_MINUTES, and an answer that is opened asks by itself."""
+    key = photo_context.readings_job_key(layer_id)
+    last = background_jobs.status(key)
+    if readings.whole or (last is not None and last.state == "failed" and time.time() - last.started < SATELLITE_RETRY_MINUTES * 60):
+        return last
+
+    async def work(progress: Any) -> None:
+        await asyncio.to_thread(place_readings.refresh, *centre, date.today())
+
+    return background_jobs.start(key, work)
+
+
 @router.get("/layer/{layer_id}/cards", operation_id="get_drone_cards")
 async def get_drone_cards(
     audience: Optional[str] = None,
@@ -144,6 +163,7 @@ async def get_drone_cards(
     reader_id = session.get_user_id() or "anonymous"
     seed = seed or card_memory.daily_seed(reader_id, layer.layer_id)
     analysis, here, reader = await _photo(layer, session, audience, seed=seed)
+    here = dataclasses.replace(here, readings_job=_warm_place_readings(layer.layer_id, analysis.centre, here.readings))
     redis = get_async_redis()
     seen, before = await card_memory.recall(redis, reader_id, layer.layer_id)
     now = await asyncio.to_thread(drone_cards.statuses, analysis, here)
@@ -172,7 +192,7 @@ async def get_drone_card_answer(
         metadata = _photo_ready(layer)
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         # Bare spots come from pixels alone, so every reader of this photo and plot set shares them.
-        key = (f"{field_checks.plot_set_id(photo_plots.photo_key(metadata), here.plots)}|"
+        key = (f"{photo_plots.photo_key(metadata)}|{here.plots.outlines_id}|"
                f"{','.join(str(f['properties']['number']) for f in spot_plots)}")
         spots = await drone_plots.kept_spots(s3, bucket, key)
         job = drone_plots.spots_job(key)
@@ -353,9 +373,8 @@ async def start_field_close_look(layer: MapLayer = Depends(edit_layer),
     if (await _look_kept(s3, _cog_key(metadata), project_id))[0] is None:
         url = await _cog_url(s3, metadata, _LONG_URL_SECONDS)
         plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, layer.bounds, metadata, user_id, url)
-        said = (await field_checks.said_by_plot(
-            s3, get_bucket_name(), project_id,
-            field_checks.checks_set_id(photo_plots.photo_key(metadata), plots, layer.layer_id)) if plots else {})
+        said = (field_checks.said_of(await field_checks.of_plots(
+            s3, get_bucket_name(), project_id, photo_plots.photo_key(metadata), plots, layer.layer_id)) if plots else {})
         crops = sorted(set(said.values()))
         await close_look.ensure_raster(get_async_redis(), s3, get_bucket_name(), _cog_key(metadata), url, _place(layer),
                                        project_id if crops else None, crops)
@@ -423,8 +442,38 @@ async def remove_farm_record(
             "file_deleted": file_deleted}
 
 
+class PutRight(BaseModel):
+    """What a person says of a plot Ingabe found. Only what is sent changes; null takes their word back."""
+
+    line: Optional[HandLine] = None  # its line, moved by hand to the true edge
+    off: Optional[bool] = None  # true: it is no field; false puts it back
+    name: Optional[str] = Field(default=None, max_length=200)  # the farm's own name for it
+
+
+@router.patch("/layer/{layer_id}/plots/{number}", operation_id="put_right_drone_plot")
+async def put_right_drone_plot(
+    number: int,
+    body: PutRight,
+    layer: MapLayer = Depends(edit_layer),
+    session: UserContext = Depends(verify_session_required),
+) -> dict[str, Any]:
+    """Put a plot Ingabe found right: move its line, take it off when it is no field, or give it the farm's own name.
+    Every answer, Sage and the downloads then follow the person. What Ingabe found is kept, so each can be taken back."""
+    metadata = _photo_ready(layer)
+    s3 = await get_async_s3_client()
+    try:
+        done = await plot_corrections.put_right(
+            s3, get_bucket_name(), photo_plots.photo_key(metadata), layer.layer_id, await _cog_url(s3, metadata), number,
+            body.model_dump(exclude_unset=True), session.get_user_id())
+    except field_taps.TapError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if not done:
+        raise HTTPException(404, f"No plot {number} on this photo")
+    return {"number": number}
+
+
 class FieldCheck(BaseModel):
-    crop: str  # the main crop
+    crop: Optional[str] = None  # the main crop; none takes the answer off
     also: list[str] = Field(default_factory=list, max_length=field_checks.MAX_CROPS - 1)  # crops grown among it
 
 
@@ -435,9 +484,9 @@ async def check_drone_plot(
     layer: MapLayer = Depends(edit_layer),
     session: UserContext = Depends(verify_session_required),
 ) -> dict[str, Any]:
-    """Record the crop, or the mixed crops, someone found in a plot on the ground. It replaces the model's answer in
-    every card, and a plot of one crop also counts toward how often the model is right and gives a reference square for
-    later surveys."""
+    """Record the crop, or the mixed crops, someone found in a plot on the ground, or take that off again. It replaces the
+    model's answer in every card, and a plot of one crop also counts toward how often the model is right and gives a
+    reference square for later surveys."""
     metadata = _photo_ready(layer)
     s3 = await get_async_s3_client()
     plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, layer.bounds, metadata,
@@ -449,12 +498,15 @@ async def check_drone_plot(
     project_id = await _project_of(layer, session.get_user_id())
     if not project_id:
         raise HTTPException(404, "This photo is not in a project")
+    plot_set, kept_as = field_checks.kept_under(photo_plots.photo_key(metadata), plots, layer.layer_id, feature["properties"])
+    if check.crop is None:
+        checks = await field_checks.remove_check(s3, get_bucket_name(), project_id, plot_set, kept_as)
+        return {"number": number, "crop": None, "also": [], "checks": len(checks)}
     try:
         checks = await field_checks.keep(
-            s3, get_bucket_name(), project_id,
-            field_checks.checks_set_id(photo_plots.photo_key(metadata), plots, layer.layer_id), feature,
-            (check.crop, *check.also), drone_vision.reference_scope(session.get_org_id(), session.get_user_id()),
-            await _cog_url(s3, metadata))
+            s3, get_bucket_name(), project_id, plot_set,
+            {**feature, "properties": {**feature["properties"], "number": kept_as}}, (check.crop, *check.also),
+            drone_vision.reference_scope(session.get_org_id(), session.get_user_id()), await _cog_url(s3, metadata))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return {"number": number, "crop": check.crop, "also": check.also, "checks": len(checks)}

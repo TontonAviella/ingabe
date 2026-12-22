@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { type FieldRecordRow, type KeptOutline, useFieldRecords, useLinkFieldRecord } from '@/hooks/useFieldTaps';
+import { useMayEdit } from '@/lib/mayEdit';
 
 const small = 'inline-flex min-h-11 cursor-pointer items-center px-2 text-[12.5px] text-fg-soft underline sm:min-h-9';
 const button =
-  'min-h-11 shrink-0 cursor-pointer rounded-[12px] bg-panel-2 px-3 text-[13px] font-semibold text-fg hover:bg-panel-3 disabled:opacity-50 sm:min-h-9';
+  'min-h-11 shrink-0 cursor-pointer rounded-[12px] bg-raised px-3 text-[13px] font-semibold text-fg hover:bg-line disabled:opacity-50 sm:min-h-9';
 
 /**
  * The rows of the farm's documents (lab samples, harvests) that belong to one kept field, and the rows not linked
@@ -11,6 +13,7 @@ const button =
  * here; a matching name or number is only offered (src/services/record_links.py).
  */
 export function FieldRecords({ layerId, field }: { layerId: string; field: KeptOutline }) {
+  const mayEdit = useMayEdit();
   const records = useFieldRecords(layerId);
   const link = useLinkFieldRecord(layerId);
   const [open, setOpen] = useState(false);
@@ -31,12 +34,14 @@ export function FieldRecords({ layerId, field }: { layerId: string; field: KeptO
             {row.said}
             {row.by === 'person' && <span className="text-fg-muted"> · linked by a person</span>}
           </p>
-          <button type="button" className={small} disabled={link.isPending} onClick={() => set(row, false)}>
-            Not this field
-          </button>
+          {mayEdit && (
+            <button type="button" className={small} disabled={link.isPending} onClick={() => set(row, false)}>
+              Not this field
+            </button>
+          )}
         </div>
       ))}
-      {offered.length > 0 && (
+      {mayEdit && offered.length > 0 && (
         <button type="button" className={`${small} self-start`} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Hide' : 'Link a record to this field'} ({offered.length} not linked to a field yet)
         </button>
@@ -63,11 +68,7 @@ export function FieldRecords({ layerId, field }: { layerId: string; field: KeptO
           ))}
         </ul>
       )}
-      {link.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {link.error.message}
-        </p>
-      )}
+      {link.error && <Trouble>{link.error.message}</Trouble>}
     </div>
   );
 }

@@ -1,7 +1,9 @@
-import { Building, Building2, Check, ChevronsUpDown, Loader2, LogOut, User, Users } from 'lucide-react';
+import { Building, Building2, Check, Loader2, LogOut, User, Users } from 'lucide-react';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import { IngabeIcon } from '@/components/Brand';
+import { railItem, WIDE_PX } from '@/components/Rail';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -11,7 +13,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useSidebar } from '@/components/ui/sidebar';
 
 // WorkOS sign-in, server-side: the session lives in an HTTP-only cookie set by
 // the backend (/auth/callback). The app only asks /api/auth/me who is signed in
@@ -177,7 +178,10 @@ function Avatar({ me, size = 'h-8 w-8' }: { me: WorkOSMe; size?: string }) {
       onError={() => setFailed(true)}
     />
   ) : (
-    <span className={`${size} inline-flex items-center justify-center rounded-full bg-emerald-600 text-xs font-semibold text-white`}>
+    <span
+      aria-hidden="true"
+      className={`${size} inline-flex items-center justify-center rounded-full bg-caramel text-[10px] font-semibold text-canvas`}
+    >
       {initials(me)}
     </span>
   );
@@ -189,134 +193,112 @@ export function roleLabel(role: string | null | undefined): string {
   return role ? (ROLE_LABEL[role] ?? role.charAt(0).toUpperCase() + role.slice(1)) : 'Member';
 }
 
-/** Organization switcher for the sidebar. Hidden for users who belong to no organization. */
+// A menu opens beside the rail on a wide screen and above it on a phone.
+const menuSide = () => (window.innerWidth >= WIDE_PX ? 'right' : 'top');
+
+/** The team you work in: switch to another, or see its people. Hidden for users who belong to none. */
 export function WorkOSOrgSwitcher() {
   const { status, me, switchOrganization } = useWorkOSSession();
-  const { state } = useSidebar();
-  const [switching, setSwitching] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
   if (status !== 'signedIn' || !me || me.organizations.length === 0) return null;
   const current = me.organization;
-  const collapsed = state === 'collapsed';
 
   const pick = async (id: string | null) => {
     if (id === (current?.id ?? null)) return;
-    setSwitching(id ?? 'personal');
+    setSwitching(true);
     try {
       await switchOrganization(id);
     } catch (err) {
       console.warn(err);
-      setSwitching(null);
+      setSwitching(false);
+      toast.error("Couldn't change team. Try again.");
     }
   };
 
   return (
-    <div className={collapsed ? 'px-1 py-2' : 'px-3 py-2'}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            title={current ? `${current.name} (${roleLabel(current.role)})` : 'Choose an organization'}
-            className="flex w-full items-center gap-2 rounded-md border border-gray-700 bg-gray-800/60 px-2 py-1.5 text-left text-sm text-gray-100 hover:bg-gray-700/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-          >
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white">
-              <Building2 className="h-4 w-4" />
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title={current ? `${current.name} (${roleLabel(current.role)})` : 'Choose a team'}
+          className={railItem(false)}
+        >
+          {switching ? <Loader2 className="size-5 animate-spin" aria-hidden="true" /> : <Users className="size-5" aria-hidden="true" />}
+          Team
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={menuSide()} align="end" className="w-64">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Work as</DropdownMenuLabel>
+        {me.organizations.map((org) => (
+          <DropdownMenuItem key={org.id} onSelect={() => pick(org.id)} className="cursor-pointer">
+            <Building2 className="mr-2 h-4 w-4" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{org.name}</span>
+              <span className="block text-xs text-muted-foreground">{roleLabel(org.role)}</span>
             </span>
-            {!collapsed && (
-              <>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{current?.name ?? 'No organization'}</span>
-                  <span className="block truncate text-xs text-gray-400">{current ? roleLabel(current.role) : 'Personal workspace'}</span>
-                </span>
-                {switching ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
-                ) : (
-                  <ChevronsUpDown className="h-4 w-4 text-gray-400" />
-                )}
-              </>
-            )}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="start" className="w-64">
-          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Organizations</DropdownMenuLabel>
-          {me.organizations.map((org) => (
-            <DropdownMenuItem key={org.id} onSelect={() => pick(org.id)} className="cursor-pointer">
-              <Building2 className="mr-2 h-4 w-4" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{org.name}</span>
-                <span className="block text-xs text-muted-foreground">{roleLabel(org.role)}</span>
-              </span>
-              {org.id === current?.id && <Check className="ml-2 h-4 w-4" />}
-            </DropdownMenuItem>
-          ))}
-          {current && (
+            {org.id === current?.id && <Check className="ml-2 h-4 w-4" />}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuItem onSelect={() => pick(null)} className="cursor-pointer">
+          <User className="mr-2 h-4 w-4" />
+          <span className="flex-1">Yourself, in no team</span>
+          {!current && <Check className="ml-2 h-4 w-4" />}
+        </DropdownMenuItem>
+        {current && (
+          <>
+            <DropdownMenuSeparator />
             <DropdownMenuItem asChild className="cursor-pointer">
               <Link to="/settings/organization">
                 <Users className="mr-2 h-4 w-4" />
                 People of {current.name}
               </Link>
             </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => pick(null)} className="cursor-pointer">
-            <User className="mr-2 h-4 w-4" />
-            <span className="flex-1">Personal workspace</span>
-            {!current && <Check className="ml-2 h-4 w-4" />}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
-/** Signed-in user and sign-out, for the sidebar. */
-export function WorkOSAccountMenu() {
+/** Who is signed in, and the way out; `children`: what else is theirs to choose. */
+export function WorkOSAccountMenu({ children }: React.PropsWithChildren) {
   const { status, me } = useWorkOSSession();
-  const { state } = useSidebar();
   if (status !== 'signedIn' || !me) return null;
-  const collapsed = state === 'collapsed';
 
   return (
-    <div className={collapsed ? 'px-1 py-2' : 'px-3 py-2'}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            title={displayName(me)}
-            className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-sm text-gray-100 hover:bg-gray-700/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-          >
-            <Avatar me={me} />
-            {!collapsed && (
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{displayName(me)}</span>
-                {me.user.email && displayName(me) !== me.user.email && (
-                  <span className="block truncate text-xs text-gray-400">{me.user.email}</span>
-                )}
-              </span>
-            )}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="end" className="w-60">
-          <DropdownMenuLabel>
-            <span className="block truncate">{displayName(me)}</span>
-            {me.user.email && <span className="block truncate text-xs font-normal text-muted-foreground">{me.user.email}</span>}
-          </DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          {me.is_staff && (
-            <DropdownMenuItem asChild className="cursor-pointer">
-              <Link to="/admin/companies">
-                <Building className="mr-2 h-4 w-4" />
-                Companies
-              </Link>
-            </DropdownMenuItem>
-          )}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" title={displayName(me)} className={railItem(false)}>
+          <Avatar me={me} size="size-6" />
+          Account
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={menuSide()} align="end" className="w-60">
+        <DropdownMenuLabel>
+          <span className="block truncate">{displayName(me)}</span>
+          {me.user.email && <span className="block truncate text-xs font-normal text-muted-foreground">{me.user.email}</span>}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {children}
+        {me.is_staff && (
           <DropdownMenuItem asChild className="cursor-pointer">
-            <a href="/auth/logout">
-              <LogOut className="mr-2 h-4 w-4" />
-              Sign out
-            </a>
+            <Link to="/admin/companies">
+              <Building className="mr-2 h-4 w-4" />
+              Companies
+            </Link>
           </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+        )}
+        <DropdownMenuItem asChild className="cursor-pointer">
+          <a href="/auth/logout">
+            <LogOut className="mr-2 h-4 w-4" />
+            Sign out
+          </a>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild className="cursor-pointer text-xs text-muted-foreground">
+          <a href={import.meta.env.VITE_NOZA_SITE_URL || 'https://nozalabs.rw'}>© {new Date().getFullYear()} Noza Labs</a>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
