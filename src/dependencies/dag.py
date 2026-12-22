@@ -158,6 +158,22 @@ async def get_map(
         return MundiMap(**{k: v for k, v in dict(row).items() if k in map_cols})
 
 
+async def _projects_with_layer(conn, layer_id: str) -> list:
+    """The projects whose maps hold this layer, as rows for the two checks above. Any one of them can give the right to
+    look at it, or to change it."""
+    return await conn.fetch(
+        """
+        SELECT DISTINCT p.id, p.owner_uuid, p.editor_uuids, p.viewer_uuids
+        FROM user_mundiai_projects p
+        JOIN user_mundiai_maps m ON m.project_id = p.id
+        WHERE $1 = ANY(m.layers)
+          AND p.soft_deleted_at IS NULL
+          AND m.soft_deleted_at IS NULL
+        """,
+        layer_id,
+    )
+
+
 async def get_layer(
     layer_id: str = Path(...),
     session: UserContext = Depends(verify_session_required),
@@ -179,20 +195,7 @@ async def get_layer(
 
         # Owner can always access their own layer
         if str(layer_row["owner_uuid"]) != user_id:
-            # Check if the layer is on a map in a project the user can access
-            project_row = await conn.fetchrow(
-                """
-                SELECT p.owner_uuid, p.editor_uuids, p.viewer_uuids, p.link_accessible
-                FROM user_mundiai_projects p
-                JOIN user_mundiai_maps m ON m.project_id = p.id
-                WHERE $1 = ANY(m.layers)
-                  AND p.soft_deleted_at IS NULL
-                  AND m.soft_deleted_at IS NULL
-                LIMIT 1
-                """,
-                layer_id,
-            )
-            if not project_row or not _can_access_project(project_row, user_id):
+            if not any(_can_access_project(row, user_id) for row in await _projects_with_layer(conn, layer_id)):
                 raise HTTPException(404, f"Layer {layer_id} not found")
 
         return MapLayer(**dict(layer_row))
@@ -281,17 +284,7 @@ async def edit_layer(
     if str(layer.owner_uuid) == user_id:
         return layer
     async with async_read_conn("edit_layer", user_id=user_id) as conn:
-        rows = await conn.fetch(
-            """
-            SELECT p.owner_uuid, p.editor_uuids
-            FROM user_mundiai_projects p
-            JOIN user_mundiai_maps m ON m.project_id = p.id
-            WHERE $1 = ANY(m.layers)
-              AND p.soft_deleted_at IS NULL
-              AND m.soft_deleted_at IS NULL
-            """,
-            layer_id,
-        )
+        rows = await _projects_with_layer(conn, layer_id)
     if not any(_can_edit_project(row, user_id) for row in rows):
         raise HTTPException(403, "You do not have edit access to this layer")
     return layer

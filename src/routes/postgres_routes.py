@@ -2369,7 +2369,9 @@ from src.upload.pmtiles import (  # noqa: E402
 @router.put("/{map_id}/layer/{layer_id}", operation_id="add_layer_to_map")
 async def add_layer_to_map(
     map: MundiMap = Depends(edit_map),
-    layer: MapLayer = Depends(get_layer),
+    # Who may change a map may change the layers on it (edit_layer), so only a layer this person may change already can
+    # be put on one.
+    layer: MapLayer = Depends(edit_layer),
 ):
     # MapLayer.id is an unused integer column; the key is layer_id. Using id appended NULL to the map (audit R1-34).
     if map.layers is not None and layer.layer_id in map.layers:
