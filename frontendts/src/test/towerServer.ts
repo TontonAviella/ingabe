@@ -18,7 +18,6 @@ const MEASURED: Record<TowerPart, { noun: string; lookalikes: boolean }> = {
   tower_dish: { noun: 'dishes', lookalikes: false },
   tower_antenna: { noun: 'antennas', lookalikes: true },
   tower_radio_unit: { noun: 'radio units', lookalikes: true },
-  maize_seedling: { noun: 'maize plants', lookalikes: false },
   tower_bolt_missing: { noun: 'missing bolts', lookalikes: false },
   tower_bolt_loose: { noun: 'loose bolts', lookalikes: false },
 };
@@ -64,7 +63,6 @@ function cardAnswer(id: string, title: string, fields: { what: string; why: stri
     downloads: [],
     progress: null,
     overlay: null,
-    choices: null,
     upload: null,
     field_check: null,
     ask_sage: [],

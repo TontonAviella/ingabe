@@ -21,7 +21,7 @@ DISH, ANTENNA, RADIO = tower_inspection.PARTS
 NO_EARLIER = Earlier(same_site=0, inspection=None)
 # The keys of a drone card's answer (drone_cards._answer and answer_card), which the screen renders.
 DRONE_ANSWER_KEYS = {"id", "question", "preview", "status", "status_label", "what", "why", "todo", "how_sure",
-                     "overlay", "facts", "terms", "items", "downloads", "progress", "choices", "upload", "field_check",
+                     "overlay", "facts", "terms", "items", "downloads", "progress", "upload", "field_check",
                      "ask_sage"}
 
 

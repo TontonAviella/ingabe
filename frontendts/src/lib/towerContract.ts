@@ -6,7 +6,7 @@ import type { Box, Point } from '@/lib/photoView';
 // comes from the server; the screens only show them. All routes answer 404 when towers are switched off (TOWERS) or
 // the project is not a telecom project, and the panels then show nothing.
 
-export type TowerPart = 'tower_dish' | 'tower_antenna' | 'tower_radio_unit' | 'maize_seedling' | 'tower_bolt_missing' | 'tower_bolt_loose';
+export type TowerPart = 'tower_dish' | 'tower_antenna' | 'tower_radio_unit' | 'tower_bolt_missing' | 'tower_bolt_loose';
 
 export interface PartLabel {
   id: TowerPart;
@@ -31,11 +31,10 @@ export const TOWER_PARTS: PartLabel[] = [
   { id: 'tower_radio_unit', label: 'Radio unit', plural: 'radio units' },
 ];
 
-/** Every part any industry marks (Agriculture: maize plants). Which ones a photo inspection marks comes from the
- * server (InspectionPhotos.parts). */
+/** Every part a person marks, the defects too. Which ones a photo inspection marks comes from the server
+ * (InspectionPhotos.parts). */
 export const ALL_PARTS: PartLabel[] = [
   ...TOWER_PARTS,
-  { id: 'maize_seedling', label: 'Maize plant', plural: 'maize plants' },
   { id: 'tower_bolt_missing', label: 'Missing bolt', plural: 'missing bolts' },
   { id: 'tower_bolt_loose', label: 'Loose bolt', plural: 'loose bolts' },
 ];

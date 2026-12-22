@@ -38,7 +38,7 @@ class _Farm:
 
     def __init__(self, photo, monkeypatch, layer: str = LAYER):  # noqa: F811
         self.s3, self.url, self.layer = _FakeS3(), str(photo), layer
-        self.found = drone_plots.measure_own_plots(self.url, [drone_plots.MapPlot(g) for g in _outlines_wgs84()], "found")
+        self.found = drone_plots.measure_drawn(self.url, [drone_plots.Drawn(g) for g in _outlines_wgs84()], "found")
         self.s3.objects[drone_plots._store_key(KEY)] = drone_plots._to_json(self.found)
         self.measured: list[int] = []  # how many outlines each reading of the photo measured
         measure = drone_plots._measure

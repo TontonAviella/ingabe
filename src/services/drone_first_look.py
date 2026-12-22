@@ -1,9 +1,8 @@
 """Drone first look: when an RGB orthophoto finishes processing, Sage posts a short summary in the chat.
 
 Nobody has to ask. The message says where the photo is, how big it is, how
-green the field looks, and which part looks weakest, in the words of the
-reader (farmer, insurer, agronomist or scientist; see insurance_engine
-resolve_audience). Everything here is measured, not generated: one read of
+green the field looks, and which part looks weakest, in words anyone can
+read. Everything here is measured, not generated: one read of
 the processed image at about 1024 pixels on the long side, GRVI per pixel
 (src.services.grvi), and a 3 x 3 grid of the image (north-west ... south-east)
 to say where the low-green pixels are. No LLM call, so uploads do not spend
@@ -30,7 +29,6 @@ from rasterio.enums import Resampling
 from src.services.grvi import LOW_GREEN, grvi, grvi_verdict, warm_light
 from src.services import industry, photo_bands
 from src.services.h3_admin_index import admin_units_for_hexagon
-from src.services.insurance_engine import resolve_audience
 from src.structures import get_async_db_connection
 from src.utils import get_async_s3_client, get_bucket_name
 
@@ -64,7 +62,6 @@ class Greenness:
     low_share: float
     valid_pct: float
     zones: list[Zone]
-    sample_shape: tuple[int, int]
 
     @property
     def hotspots(self) -> list[Zone]:
@@ -112,15 +109,12 @@ class FirstLook:
     resolution_cm: Optional[float]
     green: Greenness
     verdict: str = field(init=False)
-    verdict_message: str = field(init=False)
     bands: photo_bands.Bands = photo_bands.Bands()  # which band is which, as the file says
     health: Optional[Health] = None  # only from a photo with a near-infrared band
     warm_light: bool = False  # taken in golden sun: its colours do not tell crop from soil (grvi.warm_light)
 
     def __post_init__(self) -> None:
-        level, message = grvi_verdict(self.green.mean)
-        object.__setattr__(self, "verdict", level)
-        object.__setattr__(self, "verdict_message", message)
+        object.__setattr__(self, "verdict", grvi_verdict(self.green.mean)[0])
 
 
 def measure_health(nir: Any, red: Any, red_edge: Any = None, trusted_scale: bool = True) -> Optional[Health]:
@@ -176,7 +170,6 @@ def measure_greenness(red: Any, green: Any) -> Optional[Greenness]:
         low_share=float((values < LOW_GREEN).sum() / values.size),
         valid_pct=100.0 * values.size / g.size,
         zones=zones,
-        sample_shape=(rows, cols),
     )
 
 
@@ -221,7 +214,7 @@ AS_THE_FILE_GIVES_IT = ("The index is as the file gives it: compare parts of thi
                         "another day's photo.")
 
 
-def health_said(health: Health, technical: bool = False) -> str:
+def health_said(health: Health) -> str:
     """One sentence on the near-infrared indices of a photo, with no verdict: no cut-off has been tested. A photo
     of raw camera counts gets no number, only which part is lowest (that order does not depend on calibration)."""
     low = health.lowest
@@ -230,12 +223,6 @@ def health_said(health: Health, technical: bool = False) -> str:
                  else "no part of this photo stands out on the health index (NDVI)")
         return (f"From the near-infrared band, {where}. The file holds raw camera values, not calibrated ones, so "
                 "Ingabe gives no index number.")
-    if technical:
-        ndre = f"; NDRE mean {health.ndre_mean:.3f}" if health.ndre_mean is not None else ""
-        where = f"; lowest zone: {low[0]} {low[1]:.3f}" if low else "; no zone stands out"
-        return (f"NDVI: mean {health.ndvi_mean:.3f}, p10 to p90 {health.ndvi_p10:.3f} to {health.ndvi_p90:.3f}"
-                f"{ndre}{where}. Read as reflectance because the values are decimals from 0 to 1; not checked "
-                "against a calibration panel.")
     where = f" The {low[0]} is lowest, at {low[1]:.2f}." if low else " No part stands out."
     return (f"The near-infrared band gives a health index (NDVI) of {health.ndvi_mean:.2f} across the photo."
             f"{where} {AS_THE_FILE_GIVES_IT}")
@@ -245,84 +232,34 @@ WARM_LIGHT_SAID = ("The photo was taken in warm, low sun, which reddens leaves u
                    "not tell green from bare ground.")
 
 
-def compose(look: FirstLook, audience: str) -> str:
-    """The chat message for one reader. Pure: everything comes from `look`."""
+def compose(look: FirstLook) -> str:
+    """The chat message about a new photo, in words anyone can read. Pure: everything comes from `look`."""
+    ready = f"**Your drone photo is ready**: {_where(look)}."
     if look.warm_light:
         return "\n\n".join([
-            f"**Your drone photo is ready**: {_where(look)}.", WARM_LIGHT_SAID,
-            *([health_said(look.health, technical=audience in ("agronomist", "scientist"))] if look.health else []),
+            ready, WARM_LIGHT_SAID, *([health_said(look.health)] if look.health else []),
             'You can ask me: "How many plots are on this photo, and how big are they?" · "Has it rained enough here?"'])
-    g = look.green
-    hot = g.hotspots
-    pct_low = round(100 * g.low_share)
-    res = f"{look.resolution_cm:.0f} cm per pixel" if look.resolution_cm else None
-
-    subject = _subject(look)
-    best = g.greenest
-    if audience == "farmer":
-        lines = [f"**Your drone photo is ready**: {_where(look)}.",
-                 f"Most of the {subject} looks {_PLAIN_VERDICT[look.verdict]}."]
-        if hot:
-            part = "part looks" if len(hot) == 1 else "parts look"
-            lines.append(f"The **{_zones_text(hot)}** {part} less green than the rest. "
-                         "Walk there first: check for pests, disease, missing plants or dry soil.")
-        elif g.uniform:
-            lines.append(f"The {subject} looks even; no part stands out.")
-        else:
-            lines.append(f"Green and less-green patches are mixed all over the {subject}; no single part is worse "
-                         "than the others.")
-        if best and best not in hot:
-            lines.append(f"The **{best.name}** part is the greenest.")
-        if look.health:
-            lines.append(health_said(look.health))
-        lines.append("_The greenness comes from the colours in the photo. Roads, paths and roofs also count as not green._"
-                     if look.health else
-                     "_This comes from the colours in the photo. Roads, paths and roofs also count as not green._")
-        first = '"Show me the weak part on the map"' if hot else '"Show me the greenest and the weakest patches"'
-        lines.append(f'You can ask me: {first} · "Has it rained enough here?" · '
-                     '"How does it compare with my last photo?"')
-        return "\n\n".join(lines)
-
-    if audience == "insurance":
-        head = " · ".join(b for b in [look.place, f"{look.area_ha:.1f} ha" if look.area_ha else None, res] if b)
-        where = f", concentrated in the {_zones_text(hot)}" if hot else f", spread across the {subject}"
-        return "\n\n".join([
-            f"**Drone orthophoto received**: {head}.",
-            f"Visible greenness: {_PLAIN_VERDICT[look.verdict]}. "
-            f"**{pct_low}%** of the photographed area is low-green (possible damage, bare ground or non-crop){where}.",
-            *([health_said(look.health), "_Not a loss assessment. Confirm on the ground before a claim decision._"]
-              if look.health else
-              ["_Not a loss assessment: colour only (RGB, no infrared). Confirm on the ground "
-               "before a claim decision._"]),
-            'You can ask me: "Show the low-green area on the map" · "Compare with the previous flight" · '
-            '"Rain in this area since planting"',
-        ])
-
-    zone_detail = ", ".join(f"{z.name} {round(100 * z.low_share)}%" for z in hot) if hot else "no zone stands out"
-    if best:
-        zone_detail += f"; greenest: {best.name} {round(100 * best.low_share)}%"
-    lines = [
-        f"**Drone orthophoto ready**: {_where(look)}" + (f" at {res}." if res else "."),
-        f"- Canopy greenness (GRVI, RGB only): mean {g.mean:.3f}, p10 to p90 {g.p10:.3f} to {g.p90:.3f}. "
-        f"{look.verdict_message}",
-        f"- Low-green share (GRVI < {LOW_GREEN}): {pct_low}% overall; highest: {zone_detail}.",
-        f"- Uniformity: {'fairly uniform' if g.uniform else 'patchy (some areas clearly greener than others)'}.",
-        *([f"- {health_said(look.health, technical=True)}", "_Roads, paths and roofs read as low-green._"]
-          if look.health else
-          ["_GRVI is about 70% as informative as NDVI for canopy stress; a near-infrared band would give a "
-           "firmer answer. Roads, paths and roofs read as low-green._"]),
-    ]
-    if audience == "scientist":
-        rows, cols = g.sample_shape
-        lines.append(
-            f"Method: GRVI = (G - R) / (G + R) on bands {look.bands.green} and {look.bands.red} of the processed COG, read at {cols} x {rows} px "
-            f"(average resampling, nodata masked; {g.valid_pct:.0f}% valid). Zones: 3 x 3 grid of the image; a zone "
-            f"is flagged when its low-green share is at least {round(100 * HOTSPOT_MIN)}% and "
-            f"{round(100 * HOTSPOT_MARGIN)} points above the field's."
-        )
-    lines.append('You can ask me: "Map the stress zones" · "Compare with satellite NDVI for this field" · '
-                 '"What growth stage should the crop be at?"')
-    return "\n".join(lines[:1]) + "\n\n" + "\n".join(lines[1:])
+    green, subject = look.green, _subject(look)
+    hot, best = green.hotspots, green.greenest
+    lines = [ready, f"Most of the {subject} looks {_PLAIN_VERDICT[look.verdict]}."]
+    if hot:
+        part = "part looks" if len(hot) == 1 else "parts look"
+        lines.append(f"The **{_zones_text(hot)}** {part} less green than the rest. "
+                     "Walk there first: check for pests, disease, missing plants or dry soil.")
+    elif green.uniform:
+        lines.append(f"The {subject} looks even; no part stands out.")
+    else:
+        lines.append(f"Green and less-green patches are mixed all over the {subject}; no single part is worse "
+                     "than the others.")
+    if best and best not in hot:
+        lines.append(f"The **{best.name}** part is the greenest.")
+    if look.health:
+        lines.append(health_said(look.health))
+    lines.append(f"_{'The greenness' if look.health else 'This'} comes from the colours in the photo. Roads, paths and roofs "
+                 "also count as not green._")
+    first = '"Show me the weak part on the map"' if hot else '"Show me the greenest and the weakest patches"'
+    lines.append(f'You can ask me: {first} · "Has it rained enough here?" · "How does it compare with my last photo?"')
+    return "\n\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -413,8 +350,7 @@ async def conversation_for_upload(conn: Any, project_id: str, user_id: str, requ
         project_id, user_id, title))
 
 
-async def post_first_look(layer_id: str, map_id: str, user_id: str, partner_id: Optional[str],
-                          conversation_id: int, wait_s: int = 600) -> Optional[str]:
+async def post_first_look(layer_id: str, map_id: str, user_id: str, conversation_id: int, wait_s: int = 600) -> Optional[str]:
     """Background task after the COG step: post the first look into the chat. Returns the text, or None.
 
     Never raises: a failed first look must not disturb the upload. Only agriculture projects get it (it talks
@@ -452,15 +388,14 @@ async def post_first_look(layer_id: str, map_id: str, user_id: str, partner_id: 
             look = await look_at_layer(conn, layer, cog_url)
             if look is None:
                 return None
-            audience = await resolve_audience(conn, None, user_id, partner_id)
-            text = compose(look, audience)
+            text = compose(look)
             await conn.execute(
                 "INSERT INTO chat_completion_messages (map_id, sender_id, message_json, conversation_id) "
                 "VALUES ($1, $2, $3, $4)",
                 map_id, user_id, json.dumps({"role": "assistant", "content": text}), conversation_id)
             await conn.execute("UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = $1",
                                conversation_id)
-        logger.info("first look posted for %s (%s, %s)", layer_id, audience, look.verdict)
+        logger.info("first look posted for %s (%s)", layer_id, look.verdict)
         return text
     except Exception:  # noqa: BLE001 - logged; the upload itself already succeeded
         logger.exception("first look failed for layer %s", layer_id)

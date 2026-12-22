@@ -326,13 +326,13 @@ def test_the_plants_sentences_say_cover_days_classes_and_direction():
         "30% of the photo holds an older look, drawn in grey: clouds hid it on 19 Nov, so it must not be read against "
         "the fresh part.",
         "By greenness (NDVI): 70% cropland or moderate vegetation and 30% sparse vegetation. The middle square reads 0.55.",
-        "On the squares seen 19 Nov, NDVI rose by 0.24 since 8 Oct.",
+        "On the squares seen 19 Nov, greenness rose by 0.24 since 8 Oct.",
     ]
     assert facts["direction"] == "rose" and facts["median"] == 0.55
     steady = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.02, 70)), TODAY)
     assert steady["direction"] == "steady" and "stayed about the same (-0.02)" in steady["sentences"][-1]
     fell = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.07, 70)), TODAY)
-    assert fell["direction"] == "fell" and "NDVI fell by 0.07" in fell["sentences"][-1]
+    assert fell["direction"] == "fell" and "greenness fell by 0.07" in fell["sentences"][-1]
 
 
 def test_ground_no_pass_saw_is_said_and_not_counted_in_the_shares():
@@ -1099,7 +1099,7 @@ def test_the_one_line_forms_say_the_sentences_own_numbers_and_care_keeps_the_cau
     # with no earlier look to compare, the figure and the shares alone
     assert sv.plants_facts(_plants(ndvi, days, None, haze), TODAY)["short"].startswith("NDVI 0.50 in the middle square. Across the photo: ")
     assert "The middle square reads 0.50." in plants["parts"]["greenness"]
-    assert "NDVI rose by 0.20 since 8 Oct." in plants["parts"]["change"]
+    assert "greenness rose by 0.20 since 8 Oct." in plants["parts"]["change"]
     assert plants["care"] == [plants["parts"]["older"], plants["parts"]["haze"]]
     # ground no pass saw is a caution too, said first
     patchy = sv.plants_facts(_plants(ndvi, [[4, 4, -1], [4, 4, -1]]), TODAY)

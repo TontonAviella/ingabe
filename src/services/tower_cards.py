@@ -527,7 +527,7 @@ def deck(here: Here, audience: Optional[str]) -> dict[str, Any]:
     learn = [c for c in cards if c["status"] == LEARN]
     ranked = sorted((c for c in cards if c["status"] != LEARN), key=lambda c: _score(c, role, here), reverse=True)
     return {"cards": ranked + learn, "heading": here.asset.heading, "audience": role,
-            "audiences": reader_roles.options(here.asset.industry)}
+            "audiences": reader_roles.options()}
 
 
 # --- Answers -------------------------------------------------------------------------------------------------------
@@ -541,7 +541,7 @@ def _answer(card_id: str, here: Here, *, what: str, why: str, todo: str, sure: d
     label = upcoming.label if upcoming is not None else STATUS_LABELS[card["status"]]
     return {**card, "question": card["title"], "status_label": label, "what": what,
             "why": why, "todo": todo, "how_sure": sure, "facts": facts or [], "terms": _terms(terms, audience),
-            "items": items or [], "downloads": [], "progress": progress, "overlay": None, "choices": None,
+            "items": items or [], "downloads": [], "progress": progress, "overlay": None,
             "upload": None, "field_check": None, "ask_sage": []}
 
 

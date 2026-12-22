@@ -67,16 +67,13 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
 11. A kept field gets a number that never changes and is never given to another field on that photo, even after
    the field is removed. A click on a kept field shows its number and size; a question typed there goes to Sage
    with the field's number, size and centre.
-12. Kept fields are a source of the photo's plots (`photo_plots`), chosen by the reader: "Your outlined fields"
-   in the "Plots from" choice, which is on the list of questions and in every plot card. Each field is then a plot
-   under its own number (Field 7 is plot 7). With nothing chosen the plots are the ones Ingabe found, also when
-   fields are kept (Roger, 2026-11-19: one outlined field must not empty the analysis of a whole photo; from
-   2026-11-13 until then a kept field made the fields the plots). So Field 7 and Plot 7 can be two pieces of land
-   on one photo: Sage's `count_plants_in_plot` must be told which (`outlined_field`), and says so when the same number
-   exists in both. Since 2026-12-22 the kept fields are also among the plots Ingabe found, with their land taken out
-   of them (`PLOT_CORRECTIONS_RULES.md`, rules 4 and 5): before, a field was in its own list alone and its land was in
-   no answer, or in two. A person's crop checks stay with their field whatever its line: its number is never reused
-   (`field_checks.checks_set_id`). A photo holds at most 500 kept fields.
+12. Kept fields are among the photo's plots, with their land taken out of the plots Ingabe found
+   (`PLOT_CORRECTIONS_RULES.md`, rules 4 and 5), and one outlined field never empties the analysis of a whole photo
+   (Roger, 2026-11-19). There is nothing to choose: until 2026-12-22 a "Plots from" choice picked the found plots, the
+   fields or a map of the reader's own, and Roger took it out: whose line a plot has does not matter to who reads. So
+   Field 7 and Plot 7 can be two pieces of land on one photo: Sage's `count_plants_in_plot` must be told which
+   (`outlined_field`), and says so when the same number exists in both. A person's crop checks stay with their field
+   whatever its line: its number is never reused (`field_checks.checks_set_id`). A photo holds at most 500 kept fields.
 
 13. A hand-moved corner must be a real place within 500 m of the first tap; anything else is refused in plain
    words. Kept and turned-down records are read, changed and written as one step per photo, so two keeps at the

@@ -12,7 +12,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""The signed-in user's own settings: which view of reports they get, and which industry they work in."""
+"""The signed-in user's own settings: who they are when they read about telecom towers, and which industry they work in."""
 
 from __future__ import annotations
 
@@ -22,50 +22,45 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from src.dependencies.session import UserContext, verify_session_required
-from src.services import industry, insurance_engine, reader_roles
+from src.services import industry, reader_roles
 from src.database.pool import get_async_db_connection
 
 router = APIRouter()
 
 
-class AudienceUpdate(BaseModel):
+class RoleUpdate(BaseModel):
     audience: Optional[str] = None  # None clears the user's choice
 
 
-async def _audience_payload(conn, session: UserContext) -> dict:
-    """The user's role in the industry they work in now (src/services/reader_roles.py), where it comes from, and the
-    industry's roles. Reports are written in the role's voice (insurance_engine)."""
-    user_id, org_id = session.get_user_id(), session.get_org_id()
-    working_in = await industry.current_industry(conn, user_id, org_id) or "agriculture"
-    saved, source = await reader_roles.saved_role(conn, working_in, user_id, org_id)
-    role = reader_roles.for_industry(working_in, saved)
+async def _role_payload(conn, session: UserContext) -> dict:
+    """The user's role in Telecom Towers (src/services/reader_roles.py), whether they chose it, and the roles there are."""
+    saved = await reader_roles.saved_role(conn, session.get_user_id())
     return {
-        "audience": role,
-        "source": source,
-        "industry": working_in,
-        "options": [{"key": o["id"], "label": o["label"]} for o in reader_roles.options(working_in)],
+        "audience": saved or reader_roles.DEFAULT_ROLE,
+        "source": "user" if saved else "default",
+        "options": [{"key": o["id"], "label": o["label"]} for o in reader_roles.options()],
     }
 
 
+# The address is from when this was the reader of Sage's reports too; the tower screens open in people's browsers ask it.
 @router.get("/report-audience")
-async def get_report_audience(session: UserContext = Depends(verify_session_required)):
-    """The view Sage's reports use for this user, and where that comes from."""
+async def get_tower_role(session: UserContext = Depends(verify_session_required)):
+    """Who the tower questions are worded for."""
     async with get_async_db_connection() as conn:
-        return await _audience_payload(conn, session)
+        return await _role_payload(conn, session)
 
 
 @router.put("/report-audience")
-async def put_report_audience(body: AudienceUpdate, session: UserContext = Depends(verify_session_required)):
-    """Save the user's own role (any industry's, reader_roles), or clear their role in the industry they work in."""
+async def put_tower_role(body: RoleUpdate, session: UserContext = Depends(verify_session_required)):
+    """Save the user's own role in Telecom Towers, or clear it."""
     async with get_async_db_connection() as conn:
-        working_in = await industry.current_industry(conn, session.get_user_id(), session.get_org_id())
         try:
-            saved = await insurance_engine.save_user_audience(conn, session.get_user_id(), body.audience, working_in)
+            saved = await reader_roles.save_role(conn, session.get_user_id(), body.audience)
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
         if not saved:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="saving a role needs a signed-in account")
-        return await _audience_payload(conn, session)
+        return await _role_payload(conn, session)
 
 
 class IndustryUpdate(BaseModel):

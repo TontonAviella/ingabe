@@ -3,10 +3,9 @@ and the tower question cards. An adapter only: the rules live in src/services/to
 src/services/tower_cards.py (TOWERS_RULES.md).
 
 Every route answers 404 while TOWERS is off (or PHOTO_INSPECTIONS, which serves the photos), for a layer that is not
-a photo inspection, and in a project whose industry has no photo work. Telecom Towers marks the tower parts and has
-the tower cards; Agriculture marks maize plants and has no cards yet (their routes answer 404 there). Reads need view rights on the layer (get_layer),
-writes edit rights (edit_layer), as the other layer routes. Boxes are [x0, y0, x1, y1] in the photo's own pixels,
-as it is shown (EXIF orientation applied)."""
+a photo inspection, and outside Telecom Towers. Reads need view rights on the layer (get_layer), writes edit rights
+(edit_layer), as the other layer routes. Boxes are [x0, y0, x1, y1] in the photo's own pixels, as it is shown (EXIF
+orientation applied)."""
 
 from __future__ import annotations
 
@@ -72,14 +71,9 @@ async def _inspection(layer: MapLayer, session: UserContext) -> _Inspection:
         industries = [await industry.industry_of_project(conn, p) for p in projects]
     # Tower work only when every project showing the layer may have it, checked before any conflict between them is
     # reported: a farm inspection on the maps of two farm projects is "not found", not a tower conflict.
-    not_tower_work = HTTPException(404, "Photo marking is for photo inspections in Telecom Towers and Agriculture "
-                                        "projects")
+    not_tower_work = HTTPException(404, "Photo marking is for photo inspections in Telecom Towers projects")
     if not all(industry.available("tower_inspection", i) for i in industries):
         raise not_tower_work
-    kinds = {tower_inspection.parts_for(i) for i in industries}
-    if len(kinds) != 1:  # one layer on the maps of projects of different industries: no single list of parts
-        raise not_tower_work
-    parts = kinds.pop()
     try:
         project_id = tower_inspection.work_project(projects)
     except tower_inspection.TowerConflict as e:
@@ -90,7 +84,8 @@ async def _inspection(layer: MapLayer, session: UserContext) -> _Inspection:
     if photos is None:
         raise HTTPException(409, "This inspection was uploaded before its photo facts were kept; upload the photos "
                                  "again to work on them")
-    return _Inspection(layer=layer, project_id=project_id, photos=photos, parts=parts, industries=tuple(industries))
+    return _Inspection(layer=layer, project_id=project_id, photos=photos,
+                       parts=tower_inspection.parts_for(industries[0]), industries=tuple(industries))
 
 
 async def _viewed(layer: MapLayer = Depends(get_layer),
@@ -330,13 +325,12 @@ def _check_audience(audience: Optional[str]) -> str:
 async def _reading(inspection: _Inspection, session: UserContext, audience: Optional[str],
                    seed: int) -> tuple[str, tower_cards.Here, str]:
     """(role, the cards' context with the day's seed and what the reader saw, the reader's memory key). Without a
-    role asked for, the reader's saved role for this industry (reader_roles), else the owner."""
+    role asked for, the reader's saved one (reader_roles), else the owner."""
     if audience is not None:
         role = _check_audience(audience)
     else:
         async with async_read_conn("towers.role", user_id=session.get_user_id()) as conn:
-            role = await reader_roles.role_in(conn, inspection.industries[0], None, session.get_user_id(),
-                                              session.get_org_id())
+            role = await reader_roles.role_of(conn, session.get_user_id())
     reader_id = session.get_user_id() or "anonymous"
     target = inspection.layer.layer_id
     here = await _here(inspection, session)
@@ -359,7 +353,7 @@ async def record_tower_photo_question(body: AskedQuestion, background: Backgroun
     work = inspection.industries[0] or "telecom"
     user_id, org_id = session.get_user_id(), session.get_org_id()
     async with async_read_conn("towers.asked_role", user_id=user_id) as conn:
-        role = await reader_roles.role_in(conn, work, None, user_id, org_id)
+        role = await reader_roles.role_of(conn, user_id)
     asked_id = await asked_questions.record(user_id=user_id, org_id=org_id, industry=work, role=role,
                                             layer_id=inspection.layer.layer_id, question=body.question)
     if asked_id is not None:

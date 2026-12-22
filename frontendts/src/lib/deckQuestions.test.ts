@@ -43,7 +43,7 @@ describe("a photo's questions", () => {
 });
 
 describe('the questions offered over the question box', () => {
-  const plots = card('plots', 'ready', 'Where exactly are my plots, and how big is each?', '17 plots Ingabe found');
+  const plots = card('plots', 'ready', 'Where are the plots, and how big is each?', '17 plots');
   const count = card('count', 'ready', 'How many plants does each plot hold?', 'Most hold 7 to 9 plants a square metre');
   const water = card('water', 'ready', 'How much water are the crop and the soil using?');
   const soil = card('soil', 'ready', 'What is this soil likely short of?');

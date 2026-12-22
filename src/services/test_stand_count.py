@@ -72,7 +72,7 @@ async def test_the_counts_of_a_photo_are_said_in_one_sentence_with_a_list_that_i
     plots = _photo(monkeypatch)
     facts = await field_facts.of_plots(None, "b", "photo", "L1", plots)
     stand = stand_count.of(facts)
-    assert stand_count.sentence(stand, "plot") == (
+    assert stand_count.sentence(stand) == (
         "The 10 plots counted hold about 2,300 to 6,900 plants each: 7 to 9 a square metre in most of them.")
     assert [f.number for f in stand_count.fewest(stand)] == [5]
     shown = stand_count.plot_list(stand)
@@ -95,14 +95,14 @@ def test_few_plots_are_all_said_and_none_counted_says_why():
         return field_facts.FieldFacts(number=number, name=f"Field {number}", area_ha=0.02, area_said="200 m²",
                                       plants_about=field_facts.about(round(rate * 200)) if rate else None, plants_per_m2=rate, no_number=why)
 
-    said = lambda *plots: stand_count.sentence(stand_count.of(plots), "field")  # noqa: E731
+    said = lambda *plots: stand_count.sentence(stand_count.of(plots))  # noqa: E731
     assert said(plot(1, 9.2)) == "Field 1 holds about 1,800 plants: 9 a square metre."
     assert said(plot(1, 9.2), plot(2, 5.4), plot(3, 2.44)) == (
-        "The 3 fields counted hold about 490 to 1,800 plants each: 2.4 to 9 a square metre.")
+        "The 3 plots counted hold about 490 to 1,800 plants each: 2.4 to 9 a square metre.")
     assert said(plot(1, 0.005)) == "Field 1 holds about 1 plant: 0 a square metre."
     assert said(plot(1, why="too_small")) == "The plants are too small to count yet."
     assert said(plot(1, why="other_green")) == "There is too much other green to count the plants."
-    assert said(plot(1, why="too_small"), plot(2, why="other_green")) == "No field can be counted yet."
+    assert said(plot(1, why="too_small"), plot(2, why="other_green")) == "No plot can be counted yet."
     assert said(plot(1)) is None and stand_count.fewest(stand_count.of([plot(1, 9.0), plot(2, 1.0)])) == []
 
 
@@ -110,7 +110,7 @@ def test_a_photo_with_no_plant_on_it_is_said_and_does_not_fail():
     empty = field_facts.FieldFacts(number=1, name="Plot 1", area_ha=0.02, area_said="200 m²", plants_about=0,
                                    plants_said="about 0 plants", plants_per_m2=0.0)
     stand = stand_count.of([empty])
-    assert stand_count.sentence(stand, "plot") == "Plot 1 holds about 0 plants: 0 a square metre."
+    assert stand_count.sentence(stand) == "Plot 1 holds about 0 plants: 0 a square metre."
     assert stand_count.plot_list(stand)["rows"][0]["share"] == 0.0
 
 

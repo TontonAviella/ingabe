@@ -115,9 +115,9 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     "field_taps": AGRICULTURE,  # tap a field on a drone photo for its outline and area (switch FIELD_TAPS)
     "district_ndvi_map": AGRICULTURE,  # district vegetation colours and NDVI in the admin outlines tooltip
     # --- Telecom towers: the work on a photo inspection's photos (switch TOWERS) ---
-    # marks, the finder's suggestions and their review (/api/towers/...): tower parts in Telecom, maize plants in
-    # Agriculture (tower_inspection.PARTS_BY_INDUSTRY)
-    "tower_inspection": TELECOM | AGRICULTURE,
+    # marks, the finder's suggestions and their review (/api/towers/...). Farms had it for maize plants until
+    # 2026-12-22: nobody finished one photo, and plants are counted on the map itself (sharp_plants).
+    "tower_inspection": TELECOM,
     "tower_cards": TELECOM,  # the inspection question cards (tower_cards.ASSETS)
     "get_tower_inspection_findings": TELECOM,
     "tower_photos_needing_review": TELECOM,

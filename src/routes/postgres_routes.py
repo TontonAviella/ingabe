@@ -80,7 +80,6 @@ from src.services import (
     photo_content,
     photo_context,
     photo_inspections,
-    project_partner,
     raster_display,
     stored_files,
 )
@@ -1990,12 +1989,10 @@ async def _finish_upload(
                             conn, mundi_map.project_id, user_id, body.conversation_id,
                             f"Drone image: {result.first_layer_name or layer_name}",
                         )
-                        first_look_partner = await project_partner.partner_for_project(
-                            conn, mundi_map.project_id, user_id, session.get_org_id())
                 if first_look_conversation is not None:
                     background_tasks.add_task(
                         drone_first_look.post_first_look,
-                        primary_id, map_id, user_id, first_look_partner, first_look_conversation,
+                        primary_id, map_id, user_id, first_look_conversation,
                     )
             except Exception:  # noqa: BLE001 - the upload succeeded; only the automatic summary is skipped
                 logger.exception("first look not scheduled for %s", primary_id)

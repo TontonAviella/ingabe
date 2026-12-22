@@ -9,7 +9,7 @@ not move the line of a field once it was kept, and could correct nothing in the 
 ## Rules
 
 1. **The person's word wins.** Every answer, Sage and the downloads read the plots as people left them
-   (`photo_plots.found_plots`). Nothing reads the plots Ingabe found around this.
+   (`photo_plots.current_plots`). Nothing reads the plots Ingabe found around this.
 2. A person can move a plot's line to its true edge, take a plot off that is no field, and give it the farm's own name.
    Its crop is said as before (`field_checks`). Each can be taken back: what Ingabe found is never changed.
 3. A plot keeps its number whatever its line, so its crop and name stay with it. What is measured inside a line goes
@@ -43,8 +43,8 @@ not move the line of a field once it was kept, and could correct nothing in the 
 11. Who corrected a plot, and when, is kept with the correction and not sent to the screen.
 12. A correction starts no new paid survey (`drone_vision.survey_key`): the looks already paid for stay. What was said or
     seen of a plot counts only while the plot is on the map (`field_checks.of_plots`, `drone_vision.at_these`).
-13. In Fields every piece of land, found or outlined, opens the same card, from the list or from the land, with the
-    same things a person can put right. Taking a found plot off asks nothing first: one tap does it, and the message it
+13. In Fields every piece of land, found or outlined, stands in one list in the same kind of row, and opens the same
+    card, from the list or from the land, with the same things a person can put right. Taking a found plot off asks nothing first: one tap does it, and the message it
     leaves, or the list under the plots, puts it back. Removing a person's own field cannot be undone, so that asks.
 
 14. With every plot taken off, each question that is answered plot by plot says so, and Fields still puts them back

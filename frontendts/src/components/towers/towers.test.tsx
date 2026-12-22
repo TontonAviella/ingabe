@@ -795,6 +795,24 @@ describe('tower cards panel', () => {
     expect(map.flyTo).not.toHaveBeenCalled();
   });
 
+  it('open with the questions of the role saved on the account, and save another when it is picked', async () => {
+    serve([PHOTO]);
+    routes['GET /api/user/report-audience'] = () => ({ status: 200, body: { audience: 'technician', source: 'user' } });
+    routes['PUT /api/user/report-audience'] = (body) => ({ status: 200, body: { ...(body as object), source: 'user' } });
+    for (const role of ['technician', 'manager'])
+      routes[`GET ${CARDS}?audience=${role}`] = () => ({
+        status: 200,
+        body: { cards: [{ id: 'equipment', title: `What does the ${role} ask?`, status: 'ready', preview: '' }] },
+      });
+    mount(panel(layers));
+    await findText('What does the technician ask?');
+    click(await findButton('Manager'));
+    await findText('What does the manager ask?');
+    expect(calls.filter(({ method }) => method === 'PUT')).toEqual([
+      { method: 'PUT', url: '/api/user/report-audience', body: { audience: 'manager' } },
+    ]);
+  });
+
   it('"Check photos" opens the first photo the server lists', async () => {
     // Both photos have counted dishes; the second also has antennas marked and never found. The old client rule
     // (nothing waits and something is counted) said every photo was checked; the server lists the second one.
@@ -809,37 +827,6 @@ describe('tower cards panel', () => {
     click(await findButton(/Check photos/));
     await findText(/^Photo 2 of 2/);
     expect(byText(/Every photo/)).toBeNull();
-  });
-
-  it('a farm inspection (no tower cards: 404) shows its photos and marks only the parts the server lists', async () => {
-    // Agriculture: the server lists maize plants as the only part and has no tower cards there (tower_routes).
-    const { filename: _, ...photo } = PHOTO;
-    const empty: PartWork = {
-      marks: [],
-      lookalike_marks: [],
-      job: null,
-      suggestions: [],
-      reviewed: { kept: [], rejected: [], fixed: [], added: [] },
-      counted_by_you: null,
-      waiting: 0,
-    };
-    routes[`GET ${PHOTOS}`] = () => ({
-      status: 200,
-      body: { photos: [photo], parts: [{ id: 'maize_seedling', label: 'Maize plant', plural: 'maize plants' }] },
-    });
-    routes[`GET ${PHOTOS}/${SHA}/work`] = () => ({ status: 200, body: { parts: { maize_seedling: empty } } });
-    routes[`GET ${CARDS}?audience=owner`] = () => ({
-      status: 404,
-      body: { detail: 'The tower cards are for photo inspections in Telecom Towers projects' },
-    });
-    mount(panel(layers));
-    await findText('Photo checks');
-    expect(byText(/tower cards are for/)).toBeNull();
-    expect(byButton('Owner')).toBeNull();
-    click(await findButton(/Check photos/));
-    await findText(/^Photo 1 of 1/);
-    await findText('Mark maize plants', 'h2');
-    expect(byButton(/Microwave dish/)).toBeNull();
   });
 
   it('"Check photos" says the server\'s words when every photo is checked', async () => {

@@ -1288,7 +1288,7 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
         direction = "steady" if abs(moved) < STEADY else ("rose" if moved > 0 else "fell")
         how = {"steady": f"stayed about the same ({moved:+.2f})", "rose": f"rose by {moved:.2f}",
                "fell": f"fell by {abs(moved):.2f}"}[direction]
-        parts["change"] = (f"On the squares seen {_day_words(plants.change.now, today)}, NDVI {how} since "
+        parts["change"] = (f"On the squares seen {_day_words(plants.change.now, today)}, greenness {how} since "
                            f"{_day_words(plants.change.before, today)}.")
         short += f"; it {how} since {_day_words(plants.change.before, today)}"
     # the shares are the whole photo's, so they are said apart from the middle square's figure

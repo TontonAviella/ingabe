@@ -471,9 +471,8 @@ def test_bolts_are_never_scanned_and_scanned_bolt_boxes_are_not_shown(monkeypatc
         tower_inspection.DEFECT_PARTS)
 
 
-def test_a_farms_photos_are_never_scanned_for_a_crop_nobody_named(monkeypatch):
-    monkeypatch.setenv("OWN_DETECTORS", "1")
-    assert tower_inspection.scan_parts(tower_inspection.PARTS_BY_INDUSTRY["agriculture"]) == ()
+def test_nothing_is_marked_or_scanned_on_a_farms_photos():
+    assert tower_inspection.parts_for("agriculture") == ()
 
 
 def test_suggestions_below_the_measured_floor_are_not_shown_and_ids_keep_their_place():
@@ -521,7 +520,7 @@ class _Keys:
 def test_photos_too_large_to_scan_are_not_fetched_and_the_scan_does_not_start_again(monkeypatch):
     """A project with 172 photos of 85 megapixels was scanned without end: each round fetched all of them, refused
     all of them, and the page's next question started the next round (2026-12-16)."""
-    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("maize_seedling",))
+    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("tower_dish",))
     monkeypatch.setattr(tower_inspection, "_needs_scan", lambda record, part: True)
 
     async def record(*_):
@@ -543,7 +542,7 @@ def test_photos_too_large_to_scan_are_not_fetched_and_the_scan_does_not_start_ag
 
     async def visits():
         redis = _Keys()
-        ask = lambda: tower_inspection.ensure_scan(redis, None, "b", "P1", "u1", "L1", {}, [large], ["maize_seedling"])  # noqa: E731
+        ask = lambda: tower_inspection.ensure_scan(redis, None, "b", "P1", "u1", "L1", {}, [large], ["tower_dish"])  # noqa: E731
         assert await ask() is True
         await asyncio.gather(*tower_inspection._scans)
         assert [await ask() for _ in range(3)] == [False, False, False]  # the page stops asking
@@ -579,7 +578,7 @@ def test_progress_counts_only_the_photos_that_can_be_scanned(monkeypatch):
 
 
 def test_a_scan_that_stopped_halfway_starts_again_at_the_next_visit(monkeypatch):
-    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("maize_seedling",))
+    monkeypatch.setattr(tower_inspection, "scan_parts", lambda parts: ("tower_dish",))
 
     async def broken(*_):
         raise ConnectionError("storage is away")

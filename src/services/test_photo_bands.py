@@ -146,17 +146,16 @@ def test_multispectral_photo_is_measured_from_its_named_bands(tmp_path):
     assert look.health.ndre_mean == pytest.approx((3000 - 2000) / 5000, abs=1e-4)
     assert look.health.lowest is None  # a flat photo: no zone stands out
     assert not look.health.reflectance and not look.bands.picture  # raw 16-bit counts
-    for audience in ("farmer", "insurance", "agronomist", "scientist"):
-        message = drone_first_look.compose(look, audience)
-        assert "NDVI" in message and "no infrared" not in message
-        assert "no index number" in message and "0.67" not in message  # raw counts: no number is said
-    assert "bands 2 and 3" in drone_first_look.compose(look, "scientist")
+    message = drone_first_look.compose(look)
+    assert "NDVI" in message and "no infrared" not in message
+    assert "no index number" in message and "0.67" not in message  # raw counts: no number is said
+    assert (look.bands.green, look.bands.red) == (2, 3)
 
 
 def test_colour_photo_has_no_health_index(tmp_path):
     look = _look(_photo(tmp_path / "rgb.tif", None, [60, 90, 30], dtype="uint8"))
     assert look.bands == photo_bands.Bands() and look.health is None
-    assert "NDVI" not in drone_first_look.compose(look, "farmer")
+    assert "NDVI" not in drone_first_look.compose(look)
 
 
 def test_unnamed_multispectral_photo_is_not_measured(tmp_path):
@@ -183,7 +182,7 @@ def test_camera_card_states_the_measured_index(tmp_path):
     analysis = drone_cards.PhotoAnalysis(layer_id="Lbands", look=look, band_count=4, bounds=[30.0, -2.0, 30.001, -1.999],
                                          bare=bare, zones={"type": "FeatureCollection", "features": []})
     assert analysis.camera == "multispectral"  # four bands, but the file names a near-infrared one
-    answer = drone_cards.answer_card("learn_camera", analysis, "farmer", drone_cards.Here(photos=1))
+    answer = drone_cards.answer_card("learn_camera", analysis, drone_cards.Here(photos=1))
     assert "NDVI" in answer["what"] and "0.67" in answer["what"]
     assert {"label": "NDRE across the photo", "value": "0.20"} in answer["facts"]
     assert "not built yet" in answer["todo"]
@@ -257,7 +256,7 @@ def test_first_look_reads_a_stated_scale_like_the_field_measurement(tmp_path):
         ds.scales = [0.0001] * 4
     look = _look(path)
     assert look.health.reflectance is True and look.health.ndvi_mean == pytest.approx(0.8, abs=1e-3)
-    assert "0.80" in drone_first_look.compose(look, "farmer")  # the number is said: the file is on its stated scale
+    assert "0.80" in drone_first_look.compose(look)  # the number is said: the file is on its stated scale
 
 
 def test_a_camera_of_many_narrow_bands_is_not_chosen_for():

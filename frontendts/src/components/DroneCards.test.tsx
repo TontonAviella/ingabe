@@ -35,9 +35,6 @@ const PLOTS: GeoJSON.FeatureCollection = {
 const CARD = { id: 'plots', service: 4, service_name: 'Land', question: 'How many plots are there?', preview: '', status_label: 'Ready' };
 const DECK = {
   photo: { summary: '', layer_id: 'L1', name: PHOTO.name, place: null, area_ha: 2.9, bounds: BOUNDS },
-  audience: 'farmer',
-  audience_label: 'Farmer',
-  audiences: [{ id: 'farmer', label: 'Farmer' }],
   for_you: [{ ...CARD, status: 'ready' }],
   services: [{ id: 4, name: 'Land', cards: [{ ...CARD, status: 'ready' }] }],
   order: ['plots'],
@@ -58,7 +55,6 @@ const ANSWER = {
   overlay: { kind: 'plots', legend: 'Plots', geojson: PLOTS },
   terms: [],
   downloads: [],
-  choices: null,
   ask_sage: [],
   upload: null,
   field_check: null,
@@ -140,6 +136,17 @@ describe('an answer in the drawer', () => {
 });
 
 describe('the list of answers', () => {
+  // Roger, 22 Dec 2026, of "Written for" and "Plots from" at its end: do people need them?
+  it('holds questions and nothing to set', async () => {
+    mount(<Screen map={fakeMap().map} />);
+    const panel = () => document.querySelector('[data-tool=questions]');
+    await vi.waitFor(() => expect(byButton(/How many plots are there\?/)).not.toBeNull());
+    expect(panel()?.querySelectorAll('select, input')).toHaveLength(0);
+    expect(panel()?.textContent).not.toMatch(/written for|plots from/i);
+    // whose words they are in is the server's to know, from the account
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => /audience/.test(url))).toEqual([]);
+  });
+
   it("is as the reader left it after an answer: what the photo can't tell stays unfolded", async () => {
     const weeds = { ...CARD, id: 'weeds', question: 'Where are the weeds?', status: 'cant_tell' };
     const deck = {

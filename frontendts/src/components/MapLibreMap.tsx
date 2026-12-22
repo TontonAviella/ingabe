@@ -1966,19 +1966,20 @@ export default function MapLibreMap({
               offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
             />
           </ToolSlot>
-          <ToolSlot tool="questions">
-            <TowerCards
-              key={`towers-${mapInstanceId}`}
-              map={mapRef.current}
-              layers={mapData?.layers ?? []}
-              // on a farm the checks of single photos come with the places they were taken from, when Layers shows those
-              hiddenLayerIDs={farmProject ? hiddenLayerIDs : layersSwitchedOff}
-              historyOpen={mobileWorkspacePanel === 'history'}
-              chatsHidden={chatsHidden}
-              onAskSage={askSage}
-              sage={sageLink}
-            />
-          </ToolSlot>
+          {!farmProject && (
+            <ToolSlot tool="questions">
+              <TowerCards
+                key={`towers-${mapInstanceId}`}
+                map={mapRef.current}
+                layers={mapData?.layers ?? []}
+                hiddenLayerIDs={layersSwitchedOff}
+                historyOpen={mobileWorkspacePanel === 'history'}
+                chatsHidden={chatsHidden}
+                onAskSage={askSage}
+                sage={sageLink}
+              />
+            </ToolSlot>
+          )}
           <CloseLookBubbles
             key={`close-look-${mapInstanceId}`}
             map={mapRef.current}
@@ -2257,8 +2258,6 @@ export default function MapLibreMap({
               setConversationId(id);
             }}
             activeActions={activeActions}
-            // who the answers are written for is said once: with the photo's answers, where there is a photo
-            farmControls={farmProject && !photoOnMap}
             // the drawer has its own close button: a second one here would do the same thing
             onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
             busy={sageBusy}

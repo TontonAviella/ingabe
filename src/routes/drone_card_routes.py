@@ -43,11 +43,9 @@ from src.services import (
     photo_plots,
     place_readings,
     plot_corrections,
-    reader_roles,
     record_links,
     satellite_view,
 )
-from src.services.insurance_engine import resolve_audience
 from src.structures import async_read_conn, get_async_db_connection
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.tile_cache import tile_cache
@@ -88,16 +86,16 @@ async def _cog_url(s3: Any, metadata: dict[str, Any], seconds: int = 900) -> str
     return await photo_context.cog_url(s3, get_bucket_name(), metadata, seconds)
 
 
-async def _photo(layer: MapLayer, session: UserContext, audience: Optional[str], *,
-                 retry_plots: bool = False, seed: int = 0) -> tuple[Any, drone_cards.Here, str]:
+async def _photo(layer: MapLayer, session: UserContext, *, retry_plots: bool = False,
+                 seed: int = 0) -> tuple[Any, drone_cards.Here]:
     metadata = _photo_ready(layer)
     context = await photo_context.load(
         await get_async_s3_client(), get_bucket_name(), layer_id=layer.layer_id, name=layer.name, bounds=layer.bounds,
-        metadata=metadata, user_id=session.get_user_id(), org_id=session.get_org_id(), audience=audience,
+        metadata=metadata, user_id=session.get_user_id(), org_id=session.get_org_id(),
         retry_failed=retry_plots, seed=seed)
     if context is None:
         raise HTTPException(422, "Question cards need a colour photo, or a multispectral photo whose file names its bands")
-    return context.analysis, context.here, context.reader
+    return context.analysis, context.here
 
 
 SATELLITE_RETRY_MINUTES = 15  # a making that failed is not started again by the deck sooner than this
@@ -151,25 +149,23 @@ def _warm_place_readings(layer_id: str, centre: tuple[float, float], readings: p
 
 @router.get("/layer/{layer_id}/cards", operation_id="get_drone_cards")
 async def get_drone_cards(
-    audience: Optional[str] = None,
     seed: int = 0,
     layer: MapLayer = Depends(get_layer),
     session: UserContext = Depends(verify_session_required),
 ) -> dict[str, Any]:
-    """The questions for a drone photo: its summary, the cards to show first, and every card by service, worded for
-    the reader's role. Seed 0 gives the day's set (the same all day, new tomorrow); another seed ("Other questions")
-    another wording and mix. The season's moment, what changed since the reader last looked and what they opened
-    today order the cards (src/services/card_memory.py)."""
+    """The questions for a drone photo: its summary, the cards to show first, and every card by service. Seed 0 gives
+    the day's set (the same all day, new tomorrow); another seed another wording and mix. The season's moment, what
+    changed since the reader last looked and what they opened today order the cards (src/services/card_memory.py)."""
     reader_id = session.get_user_id() or "anonymous"
     seed = seed or card_memory.daily_seed(reader_id, layer.layer_id)
-    analysis, here, reader = await _photo(layer, session, audience, seed=seed)
+    analysis, here = await _photo(layer, session, seed=seed)
     here = dataclasses.replace(here, readings_job=_warm_place_readings(layer.layer_id, analysis.centre, here.readings))
     redis = get_async_redis()
     seen, before = await card_memory.recall(redis, reader_id, layer.layer_id)
     now = await asyncio.to_thread(drone_cards.statuses, analysis, here)
     here = dataclasses.replace(here, moment=crop_calendar.season_moment(), seen=seen,
                                changed=card_memory.changed(before, now))
-    deck = await asyncio.to_thread(drone_cards.build_deck, analysis, reader, here)
+    deck = await asyncio.to_thread(drone_cards.build_deck, analysis, here)
     await card_memory.remember_deck(redis, reader_id, layer.layer_id, now)
     _warm_satellite_view(layer)
     return deck
@@ -178,7 +174,6 @@ async def get_drone_cards(
 @router.get("/layer/{layer_id}/cards/{card_id}", operation_id="get_drone_card_answer")
 async def get_drone_card_answer(
     card_id: str,
-    audience: Optional[str] = None,
     seed: int = 0,
     layer: MapLayer = Depends(get_layer),
     session: UserContext = Depends(verify_session_required),
@@ -186,7 +181,7 @@ async def get_drone_card_answer(
     """One card's answer: what and where, why it matters, what to do, how sure, and the outline to draw."""
     reader_id = session.get_user_id() or "anonymous"
     seed = seed or card_memory.daily_seed(reader_id, layer.layer_id)  # the same wording as the day's deck
-    analysis, here, reader = await _photo(layer, session, audience, retry_plots=True, seed=seed)
+    analysis, here = await _photo(layer, session, retry_plots=True, seed=seed)
     spot_plots = drone_cards.plots_to_measure_spots(card_id, here)
     if spot_plots and here.plots is not None:
         metadata = _photo_ready(layer)
@@ -203,7 +198,7 @@ async def get_drone_card_answer(
         _warm_satellite_view(layer, asked=True)
         here = dataclasses.replace(here, satellite_job=background_jobs.status(photo_context.satellite_job_key(layer.layer_id)))
     try:
-        answer = await asyncio.to_thread(drone_cards.answer_card, card_id, analysis, reader, here)
+        answer = await asyncio.to_thread(drone_cards.answer_card, card_id, analysis, here)
     except KeyError:
         raise HTTPException(404, f"No card {card_id}") from None
     await card_memory.remember_opened(get_async_redis(), reader_id, layer.layer_id, card_id, answer.get("status"))
@@ -245,10 +240,7 @@ async def record_drone_photo_question(
 ) -> dict[str, Any]:
     """A question the reader asked Sage about this photo, kept to learn what people ask (asked_questions): read by
     the model after the reply is sent."""
-    user_id, org_id = session.get_user_id(), session.get_org_id()
-    async with async_read_conn("drone_cards.asked_role", user_id=user_id) as conn:
-        role = await reader_roles.role_in(conn, "agriculture", None, user_id, org_id)
-    asked_id = await asked_questions.record(user_id=user_id, org_id=org_id, industry="agriculture", role=role,
+    asked_id = await asked_questions.record(user_id=session.get_user_id(), org_id=session.get_org_id(), industry="agriculture",
                                             layer_id=layer.layer_id, question=body.question)
     if asked_id is not None:
         background.add_task(asked_questions.learn, asked_id)
@@ -265,40 +257,6 @@ async def get_drone_photo_questions_others_asked(
     return {"questions": await asked_questions.offered("agriculture", reader, layer.layer_id)}
 
 
-class PlotSource(BaseModel):
-    source: str  # "found" for the plots Ingabe finds in the photo, or the layer id of the reader's plot map
-
-
-@router.put("/layer/{layer_id}/plots/source", operation_id="choose_drone_plot_source")
-async def choose_drone_plot_source(
-    choice: PlotSource,
-    layer: MapLayer = Depends(edit_layer),
-    session: UserContext = Depends(verify_session_required),
-) -> dict[str, str]:
-    """Use the reader's own plot map for this photo's plots, or go back to the plots Ingabe found."""
-    metadata = _photo_ready(layer)
-    s3 = await get_async_s3_client()
-    fields = await photo_plots.outlined_fields(s3, get_bucket_name(), layer.layer_id, metadata)
-    if choice.source == photo_plots.FOUND and fields is None:
-        sql, args = "UPDATE map_layers SET metadata = metadata - $2::text WHERE layer_id = $1", (layer.layer_id, photo_plots.PLOT_MAP_KEY)
-    else:
-        # With outlined fields on the photo the choice is kept, "found" too: it says the reader chose.
-        maps = [fields] if fields else []
-        if choice.source not in (photo_plots.FOUND, photo_plots.FIELDS):
-            if not layer.bounds:
-                raise HTTPException(409, "The photo's outline is not known yet")
-            async with async_read_conn("drone_plot_maps", user_id=session.get_user_id()) as conn:
-                maps += await photo_plots.plot_maps(conn, layer.layer_id, list(layer.bounds))
-        if choice.source != photo_plots.FOUND and choice.source not in {m.layer_id for m, _ in maps}:
-            raise HTTPException(400, "Choose a map of polygons in this project that covers the photo")
-        sql = ("UPDATE map_layers SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object($2::text, $3::text) "
-               "WHERE layer_id = $1")
-        args = (layer.layer_id, photo_plots.PLOT_MAP_KEY, choice.source)
-    async with get_async_db_connection() as conn:
-        await conn.execute(sql, *args)
-    return {"layer_id": layer.layer_id, "source": choice.source}
-
-
 @router.get("/layer/{layer_id}/plots/{number}/picture.jpg", operation_id="drone_plot_picture")
 async def drone_plot_picture(
     number: int,
@@ -308,8 +266,7 @@ async def drone_plot_picture(
     """The picture of one plot that the vision model is shown: the plot outlined in white, a few metres around it."""
     metadata = _photo_ready(layer)
     s3 = await get_async_s3_client()
-    plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, layer.bounds, metadata,
-                                            session.get_user_id(), await _cog_url(s3, metadata))
+    plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, metadata, await _cog_url(s3, metadata))
     feature = next((f for f in (plots.geojson["features"] if plots else []) if f["properties"]["number"] == number), None)
     if feature is None:
         raise HTTPException(404, f"No plot {number} on this photo")
@@ -372,7 +329,7 @@ async def start_field_close_look(layer: MapLayer = Depends(edit_layer),
     project_id = await _project_of(layer, user_id)
     if (await _look_kept(s3, _cog_key(metadata), project_id))[0] is None:
         url = await _cog_url(s3, metadata, _LONG_URL_SECONDS)
-        plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, layer.bounds, metadata, user_id, url)
+        plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, metadata, url)
         said = (field_checks.said_of(await field_checks.of_plots(
             s3, get_bucket_name(), project_id, photo_plots.photo_key(metadata), plots, layer.layer_id)) if plots else {})
         crops = sorted(set(said.values()))
@@ -489,8 +446,7 @@ async def check_drone_plot(
     reference square for later surveys."""
     metadata = _photo_ready(layer)
     s3 = await get_async_s3_client()
-    plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, layer.bounds, metadata,
-                                            session.get_user_id(), await _cog_url(s3, metadata))
+    plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, metadata, await _cog_url(s3, metadata))
     feature = next((f for f in (plots.geojson["features"] if plots else []) if f["properties"]["number"] == number), None)
     if feature is None:
         raise HTTPException(404, f"No plot {number} on this photo")
@@ -680,8 +636,7 @@ async def download_drone_plots(
         raise HTTPException(404, "Plots download as xlsx, zip (Shapefile) or geojson")
     metadata = _photo_ready(layer)
     s3 = await get_async_s3_client()
-    plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, layer.bounds, metadata,
-                                            session.get_user_id(), await _cog_url(s3, metadata))
+    plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, metadata, await _cog_url(s3, metadata))
     if plots is None:
         raise HTTPException(409, "The plots of this photo are not found yet")
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", layer.name or layer.layer_id).strip("_")[:60] + "_plots"

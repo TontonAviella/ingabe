@@ -1013,7 +1013,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
     from datetime import date as _date_cls
 
     try:
-        from src.services.insurance_engine import compute_insurance_intelligence, resolve_audience
+        from src.services.insurance_engine import compute_insurance_intelligence
 
         compare_level = ctx.arguments.get("compare_level")
         # Who the report's Brain page belongs to; a turn without a user
@@ -1027,7 +1027,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
             sector=ctx.arguments.get("sector"),
             cell=ctx.arguments.get("cell"),
             village=ctx.arguments.get("village"),
-            audience=await resolve_audience(ctx.conn, ctx.arguments.get("audience"), ctx.user_id, ctx.partner_id),
+            audience=ctx.arguments.get("audience"),
             compare_level=compare_level,
             owner_uuid=owner,
         )

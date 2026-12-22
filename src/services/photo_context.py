@@ -33,7 +33,6 @@ from src.services import (
     photo_plots,
     place_readings,
     plant_finder,
-    reader_roles,
     satellite_view,
 )
 from src.services.remote_cog_layer import validate_remote_cog_bounds
@@ -121,7 +120,6 @@ SELECT DISTINCT s.project_id FROM ({SHOWN_MAPS_SQL}) s
 class PhotoContext:
     analysis: drone_cards.PhotoAnalysis
     here: drone_cards.Here
-    reader: str  # the reader's role (reader_roles): the questions are worded for it, the answers in its voice
 
 
 def is_photo_ready(metadata: dict[str, Any]) -> bool:
@@ -379,8 +377,8 @@ async def plot_looks(s3: Any, bucket: str, metadata: dict[str, Any], plots: dron
 
 
 async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, metadata: dict[str, Any],
-               user_id: str, org_id: Optional[str], audience: Optional[str], start_jobs: bool = True,
-               retry_failed: bool = False, seed: int = 0) -> Optional[PhotoContext]:
+               user_id: str, org_id: Optional[str], start_jobs: bool = True, retry_failed: bool = False,
+               seed: int = 0) -> Optional[PhotoContext]:
     """The photo's context, or None when it is not a colour photo the cards can read."""
     url = await cog_url(s3, bucket, metadata)
     row = {"layer_id": layer_id, "name": name, "bounds": bounds, "metadata": metadata}
@@ -390,8 +388,6 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
             return None
         west, south, east, north = analysis.bounds
         photos_here = await conn.fetchval(_PHOTOS_HERE_SQL, layer_id, west, south, east, north)
-        reader = await reader_roles.role_in(conn, "agriculture", audience, user_id, org_id)
-        maps = await photo_plots.plot_sources(conn, s3, bucket, layer_id, analysis.bounds, metadata)
         project_id = await project_of(conn, layer_id)
         thermal_photos: list[dict[str, Any]] = []
         try:
@@ -404,15 +400,11 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
         except Exception:  # the cards still answer, each field on this photo alone
             logger.exception("photo context: the other flights of layer %s's place could not be listed", layer_id)
     records = await farm_records.load_records(s3, bucket, project_id) if project_id else []
-    plots, plot_map, map_error = await photo_plots.plots_from_chosen_map(
-        s3, bucket, layer_id, metadata, user_id, url, maps)
     # Finding plots, fingerprints and looks all need a true-colour picture; a photo without one starts none of them.
     start_jobs = start_jobs and analysis.look.bands.picture
-    plot_job = None
-    if plots is None:
-        plots, plot_job = await _found_plots(s3, bucket, metadata, start=start_jobs, retry_failed=retry_failed)
-        if plots is not None:
-            plots = await photo_plots.found_plots(s3, bucket, layer_id, metadata, url, plots)
+    plots, plot_job = await _found_plots(s3, bucket, metadata, start=start_jobs, retry_failed=retry_failed)
+    if plots is not None:
+        plots = await photo_plots.current_plots(s3, bucket, layer_id, metadata, url, plots)
     looks = (await plot_looks(s3, bucket, metadata, plots, project_id, place=analysis.look.place,
                               scope=drone_vision.reference_scope(org_id, user_id), start=start_jobs,
                               retry_failed=retry_failed, layer_id=layer_id)
@@ -467,10 +459,7 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
                                                 record_links.by_field(linked), health, flights, this_photo,
                                                 await satellite_of_fields(bounds, plots.geojson["features"]),
                                                 {n: field_checks.said(crops) for n, crops in looks.crops_named.items()})
-            of_outlined = field_facts.outlined(plots)
-            zoned = [(f["properties"]["number"],
-                      field_facts.name_of(f["properties"], of_outlined),
-                      health[field_health.key_of(f["geometry"])])
+            zoned = [(f["properties"]["number"], field_facts.name_of(f["properties"]), health[field_health.key_of(f["geometry"])])
                      for f in plots.geojson["features"] if field_health.key_of(f["geometry"]) in health]
             if any(h.zones is not None for _, _, h in zoned):
                 zones = {"geojson": field_health.zone_features(zoned),
@@ -495,11 +484,10 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
     here = drone_cards.Here(satellite=satellite, satellite_job=background_jobs.status(satellite_job_key(layer_id)),
                             readings=readings, readings_job=background_jobs.status(readings_job_key(layer_id)),
                             zones=zones, fields=tuple(fields), photos=max(1, int(photos_here or 0)), plots=plots, plot_job=plot_job,
-                            plot_maps=tuple(m for m, _ in maps), plot_map=plot_map, plot_map_error=map_error,
                             survey=looks.survey, survey_job=looks.survey_job,
                             vision_looks=drone_vision.survey_enabled(), seed=seed,
                             records=tuple(records), linked=tuple(linked), checked=looks.checked,
                             crops_named=looks.crops_named, record=looks.record,
                             picture_record=looks.picture_record, fingerprinted=looks.fingerprinted,
                             fingerprint_job=looks.fingerprint_job, count_job=count_job)
-    return PhotoContext(analysis=analysis, here=here, reader=reader)
+    return PhotoContext(analysis=analysis, here=here)

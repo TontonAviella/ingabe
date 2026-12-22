@@ -237,7 +237,7 @@ async def test_cards_and_first_look_are_for_agriculture_projects_only():
     with pytest.raises(HTTPException):  # a layer on no map at all: unknown industry, no crop cards (R1-17)
         await _agriculture_project(SimpleNamespace(layer_id=f"L{RUN_TAG}orph"[:12]))
     # The first look stops before it even looks for the photo.
-    assert await post_first_look(grid_layer, grid_map, owner, None, conversation_id=0, wait_s=0) is None
+    assert await post_first_look(grid_layer, grid_map, owner, conversation_id=0, wait_s=0) is None
 
 
 # --- Brain notes ----------------------------------------------------------------------------------------------------

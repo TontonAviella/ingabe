@@ -37,13 +37,14 @@ interface Plot {
 
 /** The server's side of it (src/services/plot_corrections.py, drone_cards._field_outlines): the plots as people left them,
  * a field of the reader's own among them, and what was sent. */
-function fakeServer({ ownMap = false, inPieces = false } = {}) {
+function fakeServer({ inPieces = false, more = 0 } = {}) {
   const answers: { no: string | null } = { no: null }; // set: every change is refused with these words
   const plots = new Map<number, Plot>([
     [1, { ring: box(30) }],
     [2, { ring: box(30.2), rest: inPieces ? box(30.6) : undefined }],
     [10_001, { ring: box(30.4), field: 1 }],
   ]);
+  for (let number = 3; number < 3 + more; number++) plots.set(number, { ring: box(31 + number) });
   const off = new Map<number, Plot>();
   const sent: [string, unknown][] = [];
   const CROPS = [
@@ -60,7 +61,7 @@ function fakeServer({ ownMap = false, inPieces = false } = {}) {
     preview: '',
     status: 'ready',
     status_label: 'Ready',
-    what: `${plots.size - 1} plots Ingabe found and 1 field outlined by hand.`,
+    what: `${plots.size} plots: 0.60 ha of the 2.9 ha in this photo.`,
     why: '',
     todo: '',
     how_sure: { level: 'medium', label: 'Medium', bars: 2, because: [], surer: null },
@@ -105,38 +106,27 @@ function fakeServer({ ownMap = false, inPieces = false } = {}) {
         size_note: plot.moved ? 'Line drawn by hand' : null,
       })),
     },
-    put_right: ownMap
-      ? null
-      : {
-          href: '/api/layer/L1/plots/{number}',
-          lines: true,
-          crops: CROPS,
-          most_crops: 3,
-          counted_by_itself: true,
-          counting: false,
-          taken_off: [...off.keys()].map((number) => ({ number, name: `Plot ${number}` })),
-        },
+    put_right: {
+      href: '/api/layer/L1/plots/{number}',
+      lines: true,
+      crops: CROPS,
+      most_crops: 3,
+      counted_by_itself: true,
+      counting: false,
+      taken_off: [...off.keys()].map((number) => ({ number, name: `Plot ${number}` })),
+    },
     terms: [],
     downloads: [],
-    choices: null,
     ask_sage: [],
     upload: null,
     field_check: null,
   });
   const deck = {
     photo: { summary: '', layer_id: 'L1', name: PHOTO.name, place: null, area_ha: 2.9, bounds: [30, -2, 31, -1] },
-    audience: 'farmer',
-    audience_label: 'Farmer',
-    audiences: [{ id: 'farmer', label: 'Farmer' }],
     for_you: [],
     services: [],
     order: [],
     later: [],
-    choices: {
-      label: 'Plots from',
-      href: '',
-      options: [{ id: 'found', label: ownMap ? 'Cooperative blocks' : 'Found by Ingabe', detail: '', selected: true }],
-    },
     ask_sage: [],
     seed: 0,
   };
@@ -291,7 +281,7 @@ describe('the plots Ingabe found, in Fields', () => {
     const m = fakeMap();
     const told: (string | undefined)[] = [];
     mount(<Screen map={m.map} onPlotPicked={(plot) => told.push(plot?.name)} />);
-    // the reader's own field is among the plots, but its place is "Outlined by hand", which lists and draws it
+    // the reader's own field is among the plots, but its own panel (FieldTaps) lists and draws it, above these
     await vi.waitFor(() => expect(m.plots()).toEqual([1, 2]));
     expect(byButton(/^Plot 1/)).not.toBeNull();
     expect(byButton(/^Field 1/)).toBeNull();
@@ -514,12 +504,20 @@ describe('the plots Ingabe found, in Fields', () => {
     expect(other.plots()).toEqual([]);
   });
 
-  it("of the reader's own map are shown as that map has them", async () => {
-    fakeServer({ ownMap: true });
-    const m = fakeMap();
-    mount(<Screen map={m.map} />);
-    click(await findButton(/^Plot 1/));
-    await vi.waitFor(() => expect(title()).toBe('Plot 1'));
-    for (const put of ['What grows here?', 'Move its line', 'Name it', 'Not a field']) expect(byButton(put)).toBeNull();
+  // Roger, 22 Dec 2026: "Plots from whether Ingabe or someone else don't matter and it needs to be gone"
+  it('are listed as the land they are, with no word of who drew them and nothing to choose', async () => {
+    fakeServer({ more: 14 });
+    mount(<Screen map={fakeMap().map} />);
+    await findButton(/^Plot 1/);
+    const fields = document.querySelector('[data-tool=fields]') as HTMLElement;
+    expect(fields.textContent).toContain('17 plots: 0.60 ha of the 2.9 ha in this photo.'); // every plot, the reader's field too
+    expect(fields.querySelector('select, h3')).toBeNull();
+    expect(fields.textContent).not.toMatch(/Ingabe|by hand|Plots from/);
+    // a long list is cut, and the button says how much is behind it
+    expect(byButton(/^Plot 13/)).toBeNull();
+    click(await findButton('Show 4 more'));
+    await findButton(/^Plot 16/);
+    click(await findButton('Show fewer'));
+    await vi.waitFor(() => expect(byButton(/^Plot 16/)).toBeNull());
   });
 });

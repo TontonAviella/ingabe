@@ -31,7 +31,6 @@ import { dark } from 'react-syntax-highlighter/dist/esm/styles/hljs';
 import remarkGfm from 'remark-gfm';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { ToolSlot, useInDrawer } from '@/components/MapDrawer';
-import { ReportAudienceSelect } from '@/components/ReportAudienceSelect';
 import { Answer, AnswerRating, Sources } from '@/components/SageReply';
 import { Trouble } from '@/components/Trouble';
 import type { AskSage } from '@/lib/cardAnswer';
@@ -204,7 +203,6 @@ interface VersionVisualizationProps {
   setConversationId: (conversationId: number | null) => void;
   activeActions: EphemeralAction[];
   conversationsEnabled?: boolean;
-  farmControls?: boolean; // the report-view selector; agriculture projects only
   /** Hide the panel so the map has the whole width (wide screens; the map shows a "Chats" button to bring it back). */
   onClose?: () => void;
   /** The one drawer, where this panel is Sage's whole side: what Sage is doing now (SageLive), shown at the end of
@@ -246,7 +244,6 @@ export default function VersionVisualization({
   setConversationId,
   activeActions,
   conversationsEnabled = true,
-  farmControls = true,
   onClose,
   live,
   busy = false,
@@ -640,12 +637,6 @@ export default function VersionVisualization({
                   {recentChats}
                 </div>
               )}
-              {/* Farmer, insurer, agronomist, scientist: report views for agriculture projects only (audit R1-28). */}
-              {farmControls && (
-                <div className="mt-auto">
-                  <ReportAudienceSelect label="Written for" compact />
-                </div>
-              )}
             </div>
           ) : (
             <>
@@ -691,8 +682,6 @@ export default function VersionVisualization({
               {onClose && <CloseButton onClose={onClose} />}
             </div>
             {searchChats}
-            {/* Farmer, insurer, agronomist, scientist: report views for agriculture projects only (audit R1-28). */}
-            {farmControls && <ReportAudienceSelect label="Answers written for" compact />}
           </div>
           <div className="px-5 pt-3 pb-1.5 text-[12px] font-semibold text-fg-subtle">Recents</div>
           {recentChats}

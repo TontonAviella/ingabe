@@ -95,7 +95,7 @@ async def _context(row: dict[str, Any], meta: IngabeToolCallMetaArgs) -> Optiona
     return await photo_context.load(
         await get_async_s3_client(), get_bucket_name(), layer_id=row["layer_id"], name=row["name"],
         bounds=list(row["bounds"]) if row["bounds"] else None, metadata=row["metadata"], user_id=meta.user_uuid,
-        org_id=meta.session.get_org_id() if meta.session is not None else None, audience=None, start_jobs=False)
+        org_id=meta.session.get_org_id() if meta.session is not None else None, start_jobs=False)
 
 
 def _size_told(area_ha: float) -> str:
@@ -156,7 +156,7 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
     cards = FINDING_CARDS + (RECORD_CARDS if here.records else ())
 
     def finding(card_id: str) -> dict[str, Any]:
-        answer = drone_cards.answer_card(card_id, analysis, "farmer", here)
+        answer = drone_cards.answer_card(card_id, analysis, here)
         return {"question": answer["question"], "status": answer["status_label"], "answer": answer["what"],
                 "how_sure": answer["how_sure"]["label"], "because": answer["how_sure"]["because"][:3]}
 
@@ -229,12 +229,12 @@ async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
                             here: drone_cards.Here) -> Optional[list[str]]:
     """The fields the person outlined, one line each as every surface says them, when they are not among the cards'
     plots (else `fields` already holds them). None when they outlined none. Never fails the answer."""
-    if field_facts.outlined(here.plots) or (here.plots is not None and here.plots.yours):
+    if here.plots is not None and here.plots.yours:
         return None
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         metadata = row["metadata"]
-        own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata, meta.user_uuid,
+        own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata,
                                                await photo_context.cog_url(s3, bucket, metadata))
         if own is None:
             return None
@@ -280,15 +280,13 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     s3, bucket = await get_async_s3_client(), get_bucket_name()
     metadata = row["metadata"]
     url = await photo_context.cog_url(s3, bucket, metadata)
-    own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata, meta.user_uuid, url)
+    own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata, url)
     if args.outlined_field:
         if own is None:
             return {"status": "error", "error": "The person has outlined no field on this photo; ask which plot they mean."}
         plots = own
     else:
-        plots = await photo_plots.current_plots(s3, bucket, row["layer_id"],
-                                                list(row["bounds"]) if row["bounds"] else None, metadata,
-                                                meta.user_uuid, url)
+        plots = await photo_plots.current_plots(s3, bucket, row["layer_id"], metadata, url)
     if plots is None:
         return {"status": "error", "error": "The plots of this photo are not found yet; open Answers on the map first."}
     feature = next((f for f in plots.geojson["features"] if f["properties"]["number"] == args.plot_number), None)

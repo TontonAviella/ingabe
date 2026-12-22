@@ -22,7 +22,6 @@ import { FoundLand, notOwn, onLand } from '@/components/FoundLand';
 import { ToolSlot, useActiveTool, useCardPlace, useInDrawer, useOpenTool } from '@/components/MapDrawer';
 import { PhotoBandsForm } from '@/components/PhotoBands';
 import { BY_PLANTS, PlotList } from '@/components/PlotList';
-import { useReaderRole } from '@/components/ReportAudienceSelect';
 import { Trouble } from '@/components/Trouble';
 import { ANSWER_FILL, ANSWER_SOURCE, ANSWER_SPOTS, useAnswerPlots } from '@/hooks/useAnswerPlots';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
@@ -32,7 +31,6 @@ import {
   type DroneDeck,
   useAddFarmRecord,
   useCheckPlot,
-  useChoosePlotSource,
   useDroneCardAnswer,
   useDroneDeck,
   useRemoveFarmRecord,
@@ -394,43 +392,6 @@ function FieldCheck({
   );
 }
 
-// Where the plots come from, as the server names it: found on the photo, or the reader's own outlined fields.
-const FOUND = 'found';
-const OWN_FIELDS = 'outlined-fields';
-
-const PICK = 'min-h-9 min-w-0 flex-1 cursor-pointer rounded-[10px] border border-line bg-raised px-2 text-[13px] font-semibold text-fg';
-
-/** Where the plots come from, when there is more than one source: on the list of questions and on every plot answer,
- * since with one field outlined all of them are about that field alone. */
-function Choices({ layerId, choices }: { layerId: string; choices: NonNullable<DroneCardAnswer['choices']> }) {
-  const mayEdit = useMayEdit();
-  const choose = useChoosePlotSource(layerId);
-  const chosen = choices.options.find((option) => option.selected);
-  if (!mayEdit) return null; // it is chosen for everyone who opens the map
-  return (
-    <div className="flex flex-col gap-1">
-      <label className="flex items-center gap-3 text-[13px] text-fg-muted">
-        <span className="w-[5.5rem] shrink-0">{choices.label}</span>
-        <select
-          className={PICK}
-          value={choose.isPending ? choose.variables.source : chosen?.id}
-          disabled={choose.isPending}
-          onChange={(e) => choose.mutate({ href: choices.href, source: e.target.value })}
-        >
-          {choices.options.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-        {choose.isPending && <LoaderCircle className="size-4 shrink-0 animate-spin text-caramel" aria-label="Changing the plots" />}
-      </label>
-      {chosen?.detail && <span className="pl-[6.25rem] text-[12px] text-fg-muted">{chosen.detail}</span>}
-      {choose.error && <Trouble>{choose.error.message}</Trouble>}
-    </div>
-  );
-}
-
 function AnswerView({
   answer,
   plots,
@@ -499,11 +460,6 @@ function AnswerView({
           <span className="inline-block h-3 w-4 rounded-[3px] border border-fg" style={{ background: SPOT_COLOUR }} />
           {answer.overlay.spots_legend}
         </span>
-      )}
-
-      {/* said on an answer only when it is not about the plots Ingabe found; the choice itself is at the end of the list */}
-      {answer.choices?.options.some((option) => option.selected && option.id !== FOUND) && (
-        <Choices layerId={layerId} choices={answer.choices} />
       )}
 
       <AnswerBody answer={answer} onGoTo={onGoTo}>
@@ -600,7 +556,6 @@ function DeckView({
   layerId,
   unfolded,
   onPickPhoto,
-  onPickAudience,
   onOpen,
   onUnfold,
   onAskSage,
@@ -613,7 +568,6 @@ function DeckView({
   /** Whether what the photo can't tell is unfolded. */
   unfolded: boolean;
   onPickPhoto: (id: string) => void;
-  onPickAudience: (id: string) => void;
   onOpen: (id: string) => void;
   onUnfold: (unfolded: boolean) => void;
   onAskSage: (prompt: string) => void;
@@ -656,20 +610,6 @@ function DeckView({
       </div>
 
       {later.length > 0 && <CantTell groups={later} unfolded={unfolded} onOpen={onOpen} onUnfold={onUnfold} />}
-
-      <div className="flex flex-col gap-2 border-t border-line pt-4">
-        <label className="flex items-center gap-3 text-[13px] text-fg-muted">
-          <span className="w-[5.5rem] shrink-0">Written for</span>
-          <select className={PICK} value={deck.audience} onChange={(e) => onPickAudience(e.target.value)}>
-            {deck.audiences.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {deck.choices && <Choices layerId={layerId} choices={deck.choices} />}
-      </div>
 
       {!inDrawer && (
         <>
@@ -858,12 +798,10 @@ export function DroneCards({
 }) {
   const openTool = useOpenTool();
   const inFields = useActiveTool() === 'fields';
-  const reader = useReaderRole();
   const photos = useMemo(() => layers.filter((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id)), [layers, hiddenLayerIDs]);
   const [layerId, setLayerId] = useState<string | null>(null);
-  const [audience, setAudience] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<string | null>(null);
-  // What the reader unfolded stays so when they come back from a card: "What this photo can't tell", "All 17 plots".
+  // What the reader unfolded stays so when they come back from a card: "What this photo can't tell", every plot.
   const [unfolded, setUnfolded] = useState(false);
   const [allPlots, setAllPlots] = useState(false);
   useCardPlace('questions', openCard);
@@ -877,18 +815,13 @@ export function DroneCards({
     }
   }, [photos, layerId]);
 
-  const deck = useDroneDeck(layerId, audience, 0); // 0: the server picks the day's wording
+  const deck = useDroneDeck(layerId, 0); // 0: the server picks the day's wording
   // The answer is asked with the deck's own seed, so its question reads the same.
-  const answer = useDroneCardAnswer(layerId, openCard, audience, deck.data?.seed ?? 0);
+  const answer = useDroneCardAnswer(layerId, openCard, deck.data?.seed ?? 0);
   // In Fields every plot found is on the land and in the list there, instead of the answer that is open. Nothing draws
   // itself unasked: they come with the drawer and go with it.
-  const source = deck.data?.choices?.options.find((option) => option.selected);
-  const found = useDroneCardAnswer(
-    layerId,
-    inFields && deck.data && fieldAtWork !== 'line' && source?.id !== OWN_FIELDS ? 'field_outlines' : null,
-    audience,
-    deck.data?.seed ?? 0,
-  ).data;
+  const showsPlots = inFields && deck.data && fieldAtWork !== 'line';
+  const found = useDroneCardAnswer(layerId, showsPlots ? 'field_outlines' : null, deck.data?.seed ?? 0).data;
   // The plot whose card is open there, and whether its line is being moved.
   const [plot, setPlot] = useState<{ number: number | null; moving: boolean }>({ number: null, moving: false });
   const pickPlot = useCallback((number: number | null) => setPlot({ number, moving: false }), []);
@@ -981,7 +914,6 @@ export function DroneCards({
             map={map}
             layerId={layerId}
             found={found}
-            title={source?.label ?? 'Found by Ingabe'}
             all={allPlots}
             onAll={setAllPlots}
             lit={plots.lit}
@@ -1024,10 +956,6 @@ export function DroneCards({
             onPickPhoto={(id) => {
               setLayerId(id);
               setOpenCard(null);
-            }}
-            onPickAudience={(role) => {
-              setAudience(role);
-              reader.save.mutate(role); // the role sticks: on the next photo, visit and in Sage's reports
             }}
             unfolded={unfolded}
             onOpen={setOpenCard}

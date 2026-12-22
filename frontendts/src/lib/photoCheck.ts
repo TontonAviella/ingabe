@@ -11,7 +11,6 @@ export const PART_COLOR: Record<TowerPart, string> = {
   tower_antenna: '#8FD3FF',
   tower_radio_unit: '#FFB35C',
   tower_dish: '#FF8FB4',
-  maize_seedling: '#F2C14E',
   tower_bolt_missing: '#FF8FB4',
   tower_bolt_loose: '#FFB35C',
 };

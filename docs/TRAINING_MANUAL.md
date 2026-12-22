@@ -108,10 +108,10 @@ The **rail** is at the left; on a phone it runs along the bottom. Each name on i
 The map's name (click it to change it), the place it lies in, and **Share**: who else may look at this map or work on it. Someone who may only look sees the answers, the fields and the layers, without the buttons that change them.
 
 ### Answers
-Questions people ask of a farm, each with its answer in one line. Click one to read more; where there is something to see, it is drawn on the land. What the photo cannot tell comes after them, once for each reason. **Written for** sets the reader: farmer, insurer, agronomist or scientist.
+Questions people ask of a farm, each with its answer in one line. Click one to read more; where there is something to see, it is drawn on the land. What the photo cannot tell comes after them, once for each reason. The words are the same for everybody; a hard word is explained at the end of the answer that uses it.
 
 ### Fields
-The plots Ingabe found on the photo and the fields outlined by hand. While Fields is open they are drawn on the land. Click one, in the list or on the map, to open its card.
+Every plot on the photo, in one list, with its size and what is known of it. While Fields is open they are drawn on the land. Click one, in the list or on the map, to open its card.
 
 Ingabe does not see everything a person on the ground knows, so you can put each one right:
 
@@ -205,7 +205,7 @@ Ask Sage in plain language. It finds the right data, runs the analysis, adds lay
 
 ### Tips
 - **Name the place, or select it on the map.** Sector and cell names repeat in different districts; add the district (*"Busasamana in Nyanza"*).
-- **Ask for your view.** Insurance reports can be written for a farmer, an insurer, an agronomist or a scientist: *"explain it for a farmer"*. Without that, Sage uses your team's usual view.
+- **Say who a report is for.** An insurance report can be written for a farmer, an insurer, an agronomist or a scientist: *"write it for a farmer"*.
 - **Ask where a number comes from.** Sage names its data source and you can ask for the date of the data.
 - **Some things Sage cannot do:** count buildings on the background picture, identify which crop is growing, or draw buffers and clip layers. Ask it what it can do instead.
 

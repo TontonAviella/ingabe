@@ -62,9 +62,9 @@ def name(number: int, of_outlined: bool, own: Optional[str] = None) -> str:
 
 
 def own_name(props: dict[str, Any]) -> Optional[str]:
-    """The reader's own name for a plot: from their map ("name"), or given to it here ("field_name", laid over the plots
-    when read: photo_plots, plot_corrections)."""
-    return props.get("name") or props.get("field_name")
+    """The name a person gave a field or a plot ("field_name", laid over it when read: photo_plots, plot_corrections,
+    record_links)."""
+    return props.get("field_name")
 
 
 def name_of(props: dict[str, Any], of_outlined: bool = False) -> str:
@@ -188,7 +188,8 @@ class FieldFacts:
 def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
     """What a plot's or a field's card shows, in the words every surface uses. `crops`: the ids of the crops a person
     named in it."""
-    return {"name": facts.name, "area_said": facts.area_said, "plants_said": facts.plants_said, "no_number": facts.no_number,
+    return {"name": facts.name, "more": known(facts), "area_said": facts.area_said, "plants_said": facts.plants_said,
+            "no_number": facts.no_number,
             "crops_said": facts.crops_said, "crops": list(crops), "checked_said": facts.checked_said,
             "health_said": facts.health_said,
             "health_note": field_health.health_note(facts.health_from) if facts.health_said else None,

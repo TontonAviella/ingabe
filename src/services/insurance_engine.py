@@ -29,7 +29,6 @@ from src.services import deafrica_stac
 from src.services import et_normals
 from src.services import forecast_openmeteo
 from src.services import land_surface_temperature
-from src.services import reader_roles
 from src.services.land_surface_temperature import heat_lines
 from src.services import wapor_service
 from src.services.data_coverage import point_sample_note
@@ -37,55 +36,24 @@ from src.services.numbers import round_or_none
 
 logger = logging.getLogger(__name__)
 
-# The voices reports are written in. A person's role (src/services/reader_roles.py) reads in one of them: a
-# cooperative manager in the farmer's words, a government officer in the insurer's.
-_VALID_AUDIENCES = {"farmer", "insurance", "agronomist", "scientist"}
+# The four ways a report is written, chosen only when the person asks for one ("write it for an insurer"), with the other
+# names they or the model use. Unasked, a report is the agronomist's, whoever asks: until 2026-12-22 a role saved on the
+# account decided it, unseen.
 DEFAULT_AUDIENCE = "agronomist"
-
-
-AUDIENCE_LABELS = {"farmer": "Farmer", "insurance": "Insurer", "agronomist": "Agronomist", "scientist": "Scientist"}
-
-
-def _known_audience(audience: Optional[str]) -> Optional[str]:
-    """The report voice for a role or voice name (aliases accepted); None for no agriculture role."""
-    role = reader_roles.known(audience)
-    voice = reader_roles.voice(role) if role else None
-    return voice if voice in _VALID_AUDIENCES else None
+_REPORT_FOR = {
+    "farmer": ("farmer", "cooperative", "coop", "farm_manager", "manager_farm", "buyer", "processor"),
+    "insurance": ("insurance", "insurer", "insurance_officer", "underwriter", "claims", "government", "district", "rab"),
+    "agronomist": ("agronomist", "extension", "extension_officer"),
+    "scientist": ("scientist", "researcher"),
+}
+_VALID_AUDIENCES = set(_REPORT_FOR)
 
 
 def normalize_audience(audience: Optional[str]) -> str:
-    """The report audience for a requested name; DEFAULT_AUDIENCE when unknown or unset."""
-    return _known_audience(audience) or DEFAULT_AUDIENCE
+    """Whom a report is written for, from the name asked for; DEFAULT_AUDIENCE when unknown or unset."""
+    asked = (audience or "").strip().lower().replace(" ", "_").replace("/", "_")
+    return next((reader for reader, names in _REPORT_FOR.items() if asked in names), DEFAULT_AUDIENCE)
 
-
-async def audience_setting(conn: asyncpg.Connection, user_id: Optional[str],
-                           partner_id: Optional[str]) -> tuple[str, str]:
-    """(audience, source) from saved settings: the user's own role, else the
-    partner's default (organizations.metadata.default_audience), else
-    DEFAULT_AUDIENCE. Source is "user", "partner" or "default"."""
-    role, source = await reader_roles.saved_role(conn, "agriculture", user_id, partner_id)
-    voice = _known_audience(role)
-    return (voice, source) if voice else (DEFAULT_AUDIENCE, "default")
-
-
-async def resolve_audience(conn: asyncpg.Connection, requested: Optional[str],
-                           user_id: Optional[str], partner_id: Optional[str]) -> str:
-    """A view the user asked for in the conversation wins; otherwise their saved setting."""
-    explicit = _known_audience(requested)
-    if explicit:
-        return explicit
-    try:
-        return (await audience_setting(conn, user_id, partner_id))[0]
-    except Exception:
-        logger.warning("audience setting lookup failed; using %s", DEFAULT_AUDIENCE, exc_info=True)
-        return DEFAULT_AUDIENCE
-
-
-async def save_user_audience(conn: asyncpg.Connection, user_id: str, audience: Optional[str],
-                             industry: Optional[str] = None) -> bool:
-    """Save the user's role (src/services/reader_roles.py: any industry's role), or clear, with None, their role in
-    `industry` (Agriculture by default). False if the user has no account row."""
-    return await reader_roles.save_role(conn, user_id, audience, industry)
 
 _RWANDA_CENTER = (-1.94, 29.87)
 

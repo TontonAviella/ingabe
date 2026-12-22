@@ -312,13 +312,14 @@ async def test_insurance_report_tells_sage_which_sources_did_not_arrive_in_time(
         "data": {"location": "Kanyangese", "season": "A", "triggers": [], "not_read_in_time": ["WaPOR soil moisture"]},
     }
     monkeypatch.setattr(insurance_engine, "compute_insurance_intelligence", AsyncMock(return_value=engine_result))
-    monkeypatch.setattr(insurance_engine, "resolve_audience", AsyncMock(return_value="agronomist"))
     brain = MagicMock(put_page=AsyncMock(), add_timeline_entry=AsyncMock())
     monkeypatch.setattr("src.dependencies.brain_dep.get_brain_service", lambda: brain)
 
     result = await execute_legacy_tool("get_insurance_intelligence", _make_ctx(
-        {"cell": "Kanyangese", "district": "Gatsibo", "crop": "cassava", "audience": "agronomist"}))
+        {"cell": "Kanyangese", "district": "Gatsibo", "crop": "cassava", "audience": "insurer"}))
 
+    # whom the report is for is what the question said, not a role kept on the account
+    assert insurance_engine.compute_insurance_intelligence.await_args.kwargs["audience"] == "insurer"
     assert result["status"] == "ok"
     assert result["coverage"] == note
     assert "say plainly which are missing" in result["instruction"]
