@@ -652,7 +652,7 @@
     "type": "function",
     "function": {
       "name": "get_insurance_accuracy",
-      "description": "Compute weather data accuracy for agricultural insurance underwriting, over the last growing season that is over. Returns rainfall detection metrics against CHIRPS (POD, FAR, HSS, CSI), both sources' rain totals, dry spells, NDVI-weather concordance, and an overall confidence rating (0-100). The rating is null when a part is missing: then say it is not rated yet and what 'missing' names, and give the metrics that are there. Use when the user asks about insurance accuracy, weather data reliability, rainfall detection quality, underwriting confidence, or whether weather data is good enough for crop insurance.",
+      "description": "Compute weather data accuracy for agricultural insurance underwriting, over the last growing season that is over. Returns rainfall detection metrics against CHIRPS (POD, FAR, HSS, CSI), both sources' rain totals, dry spells, and an overall confidence rating (0-100) resting on rain alone: how much better than guessing our record tells rainy days (0 = no better, 100 = every day right). It covers which days it rained, not the amounts: when the two totals differ a lot, say so. The rating is null when days are missing: then say it is not rated yet and what 'missing' names, and give the metrics that are there. Use when the user asks about insurance accuracy, weather data reliability, rainfall detection quality, underwriting confidence, or whether weather data is good enough for crop insurance.",
       "strict": false,
       "parameters": {
         "type": "object",

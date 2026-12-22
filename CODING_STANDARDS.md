@@ -201,6 +201,10 @@ lines; promote a lesson that recurs into the sections above.
   (it rated itself 50 of 100). When the limits could not be read, six stand-ins that belong to no crop took their place and could say
   "payout likely" as well (found in review, before merging): a failed read is said to have failed; no invented value steps in. Gate:
   `test_insurance_engine.py` (`TestNothingChecked`, `TestLoadTriggers`).
+- **2026-12-22** An insurance score that was 60% "share of rainy days caught" gave 60 of 100 to a record saying rain
+  every day, more than our real record in 20 of 30 districts. Rule: before a score is shown, run it on false inputs
+  (always yes, always no, shifted days, another place's data); one that scores near the real input measures nothing.
+  Gate: `test_weather_accuracy.py` (a record that says the same every day scores 0).
 - **2026-12-22** The insurance rating could say 100 of 100 on 31 days of rain: a nightly job deleted the rest, a deleted day counted as dry, a part
   that failed was left out and the others weighed more, and text dates made every season's rating fail behind a debug log. Rule: a score needs
   all its parts and says what is missing; a missing part never raises it. Gate: `test_weather_accuracy.py`, `test_daily_weather_ingest.py`.
