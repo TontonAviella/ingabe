@@ -43,12 +43,12 @@ _SIGNED_IN_TILES = [
     "/api/layer/LtileCache01/12/2390/2070.mvt",
     "/api/layer/LtileCache01.pmtiles",
     "/api/maps/MtileCache01/render.png",
+    "/api/projects/PtileCache01/social.webp",
 ]
 _PUBLIC_TILES = [
     "/api/worldcover/12/2390/2070.png",
     "/api/cog-tiles/12/2390/2070.png",
     "/api/basemaps/render.png",
-    "/api/projects/PtileCache01/social.webp",
 ]
 
 
@@ -65,7 +65,6 @@ def test_a_tile_of_public_data_may_still_be_kept_by_the_cdn(path):
 
 
 def test_a_tile_address_not_known_to_be_public_is_private():
-    assert _kept("/api/projects/PtileCache01/maps/social.webp") == "private, max-age=300"
     assert _kept("/api/some-new-route/12/2390/2070.png") == "private, max-age=300"
 
 
@@ -126,10 +125,10 @@ async def test_a_layer_s_real_tile_and_its_unchanged_reply_leave_the_app_private
 
 
 @pytest.mark.anyio
-async def test_the_stand_in_for_a_link_preview_that_cannot_be_drawn_is_kept_by_no_one(
+async def test_the_stand_in_for_a_maps_picture_that_cannot_be_drawn_is_kept_by_no_one(
     auth_client, test_map_with_vector_layers, monkeypatch
 ):
-    # A project's link preview is public data, which a CDN may keep for an hour: a stand-in must not outlast the failure.
+    # a browser keeps a map's picture for five minutes: a stand-in must not outlast the failure
     async def cannot_draw(*args, **kwargs):
         raise RuntimeError("renderer down")
 

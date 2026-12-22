@@ -144,6 +144,16 @@ async def test_the_places_single_photos_were_taken_from_do_not_hide_the_land(cli
     assert spots in _layers_from(farm["drawn"][1])
 
 
+@pytest.mark.anyio
+async def test_a_picture_is_for_the_people_of_its_project(client, farm):
+    address = f"/api/projects/{farm['project']}/social.webp"
+    _as(str(uuid.uuid4()))
+    assert (await client.get(address)).status_code == 404
+    _as(farm["owner"])
+    reply = await client.get(address)
+    assert (reply.status_code, reply.headers["cache-control"]) == (200, "private, max-age=300")
+
+
 def _stand_in() -> bytes:
     with open(get_base_map_provider().get_default_preview_path(), "rb") as picture:
         return picture.read()

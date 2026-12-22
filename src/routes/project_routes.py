@@ -749,12 +749,7 @@ async def regenerate_database_documentation(
         )
 
 
-def _default_social_preview_response(
-    base_map_provider: BaseMapProvider,
-    *,
-    cache_seconds: int = 900,
-    stand_in: bool = False,
-) -> Response:
+def _default_social_preview_response(base_map_provider: BaseMapProvider, *, stand_in: bool = False) -> Response:
     try:
         with open(base_map_provider.get_default_preview_path(), "rb") as f:
             image_data = f.read()
@@ -767,36 +762,16 @@ def _default_social_preview_response(
             headers={"Cache-Control": "no-store"},
         )
 
-    return Response(
-        content=image_data,
-        media_type="image/webp",
-        headers={
-            "Content-Type": "image/webp",
-            # A stand-in for a picture that cannot be drawn is kept by no one, so it does not outlast the failure
-            "Cache-Control": "no-cache" if stand_in else f"max-age={cache_seconds}, public",
-        },
-    )
+    # A stand-in for a picture that cannot be drawn is kept by no one, so it does not outlast the failure
+    return Response(content=image_data, media_type="image/webp", headers={"Cache-Control": "no-cache"} if stand_in else None)
 
 
 @project_router.get("/{project_id}/social.webp", response_class=Response)
 async def get_project_social_preview(
-    project_id: str,
+    project: MundiProject = Depends(get_project),
     base_map_provider: BaseMapProvider = Depends(get_base_map_provider),
 ):
-    # Public endpoint — thumbnails are loaded via CSS background-image which
-    # cannot send Authorization headers.  No sensitive data is exposed.
-    from src.database.pool import get_async_read_connection
-    from src.database.models import MundiProject
-
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            "SELECT * FROM user_mundiai_projects WHERE id = $1 AND soft_deleted_at IS NULL",
-            project_id,
-        )
-        if not row:
-            raise HTTPException(status_code=404, detail="Project not found")
-        project = MundiProject(**dict(row))
-
+    """The picture of a project's map on its card on Home, for the people who may open the project."""
     try:
         picture = await map_picture(project.maps[-1], base_map_provider) if project.maps else None
     except Exception as e:
@@ -805,14 +780,7 @@ async def get_project_social_preview(
     if picture is None:
         return _default_social_preview_response(base_map_provider)
 
-    return Response(
-        content=picture,
-        media_type="image/webp",
-        headers={
-            "Content-Type": "image/webp",
-            "Cache-Control": "max-age=900, public",
-        },
-    )
+    return Response(content=picture, media_type="image/webp")
 
 
 @project_router.delete(
