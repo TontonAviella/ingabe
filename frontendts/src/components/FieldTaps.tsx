@@ -644,47 +644,63 @@ export function FieldTaps({
             </div>
           )}
           {step && pick !== null && mode !== 'move' && (
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className={plain} disabled={busy || !canCorrect || !!ring} onClick={() => setMode('add')}>
-                This part too
-              </button>
-              <button type="button" className={plain} disabled={busy || !canCorrect || !!ring} onClick={() => setMode('remove')}>
-                Not this part
-              </button>
-              <button
-                type="button"
-                className={plain}
-                disabled={busy || !picked}
-                onClick={() => {
-                  if (!ring && picked) line.start(picked.geometry.coordinates[0].slice(0, -1) as Corner[], picked.area_ha);
-                  setMode('move');
-                }}
-              >
-                Move the line
-              </button>
-              <button type="button" className={plain} disabled={busy} onClick={back}>
-                Back
-              </button>
-              <button
-                type="button"
-                className={strong}
-                disabled={busy || keep.isPending || !picked || (!!ring && ringArea === null)}
-                onClick={() =>
-                  keep.mutate(
-                    { taps: step.taps, pick, ...(ring ? { moved: ring } : {}) },
-                    { onSuccess: () => startAgain('off'), onError: (e) => setProblem(e.message) },
-                  )
-                }
-              >
-                Keep
-              </button>
-            </div>
+            <>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={strong}
+                  disabled={busy || keep.isPending || !picked || (!!ring && ringArea === null)}
+                  onClick={() =>
+                    keep.mutate(
+                      { taps: step.taps, pick, ...(ring ? { moved: ring } : {}) },
+                      { onSuccess: () => startAgain('off'), onError: (e) => setProblem(e.message) },
+                    )
+                  }
+                >
+                  Keep
+                </button>
+                <button type="button" className={plain} disabled={busy} onClick={back}>
+                  Back
+                </button>
+                <button type="button" className={plain} onClick={() => giveUp('closed', 'off')}>
+                  Cancel
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(['add', 'remove'] as const).map((tool) => (
+                  <button
+                    key={tool}
+                    type="button"
+                    aria-pressed={mode === tool}
+                    className={`${plain} aria-pressed:border-caramel aria-pressed:text-caramel`}
+                    disabled={busy || !canCorrect || !!ring}
+                    onClick={() => {
+                      setProblem(null);
+                      setMode(mode === tool ? 'review' : tool);
+                    }}
+                  >
+                    {tool === 'add' ? 'This part too' : 'Not this part'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={plain}
+                  disabled={busy || !picked}
+                  onClick={() => {
+                    if (!ring && picked) line.start(picked.geometry.coordinates[0].slice(0, -1) as Corner[], picked.area_ha);
+                    setMode('move');
+                  }}
+                >
+                  Move the line
+                </button>
+              </div>
+            </>
           )}
           {step && pick !== null && corrections > 0 && canCorrect && !ring && mode === 'review' && !folded && (
             <p className="m-0 text-[12px] text-fg-muted">Worse than before? Back takes the last tap away.</p>
           )}
           {step && pick !== null && !canCorrect && !ring && mode !== 'move' && !folded && (
-            <p className="m-0 text-[12px] text-fg-muted">No corrections left for this field. Keep it, go back, or start again.</p>
+            <p className="m-0 text-[12px] text-fg-muted">No corrections left for this field. Keep it, go back, or move its line.</p>
           )}
           {problem && <Trouble>{problem}</Trouble>}
           {missed && !busy && (
@@ -692,16 +708,18 @@ export function FieldTaps({
               Draw it myself
             </button>
           )}
-          <div className={folded || drawing ? 'hidden' : 'flex items-center gap-3'}>
-            <button type="button" className={plain} onClick={() => giveUp('closed', 'off')}>
-              Cancel
-            </button>
-            {step && (
-              <button type="button" className={link} onClick={() => giveUp('started_again', 'first')}>
-                Start again
+          {pick === null && !drawing && !folded && (
+            <div className="flex items-center gap-3">
+              <button type="button" className={plain} onClick={() => giveUp('closed', 'off')}>
+                Cancel
               </button>
-            )}
-          </div>
+              {step && (
+                <button type="button" className={link} onClick={() => giveUp('started_again', 'first')}>
+                  Tap another place
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
       {inDrawer && mode === 'off' && kept.length === 0 && (

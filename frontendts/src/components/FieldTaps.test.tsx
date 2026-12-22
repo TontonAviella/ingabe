@@ -989,8 +989,8 @@ describe('outlining a field by tapping it', () => {
     click(byButton('Outline a field') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.listening()).toBe(true));
 
-    // before any tap there is nothing to start again, and leaving is nothing to record
-    expect(byButton('Start again')).toBeNull();
+    // before any tap there is no other place to tap, and leaving is nothing to record
+    expect(byButton('Tap another place')).toBeNull();
     click(byButton('Cancel') as HTMLButtonElement);
     click(await findButton('Outline a field'));
     await vi.waitFor(() => expect(m.listening()).toBe(true));
@@ -998,8 +998,9 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton('None of these')).not.toBeNull());
     click(byButton('None of these') as HTMLButtonElement);
     await vi.waitFor(() => expect(server.turnedDown).toHaveLength(1));
-    // the reader can draw it now; starting again instead is not told as a second refusal of the same tap
-    click(byButton('Start again') as HTMLButtonElement);
+    // the reader can draw it now; leaving instead is not told as a second refusal of the same tap
+    click(await findButton('Cancel'));
+    click(await findButton('Outline a field'));
 
     await vi.waitFor(() => expect(m.listening()).toBe(true));
     m.tap(30.2, -1.9);
