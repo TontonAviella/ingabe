@@ -582,7 +582,7 @@ describe('photo screen: parts the trained models scan', () => {
 
     click(await findButton('Technician'));
     await vi.waitFor(() => expect(called('GET', `${photoUrl(SHA)}/questions?audience=technician`)).toBeDefined());
-    click(await findButton(/All questions/));
+    click(await findButton(/All answers/));
     click(await findButton(/What is on the tower\?/));
     await findText('Is this a panel antenna?', 'h2');
     await findText(/A close look: a fibre splice closure, not an antenna/, 'p');

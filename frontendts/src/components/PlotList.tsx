@@ -41,7 +41,7 @@ function AllPlots({ all, count, onChange }: { all: boolean; count: number; onCha
     <button
       type="button"
       onClick={() => onChange(!all)}
-      className="mt-1 min-h-9 cursor-pointer self-start rounded-full px-2 text-[13px] font-semibold text-caramel hover:text-caramel-hi"
+      className="mt-1 min-h-11 cursor-pointer self-start rounded-full px-2 text-[13px] font-semibold text-caramel hover:text-caramel-hi sm:min-h-9"
     >
       {all ? 'Show fewer' : `All ${count} plots`}
     </button>
@@ -80,7 +80,7 @@ export function PlotList({
                 <button
                   type="button"
                   {...lights(row.number)}
-                  className={`grid min-h-9 w-full cursor-pointer grid-cols-[minmax(0,5.5rem)_1fr_auto] items-center gap-3 rounded-[10px] px-2 text-left text-[14px] text-fg ${lit === row.number ? 'bg-white/10' : ''}`}
+                  className={`grid min-h-11 w-full cursor-pointer grid-cols-[minmax(0,5.5rem)_1fr_auto] items-center gap-3 rounded-[10px] px-2 text-left text-[14px] text-fg sm:min-h-9 ${lit === row.number ? 'bg-white/10' : ''}`}
                 >
                   <span className="truncate font-semibold">{row.name}</span>
                   <span className="flex items-center gap-2 text-[13px] text-fg-soft tabular-nums">
@@ -111,7 +111,7 @@ export function PlotList({
                 key={plot.number}
                 type="button"
                 {...lights(plot.number)}
-                className={`min-h-8 cursor-pointer rounded-full border border-line px-2.5 text-[13px] text-fg-soft ${lit === plot.number ? 'bg-white/10 text-fg' : ''}`}
+                className={`min-h-11 cursor-pointer rounded-full border border-line px-3 text-[13px] text-fg-soft sm:min-h-8 sm:px-2.5 ${lit === plot.number ? 'bg-white/10 text-fg' : ''}`}
               >
                 {plot.name}
               </button>

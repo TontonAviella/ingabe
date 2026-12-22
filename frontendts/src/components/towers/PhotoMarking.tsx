@@ -903,7 +903,7 @@ function PhotoWorkspace({
         setTraced(null);
       }}
     >
-      <ArrowLeft className="size-4" /> All questions
+      <ArrowLeft className="size-4" /> All answers
     </button>
   );
   const label = (part: TowerPart) => parts.find((p) => p.id === part) as PartLabel;

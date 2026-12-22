@@ -25,6 +25,7 @@ describe('the question box', () => {
     const ask = await findButton('Ask');
     expect(ask.disabled).toBe(true);
     expect(unnamedControls()).toEqual([]);
+    expect(document.querySelector('input')?.getAttribute('aria-label')).toBe('Ask about this photo'); // as it reads on the screen
     type('   ');
     document.querySelector('form')?.requestSubmit();
     expect(onAsk).not.toHaveBeenCalled();

@@ -33,7 +33,7 @@ export function AskBar({
         <input
           className="h-12 min-w-0 flex-1 bg-transparent px-5 text-[15px] text-fg outline-none placeholder:text-fg-muted"
           placeholder={placeholder}
-          aria-label="Ask about this map"
+          aria-label={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {

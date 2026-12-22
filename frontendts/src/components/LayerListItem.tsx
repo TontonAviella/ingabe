@@ -133,7 +133,6 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
             type="button"
             className={ICON_BUTTON}
             onClick={() => onToggleVisibility?.(layerId)}
-            aria-pressed={isVisible}
             aria-label={isVisible ? `Hide layer ${name}` : `Show layer ${name}`}
             title={isVisible ? 'Hide' : 'Show'}
           >

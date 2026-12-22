@@ -84,6 +84,8 @@ describe('the team and the account at the foot of the rail', () => {
     open(/Account$/);
     await findText('person@example.com');
     expect(byText('Your industry…')).not.toBeNull();
-    expect(items()).toEqual(['Sign out']); // the companies page is for Ingabe's own people
+    // the companies page is for Ingabe's own people; who makes Ingabe stands last
+    expect(items()).toEqual(['Sign out', `© ${new Date().getFullYear()} Noza Labs`]);
+    expect(document.querySelector('[role="menuitem"]:last-child')?.getAttribute('href')).toBe('https://nozalabs.rw');
   });
 });

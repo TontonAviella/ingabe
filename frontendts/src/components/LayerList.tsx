@@ -192,8 +192,9 @@ const LayerList: React.FC<LayerListProps> = ({
           <CardTitle className="text-base flex justify-between items-center gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               {isInConversation && readyState !== ReadyState.OPEN && (
-                <span role="status" aria-label="Reconnecting to Sage" title="Reconnecting to Sage" className="text-bad">
-                  <SignalLow className="h-4 w-4" aria-hidden="true" />
+                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-normal text-warn">
+                  <SignalLow className="size-4" aria-hidden="true" />
+                  Reconnecting…
                 </span>
               )}
               <EditableTitle projectId={currentMapData.project_id} title={project?.title} placeholder="Untitled map" />

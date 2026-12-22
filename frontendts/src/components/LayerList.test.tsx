@@ -15,6 +15,8 @@ const fetchMock = vi.mocked(apiFetch);
 afterEach(() => {
   unmountAll();
   fetchMock.mockReset();
+  vi.mocked(toast).mockClear();
+  vi.mocked(toast.error).mockClear();
 });
 
 const photo: MapLayer = { id: 'photo', name: 'Murambi', type: 'raster', bounds: [29.52, -2.03, 29.53, -2.02] };
@@ -82,6 +84,30 @@ describe('the layers of a map', () => {
     expect(back.label).toBe('Put it back');
     back.onClick();
     await vi.waitFor(() => expect(sent).toEqual(['DELETE /api/maps/M1/layer/places', 'PUT /api/maps/M2/layer/places']));
+  });
+
+  it('says when a layer could not be put back, and offers to try again', async () => {
+    let failing = true;
+    fetchMock.mockImplementation(async (_, init) => {
+      if (init?.method === 'PUT' && failing) return new Response('{}', { status: 502 });
+      return new Response(JSON.stringify(init?.method === 'DELETE' ? { dag_child_map_id: 'M2', layer_name: '172 photos' } : {}));
+    });
+    show([places]);
+    const options = await findButton('Options for 172 photos');
+    options.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    click(await findRole('menuitem', 'Remove from this map'));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+    const actionOf = (mock: { mock: { calls: unknown[][] } }) =>
+      (mock.mock.calls.at(-1)?.[1] as ExternalToast).action as { label: string; onClick: () => void };
+    actionOf(vi.mocked(toast)).onClick();
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't put the layer back. Try again.", expect.anything()));
+    const again = actionOf(vi.mocked(toast.error));
+    expect(again.label).toBe('Try again');
+    failing = false;
+    again.onClick();
+    const puts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url);
+    await vi.waitFor(() => expect(puts()).toEqual(['/api/maps/M2/layer/places', '/api/maps/M2/layer/places']));
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
   it('lets a person who may only look switch layers on and off, and change none', async () => {

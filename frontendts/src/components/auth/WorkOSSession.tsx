@@ -294,6 +294,10 @@ export function WorkOSAccountMenu({ children }: React.PropsWithChildren) {
             Sign out
           </a>
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild className="cursor-pointer text-xs text-muted-foreground">
+          <a href={import.meta.env.VITE_NOZA_SITE_URL || 'https://nozalabs.rw'}>© {new Date().getFullYear()} Noza Labs</a>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -2153,8 +2153,9 @@ export default function MapLibreMap({
               }}
             >
               {conversationId !== null && readyState !== ReadyState.OPEN && (
-                <span role="status" aria-label="Reconnecting to Sage" title="Reconnecting to Sage" className="pl-4 text-warn">
+                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
                   <SignalLow className="size-4" aria-hidden="true" />
+                  Reconnecting…
                 </span>
               )}
               <Input

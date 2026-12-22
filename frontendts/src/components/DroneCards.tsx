@@ -457,7 +457,7 @@ function AnswerView({
         onClick={onBack}
         className="self-start inline-flex items-center gap-1 min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
       >
-        <ChevronLeft className="size-5" /> All questions
+        <ChevronLeft className="size-5" /> All answers
       </button>
       <div className="-mb-2 flex flex-col gap-1">
         <h3 className="m-0 text-[14px] font-semibold leading-snug text-fg-muted">{answer.question}</h3>
@@ -974,7 +974,7 @@ export function DroneCards({
         </ToolSlot>
       )}
       <CardsPanel
-        ariaLabel="Questions for this drone photo"
+        ariaLabel="Answers for this drone photo"
         hideLabel="Hide the questions"
         collapsed={collapsed}
         collapsedLabel={waiting.label}
