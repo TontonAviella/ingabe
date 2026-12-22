@@ -124,7 +124,7 @@ Ingabe does not see everything a person on the ground knows, so you can put each
 
 To add a field Ingabe missed, click **Outline a field** and tap inside it. Choose the outline that fits, or **None of these** to draw it yourself, then **Keep**. Before you keep it, **This part too** and **Not this part** correct it with a tap.
 
-Your word wins. Sizes, plant counts, answers and downloads follow the lines, names and crops you give.
+Your word wins. Sizes, plant counts, answers and downloads follow the lines, names and crops you give. No land is counted twice: a field you outline takes its land from the plots it lies on, and it ends where another field begins. No two fields or plots can have the same name.
 
 ### Ask Sage
 Questions to start from, your recent chats and the box to ask in (see [Section 7](#7-sage-your-assistant)). You can also ask from the box at the foot of the map, without opening anything. While Sage works, the button in the box stops it.
@@ -406,6 +406,7 @@ The Brain holds what your team knows: fields, farmers, policies, claims, seasons
 | Upload fails | Check the file type ([Section 5](#5-adding-data)); Shapefiles must be zipped; files must be under 5 GB |
 | "Nothing on this map yet." | **Layers** → **Add a photo or file**, or ask Sage to show a place |
 | "No connection" | Check your internet connection. The map goes on by itself when it returns. |
+| "Fields stopped working", or another part | Click **Load it again**. The rest of the map still works, and Ingabe was told what went wrong. |
 | "This browser can't draw the map" | Turn on graphics acceleration in the browser's settings, or use another browser |
 | Sage does not answer | Check your internet connection, then refresh the page |
 | "Sign in to continue" | Your session expired; click **Sign in** |
