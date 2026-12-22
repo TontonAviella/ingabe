@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DroneCards } from '@/components/DroneCards';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
 import type { MapLayer } from '@/lib/types';
-import { byButton, click, mount, unmountAll } from '@/test/dom';
+import { byButton, click, findButton, mount, unmountAll } from '@/test/dom';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
@@ -136,5 +136,30 @@ describe('an answer in the drawer', () => {
     await vi.waitFor(() => expect(drawn()).toBe(1));
     expect(fitBounds).toHaveBeenCalledWith(BOUNDS, expect.anything());
     expect(onPhoto).toHaveBeenLastCalledWith(true);
+  });
+});
+
+describe('the list of answers', () => {
+  it("is as the reader left it after an answer: what the photo can't tell stays unfolded", async () => {
+    const weeds = { ...CARD, id: 'weeds', question: 'Where are the weeds?', status: 'cant_tell' };
+    const deck = {
+      ...DECK,
+      services: [{ ...DECK.services[0], cards: [...DECK.services[0].cards, weeds] }],
+      order: ['plots', 'weeds'],
+      later: [{ why: 'The sun was low.', cards: ['weeds'] }],
+    };
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      const body = url.includes('/cards/weeds') ? { ...ANSWER, ...weeds, overlay: null } : url.includes('/cards') ? deck : {};
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    mount(<Screen map={fakeMap().map} />);
+    const fold = () => document.querySelector<HTMLDetailsElement>('[data-tool=questions] details');
+    await vi.waitFor(() => expect(fold()?.open).toBe(false));
+    click(fold()?.querySelector('summary') as HTMLElement);
+    await new Promise((heard) => setTimeout(heard, 20)); // the page tells of a fold a moment after it opens
+    click(await findButton('Where are the weeds?'));
+    click(await findButton('All answers'));
+    await vi.waitFor(() => expect(fold()?.open).toBe(true));
   });
 });

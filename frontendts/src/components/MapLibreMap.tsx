@@ -162,7 +162,15 @@ import { FeaturePanel } from '@/components/FeaturePanel';
 import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
-import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import {
+  drawerPadding,
+  MapDrawer,
+  MapDrawerProvider,
+  ToolSlot,
+  useCardPlace,
+  useMapAboveSheet,
+  useMapDrawer,
+} from '@/components/MapDrawer';
 import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
 import { WIDE_PX } from '@/components/Rail';
@@ -175,7 +183,7 @@ import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
 import { useOffline } from '@/hooks/useOffline';
-import { outlineFill } from '@/hooks/useOutlines';
+import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
 import { MapButton, WHOLE } from '@/lib/mapButton';
@@ -183,6 +191,7 @@ import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
 import { sageStarters } from '@/lib/sageStarters';
+import { MOST_ZOOM } from '@/lib/showOutline';
 import { tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
@@ -732,6 +741,9 @@ export default function MapLibreMap({
   }, [isCancelling, mapId, queryClient]);
 
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
+  useMapAboveSheet(mapRef, drawer.active !== null || selectedFeature !== null);
+  usePickedDot(mapRef.current, selectedFeature);
+  useCardPlace('fields', picked?.name ?? null, drawer);
 
   const selectFeature = useCallback(
     (feat: MapGeoJSONFeature | null) => {
@@ -2112,7 +2124,7 @@ export default function MapLibreMap({
                     [feature_bbox[0], feature_bbox[1]],
                     [feature_bbox[2], feature_bbox[3]],
                   ],
-                  { padding: 50, duration: 1000 },
+                  { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
                 );
               }
             }}

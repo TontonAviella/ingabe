@@ -3,13 +3,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Trouble } from '@/components/Trouble';
 import { type Corner, measureMovedLine } from '@/hooks/useFieldTaps';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
-import { useOutlines } from '@/hooks/useOutlines';
+import { PICKED_COLOUR, useOutlines } from '@/hooks/useOutlines';
 import { hectares } from '@/lib/hectares';
 import { PLAIN, STRONG } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
 import { showOutline } from '@/lib/showOutline';
-
-const COLOUR = '#f5a524'; // the picked land's, as in Fields
 
 /** The line of a field or a plot that is on the map, moved to its true edge: it carries a dot on each corner, the server
  * measures it as it moves, and nothing changes until it is kept. */
@@ -48,7 +46,7 @@ export function MoveLine({
     showOutline(map, was, centre);
   }, []);
   const drawn = useMemo<GeoJSON.FeatureCollection | null>(
-    () => shape && { type: 'FeatureCollection', features: movingLine(shape, COLOUR) },
+    () => shape && { type: 'FeatureCollection', features: movingLine(shape, PICKED_COLOUR) },
     [shape],
   );
   useOutlines(map, 'move-line', drawn);

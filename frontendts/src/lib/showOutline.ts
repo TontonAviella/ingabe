@@ -2,7 +2,7 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { drawerPadding } from '@/components/MapDrawer';
 import { boundsOf } from '@/lib/outlineBounds';
 
-const MOST_ZOOM = 20; // a small field is shown this close at most
+export const MOST_ZOOM = 20; // a small field, or the place of one photo, is shown this close at most
 const MAP_BUTTONS_PX = 72; // the map's own buttons, at its right: a corner under them could not be taken hold of
 
 /** Brings a whole outline, all its pieces, into the part of the map the drawer leaves free: closer when it was a speck on

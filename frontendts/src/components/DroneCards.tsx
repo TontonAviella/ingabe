@@ -19,7 +19,7 @@ import {
 import { CropPicker } from '@/components/CropPicker';
 import type { FieldWork } from '@/components/FieldTaps';
 import { FoundLand, notOwn, onLand } from '@/components/FoundLand';
-import { ToolSlot, useActiveTool, useInDrawer, useOpenTool } from '@/components/MapDrawer';
+import { ToolSlot, useActiveTool, useCardPlace, useInDrawer, useOpenTool } from '@/components/MapDrawer';
 import { PhotoBandsForm } from '@/components/PhotoBands';
 import { BY_PLANTS, PlotList } from '@/components/PlotList';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
@@ -255,7 +255,7 @@ function AddDocument({ layerId, upload }: { layerId: string; upload: NonNullable
         <p className="m-0 text-[13px] leading-snug text-fg-soft">
           {result.kind === 'soil_report' && `Read ${result.soil_samples} soil samples.`}
           {result.kind === 'harvest_records' && `Read ${result.harvests} harvests.`}
-          {result.kind === 'other' && 'This does not look like a soil report or harvest records; nothing was added to the cards.'}
+          {result.kind === 'other' && 'This does not look like a soil report or harvest records; nothing was added to the answers.'}
           {result.warnings.length > 0 && ` Note: ${result.warnings.join(' ')}`}
         </p>
       )}
@@ -298,7 +298,7 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
             {asking === doc.id && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span className="text-[13px]">
-                  Remove this document for good? Its rows leave the cards and the fields they were linked to.
+                  Remove this document for good? Its rows leave the answers and the fields they were linked to.
                 </span>
                 <button
                   type="button"
@@ -335,7 +335,7 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
       </ul>
       {remove.data && !remove.data.file_deleted && (
         <p className="m-0 text-[13px] text-fg-soft">
-          The document is out of the cards and the fields. Its file could not be deleted from storage just now; Ingabe has noted it.
+          The document is out of the answers and the fields. Its file could not be deleted from storage just now; Ingabe has noted it.
         </p>
       )}
       {remove.error && <Trouble>{remove.error.message}</Trouble>}
@@ -534,9 +534,19 @@ function AnswerView({
 
 /** What this photo cannot tell: each reason once, with the questions it holds back. Until 2026-12-21 every one of those
  * questions was a card of its own, seven of them reading "Can't tell yet", one after the other. */
-function CantTell({ groups, onOpen }: { groups: ReturnType<typeof deckQuestions>['later']; onOpen: (id: string) => void }) {
+function CantTell({
+  groups,
+  unfolded,
+  onOpen,
+  onUnfold,
+}: {
+  groups: ReturnType<typeof deckQuestions>['later'];
+  unfolded: boolean;
+  onOpen: (id: string) => void;
+  onUnfold: (unfolded: boolean) => void;
+}) {
   return (
-    <details className="group">
+    <details className="group" open={unfolded} onToggle={(e) => onUnfold(e.currentTarget.open)}>
       <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between text-[14px] font-semibold text-fg-soft hover:text-fg [&::-webkit-details-marker]:hidden">
         What this photo can't tell
         <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
@@ -588,9 +598,11 @@ function DeckView({
   asks,
   photos,
   layerId,
+  unfolded,
   onPickPhoto,
   onPickAudience,
   onOpen,
+  onUnfold,
   onAskSage,
 }: {
   deck: DroneDeck;
@@ -598,9 +610,12 @@ function DeckView({
   asks: AskSage[];
   photos: MapLayer[];
   layerId: string;
+  /** Whether what the photo can't tell is unfolded. */
+  unfolded: boolean;
   onPickPhoto: (id: string) => void;
   onPickAudience: (id: string) => void;
   onOpen: (id: string) => void;
+  onUnfold: (unfolded: boolean) => void;
   onAskSage: (prompt: string) => void;
 }) {
   const { photo } = deck;
@@ -640,7 +655,7 @@ function DeckView({
         ))}
       </div>
 
-      {later.length > 0 && <CantTell groups={later} onOpen={onOpen} />}
+      {later.length > 0 && <CantTell groups={later} unfolded={unfolded} onOpen={onOpen} onUnfold={onUnfold} />}
 
       <div className="flex flex-col gap-2 border-t border-line pt-4">
         <label className="flex items-center gap-3 text-[13px] text-fg-muted">
@@ -848,6 +863,10 @@ export function DroneCards({
   const [layerId, setLayerId] = useState<string | null>(null);
   const [audience, setAudience] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<string | null>(null);
+  // What the reader unfolded stays so when they come back from a card: "What this photo can't tell", "All 17 plots".
+  const [unfolded, setUnfolded] = useState(false);
+  const [allPlots, setAllPlots] = useState(false);
+  useCardPlace('questions', openCard);
   const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY);
 
   // Follow the photos on the map: keep the chosen one while it is shown, else the first.
@@ -962,6 +981,8 @@ export function DroneCards({
             layerId={layerId}
             found={found}
             title={source?.label ?? 'Found by Ingabe'}
+            all={allPlots}
+            onAll={setAllPlots}
             lit={plots.lit}
             onLight={plots.setLit}
             picked={plot.number}
@@ -1007,7 +1028,9 @@ export function DroneCards({
               setAudience(role);
               reader.save.mutate(role); // the role sticks: on the next photo, visit and in Sage's reports
             }}
+            unfolded={unfolded}
             onOpen={setOpenCard}
+            onUnfold={setUnfolded}
             onAskSage={onAskSage}
           />
         )}

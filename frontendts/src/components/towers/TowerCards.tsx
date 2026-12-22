@@ -13,6 +13,7 @@ import {
   StatusIcon,
   useCollapsed,
 } from '@/components/CardAnswer';
+import { useCardPlace } from '@/components/MapDrawer';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
 import type { SageLink } from '@/components/SageReply';
 import { Trouble } from '@/components/Trouble';
@@ -102,6 +103,7 @@ export function TowerCards({
     reader.save.mutate(role);
   };
   const [openCard, setOpenCard] = useState<string | null>(null);
+  useCardPlace('questions', openCard);
   const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY);
   const [marking, setMarking] = useState<{ index: number; note: string | null } | null>(null);
   const [searching, setSearching] = useState(false);

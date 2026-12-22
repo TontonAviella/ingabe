@@ -25,7 +25,7 @@ import {
   useRemoveOutline,
 } from '@/hooks/useFieldTaps';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
-import { outlineFill, useOutlines } from '@/hooks/useOutlines';
+import { outlineFill, PICKED_COLOUR, useOutlines } from '@/hooks/useOutlines';
 import type { HandLine } from '@/lib/handLine';
 import { hectares as ha } from '@/lib/hectares';
 import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/landButtons';
@@ -47,9 +47,8 @@ import { MyCrop } from './MyCrop';
 // area and limit comes from the server; this component draws them and sends taps.
 
 export const SOURCE = 'field-taps';
-const CHOICE_COLOURS = ['#f5a524', '#38bdf8', '#f472b6'];
+const CHOICE_COLOURS = [PICKED_COLOUR, '#38bdf8', '#f472b6'];
 const KEPT_COLOUR = '#ffffff';
-const SELECTED_COLOUR = '#f5a524';
 const CHOICE_NAMES = ['A', 'B', 'C'];
 const FOLDED_KEY = 'ingabe.fieldTapsFolded';
 
@@ -115,7 +114,7 @@ function keptOnLand(kept: KeptOutline[], selected: string | null): GeoJSON.Featu
     {
       type: 'Feature' as const,
       geometry: k.geometry,
-      properties: { id: k.id, colour: k.id === selected ? SELECTED_COLOUR : KEPT_COLOUR, width: k.id === selected ? 4 : 2 },
+      properties: { id: k.id, colour: k.id === selected ? PICKED_COLOUR : KEPT_COLOUR, width: k.id === selected ? 4 : 2 },
     },
     // "Field 1", never a bare number: Ingabe's own plots carry those, and Plot 1 is another piece of land
     point(k.centre, { kind: 'label', label: k.name ?? `Field ${k.number}` }),

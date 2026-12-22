@@ -174,4 +174,25 @@ test.describe('One drawer on a narrow screen', () => {
     await page.screenshot({ path: picture });
     await testInfo.attach('drawer-phone', { path: picture, contentType: 'image/png' });
   });
+
+  test('an answer is read from its top, and the list is back where it was left', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 560 });
+    await page.goto(`/project/${PROJECT}?drawer=1`);
+    const drawer = page.getByTestId('map-drawer');
+    await drawer.getByRole('navigation', { name: 'Map tools' }).getByRole('button', { name: 'Answers' }).click({ timeout: 30_000 });
+    const list = drawer.locator('[data-tool="questions"]');
+    await list.getByText("What this photo can't tell").click({ timeout: 30_000 });
+    const last = list.locator('details button').last();
+    await last.scrollIntoViewIfNeeded();
+    const place = () => list.evaluate((box) => box.scrollTop);
+    const left = await place();
+    expect(left).toBeGreaterThan(50);
+
+    await last.click();
+    const back = list.getByRole('button', { name: 'All answers' });
+    await expect(back).toBeInViewport({ timeout: 30_000 });
+    await back.click();
+    await expect(last).toBeInViewport(); // still unfolded
+    expect(Math.abs((await place()) - left)).toBeLessThanOrEqual(1);
+  });
 });

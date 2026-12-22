@@ -129,6 +129,8 @@ export function FoundPlots({
   title,
   said,
   rows,
+  all,
+  onAll,
   lit,
   onLight,
   onOpen,
@@ -138,13 +140,15 @@ export function FoundPlots({
   /** How many, how much of the photo they cover, and what they leave out. */
   said: string;
   rows: PlotListData['rows'];
+  /** Whether the reader has unfolded the whole list. */
+  all: boolean;
+  onAll: (all: boolean) => void;
   lit: number | null;
   onLight: (number: number | null) => void;
   onOpen: (number: number) => void;
   /** Under the list: what a person took off it. */
   children?: ReactNode;
 }) {
-  const [all, setAll] = useState(false);
   const byNumber = [...rows].sort((a, b) => a.number - b.number);
   return (
     <section aria-label={title} className="order-last mx-1 flex flex-col gap-1 border-t border-line pt-4 text-fg">
@@ -168,7 +172,7 @@ export function FoundPlots({
         ))}
       </ul>
       <div className="-mx-2 flex flex-col">
-        <AllPlots all={all} count={rows.length} onChange={setAll} />
+        <AllPlots all={all} count={rows.length} onChange={onAll} />
       </div>
       {children}
     </section>

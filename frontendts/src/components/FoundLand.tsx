@@ -99,6 +99,8 @@ export function FoundLand({
   layerId,
   found,
   title,
+  all,
+  onAll,
   lit,
   onLight,
   picked,
@@ -113,6 +115,9 @@ export function FoundLand({
   found: DroneCardAnswer;
   /** Whose plots these are: "Found by Ingabe", or the reader's own map by its name. */
   title: string;
+  /** Whether the whole list is unfolded. */
+  all: boolean;
+  onAll: (all: boolean) => void;
   lit: number | null;
   onLight: (number: number | null) => void;
   /** The plot whose card is open. */
@@ -134,7 +139,7 @@ export function FoundLand({
   const land = plot && found.overlay?.geojson.features.find((f) => f.properties?.number === plot.number);
   if (!plot || !land)
     return (
-      <FoundPlots title={title} said={found.what} rows={rows} lit={lit} onLight={onLight} onOpen={onOpen}>
+      <FoundPlots title={title} said={found.what} rows={rows} all={all} onAll={onAll} lit={lit} onLight={onLight} onOpen={onOpen}>
         {right && <TakenOff layerId={layerId} right={right} />}
       </FoundPlots>
     );

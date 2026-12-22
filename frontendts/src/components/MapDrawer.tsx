@@ -1,5 +1,18 @@
 import { ClipboardList, Layers3, MessageCircle, X } from 'lucide-react';
-import { type ComponentType, createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import type { Map as MLMap } from 'maplibre-gl';
+import {
+  type ComponentType,
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { HomeLink, RAIL, railItem, WIDE_PX } from '@/components/Rail';
@@ -87,6 +100,31 @@ export function useActiveTool(): Tool | null {
   return drawer?.on ? drawer.active : null;
 }
 
+/** A card that takes the place of a tool's list is read from its top, and the list comes back where it was left. `card`:
+ * the one that is open; null: the list. */
+export function useCardPlace(tool: Tool, card: string | null, ofPage?: Drawer) {
+  const around = useContext(DrawerContext);
+  const box = (ofPage ?? around)?.slots[tool];
+  const open = useRef(card);
+  const left = useRef(0);
+  useEffect(() => {
+    let height = 0;
+    const keep = () => {
+      if (!box || open.current !== null) return;
+      const shorter = box.scrollHeight < height;
+      height = box.scrollHeight;
+      if (!shorter) left.current = box.scrollTop; // else the page moved it: the list has just made way for the card
+    };
+    box?.addEventListener('scroll', keep, { passive: true });
+    return () => box?.removeEventListener('scroll', keep);
+  }, [box]);
+  useLayoutEffect(() => {
+    if (open.current === card) return;
+    open.current = card;
+    if (box) box.scrollTop = card === null ? left.current : 0;
+  }, [box, card]);
+}
+
 /** true inside the drawer: a tool then fills the drawer's width in the page's flow and does not place itself. */
 export function useInDrawer(): boolean {
   return useContext(DrawerContext)?.on ?? false;
@@ -95,14 +133,33 @@ export function useInDrawer(): boolean {
 // Whether the drawer is open now, for code outside React that moves the map (drawerPadding).
 let openNow = false;
 
+/** Phones: the open sheet, or the card of a thing on the map, covers the lower half; otherwise the question box is there. */
+const roomOnPhone = (covered: boolean) => ({
+  top: 70,
+  bottom: covered ? Math.round(window.innerHeight * 0.5) + 90 : 130,
+  left: 20,
+  right: 20,
+});
+
 /** Room to leave around what the map is moved to show, with the one drawer; null when the drawer is off (the
  * old panels then say their own room). Wide screens: the drawer is beside the map, and at the foot of the map is the
- * question box (AskBar). Phones: the open sheet covers the lower half, so what is shown is fitted into the part above
- * it; with the sheet closed the question box is there too. */
-export function drawerPadding(): { top: number; bottom: number; left: number; right: number } | null {
+ * question box (AskBar). `covered`: whether something covers a phone's lower half; by itself, whether the sheet is open. */
+export function drawerPadding(covered = openNow): { top: number; bottom: number; left: number; right: number } | null {
   if (!WANTED) return null;
-  if (window.innerWidth >= WIDE_PX) return { top: 60, bottom: 96, left: 60, right: 60 };
-  return { top: 70, bottom: openNow ? Math.round(window.innerHeight * 0.5) + 90 : 130, left: 20, right: 20 };
+  return window.innerWidth >= WIDE_PX ? { top: 60, bottom: 96, left: 60, right: 60 } : roomOnPhone(covered);
+}
+
+/** Phones: what was in the middle of the map goes to the middle of the part above the sheet when it opens, and comes back
+ * when it closes: the farm would lie under it. A map on its way to something is left alone: it was given this room. */
+export function useMapAboveSheet(map: RefObject<MLMap | null>, covered: boolean) {
+  const was = useRef(covered);
+  useEffect(() => {
+    if (was.current === covered) return;
+    was.current = covered;
+    if (!WANTED || window.innerWidth >= WIDE_PX || !map.current || map.current.isMoving()) return;
+    const up = (roomOnPhone(true).bottom - roomOnPhone(false).bottom) / 2;
+    map.current.panBy([0, covered ? up : -up], { duration: 300 });
+  }, [map, covered]);
 }
 
 // Read once, as the app loads: the router may rewrite the address (dropping ?drawer=1) before a map is shown.

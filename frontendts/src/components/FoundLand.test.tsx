@@ -38,6 +38,7 @@ interface Plot {
 /** The server's side of it (src/services/plot_corrections.py, drone_cards._field_outlines): the plots as people left them,
  * a field of the reader's own among them, and what was sent. */
 function fakeServer({ ownMap = false, inPieces = false } = {}) {
+  const answers: { no: string | null } = { no: null }; // set: every change is refused with these words
   const plots = new Map<number, Plot>([
     [1, { ring: box(30) }],
     [2, { ring: box(30.2), rest: inPieces ? box(30.6) : undefined }],
@@ -151,6 +152,7 @@ function fakeServer({ ownMap = false, inPieces = false } = {}) {
     const plot = plots.get(number) ?? off.get(number);
     if (init?.method && plot) {
       sent.push([`${init.method} ${url}`, body]);
+      if (answers.no) return json({ detail: answers.no }, 422);
       if (url.endsWith('/check')) plot.crops = [body.crop, ...body.also].filter(Boolean);
       else {
         if (body.name && [...plots].some(([n, p]) => n !== number && p.name === body.name))
@@ -169,7 +171,7 @@ function fakeServer({ ownMap = false, inPieces = false } = {}) {
     }
     return json({});
   });
-  return { sent };
+  return { sent, answers };
 }
 
 /** The map as these screens use it: what each source was last given, and a reader's taps and drags on it. */
@@ -280,6 +282,7 @@ afterEach(() => {
   unmountAll();
   localStorage.clear();
   fetchMock.mockReset();
+  vi.clearAllMocks();
 });
 
 describe('the plots Ingabe found, in Fields', () => {
@@ -384,6 +387,43 @@ describe('the plots Ingabe found, in Fields', () => {
     await vi.waitFor(() => expect(m.plots()).toEqual([1, 2]));
     const [away, back] = [{ off: true }, { off: false }].map((said) => ['PATCH /api/layer/L1/plots/2', said]);
     expect(server.sent).toEqual([away, back, away, back]);
+  });
+
+  it('stay as they are when the server refuses, and the reader is told why each time', async () => {
+    const { answers } = fakeServer();
+    const m = fakeMap();
+    mount(<Screen map={m.map} />);
+    const reason = 'This map cannot be changed just now.';
+    answers.no = reason;
+    click(await findButton(/^Plot 2/));
+    click(await findButton('Not a field'));
+    await vi.waitFor(() => expect(byText(reason)).not.toBeNull());
+    expect([title(), m.plots(), vi.mocked(toast).mock.calls.length]).toEqual(['Plot 2', [1, 2], 0]);
+
+    answers.no = null;
+    click(await findButton('Not a field'));
+    await vi.waitFor(() => expect(m.plots()).toEqual([1]));
+    answers.no = reason;
+    const { action } = vi.mocked(toast).mock.lastCall?.[1] as ExternalToast & { action: { onClick: () => void } };
+    action.onClick();
+    await vi.waitFor(() => expect(vi.mocked(toast.error).mock.lastCall?.[0]).toBe(reason));
+    expect(byText(reason)).toBeNull(); // said once, where the reader pressed
+    click(await findButton('Put it back'));
+    await vi.waitFor(() => expect(byText(reason)).not.toBeNull());
+    expect(m.plots()).toEqual([1]);
+  });
+
+  it('are asked about by their number, as plots Ingabe found and not fields of the reader', async () => {
+    fakeServer();
+    const ask = vi.fn();
+    mount(<Screen map={fakeMap().map} onAskSage={ask} />);
+    click(await findButton(/^Plot 2/));
+    await vi.waitFor(() => expect(title()).toBe('Plot 2'));
+    type('Ask Sage about Plot 2', 'is it weedy?');
+    click(await findButton('Ask'));
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      'About Plot 2, a plot Ingabe found on the drone photo "Murambi" (not a field I outlined; 0.20 ha, centred at latitude -1.95, longitude 30.25): is it weedy?',
+    );
   });
 
   it("have their line moved to the true edge, and Ingabe's line given back", async () => {

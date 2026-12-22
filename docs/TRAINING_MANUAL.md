@@ -131,7 +131,7 @@ Questions to start from, your recent chats and the box to ask in (see [Section 7
 
 ### The map itself
 - At the right: **+** and **−**, the compass, and **Whole farm**, which brings all of your land into view. The scale is at the bottom left.
-- Click a shape, a point or a photo's dot to see what it holds. While it is open, Sage takes it as the place you mean.
+- Click a shape, a point or a photo's dot to see what it holds. The dot is amber while it is open, and Sage takes it as the place you mean.
 - A **Legend** appears when something on the map needs one.
 
 ---

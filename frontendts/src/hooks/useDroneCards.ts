@@ -212,7 +212,7 @@ export function useAddFarmRecord(layerId: string | null) {
   });
 }
 
-/** Remove an uploaded document for good; its rows leave the cards and the fields they were linked to. */
+/** Remove an uploaded document for good; its rows leave the answers and the fields they were linked to. */
 export function useRemoveFarmRecord(layerId: string | null) {
   const queryClient = useQueryClient();
   return useMutation<{ removed: string; file_deleted: boolean }, ServerError, string>({

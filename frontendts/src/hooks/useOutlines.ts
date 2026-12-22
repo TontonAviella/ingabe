@@ -1,5 +1,5 @@
 import type { GeoJSONSource, Map as MLMap } from 'maplibre-gl';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 
 // Outlines drawn on the photo, for the reader's own fields and for a line being moved: each a line with a dark edge
 // under it, the dots on it to take hold of, the taps that made it and its name. What is drawn is all in the features:
@@ -7,6 +7,9 @@ import { useEffect } from 'react';
 
 const EMPTY: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 const LABEL_FONT = ['Open Sans Semibold'];
+
+/** What is picked, wherever it is drawn: a plot, a field, a line being moved, the dot of a photo. */
+export const PICKED_COLOUR = '#f5a524';
 
 /** The layer that takes the taps on outlines drawn under this name. */
 export const outlineFill = (name: string) => `${name}-fill`;
@@ -86,4 +89,19 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
     },
     [map, name],
   );
+}
+
+/** Marks the dot whose card is open as a picked field is marked: among 172 of them nobody could tell which one it was. */
+export function usePickedDot(map: MLMap | null, thing: GeoJSON.Feature | null) {
+  const mark = useMemo<GeoJSON.FeatureCollection | null>(
+    () =>
+      thing?.geometry.type.endsWith('Point')
+        ? {
+            type: 'FeatureCollection',
+            features: [{ type: 'Feature', properties: { kind: 'tap', colour: PICKED_COLOUR }, geometry: thing.geometry }],
+          }
+        : null,
+    [thing],
+  );
+  useOutlines(map, 'picked-dot', mark);
 }

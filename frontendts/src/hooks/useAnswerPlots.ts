@@ -2,6 +2,7 @@ import { type MapLayerMouseEvent, type MapMouseEvent, type Map as MLMap, Popup }
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { panelOffset } from '@/components/CardAnswer';
 import type { DroneCardAnswer } from '@/hooks/useDroneCards';
+import { PICKED_COLOUR } from '@/hooks/useOutlines';
 import { showOutline } from '@/lib/showOutline';
 import { smallThingAt } from '@/lib/tappedFeature';
 
@@ -137,7 +138,7 @@ export function useAnswerPlots(
       if (!map?.getSource(ANSWER_SOURCE)) return;
       // the picked land stands out as the reader's own picked field does; what the pointer is on, in white
       for (const [id, colour, number] of [
-        [PICKED, '#f5a524', picked],
+        [PICKED, PICKED_COLOUR, picked],
         [LIT, '#FFFFFF', lit],
       ] as const) {
         if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: ANSWER_SOURCE, paint: { 'line-color': colour, 'line-width': 4 } });
