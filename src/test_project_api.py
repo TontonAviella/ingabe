@@ -7,6 +7,8 @@ from typing import Optional
 
 import pytest
 
+from src.routes.project_routes import shown_title
+
 
 @pytest.mark.anyio
 async def test_project_deletion(auth_client):
@@ -292,3 +294,10 @@ async def test_a_partner_companys_people_see_only_its_industry(client):
         made = (await client.post("/api/maps/create", json={"title": f"Farm {RUN_TAG}"})).json()
         assert _ids(await _home(client)) == {farm, made["project_id"]}
 
+
+def test_a_map_nobody_named_goes_by_its_photo():
+    """Until 2026-12-21 the home showed four maps all called "New Map"."""
+    assert shown_title("New Map", "Murambi field map") == "Murambi field map"
+    assert shown_title(None, "Murambi field map") == "Murambi field map"
+    assert shown_title("My farm", "Murambi field map") == "My farm"
+    assert shown_title("New Map", None) == "New Map"
