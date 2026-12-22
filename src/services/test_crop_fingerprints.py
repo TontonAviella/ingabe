@@ -158,26 +158,32 @@ async def test_corrections_made_in_a_row_are_looked_at_one_after_the_other(monke
     def nothing_kept(**asked):
         raise NoSuchKey
 
-    running, most, looked = [], [], []
+    running, most, looked, made = [], [], [], []
 
     def look(photo_url, plots, path, progress, done, checkpoint):
         running.append(plots)
         most.append(len(running))
         time.sleep(0.05)
         running.remove(plots)
-        looked.append(plots)
+        looked.append((plots, sorted(done)))
+        made.append(len(made) + 1)
         return {1: np.zeros(8, np.float32)}
+
+    async def known():  # what the runs before this one have made by the time it is asked
+        return {number: np.zeros(8, np.float32) for number in made}
 
     monkeypatch.setattr(cf, "get_s3_client", lambda: SimpleNamespace(exceptions=SimpleNamespace(NoSuchKey=NoSuchKey), get_object=nothing_kept))
     monkeypatch.setattr(cf, "ensure_model", lambda store, bucket: "unused")
     monkeypatch.setattr(cf, "fingerprint_plots", look)
     keys = [f"three corrections|{n}|{time.time_ns()}" for n in range(3)]
     for key in keys:
-        cf.start(_FakeS3(), "b", key, "cog/x.tif", key)
+        cf.start(_FakeS3(), "b", key, "cog/x.tif", key, known)
     while any(cf.job(key) for key in keys):
         assert all(background_jobs.status(f"fingerprints:{key}") is None or cf.job(key).state == "running" for key in keys)
         await asyncio.sleep(0.01)
-    assert looked == keys and most == [1, 1, 1]
+    assert most == [1, 1, 1]
+    # and each starts from what the run before it made, so no plot is looked at twice
+    assert looked == [(keys[0], []), (keys[1], [1]), (keys[2], [1, 2])]
 
 
 def test_the_model_file_is_used_only_when_its_sha256_matches(tmp_path, monkeypatch):

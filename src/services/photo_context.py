@@ -307,7 +307,7 @@ async def _fingerprints(s3: Any, bucket: str, metadata: dict[str, Any], plots: d
     prints = await crop_fingerprints.load(s3, bucket, key)
     job = crop_fingerprints.job(key)
     if start and prints is None and (job is None or (retry_failed and job.state == "failed")):
-        job = crop_fingerprints.start(s3, bucket, key, metadata["cog_key"], plots, await crop_fingerprints.still_true(
+        job = crop_fingerprints.start(s3, bucket, key, metadata["cog_key"], plots, lambda: crop_fingerprints.still_true(
             s3, bucket, photo_plots.photo_key(metadata), plots))
     return prints, (None if prints is not None else job)
 

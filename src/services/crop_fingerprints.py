@@ -28,7 +28,7 @@ import random
 import time
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import numpy as np
 import rasterio
@@ -322,9 +322,10 @@ async def still_true(s3: Any, bucket: str, photo_key: str, plots: drone_plots.Pl
 
 
 def start(s3: Any, bucket: str, key: str, cog_key: str, plots: drone_plots.PlotSet,
-          known: Optional[dict[int, np.ndarray]] = None) -> background_jobs.Job:
-    """Fingerprint every plot in the background, once, resuming from the last checkpoint of a failed run (`known`: made
-    already, on outlines that are the same); the running or failed job is returned."""
+          known: Optional[Callable[[], Awaitable[dict[int, np.ndarray]]]] = None) -> background_jobs.Job:
+    """Fingerprint every plot in the background, once, resuming from the last checkpoint of a failed run; the running or
+    failed job is returned. `known` gives those made already on outlines that are the same. It is asked when this run's
+    turn comes: the run before it may have just made them."""
     store = get_s3_client()
 
     def photo_url() -> str:
@@ -343,8 +344,8 @@ def start(s3: Any, bucket: str, key: str, cog_key: str, plots: drone_plots.PlotS
 
     async def work(progress: background_jobs.Progress) -> None:
         path = await asyncio.to_thread(ensure_model, store, bucket)
-        done = {**(known or {}), **await asyncio.to_thread(earlier)}
         async with _one_run:
+            done = {**(await known() if known else {}), **await asyncio.to_thread(earlier)}
             prints = await asyncio.to_thread(fingerprint_plots, photo_url, plots, path, progress, done, checkpoint)
         await s3.put_object(Bucket=bucket, Key=_object_key(key), Body=_to_bytes(prints),
                             ContentType="application/octet-stream")
