@@ -1,8 +1,10 @@
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { usePageTitle } from '@/hooks/usePageTitle';
 
 const NotFound = () => {
   const navigate = useNavigate();
+  usePageTitle('There is no page here');
   return (
     <div className="flex min-h-[60vh] w-full flex-col items-center justify-center gap-4 px-6 text-center">
       <h1 className="m-0 text-[20px] font-bold">There is no page here</h1>

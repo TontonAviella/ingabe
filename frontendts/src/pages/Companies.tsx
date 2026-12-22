@@ -21,6 +21,7 @@ import { useWorkOSSession } from '@/components/auth/WorkOSSession';
 import { TroubleBox } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { usePageTitle } from '@/hooks/usePageTitle';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 
 // Ingabe staff: every partner company, whether its admin has joined, and the
@@ -75,7 +76,8 @@ interface IndustryOption {
   label: string;
 }
 
-const SELECT = 'h-9 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus:border-gray-500 focus:outline-none';
+const SELECT =
+  'h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel sm:h-9';
 
 function CompanyIndustry({ company, options, onDone }: { company: Company; options: IndustryOption[]; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
@@ -178,7 +180,7 @@ function CompanyPeople({ company, myEmail, onChange }: { company: Company; myEma
         className="flex items-center gap-1.5 text-sm text-gray-300 hover:text-gray-100"
       >
         {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-        <Users className="h-4 w-4 text-gray-500" />
+        <Users className="h-4 w-4 text-fg-subtle" />
         People ({company.active_members})
       </button>
       {open && (
@@ -195,14 +197,14 @@ function CompanyPeople({ company, myEmail, onChange }: { company: Company; myEma
                   <li key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-gray-800/40 px-3 py-2 text-sm">
                     <span className="min-w-0 flex-1 break-words text-gray-200">
                       {who(m)}
-                      <span className="ml-2 text-xs text-gray-500">
+                      <span className="ml-2 text-xs text-fg-subtle">
                         {m.role ?? 'member'}
                         {m.last_sign_in_at ? `, last signed in ${m.last_sign_in_at.slice(0, 10)}` : ', never signed in'}
                       </span>
                       {m.blocked && <span className="ml-2 rounded bg-bad/20 px-1.5 py-0.5 text-xs text-bad">Blocked</span>}
                     </span>
                     {me ? (
-                      <span className="text-xs text-gray-500">You</span>
+                      <span className="text-xs text-fg-subtle">You</span>
                     ) : (
                       <span className="flex flex-wrap gap-2">
                         <Button
@@ -306,7 +308,7 @@ function BlockedPeople({ blocked, onChange }: { blocked: BlockedPerson[]; onChan
           <li key={b.user_id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-bad/40 px-3 py-2 text-sm">
             <span className="min-w-0 flex-1 break-words text-gray-200">
               {b.email ?? b.user_id}
-              <span className="ml-2 text-xs text-gray-500">
+              <span className="ml-2 text-xs text-fg-subtle">
                 blocked {b.blocked_at.slice(0, 10)} by {b.blocked_by}
                 {b.reason ? `: ${b.reason}` : ''}
               </span>
@@ -372,7 +374,7 @@ function InviteAdmin({ company, onDone }: { company: Company; onDone: () => void
         value={email}
         onChange={(e) => setEmail(e.target.value)}
         placeholder="another admin's email"
-        className="h-8 min-w-48 flex-1"
+        className="h-11 min-w-48 flex-1 sm:h-9"
         aria-label={`Invite another admin to ${company.name}`}
       />
       <Button type="submit" size="sm" variant="outline" disabled={busy || !email.trim()}>
@@ -433,7 +435,7 @@ function AccessRequestRow({
         <span className="text-base font-medium">{who}</span>
         {req.name && <span className="text-sm text-gray-400">{req.email}</span>}
         <span className="rounded bg-kivu/20 px-2 py-0.5 text-xs text-kivu">{HOW_THEY_ASKED[req.source]}</span>
-        <span className="ml-auto text-xs text-gray-500">
+        <span className="ml-auto text-xs text-fg-subtle">
           {req.created_at.slice(0, 10)}
           {req.attempts > 1 ? `, ${req.attempts} times` : ''}
         </span>
@@ -603,6 +605,7 @@ export default function Companies() {
     }
   };
 
+  usePageTitle('Companies');
   if (me && !me.is_staff) {
     return (
       <div className="p-6 text-gray-300">
@@ -713,7 +716,7 @@ export default function Companies() {
                   <span className="text-base font-medium">{c.name}</span>
                   <span className={`rounded px-2 py-0.5 text-xs ${STATUS_STYLE[c.status.code]}`}>{c.status.text}</span>
                   <CompanyIndustry company={c} options={industries} onDone={load} />
-                  <span className="ml-auto flex items-center gap-1 text-xs text-gray-500">
+                  <span className="ml-auto flex items-center gap-1 text-xs text-fg-subtle">
                     {c.id}
                     <button
                       type="button"
@@ -729,9 +732,9 @@ export default function Companies() {
                   <ul className="mt-3 flex flex-col gap-1 text-sm">
                     {pending.map((inv) => (
                       <li key={inv.id} className="flex flex-wrap items-center gap-2 text-gray-300">
-                        <Mail className="h-4 w-4 text-gray-500" />
+                        <Mail className="h-4 w-4 text-fg-subtle" />
                         <span>{inv.email}</span>
-                        <span className="text-xs text-gray-500">
+                        <span className="text-xs text-fg-subtle">
                           {inv.state === 'expired' ? 'invitation expired' : `invited, expires ${inv.expires_at.slice(0, 10)}`}
                         </span>
                         <Button size="sm" variant="ghost" disabled={resending === inv.id} onClick={() => resend(inv)}>

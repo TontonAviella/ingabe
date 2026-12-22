@@ -7,6 +7,7 @@ perennials) have only Season A.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -217,6 +218,13 @@ CROP_CALENDARS: Dict[str, Dict[str, Dict[str, Any]]] = {
         "B": {"planting": "02-15", "harvest_dap": 110},
     },
 }
+
+
+def crop_key(name: str) -> str:
+    """The calendar's name for a crop as a person writes it ("Irish potatoes": potato); one it does not know, tidied."""
+    tidy = re.sub(r"[\s_-]+", "_", name.strip().lower()).removeprefix("irish_")
+    spellings = (tidy, f"{tidy}s", tidy.removesuffix("s"), tidy.removesuffix("es"))
+    return next((known for known in spellings if known in CROP_CALENDARS), tidy)
 
 
 def detect_current_season(crop_type: str = "maize", ref_date: Optional[datetime] = None) -> str:

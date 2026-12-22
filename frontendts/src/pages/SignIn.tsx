@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { signInUrl, useWorkOSSession } from '@/components/auth/WorkOSSession';
 import { IngabeIcon } from '@/components/Brand';
 import { Button } from '@/components/ui/button';
+import { usePageTitle } from '@/hooks/usePageTitle';
 import { pageLang, useDocumentLang, withLang } from '@/lib/pageLang';
 
 // Ingabe's own step before WorkOS' sign-in page (2026-11-07). WorkOS' page asks only for an email and emails a code
@@ -59,6 +60,7 @@ export default function SignIn() {
   const t = TEXT[lang];
 
   useDocumentLang(lang);
+  usePageTitle(t.title);
   useEffect(() => {
     // Signed in already (another tab): nothing to explain, go where they were heading.
     if (status === 'signedIn') window.location.replace(returnTo);

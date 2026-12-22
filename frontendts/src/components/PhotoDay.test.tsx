@@ -48,18 +48,18 @@ describe('the day a photo was flown, under its name in Layers', () => {
     mount(<PhotoDay layerId="L1" name="Murambi" />);
     await findText(offer);
     expect(server.said).toEqual([]); // nothing is saved for them
-    click(await findButton('Yes'));
+    click(await findButton(/^Yes, it was flown that day$/));
     await findText('Flown 30 November 2026');
     expect(server.said).toEqual(['2026-11-30']);
     expect(byText(offer)).toBeNull();
-    expect(byButton('Yes')).toBeNull();
+    expect(byButton(/^Yes, it was flown that day$/)).toBeNull();
   });
 
   it('asks for the day when nothing gives one', async () => {
     const server = fakeServer({ day: null, said: 'This file does not say when it was flown.' });
     mount(<PhotoDay layerId="L1" name="Murambi" />);
     await findText('This file does not say when it was flown.');
-    expect(byButton('Yes')).toBeNull();
+    expect(byButton(/^Yes, it was flown that day$/)).toBeNull();
     click(await findButton('Say the day Murambi was flown'));
     expect((await findButton('Save')).disabled).toBe(true); // no day yet
     type('2026-12-01');

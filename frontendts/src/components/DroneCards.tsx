@@ -10,6 +10,7 @@ import {
   AnswerTerms,
   AskSageChips,
   CardsPanel,
+  NoAnswer,
   type PanelTeaser,
   panelOffset,
   panelPadding,
@@ -26,6 +27,7 @@ import { BY_PLANTS, PlotList } from '@/components/PlotList';
 import { Trouble } from '@/components/Trouble';
 import { ANSWER_FILL, ANSWER_SOURCE, ANSWER_SPOTS, useAnswerPlots } from '@/hooks/useAnswerPlots';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
+import { useCardFocus } from '@/hooks/useCardFocus';
 import {
   type DroneCard,
   type DroneCardAnswer,
@@ -415,6 +417,7 @@ function AnswerView({
   onAskSage: (prompt: string) => void;
 }) {
   const mayEdit = useMayEdit();
+  const heading = useCardFocus('answer', answer.id);
   const { look, plot_list: list } = answer; // the list of plots is the legend too
   const style = answer.overlay && !list ? OVERLAY_STYLE[answer.overlay.kind] : null;
   return (
@@ -422,12 +425,14 @@ function AnswerView({
       <button
         type="button"
         onClick={onBack}
-        className="self-start inline-flex items-center gap-1 min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
+        className="self-start inline-flex items-center gap-1 min-h-11 sm:min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
       >
         <ChevronLeft className="size-5" /> All answers
       </button>
       <div className="-mb-2 flex flex-col gap-1">
-        <h3 className="m-0 text-[14px] font-semibold leading-snug text-fg-muted">{answer.question}</h3>
+        <h3 ref={heading} tabIndex={-1} className="m-0 text-[14px] font-semibold leading-snug text-fg-muted">
+          {answer.question}
+        </h3>
         <StatusLine card={answer} />
       </div>
 
@@ -514,7 +519,7 @@ function CantTell({
 }) {
   return (
     <details className="group" open={unfolded} onToggle={(e) => onUnfold(e.currentTarget.open)}>
-      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between text-[14px] font-semibold text-fg-soft hover:text-fg [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between text-[14px] font-semibold text-fg-soft hover:text-fg [&::-webkit-details-marker]:hidden">
         What this photo can't tell
         <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
       </summary>
@@ -526,8 +531,10 @@ function CantTell({
               <button
                 key={card.id}
                 type="button"
+                data-answer={card.id}
+                data-ph-capture-attribute-button={card.id}
                 onClick={() => onOpen(card.id)}
-                className="min-h-9 cursor-pointer text-left text-[13px] leading-snug text-fg-muted hover:text-fg"
+                className="min-h-11 cursor-pointer text-left text-[13px] leading-snug sm:min-h-9 text-fg-muted hover:text-fg"
               >
                 {card.question}
               </button>
@@ -544,6 +551,8 @@ function Question({ card, onOpen }: { card: DroneCard; onOpen: (id: string) => v
   return (
     <button
       type="button"
+      data-answer={card.id}
+      data-ph-capture-attribute-button={card.id}
       onClick={() => onOpen(card.id)}
       className="flex w-full cursor-pointer items-center gap-3 border-b border-line py-3 pr-1 text-left last:border-b-0 hover:bg-white/[0.04]"
     >
@@ -599,7 +608,7 @@ function DeckView({
             aria-label="Drone photo"
             value={layerId}
             onChange={(e) => onPickPhoto(e.target.value)}
-            className="max-w-full cursor-pointer bg-transparent pr-8 text-[21px] font-bold tracking-[-0.012em] text-fg outline-none"
+            className="max-w-full cursor-pointer bg-transparent pr-8 text-[21px] font-bold tracking-[-0.012em] text-fg focus-visible:outline-2 focus-visible:outline-caramel"
           >
             {photos.map((p) => (
               <option key={p.id} value={p.id} className="bg-panel text-base">
@@ -981,16 +990,7 @@ export function DroneCards({
         )}
         {openCard && answer.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Working out the answer…</p>}
         {openCard && answer.error && (
-          <div className="flex flex-col gap-3 py-4">
-            <Trouble className="text-[15px]">{answer.error.message}</Trouble>
-            <button
-              type="button"
-              onClick={() => setOpenCard(null)}
-              className="self-start text-[14px] font-semibold text-caramel cursor-pointer"
-            >
-              All answers
-            </button>
-          </div>
+          <NoAnswer card={openCard} why={answer.error.message} back="All answers" onBack={() => setOpenCard(null)} />
         )}
         {openCard && answer.data && (
           <AnswerView

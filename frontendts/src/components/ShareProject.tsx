@@ -73,7 +73,7 @@ export function ShareProject({ projectId }: { projectId: string }) {
         size="sm"
         variant="outline"
         onClick={() => setOpen(true)}
-        className="h-7 shrink-0 gap-1.5 px-2 text-xs"
+        className="shrink-0 text-xs"
         title="Share this project"
       >
         <UserPlus className="h-3.5 w-3.5" />
@@ -150,7 +150,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                         value={p.role ?? 'viewer'}
                         disabled={change.isPending}
                         onChange={(e) => p.email && change.mutate({ kind: 'share', email: p.email, role: e.target.value as Role })}
-                        className="rounded border border-gray-600 bg-transparent px-1 py-0.5 text-xs"
+                        className="min-h-11 rounded border border-gray-600 bg-transparent px-1 text-xs sm:min-h-9"
                       >
                         <option value="editor">{ROLE_WORDS.editor}</option>
                         <option value="viewer">{ROLE_WORDS.viewer}</option>
@@ -160,7 +160,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                         aria-label={`Stop sharing with ${p.email ?? 'this person'}`}
                         disabled={change.isPending}
                         onClick={() => change.mutate({ kind: 'remove', userId: p.user_id })}
-                        className="cursor-pointer rounded p-1 text-gray-400 hover:text-white"
+                        className="flex size-11 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-white sm:size-9"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -184,7 +184,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                     aria-label={`End ${g.email}'s access now`}
                     disabled={change.isPending}
                     onClick={() => change.mutate({ kind: 'removeGuest', id: g.id })}
-                    className="cursor-pointer rounded p-1 text-gray-400 hover:text-white"
+                    className="flex size-11 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-white sm:size-9"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -205,7 +205,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                     aria-label="Colleague"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="min-w-0 flex-1 rounded border border-gray-600 bg-transparent px-2 py-1.5 text-sm"
+                    className="min-w-0 flex-1 rounded border border-gray-600 bg-transparent min-h-11 px-2 text-sm sm:min-h-9"
                   >
                     <option value="">Choose a colleague…</option>
                     {addable.map((c) => (
@@ -218,7 +218,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                     aria-label="Role"
                     value={role}
                     onChange={(e) => setRole(e.target.value as Role)}
-                    className="rounded border border-gray-600 bg-transparent px-2 py-1.5 text-sm"
+                    className="rounded border border-gray-600 bg-transparent min-h-11 px-2 text-sm sm:min-h-9"
                   >
                     <option value="editor">{ROLE_WORDS.editor}</option>
                     <option value="viewer">{ROLE_WORDS.viewer}</option>
@@ -254,7 +254,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                   placeholder="name@example.com"
                   value={guestEmail}
                   onChange={(e) => setGuestEmail(e.target.value)}
-                  className="min-w-0 rounded border border-gray-600 bg-transparent px-2 py-1.5 text-sm"
+                  className="min-w-0 rounded border border-gray-600 bg-transparent min-h-11 px-2 text-sm sm:min-h-9"
                 />
                 <div className="flex flex-wrap gap-2">
                   <select
@@ -262,7 +262,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                     aria-label="Guest's role"
                     value={guestRole}
                     onChange={(e) => setGuestRole(e.target.value as Role)}
-                    className="rounded border border-gray-600 bg-transparent px-2 py-1.5 text-sm"
+                    className="rounded border border-gray-600 bg-transparent min-h-11 px-2 text-sm sm:min-h-9"
                   >
                     <option value="viewer">{ROLE_WORDS.viewer}</option>
                     <option value="editor">{ROLE_WORDS.editor}</option>
@@ -272,7 +272,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                     aria-label="How long"
                     value={guestDays}
                     onChange={(e) => setGuestDays(Number(e.target.value))}
-                    className="rounded border border-gray-600 bg-transparent px-2 py-1.5 text-sm"
+                    className="rounded border border-gray-600 bg-transparent min-h-11 px-2 text-sm sm:min-h-9"
                   >
                     {(data.guest_days ?? [1, 7, 30]).map((d) => (
                       <option key={d} value={d}>

@@ -9,6 +9,7 @@ import {
   AskSageChips,
   CardButton,
   CardsPanel,
+  NoAnswer,
   panelOffset,
   StatusIcon,
   useCollapsed,
@@ -17,6 +18,7 @@ import { useCardPlace } from '@/components/MapDrawer';
 import type { SageLink } from '@/components/SageReply';
 import { Trouble } from '@/components/Trouble';
 import { PhotoMarking } from '@/components/towers/PhotoMarking';
+import { useCardFocus } from '@/hooks/useCardFocus';
 import { useTowerRole } from '@/hooks/useTowerRole';
 import { photosToCheckNow, useInspectionPhotos, useScan, useTowerCardAnswer, useTowerCards } from '@/hooks/useTowers';
 import type { AnswerItem } from '@/lib/cardAnswer';
@@ -44,12 +46,13 @@ function AnswerView({
   openItem: (item: AnswerItem) => (() => void) | null;
   onAskSage: (prompt: string) => void;
 }) {
+  const heading = useCardFocus('answer', answer.id);
   return (
     <div className="flex flex-col gap-3">
       <button
         type="button"
         onClick={onBack}
-        className="self-start inline-flex items-center gap-1 min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
+        className="self-start inline-flex items-center gap-1 min-h-11 sm:min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
       >
         <ChevronLeft className="size-5" /> Checks
       </button>
@@ -57,7 +60,9 @@ function AnswerView({
         <span className="mt-2">
           <StatusIcon status={answer.status} />
         </span>
-        <h3 className="m-0 text-[22px] font-bold leading-tight tracking-[-0.015em] text-fg">{answer.title}</h3>
+        <h3 ref={heading} tabIndex={-1} className="m-0 text-[22px] font-bold leading-tight tracking-[-0.015em] text-fg">
+          {answer.title}
+        </h3>
       </div>
       <AnswerBody answer={answer} onGoTo={onGoTo} openItem={openItem} />
       <AskSageChips asks={answer.ask_sage ?? []} onAsk={onAskSage} label="Ask Sage for more" />
@@ -172,7 +177,7 @@ export function TowerCards({
                     setLayerId(e.target.value);
                     setOpenCard(null);
                   }}
-                  className="bg-transparent text-[22px] font-bold tracking-[-0.015em] text-fg outline-none cursor-pointer max-w-full"
+                  className="bg-transparent text-[22px] font-bold tracking-[-0.015em] text-fg focus-visible:outline-2 focus-visible:outline-caramel cursor-pointer max-w-full"
                 >
                   {inspections.map((l) => (
                     <option key={l.id} value={l.id} className="bg-panel text-base">
@@ -197,7 +202,7 @@ export function TowerCards({
                   type="button"
                   aria-pressed={audience === a.id}
                   onClick={() => setAudience(a.id)}
-                  className={`min-h-8 rounded-[9px] text-[12px] cursor-pointer ${
+                  className={`min-h-11 rounded-[9px] sm:min-h-8 text-[12px] cursor-pointer ${
                     audience === a.id ? 'bg-raised text-fg font-bold' : 'text-fg-muted font-semibold hover:text-fg'
                   }`}
                 >
@@ -235,6 +240,7 @@ export function TowerCards({
                 {cards.data.cards.map((card) => (
                   <CardButton
                     key={card.id}
+                    card={card.id}
                     status={<StatusIcon status={card.status} />}
                     title={card.title}
                     preview={card.preview}
@@ -247,16 +253,7 @@ export function TowerCards({
         )}
         {openCard && answer.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Working out the answer…</p>}
         {openCard && answer.error && (
-          <div className="flex flex-col gap-3 py-4">
-            <Trouble className="text-[15px]">{answer.error.message}</Trouble>
-            <button
-              type="button"
-              onClick={() => setOpenCard(null)}
-              className="self-start text-[14px] font-semibold text-caramel cursor-pointer"
-            >
-              Back to the checks
-            </button>
-          </div>
+          <NoAnswer card={openCard} why={answer.error.message} back="Back to the checks" onBack={() => setOpenCard(null)} />
         )}
         {openCard && answer.data && (
           <AnswerView

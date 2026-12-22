@@ -1,4 +1,7 @@
+import { usePageTitle } from '@/hooks/usePageTitle';
+
 export default function TermsOfService() {
+  usePageTitle('Terms of Service');
   return (
     <div className="max-w-3xl mx-auto p-8 prose dark:prose-invert">
       <h1>Terms of Service</h1>

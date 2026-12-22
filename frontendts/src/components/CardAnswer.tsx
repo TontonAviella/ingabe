@@ -15,6 +15,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { Fold } from '@/components/Fold';
 import { drawerPadding, useInDrawer } from '@/components/MapDrawer';
+import { Trouble } from '@/components/Trouble';
+import { useCardFocus } from '@/hooks/useCardFocus';
 import type { AnswerDownload, AnswerItem, AnswerProgress, AnswerTerm, AskSage, CardAnswerCore } from '@/lib/cardAnswer';
 import { useMayEdit } from '@/lib/mayEdit';
 
@@ -67,13 +69,34 @@ export function StatusIcon({ status }: { status: string }) {
   }
 }
 
+/** An answer that could not be had: why, and the way back to the list. */
+export function NoAnswer({ card, why, back, onBack }: { card: string; why: string; back: string; onBack: () => void }) {
+  const start = useCardFocus<HTMLButtonElement>('answer', card);
+  return (
+    <div className="flex flex-col gap-3 py-4">
+      <Trouble className="text-[15px]">{why}</Trouble>
+      <button
+        ref={start}
+        type="button"
+        onClick={onBack}
+        className="min-h-11 cursor-pointer self-start text-[14px] font-semibold text-caramel sm:min-h-9"
+      >
+        {back}
+      </button>
+    </div>
+  );
+}
+
 /** One card of a deck: its status line, its question and a one-line preview of the answer. */
 export function CardButton({
+  card,
   status,
   title,
   preview,
   onClick,
 }: {
+  /** Its id: the answer finds its way back to this button by it. */
+  card: string;
   status: React.ReactNode;
   title: string;
   preview: string;
@@ -82,6 +105,8 @@ export function CardButton({
   return (
     <button
       type="button"
+      data-answer={card}
+      data-ph-capture-attribute-button={card}
       onClick={onClick}
       className="w-full text-left flex flex-col gap-1.5 rounded-[18px] bg-raised border border-line px-4 py-3.5 hover:border-caramel/50 focus-visible:outline-2 focus-visible:outline-caramel transition-colors cursor-pointer"
     >
@@ -283,7 +308,7 @@ export function AnswerDownloads({ downloads }: { downloads: AnswerDownload[] }) 
             key={d.href}
             href={d.href}
             download
-            className="inline-flex items-center gap-1.5 min-h-9 px-3.5 rounded-full text-[13px] font-semibold bg-white/[0.06] text-fg border border-white/10 hover:bg-white/10 no-underline"
+            className="inline-flex items-center gap-1.5 min-h-11 sm:min-h-9 px-3.5 rounded-full text-[13px] font-semibold bg-white/[0.06] text-fg border border-white/10 hover:bg-white/10 no-underline"
           >
             <Download className="size-3.5 text-caramel" />
             {d.label}
@@ -313,7 +338,7 @@ export function AnswerTerms({ terms }: { terms: AnswerTerm[] }) {
             type="button"
             aria-expanded={openTerm === t.id}
             onClick={() => setOpenTerm(openTerm === t.id ? null : t.id)}
-            className={`min-h-9 px-3.5 rounded-full text-[13px] font-semibold border cursor-pointer ${
+            className={`min-h-11 sm:min-h-9 px-3.5 rounded-full text-[13px] font-semibold border cursor-pointer ${
               openTerm === t.id ? 'bg-fg text-panel border-transparent' : 'bg-white/[0.06] text-fg border-white/10 hover:bg-white/10'
             }`}
           >
@@ -494,7 +519,7 @@ export function CardsPanel({
           type="button"
           aria-label={hideLabel}
           onClick={() => onCollapsedChange(true)}
-          className="flex size-8 items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg cursor-pointer"
+          className="flex size-11 items-center sm:size-8 justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg cursor-pointer"
         >
           <X className="size-4" aria-hidden="true" />
         </button>
