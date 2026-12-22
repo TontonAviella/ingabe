@@ -1,4 +1,4 @@
-"""Photo-set upload handler: a ZIP of photos, or one photo with no map position, becomes one photo inspection.
+"""Photo-set upload handler: a ZIP of photos, one HEIC, or one photo with no map position, becomes one photo inspection.
 
 What a photo inspection is (which files are photos, the limits, the facts read from each photo, where originals
 are stored, the camera points) belongs to src/services/photo_inspections.py. This handler unpacks the upload,
@@ -30,7 +30,7 @@ _UPLOAD_CONCURRENCY = 8
 
 
 class PhotoSetUploadHandler(BaseUploadHandler):
-    """Handles photo inspections (a ZIP of JPG/PNG photos, or a single photo GDAL cannot place on the map).
+    """Handles photo inspections (a ZIP of JPG/PNG/HEIC photos, or a single photo GDAL cannot place on the map).
 
     Preprocessing unpacks the photos, reads their facts, stores the originals and every photo's facts under the
     inspection's prefix and writes the camera points as GeoJSON. Layer creation is the vector path's. An upload that creates no layer
@@ -41,7 +41,7 @@ class PhotoSetUploadHandler(BaseUploadHandler):
         temp_dir = tempfile.mkdtemp(prefix="photo-inspection-")
         try:
             return await self._inspection(ctx, temp_dir)
-        except ArchiveTooLarge as e:
+        except (ArchiveTooLarge, photo_inspections.TooMuchRoom) as e:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e))
         except zipfile.BadZipFile:
@@ -73,12 +73,15 @@ class PhotoSetUploadHandler(BaseUploadHandler):
 
     async def _inspection(self, ctx: UploadContext, temp_dir: str) -> HandlerResult:
         photos_dir = os.path.join(temp_dir, "photos")
+        jpegs_dir = os.path.join(temp_dir, "jpegs")  # made from HEIC photos
         os.makedirs(photos_dir)
+        os.makedirs(jpegs_dir)
         is_archive = ctx.file_ext == ".zip"
         names = await asyncio.to_thread(member_names, ctx.temp_file_path) if is_archive else []
         try:
             photos = await _unpacked_photos(ctx.temp_file_path, photos_dir) if is_archive else [_single_photo(ctx)]
-            facts = await asyncio.to_thread(photo_inspections.read_photos, photos)
+            photos = await photo_inspections.as_kept(photos, jpegs_dir)
+            facts = await asyncio.to_thread(photo_inspections.read_photos, photos, ctx.phone_places)
         except photo_inspections.UnreadablePhoto:
             # A 3D model whose only pictures are its textures is refused as a 3D model; a ZIP with photos keeps the
             # message naming the file that could not be read.
@@ -88,7 +91,8 @@ class PhotoSetUploadHandler(BaseUploadHandler):
 
         prefix = photo_inspections.storage_prefix(ctx.project_id, ctx.layer_id)
         await _store_originals([path for path, _ in photos], facts, prefix, ctx.bucket_name)
-        shutil.rmtree(photos_dir, ignore_errors=True)  # stored; only the camera points are needed from here
+        for stored in (photos_dir, jpegs_dir):  # only the camera points are needed from here
+            shutil.rmtree(stored, ignore_errors=True)
         # Every photo's facts, also those with no GPS position that the camera points leave out.
         await s3_op(photo_inspections.save_facts(await get_async_s3_client(), ctx.bucket_name, prefix, facts),
                     "upload", f"inspection facts {prefix}")

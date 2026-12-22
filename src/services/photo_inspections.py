@@ -4,7 +4,8 @@ The one owner of what a photo inspection is (rules: docs/rules/PHOTO_INSPECTIONS
 photos, the limits on one inspection, the facts read from each photo (EXIF, and DJI's XMP flight and gimbal
 values), where the originals are stored, and the GeoJSON of camera points the map shows.
 
-Every fact is read from the photo itself. A value the photo does not carry is None, never 0.
+Every fact is read from the photo itself, but one: a phone's browser takes the place out of a photo made with "Take a
+photo", so the phone says where it was beside it (PhonePlace). A value nobody gives is None, never 0.
 """
 
 from __future__ import annotations
@@ -19,16 +20,18 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
-from src.services import answer_levels, stored_files
+from src.services import answer_levels, heic_photos, stored_files
 from src.services.shown_maps import SHOWN_MAPS_SQL
 
 # The switch: photo inspections are off unless PHOTO_INSPECTIONS is set to a true value.
 _SWITCH = "PHOTO_INSPECTIONS"
 
-PHOTO_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
+PHOTO_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})  # as they are kept and shown
+_TAKEN_EXTENSIONS = PHOTO_EXTENSIONS | heic_photos.EXTENSIONS  # as they may come: a HEIC is kept as a JPEG (as_kept)
 CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 # What Pillow must find inside a file with each extension (DJI writes some JPGs as MPO, a multi-picture JPEG).
-_FORMATS = {".jpg": {"JPEG", "MPO"}, ".jpeg": {"JPEG", "MPO"}, ".png": {"PNG"}}
+_FORMATS = {".jpg": {"JPEG", "MPO"}, ".jpeg": {"JPEG", "MPO"}, ".png": {"PNG"},
+            **{ext: {"JPEG", "MPO"} for ext in heic_photos.EXTENSIONS}}
 
 # What shows a ZIP is a 3D model (a mesh and its textures, as model downloads and photogrammetry exports package one).
 # Ingabe takes 3D only as a point cloud (a LAS or LAZ file; Roger, 2026-10-11), so such a ZIP is refused, and named
@@ -92,6 +95,10 @@ class UnreadablePhoto(ValueError):
     """A file with a photo's extension that cannot be read as a photo."""
 
 
+class TooMuchRoom(ValueError):
+    """The photos take more room than one inspection may."""
+
+
 class NoPhotoPosition(ValueError):
     """None of the photos carries a GPS position, so the inspection has nowhere to go on the map."""
 
@@ -122,6 +129,7 @@ class PhotoFacts:
     orientation: Optional[int] = None  # EXIF orientation (1-8); None when the photo has none
     position_error_m: Optional[float] = None  # how far off lat and lon may be, as the phone said; None: it did not say
     placed_by: Optional[str] = None  # the photo whose place this one was given, its own being unsure (settle_places)
+    phone_placed: bool = False  # its place is what the phone said beside it (PhonePlace), not what is written in it
 
     @property
     def has_position(self) -> bool:
@@ -137,8 +145,21 @@ class PhotoFacts:
 
     @property
     def extension(self) -> str:
-        """The stored copy's extension: the original's, lower case."""
-        return os.path.splitext(self.filename)[1].lower()
+        """The stored copy's extension: the original's, lower case; a HEIC's is that of the JPEG made from it."""
+        ext = os.path.splitext(self.filename)[1].lower()
+        return ".jpg" if ext in heic_photos.EXTENSIONS else ext
+
+
+@dataclass(frozen=True)
+class PhonePlace:
+    """Where a phone said it was around the time a person took a photo in Ingabe. It is surer from one moment to the next, so
+    it says so several times for one photo."""
+
+    filename: str  # the photo's
+    lat: float
+    lon: float
+    error_m: float  # how far off that may be
+    at: str  # when the phone was there, ISO 8601 with its zone
 
 
 # Where photos were taken, drawn small while the whole farm is in view: at one size (6 px) 172 photos covered the map
@@ -170,7 +191,7 @@ def enabled() -> bool:
 def is_photo_name(name: str) -> bool:
     """True for a file name with a photo extension. macOS metadata files ("._DJI_0001.JPG") are not photos."""
     base = os.path.basename(name)
-    return not base.startswith("._") and os.path.splitext(base)[1].lower() in PHOTO_EXTENSIONS
+    return not base.startswith("._") and os.path.splitext(base)[1].lower() in _TAKEN_EXTENSIONS
 
 
 def _has_shapefile(names: list[str]) -> bool:
@@ -295,10 +316,48 @@ def read_photo(path: str, filename: str) -> PhotoFacts:
     )
 
 
-def read_photos(photos: Iterable[tuple[str, str]]) -> list[PhotoFacts]:
-    """The facts of each (path, filename), in the same order, each photo in the surest place known for it
-    (settle_places). Raises UnreadablePhoto for a file that is not a photo."""
-    return settle_places([read_photo(path, filename) for path, filename in photos])
+def read_photos(photos: Iterable[tuple[str, str]], places: Iterable[PhonePlace] = ()) -> list[PhotoFacts]:
+    """The facts of each (path, filename), in the same order, each photo in the surest place known for it: its own, the
+    one its phone said beside it (`places`) or another photo's (settle_places). Raises UnreadablePhoto for a file that is
+    not a photo."""
+    said: dict[str, list[PhonePlace]] = {}
+    for place in places:
+        said.setdefault(place.filename, []).append(place)
+    return settle_places([_with_phone_place(read_photo(path, filename), said.get(filename, [])) for path, filename in photos])
+
+
+async def as_kept(photos: Iterable[tuple[str, str]], folder: str) -> list[tuple[str, str]]:
+    """The photos (path, filename) as they are kept: for each HEIC, whatever its name says it is, a JPEG made in `folder`,
+    under the name its owner knows it by. Raises UnreadablePhoto for one that cannot be opened."""
+    kept, room = [], MAX_UNPACKED_BYTES
+    for path, filename in photos:
+        if heic_photos.is_heic(path):
+            jpeg_path = os.path.join(folder, f"{len(kept)}.jpg")
+            try:
+                await heic_photos.as_jpeg(path, jpeg_path)
+            except heic_photos.CannotOpen as e:
+                raise UnreadablePhoto(f"{filename} could not be read as a photo") from e
+            path = jpeg_path
+            room -= os.path.getsize(path)
+            if room < 0:
+                raise TooMuchRoom(f"As JPEGs these photos take more than {MAX_UNPACKED_BYTES // 1024 ** 3} GB. "
+                                  "Add fewer at a time.")
+        kept.append((path, filename))
+    return kept
+
+
+def _with_phone_place(photo: PhotoFacts, said: list[PhonePlace]) -> PhotoFacts:
+    """The photo in the surest place its phone said beside it, when that is surer than what is written in the photo. A
+    drone's photo keeps its own: the phone is with the person, not in the air."""
+    if not said or not on_ground(photo):
+        return photo
+    # It said so a little before or after the photo was taken: its owner can have walked in between.
+    error, place = min(((place.error_m + _WALK_M_S * (_seconds_between(place.at, photo.taken_at) or 0.0), place)
+                        for place in said), key=lambda k: k[0])
+    if photo.has_position and (photo.position_error_m is None or photo.position_error_m <= max(error, SURE_M)):
+        return photo
+    return replace(photo, lat=place.lat, lon=place.lon, altitude_m=None, position_error_m=round(error, 1),
+                   taken_at=photo.taken_at or place.at, phone_placed=True)
 
 
 def settle_places(photos: list[PhotoFacts]) -> list[PhotoFacts]:
@@ -314,7 +373,8 @@ def _settled(photo: PhotoFacts, photos: list[PhotoFacts]) -> PhotoFacts:
     if not known:
         return photo
     error, other = min(known, key=lambda k: k[0])
-    return replace(photo, lat=other.lat, lon=other.lon, position_error_m=round(error, 1), placed_by=other.filename)
+    return replace(photo, lat=other.lat, lon=other.lon, position_error_m=round(error, 1), placed_by=other.filename,
+                   phone_placed=other.phone_placed)
 
 
 def _error_by(other: PhotoFacts, photo: PhotoFacts) -> Optional[float]:

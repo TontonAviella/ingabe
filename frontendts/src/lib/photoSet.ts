@@ -14,9 +14,10 @@ const UTF8_NAMES = 0x0800;
 
 type DroppedFile = File & { path?: string };
 
-/** JPEGs added together make one set; every other file, and a JPEG on its own, uploads as itself. */
+/** Photos (JPEG, or HEIC as an iPhone saves them) added together make one set; every other file, and a photo on its own,
+ * uploads as itself. */
 export function splitPhotoSet(files: File[]): { photos: File[]; others: File[] } {
-  const isPhoto = (f: File) => /\.jpe?g$/i.test(f.name);
+  const isPhoto = (f: File) => /\.(jpe?g|hei[cf])$/i.test(f.name);
   const photos = files.filter(isPhoto);
   return photos.length < 2 ? { photos: [], others: files } : { photos, others: files.filter((f) => !isPhoto(f)) };
 }

@@ -3,7 +3,7 @@
 import asyncio
 import zipfile
 
-from src.services import photo_inspections
+from src.services import heic_photos, photo_inspections
 from src.upload import kmz_map
 from src.upload.archive import member_names
 from src.upload.base import BaseUploadHandler
@@ -68,6 +68,8 @@ async def handler_for(file_ext: str, file_path: str) -> BaseUploadHandler:
     if photo_inspections.enabled():
         if ext == ".zip" and await asyncio.to_thread(_for_photo_inspection, file_path):
             return _PHOTO_SET_HANDLER
+        if ext in heic_photos.EXTENSIONS:
+            return _PHOTO_SET_HANDLER  # never a map; no other program opens it (heic_photos says why)
         if ext in photo_inspections.PHOTO_EXTENSIONS:
             info = await gdalinfo_json(file_path)
             if info is None or not has_map_position(info):

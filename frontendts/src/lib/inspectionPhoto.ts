@@ -35,9 +35,9 @@ export function inspectionPhotoUrl(layerId: unknown, properties: Record<string, 
 }
 
 // SURE_M in src/services/photo_inspections.py: a place further off than this names no farm.
-const SURE_M = 100;
+export const SURE_M = 100;
 
-const farOff = (metres: number) => (metres < 950 ? `${Math.round(metres / 50) * 50} m` : `${(metres / 1000).toFixed(1)} km`);
+export const farOff = (metres: number) => (metres < 950 ? `${Math.round(metres / 50) * 50} m` : `${(metres / 1000).toFixed(1)} km`);
 
 /** What is said of a photo's place when its dot alone would say too much: the phone was not sure where it was. */
 function placeSaid({ position_error_m: error, placed_by: by }: Record<string, unknown>): string | null {

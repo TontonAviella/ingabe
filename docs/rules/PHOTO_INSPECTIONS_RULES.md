@@ -6,11 +6,23 @@ in `src/routes/layer_router.py`. Switch: `PHOTO_INSPECTIONS` (off by default; re
 
 ## What becomes a photo inspection
 
-- A ZIP with at least one photo (`.jpg`, `.jpeg`, `.png`, any case) and no `.shp` file. A zipped shapefile keeps the
+- A ZIP with at least one photo (`.jpg`, `.jpeg`, `.png`, `.heic`, `.heif`, any case) and no `.shp` file. A zipped shapefile keeps the
   vector path exactly. Other files in the ZIP (flight logs, videos) are not unpacked and not part of the inspection.
   macOS metadata (`__MACOSX/`, `._name`) is never a photo.
 - A single JPG/PNG that GDAL cannot place on the map (`gdalinfo` gives no `wgs84Extent` and no coordinate system)
-  becomes a 1-photo inspection.
+  becomes a 1-photo inspection. So does a single HEIC, without asking GDAL.
+- **HEIC** (how iPhones save a photo) is kept as a JPEG, since most browsers cannot show a HEIC: owner
+  `src/services/heic_photos.py`. The JPEG (quality 95, upright) holds the HEIC's EXIF, colours and XMP, so its place, time
+  and phone are read as from any photo; the HEIC itself is not kept. The photo keeps its own name (`IMG_0001.HEIC`). A HEIC
+  is told by its first bytes, not its name: one called `.jpg` is one too, and a JPEG called `.heic` is kept as it came.
+  Each is opened in a process of its own that is given none of the app's settings (no key, no password), is stopped after
+  30 s and is the first to go when memory is short; two at a time in one worker of the app. libheif, which reads it, has
+  had holes made for harmful files: `pillow-heif` 1.9.0 is the first with libheif 1.23.7, whose release notes rate fourteen of
+  its fixes high. Look there before pinning another version.
+- **Take a photo** (`frontendts/src/components/TakePhoto.tsx`): on a phone or tablet a person can take photos in Ingabe. Its
+  browser takes the place out of such a photo, so the phone's place is sent with the upload (`taken_here` of
+  `upload-complete`: per photo up to 20 places, each with how far off it may be and when). The phone asks its owner first, and
+  is asked only while that window is open. Several photos taken in one go are one inspection.
 - With the switch off: a ZIP without a shapefile is refused as before (400), and a JPG/PNG with no map position is
   refused with 400 "This photo has no map position..." (it used to become a raster whose bounds were its pixel
   corners, e.g. `[0, 3648, 5472, 0]`, which broke the map style). Georeferenced rasters are unchanged either way.
@@ -27,7 +39,7 @@ in `src/routes/layer_router.py`. Switch: `PHOTO_INSPECTIONS` (off by default; re
   GPS position, is accepted as before; model files in it are ignored. Nothing about what is accepted changed, and the
   message gives no flight or data-collection instructions. With the switch off, a model ZIP gets the shapefile
   message as before.
-- Two or more JPGs added together in the browser (chosen, dropped, or a dropped folder) are one inspection: the
+- Two or more JPGs or HEICs added together in the browser (chosen, dropped, or a dropped folder) are one inspection: the
   browser sends them as one ZIP named "N photos" (`frontendts/src/lib/photoSet.ts`), whose limits are the ones below.
   The photos are stored, not compressed again, and never read into memory whole. Two photos with the same name (two
   card folders) are both kept. The same photos always make the same ZIP, so an interrupted upload resumes when they
@@ -42,7 +54,7 @@ in `src/routes/layer_router.py`. Switch: `PHOTO_INSPECTIONS` (off by default; re
 ## Facts read from each photo
 
 `sha256, filename, width, height, taken_at, lat, lon, altitude_m, relative_altitude_m, gimbal_pitch, gimbal_yaw,
-flight_yaw, make, model, orientation, position_error_m, placed_by`.
+flight_yaw, make, model, orientation, position_error_m, placed_by, phone_placed`.
 
 - Read from the photo itself: EXIF (Pillow, headers only, pixels are never decoded) and the XMP packet as text
   (DJI `drone-dji:RelativeAltitude`, `GimbalPitchDegree`, `GimbalYawDegree`, `FlightYawDegree`; any namespace prefix,
@@ -63,6 +75,10 @@ flight_yaw, make, model, orientation, position_error_m, placed_by`.
   the two (`settle_places`). `placed_by` then names that photo and `position_error_m` is that sum; the original file
   keeps what the phone wrote. With no such photo it stays where it said. The photo's card says both in words, and
   nothing when the phone was sure (`frontendts/src/lib/inspectionPhoto.ts`).
+- `phone_placed`: the place is what the phone said beside a photo taken in Ingabe, not what is written in the photo. Of all
+  the phone said, the surest counts: how far off it may be, plus 1.4 m for each second between then and the photo. The photo's
+  own place stands when it is within 100 m, does not say how sure it is, or is no less sure; a drone's photo never takes the
+  place of the person (`_with_phone_place`). Then `settle_places`, as for any photo.
 - `altitude_m` is the GPS altitude (negative when `GPSAltitudeRef` says below sea level); `relative_altitude_m` is
   DJI's height above the take-off point.
 - `taken_at` is ISO 8601 from `DateTimeOriginal` (else `DateTime`), with `OffsetTimeOriginal` when the camera wrote one;
@@ -82,7 +98,7 @@ flight_yaw, make, model, orientation, position_error_m, placed_by`.
 - At least one photo must have a GPS position, else 400 ("None of the N photos has a GPS position..." or, for one
   photo, "This photo has no map position and no GPS position...").
 - Each original is stored once, streamed from disk, at `inspections/<project_id>/<layer_id>/<sha256><ext>` (`ext` the
-  original's, lower case). Every photo's facts, in upload order and also those without a GPS position (which the
+  original's, lower case; `.jpg` for a HEIC). Every photo's facts, in upload order and also those without a GPS position (which the
   camera points leave out), are kept beside them at `inspections/<project_id>/<layer_id>/facts.json`
   (`save_facts` / `load_facts`; version 1). An inspection uploaded before 2026-10-11 has no facts file:
   `load_facts` says None and the tower work asks for the photos to be uploaded again. Identical photos share one object. On the browser path (`upload-complete`) the uploaded ZIP

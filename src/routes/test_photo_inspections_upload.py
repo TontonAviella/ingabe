@@ -21,7 +21,7 @@ from src.upload.handlers.raster_handler import NO_MAP_POSITION, RasterUploadHand
 from src.upload.handlers.vector_handler import VectorUploadHandler
 from src.upload.registry import handler_for
 from src.utils import get_async_s3_client, get_bucket_name
-from test_fixtures.drone_photos import DJI_XMP, drone_jpg, photo_zip
+from test_fixtures.drone_photos import DJI_XMP, drone_jpg, heic, phone_jpg, photo_zip, placeless_phone_jpg
 
 RUN_TAG = uuid.uuid4().hex[:8]
 FIXTURES = Path(__file__).parent.parent.parent / "test_fixtures"
@@ -218,8 +218,9 @@ async def test_switch_on_a_single_photo_without_map_position_is_a_one_photo_insp
     assert feature["properties"]["sha256"] == hashlib.sha256(data).hexdigest()
 
 
-async def _browser_upload(auth_client, map_id: str, filename: str, data: bytes):
-    """The app's own upload: multipart to storage, then upload-complete. Returns (init answer, completion)."""
+async def _browser_upload(auth_client, map_id: str, filename: str, data: bytes, **said):
+    """The app's own upload: multipart to storage, then upload-complete, which is told what the browser says besides
+    (`said`). Returns (init answer, completion)."""
     init = (await auth_client.post(f"/api/maps/{map_id}/upload-multipart-init",
                                    params={"filename": filename, "file_size": len(data)})).json()
     child = init["dag_child_map_id"]
@@ -231,8 +232,50 @@ async def _browser_upload(auth_client, map_id: str, filename: str, data: bytes):
         "filename": filename, "parts": [{"part_number": 1, "etag": part.json()["etag"]}]})
     assert assembled.status_code == 200, assembled.text
     done = await auth_client.post(f"/api/maps/{child}/upload-complete", json={
-        "s3_key": init["s3_key"], "layer_id": init["layer_id"], "filename": filename})
+        "s3_key": init["s3_key"], "layer_id": init["layer_id"], "filename": filename, **said})
     return init, done
+
+
+@pytest.mark.anyio
+async def test_an_iphones_heic_is_on_the_map_as_a_jpeg_any_browser_can_show(auth_client, switch_on):
+    created = await _new_map(auth_client, "HEIC")
+    data = heic(phone_jpg(*TOWER[0], error_m=5.8))
+    direct = await _upload(auth_client, created["id"], "IMG_0001.HEIC", data)
+    init, done = await _browser_upload(auth_client, created["id"], "IMG_0001.HEIC", data)
+    for answer in (direct, done):
+        assert answer.status_code == 200, answer.text
+        [feature] = await _features(auth_client, answer.json()["id"])
+        assert feature["geometry"]["coordinates"] == pytest.approx([TOWER[0][1], TOWER[0][0]], abs=1e-5)
+        assert feature["properties"]["filename"] == "IMG_0001.HEIC"
+        shown = await auth_client.get(f"/api/layer/{answer.json()['id']}/photos/{feature['properties']['sha256']}")
+        assert shown.status_code == 200 and shown.headers["content-type"] == "image/jpeg"
+        assert shown.content.startswith(b"\xff\xd8\xff")
+    assert await _stored_keys(init["s3_key"]) == [], "the HEIC itself is not kept next to its JPEG"
+
+
+@pytest.mark.anyio
+async def test_photos_taken_in_ingabe_stand_where_the_phone_was(auth_client, switch_on):
+    created = await _new_map(auth_client, "Taken here")
+    names = ["Photo 1.jpg", "Photo 2.jpg"]
+    places = [{"filename": name, "lat": lat, "lon": lon, "error_m": 6, "at": f"2026-10-09T09:30:0{i}+02:00"}
+              for i, (name, (lat, lon)) in enumerate(zip(names, TOWER))]
+    photos = photo_zip([(name, placeless_phone_jpg(second=i)) for i, name in enumerate(names)])
+    _init, done = await _browser_upload(auth_client, created["id"], "2 photos.zip", photos, taken_here=places)
+    assert done.status_code == 200, done.text
+    found = {f["properties"]["filename"]: f for f in await _features(auth_client, done.json()["id"])}
+    for name, (lat, lon) in zip(names, TOWER):
+        assert found[name]["geometry"]["coordinates"] == pytest.approx([lon, lat], abs=1e-6)
+        assert found[name]["properties"]["phone_placed"] is True and found[name]["properties"]["position_error_m"] == 6
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("wrong", [{"lat": 91}, {"lon": -181}, {"error_m": 0}, {"at": "2026-10-09T09:30:00"}, {"at": "today"}],
+                         ids=lambda wrong: next(iter(wrong)))
+async def test_a_place_no_phone_gives_is_refused(auth_client, switch_on, wrong):
+    created = await _new_map(auth_client, "No such place")
+    place = {"filename": "Photo 1.jpg", "lat": -1.9, "lon": 30.1, "error_m": 6, "at": "2026-10-09T09:30:00+02:00", **wrong}
+    _init, done = await _browser_upload(auth_client, created["id"], "Photo 1.jpg", placeless_phone_jpg(), taken_here=[place])
+    assert done.status_code == 422
 
 
 @pytest.mark.anyio

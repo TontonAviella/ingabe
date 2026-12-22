@@ -1,6 +1,6 @@
 import { apiFetch } from '@mundi/ee';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { FileText, Map as MapIcon, Mountain, Plus, SignalLow, Upload } from 'lucide-react';
+import { Camera, FileText, Map as MapIcon, Mountain, Plus, SignalLow, Upload } from 'lucide-react';
 import { Map as MLMap } from 'maplibre-gl';
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -11,6 +11,7 @@ import EditableTitle from '@/components/EditableTitle';
 import { LayerListItem } from '@/components/LayerListItem';
 import { PhotoDay } from '@/components/PhotoDay';
 import { ShareProject } from '@/components/ShareProject';
+import { hasCamera, TakePhoto } from '@/components/TakePhoto';
 import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -44,6 +45,7 @@ interface LayerListProps {
   currentMapData: MapData;
   mapRef: React.RefObject<MLMap | null>;
   openDropzone: () => void;
+  addTakenPhotos: React.ComponentProps<typeof TakePhoto>['onAdd'];
   activeActions: EphemeralAction[];
   readyState: number;
   isInConversation: boolean;
@@ -67,6 +69,7 @@ const LayerList: React.FC<LayerListProps> = ({
   currentMapData,
   mapRef,
   openDropzone,
+  addTakenPhotos,
   readyState,
   activeActions,
   isInConversation,
@@ -138,6 +141,7 @@ const LayerList: React.FC<LayerListProps> = ({
     return <div className="w-4 h-4 rounded-sm bg-fg-subtle opacity-60 flex-shrink-0" title="Shapes" />;
   };
   const [showUploadDocDialog, setShowUploadDocDialog] = useState(false);
+  const [takingPhoto, setTakingPhoto] = useState(false);
 
   const client = useQueryClient();
   const putBack = async (mapId: string, layerId: string) => {
@@ -412,12 +416,21 @@ const LayerList: React.FC<LayerListProps> = ({
             {/* MVP (Roger, 2026-10-05): drone files first, plus documents for Sage. Satellite data
                   comes through Sage; connectors for GIS teams (WFS, ESRI, PostGIS, Sheets) are not offered. */}
             <DropdownMenuContent align="start" className="w-72">
+              {hasCamera() && (
+                <DropdownMenuItem onClick={() => setTakingPhoto(true)} className="cursor-pointer items-start">
+                  <Camera className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
+                  <span>
+                    <span className="block">Take a photo</span>
+                    <span className="block text-xs text-muted-foreground">On the map where you stand</span>
+                  </span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={openDropzone} className="cursor-pointer items-start">
                 <Upload className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
                 <span>
-                  <span className="block">Upload drone or map files</span>
+                  <span className="block">Upload photos or map files</span>
                   <span className="block text-xs text-muted-foreground">
-                    Orthophoto (GeoTIFF), field shapes (KML, GeoJSON, zipped Shapefile) or points (CSV)
+                    Photos (JPEG, HEIC), orthophoto (GeoTIFF), field shapes (KML, GeoJSON, zipped Shapefile) or points (CSV)
                   </span>
                 </span>
               </DropdownMenuItem>
@@ -432,6 +445,7 @@ const LayerList: React.FC<LayerListProps> = ({
           </DropdownMenu>
         )}
 
+        <TakePhoto isOpen={takingPhoto} onClose={() => setTakingPhoto(false)} onAdd={addTakenPhotos} />
         <UploadDocument isOpen={showUploadDocDialog} onClose={() => setShowUploadDocDialog(false)} projectId={project?.id} />
 
         <div className="flex flex-col border-t border-line pt-2">

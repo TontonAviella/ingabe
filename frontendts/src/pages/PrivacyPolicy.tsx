@@ -24,6 +24,10 @@ export default function PrivacyPolicy() {
         You may upload, create, or connect to geospatial datasets (vector, raster, point cloud). This data is stored in our PostgreSQL
         database and S3-compatible object storage.
       </p>
+      <p>
+        When you take a photo in Ingabe, your phone asks whether we may know where it is. If you allow it, that place is stored with the
+        photo. Your phone's place is read only while the window for taking photos is open.
+      </p>
       <h3>Chat Messages</h3>
       <p>
         Conversations with the AI assistant (Sage) are stored to maintain chat history within your projects. To answer you, your messages

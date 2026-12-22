@@ -35,7 +35,8 @@ dependencies = [
     "opentelemetry-instrumentation-asyncpg==0.57b0",
     "opentelemetry-instrumentation-httpx==0.57b0",
     "opentelemetry-instrumentation-requests==0.57b0",
-    "pillow==12.2.0",
+    "pillow==13.0.0",
+    "pillow-heif==1.9.0",
     "planetary-computer==1.0.0",
     # Pinned at 2.13.4 (bumped from 2.11.4 in May 2026); the app runs on it.
     # Pydantic 2.x keeps model definitions stable.
