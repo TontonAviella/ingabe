@@ -64,6 +64,7 @@ logger = logging.getLogger(__name__)
 
 _model: Any = None
 _kept: dict[str, dict[int, np.ndarray]] = {}
+_one_run = asyncio.Lock()  # a run uses the processor for minutes, and every correction of the plots starts one
 
 
 @dataclass(frozen=True)
@@ -343,7 +344,8 @@ def start(s3: Any, bucket: str, key: str, cog_key: str, plots: drone_plots.PlotS
     async def work(progress: background_jobs.Progress) -> None:
         path = await asyncio.to_thread(ensure_model, store, bucket)
         done = {**(known or {}), **await asyncio.to_thread(earlier)}
-        prints = await asyncio.to_thread(fingerprint_plots, photo_url, plots, path, progress, done, checkpoint)
+        async with _one_run:
+            prints = await asyncio.to_thread(fingerprint_plots, photo_url, plots, path, progress, done, checkpoint)
         await s3.put_object(Bucket=bucket, Key=_object_key(key), Body=_to_bytes(prints),
                             ContentType="application/octet-stream")
         _kept[key] = prints

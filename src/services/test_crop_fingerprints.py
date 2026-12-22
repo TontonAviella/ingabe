@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 
 import numpy as np
 import pytest
@@ -142,6 +143,41 @@ def test_after_a_correction_only_the_changed_plots_are_looked_at_again():
     cf._kept.clear()
     assert asyncio.run(cf.still_true(s3, "b", "cog/x.tif", as_found)) == {}
     assert sorted(asyncio.run(cf.still_true(s3, "b", "cog/x.tif", corrected))) == [1, 4]
+
+
+@pytest.mark.anyio
+async def test_corrections_made_in_a_row_are_looked_at_one_after_the_other(monkeypatch):
+    """Each correction of the plots starts a run of its own, and a run keeps the processor busy for minutes."""
+    from types import SimpleNamespace
+
+    from src.services import background_jobs
+
+    class NoSuchKey(Exception):
+        pass
+
+    def nothing_kept(**asked):
+        raise NoSuchKey
+
+    running, most, looked = [], [], []
+
+    def look(photo_url, plots, path, progress, done, checkpoint):
+        running.append(plots)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.remove(plots)
+        looked.append(plots)
+        return {1: np.zeros(8, np.float32)}
+
+    monkeypatch.setattr(cf, "get_s3_client", lambda: SimpleNamespace(exceptions=SimpleNamespace(NoSuchKey=NoSuchKey), get_object=nothing_kept))
+    monkeypatch.setattr(cf, "ensure_model", lambda store, bucket: "unused")
+    monkeypatch.setattr(cf, "fingerprint_plots", look)
+    keys = [f"three corrections|{n}|{time.time_ns()}" for n in range(3)]
+    for key in keys:
+        cf.start(_FakeS3(), "b", key, "cog/x.tif", key)
+    while any(cf.job(key) for key in keys):
+        assert all(background_jobs.status(f"fingerprints:{key}") is None or cf.job(key).state == "running" for key in keys)
+        await asyncio.sleep(0.01)
+    assert looked == keys and most == [1, 1, 1]
 
 
 def test_the_model_file_is_used_only_when_its_sha256_matches(tmp_path, monkeypatch):
