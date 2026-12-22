@@ -8,15 +8,17 @@ import { useMayEdit } from '@/lib/mayEdit';
 export function MapHeader({ projectId, title, place }: { projectId: string; title?: string; place: string[] }) {
   const mayEdit = useMayEdit();
   return (
-    <header className="absolute top-3 left-3 z-20 flex max-w-[calc(100%-5.25rem)] items-center gap-4 rounded-[14px] border border-line bg-panel/95 py-2 pr-2.5 pl-3.5 text-fg shadow-md">
+    <header className="absolute top-3 left-3 z-20 flex max-w-[calc(100%-5.25rem)] items-center gap-2 rounded-[14px] sm:gap-4 border border-line bg-panel/95 py-2 pr-2.5 pl-3.5 text-fg shadow-md">
       <div className="flex min-w-0 flex-col gap-0.5">
         {mayEdit ? (
-          <EditableTitle
-            projectId={projectId}
-            title={title}
-            placeholder="Name this map"
-            className="!text-[15px] field-sizing-content max-w-full"
-          />
+          <h1 className="m-0">
+            <EditableTitle
+              projectId={projectId}
+              title={title}
+              placeholder="Name this map"
+              className="!text-[15px] field-sizing-content max-w-full text-ellipsis"
+            />
+          </h1>
         ) : (
           <h1 className="m-0 truncate text-[15px] font-semibold">{title}</h1>
         )}

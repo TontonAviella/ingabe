@@ -61,7 +61,7 @@ PLACES = [  # (cell, district)
 ]
 BOX_HALF_DEG = 0.05  # the box insurance_engine._sar_predicted_ndvi_z read around a centre
 ENGINE_Z_MEAN, ENGINE_Z_STD = 0.45, 0.15  # the constants it turned predicted NDVI into a z-score with
-TRIGGER_Z = -1.5  # the default ndvi_z_score trigger (insurance_engine._default_triggers)
+TRIGGER_Z = -1.5  # the usual ndvi_z_score limit (table insurance_triggers)
 EMPIRICAL = "empirical VH/VV mapping"  # what predict_ndvi returns when its model could not be trained
 CLEAR_FRACTION = 0.8  # a Sentinel-2 date counts as truth when this share of the box is cloud-free
 MAX_DATES = 8  # clear dates tested per place (each costs one 30-day radar read, ~25 s)

@@ -61,7 +61,7 @@ function CloseLookCard({ bubble, onClose }: { bubble: Bubble; onClose: () => voi
           type="button"
           aria-label="Close the close look"
           onClick={onClose}
-          className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg"
+          className="flex size-11 shrink-0 sm:size-8 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg"
         >
           <X className="size-4" aria-hidden="true" />
         </button>

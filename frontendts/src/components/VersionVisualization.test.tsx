@@ -135,6 +135,19 @@ describe("Sage's side of the drawer, with no chat open", () => {
 });
 
 describe("Sage's side of the drawer, with a chat open", () => {
+  it('opens what is under a step from the keyboard too, and says whether it is open', async () => {
+    const [call] = step.tool_calls ?? [];
+    const withTable = { ...step, tool_calls: [{ ...call, table: { Days: '10' } }] };
+    inDrawer(panel({ mapTree: tree([asked, withTable, stepDone, answered]) }));
+    const line = await findButton('Read the weather forecast');
+    expect(line.getAttribute('aria-expanded')).toBe('false');
+    expect(byText('Days')).toBeNull();
+    click(line);
+    await findText('Days');
+    expect(line.getAttribute('aria-expanded')).toBe('true');
+    expect(line.title).toBe('Done');
+  });
+
   it('shows the answer once, in the conversation, with its sources as chips and the question of whether it was right', async () => {
     inDrawer(panel());
     await findText('About 42 mm is forecast for the next 10 days.');

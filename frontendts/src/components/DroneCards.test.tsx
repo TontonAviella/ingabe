@@ -212,6 +212,35 @@ describe('the list of answers', () => {
     click(await findButton('All answers'));
     await vi.waitFor(() => expect(fold()?.open).toBe(true));
   });
+
+  it('takes whoever works with keys to the answer that opens, and back to its question, and so when there is none', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/cards/')) return new Response(JSON.stringify({ detail: 'The photo is away.' }), { status: 503 });
+      return new Response(JSON.stringify(url.includes('/cards') ? DECK : {}), { status: 200 });
+    });
+    const press = (button: HTMLElement) => {
+      button.focus();
+      click(button);
+    };
+    const question = DECK.services[0].cards[0].question;
+    const row = () => document.querySelector(`[data-answer="${DECK.services[0].cards[0].id}"]`);
+    mount(<Screen map={fakeMap().map} />);
+    press(await findButton(new RegExp(question.slice(0, 20))));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('All answers'));
+    press(await findButton('All answers'));
+    await vi.waitFor(() => expect(document.activeElement).toBe(row()));
+    unmountAll();
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      return new Response(JSON.stringify(url.includes('/cards/') ? ANSWER : url.includes('/cards') ? DECK : {}), { status: 200 });
+    });
+    mount(<Screen map={fakeMap().map} />);
+    press(await findButton(new RegExp(question.slice(0, 20))));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe(question));
+    press(await findButton('All answers'));
+    await vi.waitFor(() => expect(document.activeElement).toBe(row()));
+  });
 });
 
 describe('what someone should check on the ground', () => {

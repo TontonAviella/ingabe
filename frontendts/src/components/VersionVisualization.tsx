@@ -133,33 +133,34 @@ function MessageItem({
         <div>
           {message.tool_calls.map((toolCall) => {
             const status = toolStatusLookup[toolCall.id] ?? 'pending';
+            const open = expandedToolCalls.includes(toolCall.id);
+            const said = status === 'error' ? 'This step did not work' : status === 'pending' ? 'Under way' : 'Done';
+            const line = `flex items-center gap-2 text-[13px] ${toolColorLookup[status]} ${status === 'pending' ? 'animate-pulse' : ''}`;
             return (
               <div key={toolCall.id} className="space-y-1">
-                <div
-                  className={`flex justify-start gap-2 text-[13px] ${toolColorLookup[status]} ${
-                    status === 'pending' ? 'animate-pulse' : ''
-                  } ${isExpandable(toolCall) ? `cursor-pointer ${toolHoverColorLookup[status]}` : ''}`}
-                  onClick={() => {
-                    if (isExpandable(toolCall)) {
-                      const isExpanded = expandedToolCalls.includes(toolCall.id);
-                      if (isExpanded) {
-                        setExpandedToolCalls(expandedToolCalls.filter((id) => id !== toolCall.id));
-                      } else {
-                        setExpandedToolCalls([...expandedToolCalls, toolCall.id]);
-                      }
+                {isExpandable(toolCall) ? (
+                  <button
+                    type="button"
+                    className={`${line} min-h-11 cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-caramel sm:min-h-0 ${toolHoverColorLookup[status]}`}
+                    aria-expanded={open}
+                    onClick={() =>
+                      setExpandedToolCalls(
+                        open ? expandedToolCalls.filter((id) => id !== toolCall.id) : [...expandedToolCalls, toolCall.id],
+                      )
                     }
-                  }}
-                  title={status === 'error' ? 'Tool call failed' : status === 'pending' ? 'Tool call pending' : 'Tool call succeeded'}
-                >
-                  <div>{iconForToolCall(toolCall)}</div>
-                  <div>{toolCall.tagline}</div>
-                  {isExpandable(toolCall) && (
-                    <div>
-                      {expandedToolCalls.includes(toolCall.id) ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                    </div>
-                  )}
-                </div>
-                {toolCall.code && expandedToolCalls.includes(toolCall.id) && (
+                    title={said}
+                  >
+                    {iconForToolCall(toolCall)}
+                    {toolCall.tagline}
+                    {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </button>
+                ) : (
+                  <div className={line} title={said}>
+                    {iconForToolCall(toolCall)}
+                    <span>{toolCall.tagline}</span>
+                  </div>
+                )}
+                {toolCall.code && open && (
                   <div>
                     <pre className="text-left bg-gray-800 rounded text-xs overflow-x-scroll">
                       <SyntaxHighlighter
@@ -172,7 +173,7 @@ function MessageItem({
                     </pre>
                   </div>
                 )}
-                {toolCall.table && expandedToolCalls.includes(toolCall.id) && (
+                {toolCall.table && open && (
                   <div className="text-left bg-slate-900 border-gray-500 border rounded text-xs overflow-x-scroll">
                     <table className="w-full border-collapse">
                       <tbody>
@@ -234,7 +235,7 @@ const SEARCH_FROM = 6;
 const chatName = (c: Conversation | undefined) => (c?.title && c.title !== PENDING_TITLE ? c.title : 'New chat');
 const PANEL = 'bg-panel text-fg';
 const ROW =
-  'flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[14px] cursor-pointer hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-caramel';
+  'flex w-full items-center gap-2.5 rounded-[9px] px-2.5 min-h-11 sm:min-h-9 py-1 text-left text-[14px] cursor-pointer hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-caramel';
 
 export default function VersionVisualization({
   mapTree,
@@ -522,7 +523,7 @@ export default function VersionVisualization({
               aria-label={`Delete “${chatName(c)}”`}
               title="Delete chat"
               onClick={() => setConfirmDelete(c.id)}
-              className="absolute right-1.5 top-1/2 hidden size-7 -translate-y-1/2 items-center justify-center rounded-[7px] text-fg-muted hover:bg-white/[0.08] hover:text-bad group-hover:flex focus-visible:flex pointer-coarse:right-0 pointer-coarse:flex pointer-coarse:size-10 cursor-pointer"
+              className="absolute right-1.5 top-1/2 hidden size-7 -translate-y-1/2 items-center justify-center rounded-[7px] text-fg-muted hover:bg-white/[0.08] hover:text-bad group-hover:flex focus-visible:flex pointer-coarse:right-0 pointer-coarse:flex pointer-coarse:size-11 cursor-pointer"
             >
               <Trash2 className="size-4" />
             </button>
@@ -643,7 +644,7 @@ export default function VersionVisualization({
               <div className="flex shrink-0 items-center gap-1 border-b border-white/[0.07] pb-1.5">
                 <button
                   type="button"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+                  className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
                   onClick={() => setConversationId(null)}
                   aria-label="All chats"
                   title="All chats"
@@ -653,7 +654,7 @@ export default function VersionVisualization({
                 <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{chatName(current)}</span>
                 <button
                   type="button"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-caramel hover:bg-white/[0.06] cursor-pointer"
+                  className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-caramel hover:bg-white/[0.06] cursor-pointer"
                   onClick={() => setConversationId(null)}
                   aria-label="New chat"
                   title="New chat"
@@ -692,7 +693,7 @@ export default function VersionVisualization({
           <div className="flex items-center gap-1 border-b border-white/[0.07] px-2 py-2">
             <button
               type="button"
-              className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+              className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
               onClick={() => setConversationId(null)}
               aria-label="All chats"
               title="All chats"
@@ -702,7 +703,7 @@ export default function VersionVisualization({
             <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{chatName(current)}</span>
             <button
               type="button"
-              className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-caramel hover:bg-white/[0.06] cursor-pointer"
+              className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-caramel hover:bg-white/[0.06] cursor-pointer"
               onClick={() => setConversationId(null)}
               aria-label="New chat"
               title="New chat"

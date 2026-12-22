@@ -45,7 +45,7 @@ export function AskBar({
           aria-label="Ask"
           title="Ask Sage"
           disabled={!value.trim()}
-          className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:cursor-default disabled:opacity-40"
+          className="relative flex size-9 shrink-0 after:absolute after:-inset-1 cursor-pointer items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:cursor-default disabled:opacity-40"
         >
           <ArrowUp className="size-4" aria-hidden="true" />
         </button>

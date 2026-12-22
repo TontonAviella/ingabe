@@ -783,7 +783,16 @@ describe('tower cards panel', () => {
     await findText('What equipment is on this tower?');
     expect(byText('2 photos')).not.toBeNull();
     click(await findButton('Technician'));
-    click(await findText('Which photos still need checking?'));
+    const check = await findButton(/^Which photos still need checking/);
+    check.focus();
+    click(check);
+    // whoever works with keys is taken to the answer, and back to its check
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Which photos still need checking?'));
+    const back = await findButton('Checks');
+    back.focus();
+    click(back);
+    await vi.waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-answer=photos_to_check]')));
+    click(document.activeElement as HTMLElement);
     // the answer's first sentence is said large, the rest under it
     const { what } = server.photosToCheck();
     const first = what.slice(0, what.indexOf('. ') + 1);

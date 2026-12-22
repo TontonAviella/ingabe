@@ -6,6 +6,7 @@ import { IngabeIcon } from '@/components/Brand';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { usePageTitle } from '@/hooks/usePageTitle';
 import { pageLang, useDocumentLang, withLang } from '@/lib/pageLang';
 
 // Ingabe is invite-only: someone without an invitation asks here, Ingabe staff get a phone push and approve
@@ -65,6 +66,7 @@ export default function RequestAccess() {
   const lang = pageLang();
   const t = TEXT[lang];
   useDocumentLang(lang);
+  usePageTitle(t.title);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
@@ -80,7 +82,7 @@ export default function RequestAccess() {
       <Shell>
         <div className={`${CARD} text-center`}>
           <IngabeIcon className="mx-auto mb-4 h-10 w-10" />
-          <p className="font-medium">{t.signedIn}</p>
+          <h1 className="font-medium">{t.signedIn}</h1>
           <Button asChild className="mt-4">
             <Link to="/">{t.open}</Link>
           </Button>
@@ -94,7 +96,7 @@ export default function RequestAccess() {
       <Shell>
         <div className={`${CARD} text-center`}>
           <IngabeIcon className="mx-auto mb-4 h-10 w-10" />
-          <p className="font-medium">{t.sent}</p>
+          <h1 className="font-medium">{t.sent}</h1>
           <p className="mt-2 text-sm text-fg-muted">{t.sentTo(sentTo)}</p>
         </div>
       </Shell>

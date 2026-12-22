@@ -31,6 +31,7 @@ from src.services import forecast_openmeteo
 from src.services import land_surface_temperature
 from src.services.land_surface_temperature import heat_lines
 from src.services import wapor_service
+from src.services.crop_calendar import crop_key
 from src.services.data_coverage import point_sample_note
 from src.services.numbers import round_or_none
 
@@ -151,7 +152,7 @@ class InsuranceReport:
     triggers_activated: int = 0
     triggers_total: int = 0
 
-    confidence_score: int = 0
+    confidence_score: Optional[int] = None  # None: nothing was checked
     overall_status: str = "UNKNOWN"
     recommendation: str = ""
 
@@ -644,8 +645,8 @@ async def _load_triggers(
     season: str,
     phase: str | list[str],
     district: Optional[str] = None,
-) -> list[dict]:
-    """Load trigger thresholds from insurance_triggers table.
+) -> Optional[list[dict]]:
+    """Load trigger thresholds from insurance_triggers table; None when it could not be read, which is not "no limits".
 
     ``phase`` is a crop stage or a list of them (the stages that have started);
     full-season triggers always come too.
@@ -659,7 +660,7 @@ async def _load_triggers(
             "phase, signal, direction, threshold, weight, description "
             "FROM insurance_triggers "
             "WHERE crop = $1 AND season = $2 AND (phase = ANY($3::text[]) OR phase = 'full_season') "
-            "AND enabled = true "
+            "AND enabled = true AND weight > 0 "
             "AND (district IS NULL OR LOWER(district) = LOWER($4)) "
             "ORDER BY phase, signal, "
             "CASE WHEN district IS NOT NULL THEN 0 ELSE 1 END, "
@@ -667,48 +668,22 @@ async def _load_triggers(
             crop, season, [phase] if isinstance(phase, str) else list(phase), district,
         )
         return [dict(r) for r in rows]
-    except Exception:
-        logger.debug("insurance_triggers table not available, using defaults", exc_info=True)
-        return _default_triggers(phase)
-
-def _default_triggers(phase: str) -> list[dict]:
-    """Hardcoded fallback triggers when the table doesn't exist yet."""
-    triggers = [
-        {"signal": "rainfall_cumulative", "direction": "below", "threshold": 100.0, "weight": 1.0,
-         "description": "Season cumulative rainfall below 100mm"},
-        {"signal": "spi", "direction": "below", "threshold": -1.0, "weight": 0.8,
-         "description": "SPI indicates moderate drought"},
-        {"signal": "dry_spell_days", "direction": "above", "threshold": 15.0, "weight": 0.6,
-         "description": "Maximum dry spell exceeds 15 consecutive days"},
-        {"signal": "ndvi_z_score", "direction": "below", "threshold": -1.5, "weight": 0.8,
-         "description": "NDVI anomaly indicates severe vegetation stress"},
-        {"signal": "et_anomaly", "direction": "below", "threshold": -20.0, "weight": 0.4,
-         "description": "ET anomaly exceeds -20% deficit"},
-        {"signal": "sar_backscatter", "direction": "below", "threshold": 0.15, "weight": 0.7,
-         "description": "SAR VH/VV ratio below 0.15 indicates low vegetation density"},
-    ]
-    return triggers
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
+        logger.warning("the drought limits could not be read: the report is not rated", exc_info=True)
+        return None
 
 
-def _season_rainfall_threshold(trigger_defs: list[dict]) -> tuple[float, str]:
-    """The full-season cumulative-rainfall trigger that evaluation uses.
+def _season_rainfall_threshold(trigger_defs: list[dict]) -> Optional[float]:
+    """The full-season cumulative-rainfall trigger that evaluation uses, in mm; None when there is none
+    (no crop named, or none for this crop and season): what is not evaluated is no payout threshold.
 
-    Returns (threshold_mm, source). Phase-scoped rainfall triggers (e.g. the
-    flowering minimum) are excluded: the forecast outlook projects the season
-    total at harvest. Falls back to the engine's declared default trigger when
-    no row exists for this crop/season (e.g. crop "general").
+    Phase-scoped rainfall triggers (e.g. the flowering minimum) are excluded: the forecast outlook projects
+    the season total at harvest.
     """
-    for source, defs in (
-        ("insurance_triggers", trigger_defs),
-        ("default_trigger", _default_triggers("full_season")),
-    ):
-        for trig in defs:
-            if (
-                trig["signal"] == "rainfall_cumulative"
-                and trig.get("phase", "full_season") == "full_season"
-            ):
-                return float(trig["threshold"]), source
-    raise ValueError("no full-season rainfall_cumulative trigger defined")
+    for trig in trigger_defs:
+        if trig["signal"] == "rainfall_cumulative" and trig.get("phase", "full_season") == "full_season":
+            return float(trig["threshold"])
+    return None
 
 
 def _prorate_season_rainfall_triggers(
@@ -938,14 +913,13 @@ def _compute_forecast_outlook(
     season: str,
     district: Optional[str] = None,
     *,
-    rainfall_threshold: float,
-    rainfall_threshold_source: str,
+    rainfall_threshold: Optional[float],
 ) -> Optional[dict]:
     """Project rainfall triggers forward using bias-corrected multi-model forecasts.
 
     Takes the bias-corrected consensus forecast (ECMWF IFS + GFS + ICON + GraphCast)
     and projects cumulative rainfall to harvest. Returns probability assessment of
-    whether rainfall triggers will fire.
+    whether rainfall triggers will fire; without a threshold, the projected rain alone.
     """
     if not forecast_data or not forecast_data.get("daily"):
         return None
@@ -986,7 +960,7 @@ def _compute_forecast_outlook(
     # (see _season_rainfall_threshold); a separate constant here told users a
     # payout threshold the engine never applies.
 
-    trigger_probability, trigger_risk = _trigger_probability(
+    trigger_probability, trigger_risk = (None, None) if rainfall_threshold is None else _trigger_probability(
         projected_season_p10, projected_season_mean, projected_season_p90, rainfall_threshold,
     )
 
@@ -1017,8 +991,7 @@ def _compute_forecast_outlook(
         "projected_season_p10_mm": round(projected_season_p10, 1),
         "projected_season_p90_mm": round(projected_season_p90, 1),
         "rainfall_trigger_threshold_mm": rainfall_threshold,
-        "rainfall_trigger_threshold_source": rainfall_threshold_source,
-        "rainfall_trigger_probability": round(trigger_probability, 2),
+        "rainfall_trigger_probability": None if trigger_probability is None else round(trigger_probability, 2),
         "rainfall_trigger_risk": trigger_risk,
         "model_agreement": model_agreement,
         "models_used": models_used,
@@ -1073,18 +1046,15 @@ def _evaluate_triggers(
 def _compute_confidence(
     triggers: list[TriggerResult],
     expected_signals: int = 0,
-) -> tuple[int, str]:
-    """Weighted composite confidence score (0-100) and status label.
+) -> tuple[Optional[int], str]:
+    """Weighted composite confidence score (0-100) and status label; (None, "UNKNOWN") when nothing was checked.
 
     When expected_signals > len(triggers), confidence is penalized
     proportionally — missing data means lower certainty.
     """
-    if not triggers:
-        return 50, "UNKNOWN"
-
     total_weight = sum(t.weight for t in triggers)
     if total_weight == 0:
-        return 50, "UNKNOWN"
+        return None, "UNKNOWN"
 
     passing_weight = sum(t.weight for t in triggers if not t.triggered)
     score = int((passing_weight / total_weight) * 100)
@@ -1128,10 +1098,29 @@ def _generate_recommendation(
             f"Warning: {signals} exceeded threshold. "
             f"Recommend immediate field assessment and consider early payout preparation."
         )
-    return (
-        f"Multiple triggers activated ({signals}). "
-        f"Payout conditions likely met. Initiate claims verification process."
-    )
+    if status == "PAYOUT_LIKELY":
+        return (
+            f"Multiple triggers activated ({signals}). "
+            f"Payout conditions likely met. Initiate claims verification process."
+        )
+    raise ValueError(f"no recommendation for the status {status}")
+
+
+def _nothing_checked(crop: str, season: str, limits: Optional[list[dict]], due: list[dict]) -> str:
+    """What a report says in place of a recommendation when no drought limit was checked, and why none was.
+
+    ``limits``: all of the crop's limits (None: they could not be read); ``due``: those that apply by now.
+    """
+    name = crop.replace("_", " ")
+    if not crop:
+        return "No drought limit was checked, because no crop was named: each limit belongs to one crop."
+    if limits is None:
+        return "No drought limit was checked: the limits could not be read just now. Asking again shortly may help."
+    if not limits:
+        return f"No drought limit was checked: Ingabe has none under the name {name} for Season {season}."
+    if not due:
+        return f"No drought limit was checked: none of those for {name} in Season {season} can be checked at this point of the season."
+    return "No drought limit was checked: the measurements needed for it did not arrive."
 
 # ---------------------------------------------------------------------------
 # 7. Audience presentation layer
@@ -1157,7 +1146,7 @@ def _format_farmer(r: InsuranceReport) -> str:
     status_word = {
         "SAFE": "SAFE", "WATCH": "NEEDS WATCHING",
         "WARNING": "AT RISK", "PAYOUT_LIKELY": "INSURANCE MAY PAY",
-    }.get(r.overall_status, "UNKNOWN")
+    }.get(r.overall_status, "NOT RATED")
 
     lines = [
         f"{status_emoji} {r.location_name}: {status_word}.",
@@ -1175,7 +1164,9 @@ def _format_farmer(r: InsuranceReport) -> str:
         lines.append(labels.get(r.drought_diagnostic, r.drought_diagnostic))
 
     activated = [t for t in r.triggers if t.triggered]
-    if not activated:
+    if r.overall_status == "UNKNOWN":
+        lines.append(r.recommendation)
+    elif not activated:
         lines.append("No drought trigger activated.")
     else:
         lines.append(f"{len(activated)} trigger(s) activated — contact your insurance agent.")
@@ -1183,9 +1174,11 @@ def _format_farmer(r: InsuranceReport) -> str:
     if r.forecast_outlook:
         fo = r.forecast_outlook
         risk = fo["rainfall_trigger_risk"]
-        prob = int(fo["rainfall_trigger_probability"] * 100)
         projected = fo["projected_season_total_mm"]
-        if risk in ("HIGH", "VERY HIGH"):
+        if risk is None:
+            lines.append(f"Forecast: {projected:.0f}mm of rain projected by harvest")
+        elif risk in ("HIGH", "VERY HIGH"):
+            prob = int(fo["rainfall_trigger_probability"] * 100)
             lines.append(f"Forecast: {prob}% chance of drought trigger by harvest ({projected:.0f}mm projected)")
         elif risk == "MODERATE":
             lines.append(f"Forecast: rain outlook moderate — {projected:.0f}mm projected by harvest")
@@ -1222,7 +1215,7 @@ def _format_insurance(r: InsuranceReport) -> str:
     )
 
     activated = sum(1 for t in r.triggers if t.triggered)
-    status_line = (
+    status_line = f"Status: NOT RATED. {r.recommendation}" if r.overall_status == "UNKNOWN" else (
         f"Status: {r.overall_status} | "
         f"Triggers: {activated}/{r.triggers_total} activated | "
         f"Confidence: {r.confidence_score}/100"
@@ -1241,11 +1234,11 @@ def _format_insurance(r: InsuranceReport) -> str:
             f"{status:<10s} {t.weight:.1f}"
         )
 
-    table = "\n".join([
+    table = [
         f"  {'Signal':<34s} {'Current':>8s}  {'Threshold':<9s}  {'Status':<10s} {'Weight'}",
         "  " + "-" * 77,
         *rows,
-    ])
+    ] if rows else []
 
     sources = ", ".join(r.sources) if r.sources else "CHIRPS, Sentinel-1/2, WaPOR"
     phase_info = f"Season progress: {r.growth_phase} (day {r.days_after_planting} of {_get_season_duration(r.season)})"
@@ -1257,15 +1250,16 @@ def _format_insurance(r: InsuranceReport) -> str:
         for t in r.triggers if t.full_season_threshold is not None
     ]
     vs_normal = _season_vs_normal_line(r)
-    sections = [header, status_line, *([vs_normal] if vs_normal else []), "", table, *prorated, ""]
+    sections = [header, status_line, *([vs_normal] if vs_normal else []), "", *table, *prorated, *([""] if table else [])]
 
     if r.forecast_outlook:
         fo = r.forecast_outlook
         sections.append("FORECAST OUTLOOK (bias-corrected multi-model):")
         sections.append(f"  Projected season total: {fo['projected_season_total_mm']:.0f}mm "
                         f"(range {fo['projected_season_p10_mm']:.0f}–{fo['projected_season_p90_mm']:.0f}mm)")
-        sections.append(f"  Rainfall trigger threshold: {fo['rainfall_trigger_threshold_mm']:.0f}mm")
-        sections.append(f"  Trigger probability: {int(fo['rainfall_trigger_probability'] * 100)}% — {fo['rainfall_trigger_risk']}")
+        if fo["rainfall_trigger_risk"] is not None:
+            sections.append(f"  Rainfall trigger threshold: {fo['rainfall_trigger_threshold_mm']:.0f}mm")
+            sections.append(f"  Trigger probability: {int(fo['rainfall_trigger_probability'] * 100)}% — {fo['rainfall_trigger_risk']}")
         sections.append(f"  Model agreement: {fo['model_agreement']} | "
                         f"Bias-corrected: {'yes' if fo['bias_corrected'] else 'no'} | "
                         f"Terrain-corrected: {'yes' if fo['terrain_corrected'] else 'no'}")
@@ -1332,13 +1326,15 @@ def _format_agronomist(r: InsuranceReport) -> str:
         lines.append(f"  {fo['days_remaining']} days to harvest, {fo['forecast_days_available']}-day model forecast available")
         lines.append(f"  Projected season total: {fo['projected_season_total_mm']:.0f}mm "
                      f"(p10={fo['projected_season_p10_mm']:.0f}, p90={fo['projected_season_p90_mm']:.0f})")
-        lines.append(f"  Rainfall trigger risk: {fo['rainfall_trigger_risk']} "
-                     f"({int(fo['rainfall_trigger_probability'] * 100)}% probability)")
+        if fo["rainfall_trigger_risk"] is not None:
+            lines.append(f"  Rainfall trigger risk: {fo['rainfall_trigger_risk']} "
+                         f"({int(fo['rainfall_trigger_probability'] * 100)}% probability)")
         if fo.get("bias_corrected"):
             lines.append("  Forecast is bias-corrected against CHIRPS/ERA5 observations")
 
     lines.append("")
-    lines.append(f"STATUS: {r.overall_status} (confidence {r.confidence_score}/100)")
+    lines.append("STATUS: NOT RATED" if r.overall_status == "UNKNOWN" else
+                 f"STATUS: {r.overall_status} (confidence {r.confidence_score}/100)")
     lines.append(f"RECOMMENDATION: {r.recommendation}")
 
     return "\n".join(lines)
@@ -1828,7 +1824,7 @@ async def compute_insurance_intelligence(
         }
 
     today = ref_date or date.today()
-    crop = crop.lower().strip() if crop else ""
+    crop = crop_key(crop or "")
     audience = normalize_audience(audience)
 
     if season is None:
@@ -2025,9 +2021,9 @@ async def compute_insurance_intelligence(
     stage = crop_stages.stage_from_dap(dap, harvest_dap, crop or "general")
     labels = crop_stages.stage_labels(crop or "general")
     started = labels if stage == "_any" and dap > 0 else labels[: labels.index(stage) + 1] if stage in labels else []
+    limits = await _load_triggers(conn, crop, season, started, district) if crop else []
     trigger_defs = _stage_triggers(
-        await _load_triggers(conn, crop or "general", season, started, district),
-        crop or "general", chirps_daily or {}, planting_date, today, harvest_dap, district,
+        limits or [], crop or "general", chirps_daily or {}, planting_date, today, harvest_dap, district,
     )
 
     current_values: dict[str, Optional[float]] = {
@@ -2050,7 +2046,8 @@ async def compute_insurance_intelligence(
     confidence_score, overall_status = _compute_confidence(
         trigger_results, expected_signals=len(trigger_defs),
     )
-    recommendation = _generate_recommendation(overall_status, growth_phase, trigger_results)
+    recommendation = (_nothing_checked(crop, season, limits, trigger_defs) if overall_status == "UNKNOWN"
+                      else _generate_recommendation(overall_status, growth_phase, trigger_results))
 
     # Merge with existing accuracy components if available
     accuracy_components = None
@@ -2069,19 +2066,15 @@ async def compute_insurance_intelligence(
         }
 
     # --- FORECAST OUTLOOK ---
-    season_threshold_mm, season_threshold_source = _season_rainfall_threshold(trigger_defs)
     forecast_outlook = None if season_rainfall is None else _compute_forecast_outlook(
         forecast_result, season_rainfall, planting_date, harvest_dap,
         today, season, district,
-        rainfall_threshold=season_threshold_mm,
-        rainfall_threshold_source=season_threshold_source,
+        rainfall_threshold=_season_rainfall_threshold(trigger_defs),
     )
     if forecast_outlook:
-        logger.info("forecast outlook: risk=%s prob=%.2f projected=%.0fmm threshold=%.0fmm",
-                     forecast_outlook.get("rainfall_trigger_risk"),
-                     forecast_outlook.get("rainfall_trigger_probability", 0),
-                     forecast_outlook.get("projected_season_total_mm", 0),
-                     forecast_outlook.get("rainfall_trigger_threshold_mm", 0))
+        logger.info("forecast outlook: risk=%s prob=%s projected=%.0fmm threshold=%s mm",
+                     forecast_outlook["rainfall_trigger_risk"], forecast_outlook["rainfall_trigger_probability"],
+                     forecast_outlook["projected_season_total_mm"], forecast_outlook["rainfall_trigger_threshold_mm"])
         sources.append(f"Multi-model forecast ({', '.join(forecast_outlook.get('models_used', []))})")
     else:
         logger.info("forecast outlook is None (forecast_result=%s)", type(forecast_result).__name__)

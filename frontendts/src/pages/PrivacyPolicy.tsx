@@ -1,4 +1,7 @@
+import { usePageTitle } from '@/hooks/usePageTitle';
+
 export default function PrivacyPolicy() {
+  usePageTitle('Privacy Policy');
   return (
     <div className="max-w-3xl mx-auto p-8 prose dark:prose-invert">
       <h1>Privacy Policy</h1>

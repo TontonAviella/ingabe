@@ -75,7 +75,7 @@ const BUTTON =
   'inline-flex items-center justify-center gap-1.5 min-h-10 px-3.5 rounded-full text-[14px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-default';
 const PRIMARY = `${BUTTON} bg-caramel text-panel hover:bg-caramel-hi`;
 const SECONDARY = `${BUTTON} bg-white/[0.07] text-fg border border-white/10 hover:bg-white/[0.12]`;
-const SMALL = 'inline-flex items-center gap-1 min-h-9 px-3 rounded-full text-[13px] font-bold shadow-lg cursor-pointer';
+const SMALL = 'inline-flex items-center gap-1 min-h-11 sm:min-h-9 px-3 rounded-full text-[13px] font-bold shadow-lg cursor-pointer';
 const BIG =
   'inline-flex items-center justify-center gap-2 min-h-12 rounded-[14px] text-[16px] font-bold cursor-pointer disabled:opacity-50';
 const LINK = 'bg-transparent border-0 p-0 text-[13px] text-fg-muted underline underline-offset-[3px] hover:text-fg cursor-pointer';

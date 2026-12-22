@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { type IndustryKey, useIndustry, useIndustryKnown } from '@/components/IndustryGate';
 import { IndustryTabs } from '@/components/IndustryTabs';
+import { usePageTitle } from '@/hooks/usePageTitle';
 import type { MapProject } from '@/lib/types';
 import { useProjects } from '../contexts/ProjectsContext';
 import { Button } from './ui/button';
@@ -56,6 +57,7 @@ export default function MapsList() {
   // The tabs name the industry; without them (one industry only, or none chosen) the title does.
   const tabsShown = !!industry && industry.can_choose && !industry.locked && industry.industry !== null;
   const title = showDeleted ? 'Recently deleted' : tabsShown ? 'Maps' : (industryLabel ?? 'Maps');
+  usePageTitle(title);
 
   const handleCreateMap = async () => {
     try {
@@ -166,7 +168,7 @@ export default function MapsList() {
                   key={project.id}
                   className="flex h-[280px] flex-col justify-between rounded-xl border border-dashed border-line bg-canvas/60 p-4"
                 >
-                  <h3 className="line-clamp-2 text-lg font-semibold text-fg-soft">{project.title}</h3>
+                  <h2 className="line-clamp-2 text-lg font-semibold text-fg-soft">{project.title}</h2>
                   <div className="flex flex-col items-start gap-3">
                     <p className="text-xs text-fg-muted">Deleted {ago(project.soft_deleted_at)}</p>
                     <Button variant="outline" onClick={() => handlePutBack(project)} aria-label={`Put it back: ${project.title}`}>
@@ -191,13 +193,13 @@ export default function MapsList() {
                     onClick={(e) => handleDeleteMap(project, e)}
                     aria-label={`Delete ${project.title}`}
                     title="Delete map"
-                    className="absolute top-2 right-2 z-10 cursor-pointer rounded-md bg-canvas/80 p-1.5 text-fg-soft opacity-0 transition-opacity hover:text-bad focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:p-3 pointer-coarse:opacity-100"
+                    className="absolute top-2 right-2 z-10 cursor-pointer rounded-md bg-canvas/80 p-1.5 text-fg-soft opacity-0 transition-opacity hover:text-bad focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:p-3.5 pointer-coarse:opacity-100"
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
                   </button>
                 )}
                 <div className="relative flex h-full flex-col justify-between p-4 text-fg">
-                  <h3 className="line-clamp-2 pr-8 text-lg font-semibold">{project.title}</h3>
+                  <h2 className="line-clamp-2 pr-8 text-lg font-semibold">{project.title}</h2>
                   <p className="text-xs text-fg-soft">Edited {ago(project.most_recent_version?.last_edited || project.created_on)}</p>
                 </div>
               </Link>

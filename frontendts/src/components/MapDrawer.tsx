@@ -313,6 +313,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
             className={railItem(drawer.active === id)}
             aria-pressed={drawer.active === id}
             data-tab={id}
+            data-ph-capture-attribute-button={id}
             title={drawer.active === id ? `Close ${label}` : label}
             onClick={() => drawer.toggle(id)}
           >

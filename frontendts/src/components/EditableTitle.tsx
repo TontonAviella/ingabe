@@ -92,7 +92,7 @@ const EditableTitle: React.FC<EditableTitleProps> = ({ projectId, title = '', pl
   }, []);
 
   return (
-    <div className="flex items-center gap-2 flex-1">
+    <span className="flex items-center gap-2 flex-1">
       <Input
         value={titleValue}
         onChange={handleTitleChange}
@@ -101,7 +101,7 @@ const EditableTitle: React.FC<EditableTitleProps> = ({ projectId, title = '', pl
         placeholder={placeholder}
       />
       {(isDebouncing || updateTitleMutation.isPending) && <Loader2 className="h-3 w-3 animate-spin text-gray-400" />}
-    </div>
+    </span>
   );
 };
 

@@ -35,7 +35,7 @@ interface LayerListItemProps {
 }
 
 const ICON_BUTTON =
-  'flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-muted hover:bg-white/10 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel data-[state=open]:bg-white/10';
+  'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-muted hover:bg-white/10 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel data-[state=open]:bg-white/10 sm:size-9';
 
 /** One layer of the map: its name, whether it shows, and a menu with the rest. All of it stands on the row, never only
  * under a pointer: a phone has none. */
@@ -118,7 +118,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
             value={nameValue}
             onChange={handleNameChange}
             aria-label="Layer name"
-            className={`h-9 min-w-0 flex-1 truncate rounded-[6px] border-0 !bg-transparent p-0 !text-[14px] font-medium shadow-none outline-none focus-visible:ring-2 focus-visible:ring-caramel focus-visible:ring-offset-0 ${nameClassName}`}
+            className={`h-11 min-w-0 flex-1 sm:h-9 truncate rounded-[6px] border-0 !bg-transparent p-0 !text-[14px] font-medium shadow-none outline-none focus-visible:ring-2 focus-visible:ring-caramel focus-visible:ring-offset-0 ${nameClassName}`}
             title={name}
           />
         ) : (
@@ -147,12 +147,12 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {onOpacityChange && (
-                  <DropdownMenuItem className="min-h-9 cursor-pointer" onClick={() => setStrengthOpen(true)}>
+                  <DropdownMenuItem className="min-h-11 cursor-pointer sm:min-h-9" onClick={() => setStrengthOpen(true)}>
                     Strength
                   </DropdownMenuItem>
                 )}
                 {onColorChange && (
-                  <DropdownMenuItem className="min-h-9 cursor-pointer" onClick={() => colorInputRef.current?.click()}>
+                  <DropdownMenuItem className="min-h-11 cursor-pointer sm:min-h-9" onClick={() => colorInputRef.current?.click()}>
                     Colour
                     {currentColor && (
                       <span className="ml-auto size-4 shrink-0 rounded-sm border border-line" style={{ backgroundColor: currentColor }} />
@@ -160,14 +160,14 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
                   </DropdownMenuItem>
                 )}
                 {Object.entries(dropdownActions).map(([key, actionConfig]) => (
-                  <DropdownMenuItem key={key} onClick={() => actionConfig.action(layerId)} className="min-h-9 cursor-pointer">
+                  <DropdownMenuItem key={key} onClick={() => actionConfig.action(layerId)} className="min-h-11 cursor-pointer sm:min-h-9">
                     {actionConfig.label}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <span className="size-9" />
+            <span className="size-11 sm:size-9" />
           )}
         </div>
       </div>
@@ -199,7 +199,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
           <span className="w-9 text-right tabular-nums">{Math.round(strength * 100)}%</span>
           <button
             type="button"
-            className="min-h-9 cursor-pointer rounded-full px-2 font-semibold text-caramel hover:text-caramel-hi"
+            className="min-h-11 cursor-pointer rounded-full px-2 sm:min-h-9 font-semibold text-caramel hover:text-caramel-hi"
             onClick={() => setStrengthOpen(false)}
           >
             Done

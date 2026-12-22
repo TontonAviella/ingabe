@@ -103,7 +103,7 @@ export function AnswerRating({ mapId, messageId, inChat = false }: { mapId: stri
       aria-pressed={rating === value}
       disabled={state === 'sending'}
       onClick={() => (value === 'up' ? send('up') : (setRating('down'), setState('asking')))}
-      className={`flex size-8 items-center justify-center rounded-full cursor-pointer hover:bg-white/[0.06] disabled:opacity-50 ${
+      className={`flex size-11 items-center sm:size-8 justify-center rounded-full cursor-pointer hover:bg-white/[0.06] disabled:opacity-50 ${
         rating === value ? 'text-caramel bg-white/[0.06]' : 'text-fg-muted hover:text-fg'
       }`}
     >
@@ -141,7 +141,7 @@ export function AnswerRating({ mapId, messageId, inChat = false }: { mapId: stri
             type="button"
             disabled={state === 'sending'}
             onClick={() => send('down', note)}
-            className="min-h-8 rounded-full bg-caramel px-3 text-[12px] font-semibold text-panel hover:bg-caramel-hi disabled:opacity-60 cursor-pointer"
+            className="min-h-11 sm:min-h-8 rounded-full bg-caramel px-3 text-[12px] font-semibold text-panel hover:bg-caramel-hi disabled:opacity-60 cursor-pointer"
           >
             {state === 'sending' ? 'Sending…' : 'Send'}
           </button>
@@ -252,7 +252,7 @@ export function SageReply({
               <button
                 type="button"
                 onClick={onCancel}
-                className="min-h-8 rounded-full px-3 text-[12px] font-semibold text-caramel-hi hover:bg-white/[0.06] cursor-pointer"
+                className="min-h-11 sm:min-h-8 rounded-full px-3 text-[12px] font-semibold text-caramel-hi hover:bg-white/[0.06] cursor-pointer"
               >
                 Stop
               </button>
@@ -262,7 +262,7 @@ export function SageReply({
               type="button"
               onClick={() => setHidden(true)}
               aria-label="Close the answer"
-              className="flex size-8 items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+              className="flex size-11 items-center sm:size-8 justify-center rounded-full text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
             >
               <X className="size-4" />
             </button>

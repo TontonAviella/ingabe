@@ -477,7 +477,6 @@ describe('the plots Ingabe found, in Fields', () => {
     click(await findButton(/^Plot 1/));
     const onIt = () => (document.activeElement as HTMLElement).getAttribute('aria-label') ?? document.activeElement?.textContent;
     await vi.waitFor(() => expect(title()).toBe('Plot 1'));
-    expect(document.activeElement).toBe(document.body); // a card that opens takes nothing from the list or the map
     click(await findButton('Name it'));
     await vi.waitFor(() => expect(onIt()).toBe('Your own name for Plot 1'));
     click(await findButton('Cancel'));
@@ -486,6 +485,31 @@ describe('the plots Ingabe found, in Fields', () => {
     await vi.waitFor(() => expect(onIt()).toMatch(/^What grows here\? Where crops grow mixed/));
     click(await findButton('Cancel'));
     await vi.waitFor(() => expect(onIt()).toBe('What grows here?'));
+  });
+
+  it('take whoever works with keys to the card that opens, and back to its row when it closes', async () => {
+    fakeServer();
+    mount(<Screen map={fakeMap().map} />);
+    const row = await findButton(/^Plot 2/);
+    row.focus();
+    click(row);
+    await vi.waitFor(() => expect(title()).toBe('Plot 2'));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Plot 2'));
+    const back = await findButton('All fields');
+    back.focus();
+    const moves = vi.spyOn(HTMLElement.prototype, 'focus');
+    click(back);
+    await vi.waitFor(() => expect(document.activeElement).toBe(byButton(/^Plot 2/)));
+    expect(moves).toHaveBeenLastCalledWith({ preventScroll: true }); // the list stays where it was read
+    moves.mockRestore();
+    // someone who is typing, or moves the map with the arrow keys, keeps their place
+    const elsewhere = document.body.appendChild(document.createElement('input'));
+    elsewhere.focus();
+    click(await findButton(/^Plot 1/));
+    await vi.waitFor(() => expect(title()).toBe('Plot 1'));
+    click(await findButton('All fields'));
+    await findButton(/^Plot 1/);
+    expect(document.activeElement).toBe(elsewhere);
   });
 
   it("step aside for the line of the reader's field, and let its card have the drawer", async () => {
