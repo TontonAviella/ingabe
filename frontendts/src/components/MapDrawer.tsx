@@ -1,6 +1,7 @@
 import { ClipboardList, Layers3, MessageCircle, X } from 'lucide-react';
 import { type ComponentType, createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { HomeLink, RAIL, railItem, WIDE_PX } from '@/components/Rail';
 import { useMayEdit } from '@/lib/mayEdit';
 
@@ -45,7 +46,7 @@ const TOOLS: { id: Tool; label: string; icon: ComponentType<{ className?: string
   { id: 'questions', label: 'Answers', icon: ClipboardList, nothing: 'Answers show here for a drone photo or a tower inspection.' },
   { id: 'fields', label: 'Fields', icon: Plots, nothing: 'Outlining fields is not available for this photo.' },
   { id: 'sage', label: 'Ask Sage', icon: MessageCircle, nothing: '' },
-  { id: 'layers', label: 'Layers', icon: Layers3, nothing: 'No layers on this map yet.' },
+  { id: 'layers', label: 'Layers', icon: Layers3, nothing: 'Nothing on this map yet.' },
 ];
 
 /** Whether this device shows the one drawer: yes, unless it asked for the old placing. `?drawer=0` / `?drawer=1`
@@ -153,12 +154,14 @@ export function MapDrawerProvider({ drawer, children }: { drawer: Drawer; childr
 }
 
 /** A tool of the map. Drawer on: its content is shown in the drawer under `tool` (kept mounted while another
- * tool shows, so nothing typed or opened is lost). Drawer off: the content is rendered where it stands. */
+ * tool shows, so nothing typed or opened is lost). Drawer off: the content is rendered where it stands. A tool that
+ * breaks says so in its own place: the map and the other tools go on. */
 export function ToolSlot({ tool, children }: { tool: Tool; children: ReactNode }) {
   const drawer = useContext(DrawerContext);
-  if (!drawer?.on) return <>{children}</>;
+  const content = <ErrorBoundary part={TOOLS.find((t) => t.id === tool)?.label}>{children}</ErrorBoundary>;
+  if (!drawer?.on) return content;
   const slot = drawer.slots[tool];
-  return slot ? createPortal(children, slot) : null;
+  return slot ? createPortal(content, slot) : null;
 }
 
 /** The rail of tools and the one drawer beside the map. Wide screens: a column left of the map. Phones and upright tablets: a bar of
