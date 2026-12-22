@@ -1,4 +1,4 @@
-"""Drone first look: where the field is weak, and how each reader hears it."""
+"""Drone first look: where the field is weak, said in words anyone can read."""
 
 from __future__ import annotations
 
@@ -58,22 +58,12 @@ def _look():
                         area_ha=4.2, resolution_cm=3.0, green=fl.measure_greenness(*_field()))
 
 
-def test_the_farmer_hears_where_to_walk_in_plain_words():
-    text = fl.compose(_look(), "farmer")
+def test_the_first_message_says_where_to_walk_in_plain_words():
+    text = fl.compose(_look())
     assert "Kabarama cell" in text and "4.2 ha" in text and "**north-east** part looks less green" in text
     assert "Most of the field" in text  # 4.2 ha is a field
-    assert "GRVI" not in text and "p10" not in text
-
-
-def test_the_insurer_hears_a_share_and_that_it_is_not_a_loss_assessment():
-    text = fl.compose(_look(), "insurance")
-    assert "**11%**" in text and "north-east" in text and "Not a loss assessment" in text and "3 cm per pixel" in text
-
-
-def test_agronomist_and_scientist_get_the_numbers_and_the_scientist_the_method():
-    agro, sci = fl.compose(_look(), "agronomist"), fl.compose(_look(), "scientist")
-    assert "GRVI" in agro and "north-east 100%" in agro and "Method:" not in agro
-    assert "Method:" in sci and "3 x 3 grid" in sci
+    # until 2026-12-22 an agronomist, and whoever never chose a role, got "mean 0.244, p10 to p90 0.091 to 0.294" instead
+    assert "GRVI" not in text and "p10" not in text and "Method" not in text
 
 
 class _Conn:
@@ -108,18 +98,16 @@ def test_a_big_patchy_photo_is_an_area_with_mixed_patches_and_a_greenest_part():
     red[speckle], green[speckle] = 120.0, 100.0
     look = fl.FirstLook(layer_name="x", place=None, area_ha=124.0, resolution_cm=3.0,
                         green=fl.measure_greenness(np.ma.masked_array(red), np.ma.masked_array(green)))
-    text = fl.compose(look, "farmer")
+    text = fl.compose(look)
     assert "Most of the area" in text and "mixed all over the area" in text and "**east** part is the greenest" in text
-    assert "greenest: east" in fl.compose(look, "agronomist")
 
 
 def test_in_golden_sun_the_first_look_says_so_and_judges_no_green():
     """Murambi, 2026-12-16: a farm full of crops was called mostly bare, because warm light reddens leaves."""
     look = dataclasses.replace(_look(), warm_light=True)
-    for reader in ("farmer", "insurance", "agronomist", "scientist"):
-        text = fl.compose(look, reader)
-        assert "warm, low sun" in text and "Kabarama cell" in text
-        assert not any(word in text for word in ("bare or dry", "less green", "GRVI", "%"))
+    text = fl.compose(look)
+    assert "warm, low sun" in text and "Kabarama cell" in text
+    assert not any(word in text for word in ("bare or dry", "less green", "GRVI", "%"))
 
 
 def test_warm_light_is_read_off_the_brightest_surfaces_not_off_the_soil():

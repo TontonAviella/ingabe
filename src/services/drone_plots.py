@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.request
 import zipfile
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -109,64 +109,42 @@ SPOTS_M_PER_PX = 0.1  # bare soil inside a plot is read at this detail
 SPOT_SMOOTH_PX = 5  # a spot must be bare over about half a metre, not one soil pixel between leaves
 MIN_SPOT_M2 = 1.0
 
-# --- The reader's own plot map ----------------------------------------------------------
+# --- The fields a person outlined -----------------------------------------------------------
 
-# Columns that name a plot in a map, most specific first (UPI: Rwanda's land parcel number).
-PLOT_NAME_COLUMNS = ("upi", "plot_id", "plotid", "plot_no", "plot_name", "plot", "parcel_id", "parcel", "field_id",
-                     "field", "block", "name", "label", "code", "id")
-# The fields a reader outlined on the photo by tapping, as a source of plots: its id where a source is chosen, and
-# the name its plot set carries (PlotSet.source).
+# Alone, for a question about one of them (photo_plots.outlined_plots): the version they are kept under, and the name that
+# plot set carries (PlotSet.source).
 OUTLINED_FIELDS = "outlined-fields"
 OUTLINED_FIELDS_NAME = "Your outlined fields"
 # Among the plots Ingabe found (plot_corrections), an outlined field goes by a number no found plot can have, and is said
 # by its own: "Field 7".
 FIELDS_FROM = 10_000
 TAG_CHARS = 10  # a plot's own name shows on the photo when it is this short; otherwise its number does
-# Fields KML files (Google Earth) add to every placemark; they say nothing about the plot.
-KML_SYSTEM_COLUMNS = {"timestamp", "begin", "end", "altitudemode", "tessellate", "extrude", "visibility",
-                      "draworder", "icon", "snippet"}
-MAX_MAP_COLUMNS = 20  # columns of the reader's map carried into the spreadsheet
-
 _GEOD = Geod(ellps="WGS84")
 _STORE_PREFIX = "drone_plots/v1"
 
 
-@dataclass(frozen=True)
-class MapPlot:
-    """One plot from the reader's own map: its outline in WGS84, its name there, and its other columns."""
+class Drawn(NamedTuple):
+    """An outline a person drew, in WGS84, and the number it goes by; without one it is numbered here."""
 
     geometry: Any
-    name: Optional[str] = None
-    attributes: dict[str, str] = field(default_factory=dict)
-    number: Optional[int] = None  # the plot's own fixed number (a field the reader outlined); None: numbered here
-
-
-@dataclass(frozen=True)
-class PlotMap:
-    """A map layer the reader can choose as this photo's plots."""
-
-    layer_id: str
-    name: str
-    shapes: Optional[int]  # features in the layer, when known
+    number: Optional[int] = None
 
 
 class _Outline(NamedTuple):
     polygon: Any  # Polygon or MultiPolygon in the photo's CRS
     confidence: Optional[float] = None
-    name: Optional[str] = None
-    attributes: Optional[dict[str, str]] = None
     number: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class PlotSet:
     """The plots of one photo with their measurements, numbered from the north-west, or by their own fixed numbers
-    when every plot brings one (the fields a reader outlined)."""
+    when every plot brings one (the fields a person outlined, alone)."""
 
     geojson: dict[str, Any]  # WGS84 polygons; properties: number, area_ha, greenness, bare_share, group, confidence
     found_at: str
     seconds: float
-    source: str  # "found" by the model, or the name of the reader's own plot layer
+    source: str  # "found" by the model, or OUTLINED_FIELDS_NAME: the fields a person outlined, alone
     read_m_per_px: float
     # What people changed in the plots Ingabe found (plot_corrections): a mark of that version ("" when nothing was) and
     # the plots they took off. What is measured on the outlines is kept per version (outlines_id); what people say of a
@@ -371,7 +349,7 @@ def plot_groups(measures: list[tuple[Optional[float], Optional[float]]]) -> list
 def tag(props: dict[str, Any]) -> str:
     """What is written on a plot on the photo: its own short name, else its number, which for a field a person outlined
     is the field's own."""
-    name = props.get("name") or props.get("field_name")
+    name = props.get("field_name")
     if name and len(name) <= TAG_CHARS:
         return name
     return f"Field {props['field']}" if props.get("field") else str(props["number"])
@@ -394,13 +372,12 @@ def named(plots: PlotSet, names: Mapping[int, str]) -> PlotSet:
 
 
 def _feature(number: int, outline_wgs84: Any, measure: tuple[Optional[float], Optional[float]], group: str,
-             name: Optional[str] = None, confidence: Optional[float] = None, **more: Any) -> dict[str, Any]:
+             confidence: Optional[float] = None, **more: Any) -> dict[str, Any]:
     """A plot as it is kept: its outline, and what was measured inside it."""
     greenness, bare = measure
     centre = outline_wgs84.representative_point()
     props: dict[str, Any] = {
         "number": number,
-        "name": name,
         "area_ha": round(ground_area.area_ha(outline_wgs84), 3),
         "greenness": None if greenness is None else round(greenness, 4),
         "bare_share": None if bare is None else _kept_share(bare),
@@ -425,8 +402,7 @@ def _plot_set(ds: Any, found: list[_Outline], source: str, seconds: float) -> Pl
                 else list(enumerate(_north_west_order(outlines), start=1)))
     for number, i in numbered:
         outline = found[i]
-        features.append(_feature(number, reproject(to_wgs84, outline.polygon), measures[i], groups[i], outline.name,
-                                 outline.confidence, attributes=outline.attributes))
+        features.append(_feature(number, reproject(to_wgs84, outline.polygon), measures[i], groups[i], outline.confidence))
     return PlotSet(geojson={"type": "FeatureCollection", "features": features},
                    found_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                    seconds=round(seconds, 1), source=source, read_m_per_px=READ_M_PER_PX)
@@ -488,20 +464,6 @@ def _photo_cover(polygon: Polygon, readable: np.ndarray) -> float:
     return float(window[inside].mean()) if inside.any() else 0.0
 
 
-def _text(value: Any) -> Optional[str]:
-    import pandas as pd
-
-    if value is None or (np.ndim(value) == 0 and pd.isna(value)):
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _name_column(columns: list[str]) -> Optional[str]:
-    by_lower = {c.lower(): c for c in columns}
-    return next((by_lower[name] for name in PLOT_NAME_COLUMNS if name in by_lower), None)
-
-
 def bare_spots(cog_url: str, plots: list[dict[str, Any]],
                progress: Optional[background_jobs.Progress] = None) -> dict[str, Any]:
     """Patches of bare soil (GRVI below BARE_PIXEL over about half a metre) of 1 m² or more inside the given
@@ -544,38 +506,18 @@ def bare_spots(cog_url: str, plots: list[dict[str, Any]],
             "measured_plots": [plot["properties"]["number"] for plot in plots]}
 
 
-def read_plot_map(path: str) -> list[MapPlot]:
-    """The polygons of a map file (GeoParquet, GeoPackage, Shapefile, KML, GeoJSON) in WGS84, with their names."""
-    import geopandas as gpd
-
-    frame = gpd.read_parquet(path) if path.endswith(".parquet") else gpd.read_file(path, engine="pyogrio")
-    if frame.crs is None:
-        frame = frame.set_crs("EPSG:4326")
-    frame = frame.to_crs("EPSG:4326")
-    columns = [str(c) for c in frame.columns if c != frame.geometry.name and str(c).lower() not in KML_SYSTEM_COLUMNS]
-    name_column = _name_column(columns)
-    kept_columns = columns[:MAX_MAP_COLUMNS]
-    plots = []
-    for geometry, record in zip(frame.geometry, frame[columns].to_dict("records")):
-        if geometry is None or geometry.is_empty or geometry.geom_type not in ("Polygon", "MultiPolygon"):
-            continue
-        attributes = {c: t for c in kept_columns if (t := _text(record.get(c))) is not None}
-        plots.append(MapPlot(geometry, _text(record.get(name_column)) if name_column else None, attributes))
-    return plots
-
-
-def measure_own_plots(cog_url: str, plots: list[MapPlot], source: str) -> PlotSet:
-    """Number and measure the reader's own plots that lie on this photo (others are left out)."""
+def measure_drawn(cog_url: str, drawn: Sequence[Drawn], source: str) -> PlotSet:
+    """Number and measure the outlines a person drew that lie on this photo (others are left out)."""
     started = time.perf_counter()
     with rasterio.open(cog_url) as ds:
         to_photo = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform
         footprint = box(*ds.bounds)
         found = []
-        for plot in plots:
-            outline = reproject(to_photo, plot.geometry)
+        for one in drawn:
+            outline = reproject(to_photo, one.geometry)
             if outline.is_empty or outline.area == 0 or not outline.intersects(footprint):
                 continue
-            found.append(_Outline(outline, None, plot.name, plot.attributes, plot.number))
+            found.append(_Outline(outline, number=one.number))
         return _plot_set(ds, found, source, time.perf_counter() - started)
 
 
@@ -706,13 +648,13 @@ async def load_version(s3: Any, bucket: str, photo_key: str, version: str, make:
         return plots
 
 
-async def load_map_plots(s3: Any, bucket: str, photo_key: str, map_key: str, cog_url: str, source: str,
-                         read: Callable[[], Awaitable[list[MapPlot]]]) -> PlotSet:
-    """The reader's own plots on this photo, measured once per version of their map (map_key) and kept."""
+async def load_drawn(s3: Any, bucket: str, photo_key: str, version: str, cog_url: str, drawn: Sequence[Drawn],
+                     source: str) -> PlotSet:
+    """The outlines a person drew on this photo as plots of their own, measured once per version of them and kept."""
     async def make() -> PlotSet:
-        return await asyncio.to_thread(measure_own_plots, cog_url, await read(), source)
+        return await asyncio.to_thread(measure_drawn, cog_url, drawn, source)
 
-    return await load_version(s3, bucket, photo_key, map_key, make)
+    return await load_version(s3, bucket, photo_key, version, make)
 
 
 async def forget_version(s3: Any, bucket: str, photo_key: str, map_key: str) -> None:
@@ -773,12 +715,12 @@ _COLUMNS = [  # (heading, property, Shapefile field of 10 characters at most)
 ]
 
 
-def _row(props: dict[str, Any], source: str) -> list[Any]:
+def _row(props: dict[str, Any]) -> list[Any]:
     """A plot as the files give it. A field a person outlined has its own number, as everywhere else it is said."""
-    yours = source != "found" or props.get("line") == "yours"
     said = {**props, "said_number": f"Field {props['field']}" if props.get("field") else props["number"],
-            "own_name": props.get("name") or props.get("field_name"), "group": GROUP_LABELS[props["group"]],
-            "outline": "By hand" if yours else "Ingabe's, beside one by hand" if props.get("gave_to") else "Ingabe's"}
+            "own_name": props.get("field_name"), "group": GROUP_LABELS[props["group"]],
+            "outline": "By hand" if props.get("line") == "yours" else "Ingabe's, beside one by hand" if props.get("gave_to")
+                       else "Ingabe's"}
     return [said.get(key) for _, key, _ in _COLUMNS]
 
 
@@ -790,30 +732,22 @@ def to_xlsx(plots: PlotSet, photo_name: str) -> bytes:
     book = xlsxwriter.Workbook(out, {"in_memory": True})
     bold = book.add_format({"bold": True})
     sheet = book.add_worksheet("Plots")
-    # The reader's own columns follow ours, in the order their map has them.
-    own_columns = list(dict.fromkeys(c for p in plots.plots() for c in (p.get("attributes") or {})))
-    for col, heading in enumerate([h for h, _, _ in _COLUMNS] + own_columns):
+    for col, (heading, _, _) in enumerate(_COLUMNS):
         sheet.write(0, col, heading, bold)
     for r, props in enumerate(plots.plots(), start=1):
-        own = props.get("attributes") or {}
-        for col, value in enumerate(_row(props, plots.source) + [own.get(c) for c in own_columns]):
+        for col, value in enumerate(_row(props)):
             if value is not None:
                 sheet.write(r, col, value)
-    sheet.set_column(0, len(_COLUMNS) + len(own_columns) - 1, 18)
+    sheet.set_column(0, len(_COLUMNS) - 1, 18)
     sheet.freeze_panes(1, 0)
     about = book.add_worksheet("How it was made")
     lines = [
         ("Photo", photo_name),
-        ("Plots", "found in the photo by Ingabe, with what people corrected" if plots.version
-                  else "found in the photo by Ingabe" if plots.source == "found"
-                  else "the fields outlined by hand on the photo, each under its field number"
-                  if plots.source == OUTLINED_FIELDS_NAME
-                  else f"from your map: {plots.source}. Columns after 'Longitude' are your map's own."),
+        ("Plots", "found in the photo by Ingabe" + (", with what people corrected" if plots.version else "")),
         ("Found on", plots.found_at),
         ("Outlines", f"{FIELD_MODEL_NAME}, a field-outlining model, reading the photo at {plots.read_m_per_px} m "
                      "per pixel. Checked by eye, not against surveyed edges: some plots are missed or joined."
-                     + (" The outlines marked 'By hand' are the ones a person drew or moved." if plots.version else "")
-                     if plots.source == "found" else "your own outlines"),
+                     + (" The outlines marked 'By hand' are the ones a person drew or moved." if plots.version else "")),
         ("Area", "measured on the ellipsoid from each outline"),
         ("Greenness", f"mean GRVI = (green - red) / (green + red), read at {STATS_M_PER_PX} m per pixel. "
                       "Greenness, not health: a colour camera cannot see stress that still looks green."),
@@ -836,7 +770,7 @@ def to_shapefile_zip(plots: PlotSet, file_stem: str) -> bytes:
     """The plots as a zipped Shapefile (WGS84) with the same columns as the spreadsheet."""
     import geopandas as gpd
 
-    rows = [dict(zip((name for _, _, name in _COLUMNS), _row(p, plots.source))) for p in plots.plots()]
+    rows = [dict(zip((name for _, _, name in _COLUMNS), _row(p))) for p in plots.plots()]
     if any(isinstance(row["plot"], str) for row in rows):  # "7" beside "Field 1": a column holds one kind of value
         rows = [{**row, "plot": str(row["plot"])} for row in rows]
     frame = gpd.GeoDataFrame(rows, geometry=[shape(f["geometry"]) for f in plots.geojson["features"]],

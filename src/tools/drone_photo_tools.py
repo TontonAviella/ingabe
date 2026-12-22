@@ -15,8 +15,10 @@ from typing import Any, Optional, Sequence
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 
+from src.dependencies.redis_client import get_async_redis
 from src.routes.websocket import kue_ephemeral_action
 from src.services import (
+    close_look,
     field_health,
     count_check,
     drone_cards,
@@ -93,9 +95,9 @@ async def _photo(layer_id: str, meta: IngabeToolCallMetaArgs) -> tuple[Optional[
 
 async def _context(row: dict[str, Any], meta: IngabeToolCallMetaArgs) -> Optional[photo_context.PhotoContext]:
     return await photo_context.load(
-        await get_async_s3_client(), get_bucket_name(), layer_id=row["layer_id"], name=row["name"],
+        get_async_redis(), await get_async_s3_client(), get_bucket_name(), layer_id=row["layer_id"], name=row["name"],
         bounds=list(row["bounds"]) if row["bounds"] else None, metadata=row["metadata"], user_id=meta.user_uuid,
-        org_id=meta.session.get_org_id() if meta.session is not None else None, audience=None, start_jobs=False)
+        org_id=meta.session.get_org_id() if meta.session is not None else None, start_jobs=False)
 
 
 def _size_told(area_ha: float) -> str:
@@ -132,11 +134,21 @@ def _plant_counts(analysis: drone_cards.PhotoAnalysis) -> str:
     return f"No: {why} Do not offer a count, and do not ask for another photo."
 
 
+def _to_check(here: drone_cards.Here) -> Optional[dict[str, Any]]:
+    """What a kept close look would have someone check on the ground; None without one, or when nothing stood out."""
+    things = close_look.to_check(here.look.result) if here.look is not None and here.look.result is not None else []
+    return {"things": things, "how_to_say_it": (
+        f"{close_look.looked_by()}, an AI model, read these off the photo when a person asked for a close look. Nothing in them is "
+        "measured, and nobody has checked them: say each as something to go and check, never as found. Where a plot or a "
+        "field has its own figure here, that figure is the one to give.")} if things else None
+
+
 async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
     """What Ingabe already found on a drone photo, plot by plot: the plots and their sizes, the crop in each
     (named only where two looks by the vision model agreed, or where someone checked it on the ground), problems
     seen from the air (gaps, yellowing, water), plots behind their crop, weedy plots, bare ground, the least
-    green plots, and the farm's lab report and harvest records when added. Each finding says how sure it is.
+    green plots, what someone should check on the ground when a close look was asked for, and the farm's lab
+    report and harvest records when added. Each finding says how sure it is.
     A field's `across_flights` gives the same outline on the project's other flights of the place, oldest first:
     say the flights side by side as written, each with its day ("added ..." is the day a photo was added, not the
     day it was flown), and never say the field got better or worse between them (`across_flights_note`).
@@ -156,7 +168,7 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
     cards = FINDING_CARDS + (RECORD_CARDS if here.records else ())
 
     def finding(card_id: str) -> dict[str, Any]:
-        answer = drone_cards.answer_card(card_id, analysis, "farmer", here)
+        answer = drone_cards.answer_card(card_id, analysis, here)
         return {"question": answer["question"], "status": answer["status_label"], "answer": answer["what"],
                 "how_sure": answer["how_sure"]["label"], "because": answer["how_sure"]["because"][:3]}
 
@@ -218,6 +230,7 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
         # document is not the photo's field number
         "records_not_linked_to_a_field": record_links.not_linked(here.linked) if here.records else None,
         "findings": findings,
+        "to_check_on_the_ground": _to_check(here),
         # the other half of "how is my crop doing": greenness and soil moisture over this same photo
         "satellite_half": ("For NDVI over the whole photo and soil moisture under it, call "
                            f"show_plants_and_soil_from_satellite with layer_id {row['layer_id']}."),
@@ -229,12 +242,12 @@ async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
                             here: drone_cards.Here) -> Optional[list[str]]:
     """The fields the person outlined, one line each as every surface says them, when they are not among the cards'
     plots (else `fields` already holds them). None when they outlined none. Never fails the answer."""
-    if field_facts.outlined(here.plots) or (here.plots is not None and here.plots.yours):
+    if here.plots is not None and here.plots.yours:
         return None
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         metadata = row["metadata"]
-        own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata, meta.user_uuid,
+        own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata,
                                                await photo_context.cog_url(s3, bucket, metadata))
         if own is None:
             return None
@@ -280,15 +293,13 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     s3, bucket = await get_async_s3_client(), get_bucket_name()
     metadata = row["metadata"]
     url = await photo_context.cog_url(s3, bucket, metadata)
-    own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata, meta.user_uuid, url)
+    own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata, url)
     if args.outlined_field:
         if own is None:
             return {"status": "error", "error": "The person has outlined no field on this photo; ask which plot they mean."}
         plots = own
     else:
-        plots = await photo_plots.current_plots(s3, bucket, row["layer_id"],
-                                                list(row["bounds"]) if row["bounds"] else None, metadata,
-                                                meta.user_uuid, url)
+        plots = await photo_plots.current_plots(s3, bucket, row["layer_id"], metadata, url)
     if plots is None:
         return {"status": "error", "error": "The plots of this photo are not found yet; open Answers on the map first."}
     feature = next((f for f in plots.geojson["features"] if f["properties"]["number"] == args.plot_number), None)

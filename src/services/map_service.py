@@ -1,19 +1,26 @@
+import io
 import os
 import math
 import json
 import copy
+import hashlib
 import tempfile
 import asyncio
+import contextlib
+import signal
 import subprocess
 import ipaddress
 import socket
 import shutil
 import logging
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 from typing import NamedTuple, Optional
 
+from botocore.exceptions import ClientError
 from fastapi import HTTPException, status
 from fastapi.responses import Response
+from PIL import Image
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -34,7 +41,7 @@ from src.postgis_tiles import MVT_LAYER_NAME
 from src.tile_cache import layer_version
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
-from src.services import photo_inspections, raster_display
+from src.services import background_jobs, photo_inspections, raster_display
 from src.services.remote_cog_layer import build_remote_cog_maplibre_layer
 from src.upload.pmtiles import postgis_layer_pmtiles_key
 
@@ -993,12 +1000,17 @@ def _has_relative_url(source: dict) -> bool:
     return any(url.startswith("/") for url in urls)
 
 
-async def _raster_image_source(layer: dict, workdir: str) -> Optional[dict]:
-    """An image source of a stored raster layer read from its COG, or None if it cannot be drawn."""
+def _raster_file(layer: dict) -> tuple[Optional[str], dict]:
+    """(the key of a stored raster layer's COG, or None while it has none; its metadata)."""
     metadata = layer["metadata"] or {}
     if isinstance(metadata, str):
         metadata = json.loads(metadata)
-    cog_key = metadata.get("cog_key")
+    return metadata.get("cog_key"), metadata
+
+
+async def _raster_image_source(layer: dict, workdir: str) -> Optional[dict]:
+    """An image source of a stored raster layer read from its COG, or None if it cannot be drawn."""
+    cog_key, metadata = _raster_file(layer)
     bounds = layer["bounds"]
     if not cog_key or not bounds or len(bounds) != 4:
         return None
@@ -1041,23 +1053,32 @@ async def _presigned_pmtiles_source(layer_id: str, pmtiles_key: str, metadata: d
     return source
 
 
+COPY_WAIT_SECONDS = 20.0  # a drawing waits this long for the copy of a PostGIS layer, which goes on being made without it
+
+
 async def _postgis_pmtiles_source(layer: dict) -> Optional[dict]:
-    """A PMTiles source of a PostGIS layer (built from its query on first use), or None if it cannot be made."""
-    metadata = layer["metadata"] or {}
+    """A PMTiles source of a PostGIS layer (built from its query on first use), or None if it cannot be made, or not in time."""
+    layer_id, metadata = layer["layer_id"], layer["metadata"] or {}
     if isinstance(metadata, str):
         metadata = json.loads(metadata)
     try:
-        pmtiles_key = await postgis_layer_pmtiles_key(layer["layer_id"])
-    except Exception as e:
-        logger.warning("No PMTiles for PostGIS layer %s: %s", layer["layer_id"], e)
+        pmtiles_key = await background_jobs.shared(f"copy of {layer_id}", lambda: postgis_layer_pmtiles_key(layer_id),
+                                                   COPY_WAIT_SECONDS)
+    except TimeoutError:
+        logger.warning("The PMTiles of PostGIS layer %s are still being made: drawn without it", layer_id)
         return None
-    return await _presigned_pmtiles_source(layer["layer_id"], pmtiles_key, metadata)
+    except Exception as e:
+        logger.warning("No PMTiles for PostGIS layer %s: %s", layer_id, e)
+        return None
+    return await _presigned_pmtiles_source(layer_id, pmtiles_key, metadata)
 
 
 class NativeRenderStyle(NamedTuple):
     style: dict
     # Sources the renderer could not be given; their layers are not drawn.
     left_out: list[str]
+    # The layers among them that are kept here and could not be read this time: another try may draw them.
+    unread: list[str]
     # Box around the stored rasters drawn from their own COG (drone images), if any:
     # [west, south, east, north].
     drone_bounds: Optional[tuple[float, float, float, float]]
@@ -1065,7 +1086,7 @@ class NativeRenderStyle(NamedTuple):
 
 async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyle:
     """A copy of `style` that the native renderer (src/renderer/render.js) can draw, the ids of the
-    sources it left out, and where its drone images are.
+    sources it left out, the layers among them that it could not read this time, and where its drone images are.
 
     The renderer runs in the app with no page origin and no signed-in user, so it cannot fetch the
     app's own relative tile URLs (/api/layer/...): one such source fails the whole render with
@@ -1078,7 +1099,7 @@ async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyl
     style = copy.deepcopy(style)
     unreachable = [sid for sid, src in style.get("sources", {}).items() if _has_relative_url(src)]
     if not unreachable:
-        return NativeRenderStyle(style, [], None)
+        return NativeRenderStyle(style, [], [], None)
 
     # Stored rasters are sourced as raster-source-<layer id>, PostGIS layers by their layer id.
     async with async_conn("style_for_native_render.layers") as conn:
@@ -1093,7 +1114,7 @@ async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyl
         elif row["type"] == LAYER_TYPE_POSTGIS:
             layers_by_source[row["layer_id"]] = dict(row)
 
-    left_out = []
+    left_out, unread = [], []
     drone_boxes: list[list[float]] = []
     for sid in unreachable:
         layer = layers_by_source.get(sid)
@@ -1110,6 +1131,8 @@ async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyl
         del style["sources"][sid]
         style["layers"] = [ml for ml in style.get("layers", []) if ml.get("source") != sid]
         left_out.append(sid)
+        if layer is not None and (layer["type"] == LAYER_TYPE_POSTGIS or _raster_file(layer)[0]):
+            unread.append(layer["layer_id"])
     if left_out:
         logger.warning("Static render leaves out sources it cannot fetch: %s", ", ".join(left_out))
     drone_bounds = (
@@ -1122,7 +1145,7 @@ async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyl
         if drone_boxes
         else None
     )
-    return NativeRenderStyle(style, left_out, drone_bounds)
+    return NativeRenderStyle(style, left_out, unread, drone_bounds)
 
 
 # Margin around the drone images when a picture is framed on them, as a share of their width/height.
@@ -1145,13 +1168,13 @@ async def render_map_internal(
     bgcolor: str,
     style_json: dict,
     frame_on_drone: bool = False,
-) -> tuple[Response, dict]:
-    """Render the map to a PNG. With no `bbox` the picture frames every drawn layer, or, with
-    `frame_on_drone`, the map's drone images when it has any (project cards)."""
+) -> tuple[Response, list[str]]:
+    """Render the map to a PNG: (it, the layers kept here that could not be read for it). With no `bbox` the picture
+    frames every drawn layer, or, with `frame_on_drone`, the map's drone images when it has any (project cards)."""
     # The output PNG and the raster pictures the style points at live only for this render.
     with tempfile.TemporaryDirectory(prefix="render_") as workdir:
         output_path = os.path.join(workdir, "map.png")
-        style, left_out, drone_bounds = await style_for_native_render(style_json, workdir)
+        style, left_out, unread, drone_bounds = await style_for_native_render(style_json, workdir)
 
         if bbox is not None:
             xmin, ymin, xmax, ymax = map(float, bbox.split(","))
@@ -1169,26 +1192,6 @@ async def render_map_internal(
             "ratio": 1,
         }
 
-        # Get zoom and center for metadata using the zoom script
-        zoom_process = await asyncio.create_subprocess_exec(
-            "node",
-            "src/renderer/zoom.js",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        zoom_stdout, zoom_stderr = await zoom_process.communicate(
-            input=json.dumps(
-                {
-                    "bbox": f"{xmin},{ymin},{xmax},{ymax}",
-                    "width": width,
-                    "height": height,
-                }
-            ).encode()
-        )
-        zoom_data = json.loads(zoom_stdout.decode())
-
         # Run the renderer using subprocess
         try:
             with tracer.start_as_current_span("renderer.mbgl") as span:
@@ -1201,11 +1204,18 @@ async def render_map_internal(
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,  # it starts others (a screen, the renderer), stopped with it as one group
                 )
 
-                stdout, stderr = await process.communicate(
-                    input=json.dumps(input_data).encode()
-                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(
+                        process.communicate(input=json.dumps(input_data).encode()), DRAWING_SECONDS
+                    )
+                finally:
+                    if process.returncode is None:  # it did not end in time, or nobody waits for it any more
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                        await process.wait()
 
                 def _iter_json_lines(buf: bytes):
                     for line in buf.decode(errors="ignore").splitlines():
@@ -1281,10 +1291,109 @@ async def render_map_internal(
                         "Content-Disposition": f"inline; filename=map_{map_id}.png",
                     },
                 ),
-                zoom_data,
+                unread,
             )
+        except TimeoutError:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="The map took too long to draw. Try again.",
+            ) from None
         except subprocess.CalledProcessError as e:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Error rendering map: {e.stderr.decode()}",
             )
+
+
+DRAWING_SECONDS = 60.0  # one takes a second or two; one that never ended would keep its place among the two below for good
+_PICTURES_AT_ONCE = asyncio.Semaphore(2)  # drawing many maps at once ran the server out of memory
+UNREAD_PICTURE_FOR = timedelta(hours=1)  # a picture without a layer that could not be read is drawn again after this
+_PICTURE_METHOD = "2"  # moves when the code below would draw the same map another way: every picture is then drawn again
+
+
+async def map_picture(map_id: str, base_map: BaseMapProvider) -> Optional[bytes]:
+    """A map's picture (WebP) for its card on Home: the one kept while the map still shows the same, else drawn now, once for
+    however many ask, and kept in its place. None for a map with nothing on it. Raises when it cannot be drawn."""
+    shown = await _shown_in_picture(map_id)
+    if shown is None:
+        return None
+    shows, left_out = shown
+    if (kept := await _kept_picture(map_id, shows)) is not None:
+        return kept
+
+    async def draw() -> bytes:
+        async with _PICTURES_AT_ONCE:
+            picture, unread = await _draw_picture(map_id, base_map, left_out)
+        said = {"shows": shows, **({"unread": "1"} if unread else {})}
+        try:
+            s3 = await get_async_s3_client()
+            await s3.put_object(Bucket=get_bucket_name(), Key=_picture_key(map_id), Body=picture, ContentType="image/webp",
+                                Metadata=said)
+        except Exception as e:
+            logger.warning("The picture of map %s could not be kept: %s", map_id, e)
+        return picture
+
+    return await background_jobs.shared(f"picture of {map_id} {shows}", draw)
+
+
+def _picture_key(map_id: str) -> str:
+    return f"social_previews/map_{map_id}.webp"
+
+
+async def _kept_picture(map_id: str, shows: str) -> Optional[bytes]:
+    """The picture kept of a map that still shows the same; one without a layer that could not be read, only for a while."""
+    s3 = await get_async_s3_client()
+    try:
+        kept = await s3.get_object(Bucket=get_bucket_name(), Key=_picture_key(map_id))
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "NoSuchKey":
+            raise
+        return None
+    async with kept["Body"] as body:
+        said = kept["Metadata"]
+        try_again = "unread" in said and datetime.now(timezone.utc) - kept["LastModified"] >= UNREAD_PICTURE_FOR
+        return await body.read() if said.get("shows") == shows and not try_again else None
+
+
+async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]:
+    """What a map's picture is drawn from, as one stamp that moves when any of it does (its layers, where they lie, their
+    looks, the colours a person gave them here, the background), and the layers left out of it: the dots where single photos
+    were taken, when there is a photo of the whole land for them to lie on. None: there is nothing on the map."""
+    async with async_conn("map_picture.shown") as conn:
+        rows = await conn.fetch(
+            """
+            SELECT m.basemap, ml.layer_id, ml.type, ml.last_edited, ml.bounds, ml.metadata, mls.style_id, lpo.overrides_json::text AS paint
+            FROM user_mundiai_maps m
+            JOIN map_layers ml ON ml.layer_id = ANY(m.layers)
+            LEFT JOIN map_layer_styles mls ON mls.map_id = m.id AND mls.layer_id = ml.layer_id
+            LEFT JOIN layer_paint_overrides lpo ON lpo.map_id = m.id AND lpo.layer_id = ml.layer_id
+            WHERE m.id = $1 AND m.soft_deleted_at IS NULL
+            ORDER BY ml.layer_id
+            """,
+            map_id,
+        )
+    if not rows:
+        return None
+    said = [_PICTURE_METHOD, rows[0]["basemap"] or ""]
+    said += [f"{row['layer_id']} {layer_version(row['last_edited'])} {row['bounds']} {row['style_id']} {row['paint']}" for row in rows]
+    metadata = {row["layer_id"]: json.loads(row["metadata"] or "{}") for row in rows}
+    land = any(row["type"] == LAYER_TYPE_RASTER and metadata[row["layer_id"]].get("cog_key") for row in rows)
+    dots = frozenset(layer_id for layer_id, facts in metadata.items() if land and photo_inspections.stored_prefix(facts, layer_id))
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:32], dots
+
+
+async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozenset[str]) -> tuple[bytes, list[str]]:
+    """(the picture as WebP, the layers that could not be read for it)."""
+    style = await get_map_style_internal(map_id, base_map, only_show_inline_sources=True,
+                                         inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"))
+    style["sources"] = {name: source for name, source in style["sources"].items() if name not in left_out}
+    style["layers"] = [layer for layer in style["layers"] if layer.get("source") not in left_out]
+    drawn, unread = await render_map_internal(map_id=map_id, bbox=None, width=1200, height=630, renderer="mbgl",
+                                              bgcolor="#ffffff", style_json=style, frame_on_drone=True)
+
+    def smaller() -> bytes:
+        webp = io.BytesIO()
+        Image.open(io.BytesIO(drawn.body)).save(webp, format="WEBP", quality=80)
+        return webp.getvalue()
+
+    return await asyncio.to_thread(smaller), unread

@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 one_shot_config = TransferConfig(multipart_threshold=5 * 1024**3)  # 5 GiB
 MAX_TIPPECANOE_MAXZOOM = 22
+EXPORT_SECONDS = 540.0  # somebody's own database may never answer; whoever waits for its copy holds a lock for ten minutes
 
 
 def _normalize_tippecanoe_maxzoom(maxzoom: int | None) -> int | None:
@@ -309,7 +310,14 @@ async def generate_pmtiles_for_postgis_layer(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), EXPORT_SECONDS)
+        except TimeoutError:
+            raise RuntimeError(f"the database did not give layer {layer_id} within {EXPORT_SECONDS:.0f} s") from None
+        finally:
+            if process.returncode is None:  # it did not end in time, or nobody waits for it any more
+                process.kill()
+                await process.wait()
 
         if process.returncode != 0:
             raise Exception(

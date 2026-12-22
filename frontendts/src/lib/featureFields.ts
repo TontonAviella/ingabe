@@ -52,7 +52,7 @@ const LABELS: Record<string, string> = {
   h3_resolution: 'Hexagon size',
   // hexagons of the satellite view (src/services/satellite_view.py)
   ndvi: 'NDVI (greenness, -1 to 1)',
-  weakest: 'Its weakest square',
+  weakest: 'Its least green square',
   moisture: 'Soil moisture (%)',
   band: 'Range',
   period: 'Ten days',
@@ -98,12 +98,11 @@ export function featureFieldRows(properties: Record<string, unknown>): FeatureFi
     .map(([key, value]) => ({ key, label: LABELS[key] ?? humanize(key), value: formatValue(key, value) }));
 }
 
-/** What was tapped, when it is one reading: the figure, what it measures, what the figure means and when it is for. */
+/** What was tapped, when it is one reading: what it says, what that measures or its exact figure, and when it is for. */
 export interface FeatureReading {
+  /** What is read first: words where there are words for it ("Green plants"), else the figure ("68%"). */
   value: string;
   label: string;
-  /** The reading in words ("Cropland or moderate vegetation"). */
-  means?: string;
   /** The day or days it is for ("seen 19 Nov 2026", "1-10 Nov 2026"). */
   when?: string;
   /** The properties the reading already says: left out of the rows under it. */
@@ -118,10 +117,11 @@ export function featureReading(properties: Record<string, unknown>): FeatureRead
   const text = (key: string) => (typeof properties[key] === 'string' && properties[key] ? (properties[key] as string) : undefined);
   if (typeof properties.ndvi === 'number' && (text('plants') || text('seen_on'))) {
     const seen = text('seen_on');
+    const ndvi = properties.ndvi.toFixed(2);
+    const words = text('plants');
     return {
-      value: properties.ndvi.toFixed(2),
-      label: 'NDVI',
-      means: text('plants'),
+      value: words ?? ndvi,
+      label: words ? `NDVI ${ndvi}` : 'NDVI',
       when: seen ? `seen ${seen}` : undefined,
       said: ['ndvi', 'plants', 'seen_on'],
     };

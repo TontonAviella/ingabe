@@ -45,6 +45,8 @@ export interface KeptOutline {
 /** What is known of a field or a plot, in the words the cards and Sage use too (src/services/field_facts.py). */
 export interface LandFacts {
   name?: string;
+  /** What else is known of it, in one line for a list. */
+  more?: string;
   area_said: string;
   plants_said: string | null;
   /** Why there is no number; `plants_said` then says it in words. */

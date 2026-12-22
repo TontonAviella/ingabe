@@ -545,17 +545,8 @@ class CacheControlMiddleware(BaseHTTPMiddleware):
     # the viewer's sign-in (a layer's tiles, a map's picture): a CDN keeping one would hand it to the next request for
     # the same address, signed in or not.
     _PUBLIC_TILE_PREFIXES = ("/api/basemaps/", "/api/worldcover/", "/api/cog-tiles/")
-    # A project's picture for link previews (/api/projects/{project_id}/social.webp), public by design
-    _LINK_PREVIEW = ("/api/projects/", "/social.webp")
     # Favicons / static images — moderate cache
     _STATIC_FILES = ("/favicon-light.svg", "/favicon-dark.svg")
-
-    @classmethod
-    def _public_tile(cls, path: str) -> bool:
-        """A tile of public data: anyone may fetch it without signing in."""
-        start, end = cls._LINK_PREVIEW
-        link_preview = path.startswith(start) and path.endswith(end) and path.count("/") == 4
-        return link_preview or path.startswith(cls._PUBLIC_TILE_PREFIXES)
 
     async def dispatch(self, request: Request, call_next) -> Response:
         response: Response = await call_next(request)
@@ -577,7 +568,7 @@ class CacheControlMiddleware(BaseHTTPMiddleware):
         if any(path.endswith(s) for s in self._TILE_SUFFIXES):
             if not _keeping_restricted(response.headers.get("Cache-Control")):
                 response.headers["Cache-Control"] = (
-                    "public, max-age=300, s-maxage=3600" if self._public_tile(path) else "private, max-age=300"
+                    "public, max-age=300, s-maxage=3600" if path.startswith(self._PUBLIC_TILE_PREFIXES) else "private, max-age=300"
                 )
             return response
 

@@ -1,25 +1,26 @@
-"""/api/user/report-audience: read and validate the user's report view."""
+"""/api/user/report-audience: who the user is when they read about a telecom tower."""
 
 import pytest
 
 
 @pytest.mark.anyio
-async def test_get_report_audience_lists_the_views(auth_client):
+async def test_the_tower_roles_are_listed_whatever_industry_the_user_is_in(auth_client):
     r = await auth_client.get("/api/user/report-audience")
     assert r.status_code == 200
     body = r.json()
     from src.services import reader_roles
 
     keys = [o["key"] for o in body["options"]]
-    assert keys == [o["id"] for o in reader_roles.options(body["industry"])]  # the roles of the industry worked in
+    assert keys == [o["id"] for o in reader_roles.options()]
     assert body["audience"] in keys
-    assert body["source"] in {"user", "partner", "default"}
+    assert body["source"] in {"user", "default"}
 
 
 @pytest.mark.anyio
-async def test_put_rejects_an_unknown_view(auth_client):
-    r = await auth_client.put("/api/user/report-audience", json={"audience": "astronaut"})
-    assert r.status_code == 400
+async def test_put_rejects_a_role_that_is_none(auth_client):
+    for role in ("astronaut", "farmer"):  # farms have no roles since 2026-12-22
+        r = await auth_client.put("/api/user/report-audience", json={"audience": role})
+        assert r.status_code == 400, role
 
 
 # --- /api/user/industry ---------------------------------------------------------------------

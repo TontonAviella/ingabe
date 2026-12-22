@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.services.ndvi_classes import legend, ndvi_class, scale_text
+from src.services.ndvi_classes import NDVI_CLASSES, legend, ndvi_class, scale_text
 
 
 @pytest.mark.parametrize("value,key", [
@@ -13,6 +13,11 @@ from src.services.ndvi_classes import legend, ndvi_class, scale_text
 ])
 def test_class_boundaries_are_inclusive_lower_bounds(value, key):
     assert ndvi_class(value).key == key
+
+
+def test_the_classes_are_named_in_words_anyone_can_read():
+    """"Cropland or moderate vegetation" stood on the map, on a tapped hexagon and in Sage's answers until 2026-12-22."""
+    assert [cls.label for cls in NDVI_CLASSES] == ["Bare soil or cloud", "Thin plants", "Green plants", "Thick plants"]
 
 
 def test_no_value_has_no_class():

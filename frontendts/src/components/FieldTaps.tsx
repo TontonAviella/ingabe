@@ -41,6 +41,7 @@ import { LandCard, landFacts } from './LandCard';
 import { useInDrawer } from './MapDrawer';
 import { MoveLine } from './MoveLine';
 import { MyCrop } from './MyCrop';
+import { LandRow } from './PlotList';
 
 // Tap a field on a prepared drone photo: up to three outlines come back, the reader picks one, may correct it
 // ("this part too" / "not this part"), goes back a step if a correction made it worse, and keeps it. Every outline,
@@ -539,9 +540,7 @@ export function FieldTaps({
       )}
       {onItsLand || (inDrawer && selected) || (!mayEdit && !kept.length) ? null : mode === 'off' ? (
         <div className="flex items-center justify-between gap-3">
-          {inDrawer ? (
-            <h3 className="m-0 text-[15px] font-semibold">Outlined by hand</h3>
-          ) : kept.length ? (
+          {inDrawer ? null : kept.length ? (
             <button
               type="button"
               className="inline-flex min-h-11 sm:min-h-9 cursor-pointer items-center text-[13px] text-fg-soft underline"
@@ -734,33 +733,26 @@ export function FieldTaps({
           )}
         </>
       )}
-      {inDrawer && mode === 'off' && kept.length === 0 && (
-        <p className="m-0 text-[13px] leading-snug text-fg-muted">
-          Tap inside a field on the photo and Ingabe draws its outline. You check it, and it is yours to name.
-        </p>
-      )}
       {kept.length > 0 && mode === 'off' && (inDrawer ? !selected : listed && !doing) && (
-        <ul className={`m-0 flex list-none flex-col p-0 ${inDrawer ? '-mx-2' : 'max-h-40 gap-1 overflow-y-auto'}`}>
+        <ul className={`m-0 flex list-none flex-col p-0 ${inDrawer ? '-mx-2 -mb-3' : 'max-h-40 gap-1 overflow-y-auto'}`}>
           {kept.map((k) => (
-            <li key={k.id} className="text-[13px]">
-              <button
-                type="button"
+            <li key={k.id}>
+              <LandRow
+                name={k.facts?.name ?? fieldName(k)}
+                more={
+                  [k.facts?.more, state.data?.plants_counting && !k.facts?.plants_said ? 'plants being counted…' : null]
+                    .filter(Boolean)
+                    .join(' · ') || null
+                }
+                size={sizeOf(k)}
+                lit={k.id === selectedId}
                 aria-pressed={k.id === selectedId}
-                className={`flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 text-left hover:bg-white/[0.06] ${k.id === selectedId ? 'bg-white/10' : ''}`}
                 onClick={() => {
                   setSelectedId(k.id);
                   setListed(false);
                   showOutline(map, k.geometry, k.centre); // the whole field lands beside (or above) this panel, not under it
                 }}
-              >
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate text-[14px] font-semibold">{k.facts?.name ?? fieldName(k)}</span>
-                  <span className="text-fg-muted">
-                    {k.facts?.plants_said ?? (state.data?.plants_counting ? 'plants being counted…' : null)}
-                  </span>
-                </span>
-                <span className="shrink-0 text-fg-soft tabular-nums">{sizeOf(k)}</span>
-              </button>
+              />
             </li>
           ))}
         </ul>

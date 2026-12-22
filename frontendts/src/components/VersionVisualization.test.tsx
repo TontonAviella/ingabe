@@ -11,14 +11,7 @@ vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
 
 beforeEach(() => {
-  // the "Answers written for" select reads the reader's role
-  fetchMock.mockImplementation(
-    async () =>
-      new Response(JSON.stringify({ audience: 'agronomist', source: 'user', options: [{ key: 'agronomist', label: 'Agronomist' }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-  );
+  fetchMock.mockImplementation(async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
 });
 afterEach(() => {
   unmountAll();

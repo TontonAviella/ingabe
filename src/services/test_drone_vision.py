@@ -34,9 +34,9 @@ def photo(tmp_path):
 @pytest.fixture
 def plots(photo):
     to_wgs84 = Transformer.from_crs("EPSG:32735", "EPSG:4326", always_xy=True).transform
-    own = [drone_plots.MapPlot(reproject(to_wgs84, box(X0 + 10 + 50 * i, Y0 - 60, X0 + 50 + 50 * i, Y0 - 20)), f"P{i}")
-           for i in range(3)]
-    return drone_plots.measure_own_plots(str(photo), own, "Test plots")
+    drawn = [drone_plots.Drawn(reproject(to_wgs84, box(X0 + 10 + 50 * i, Y0 - 60, X0 + 50 + 50 * i, Y0 - 20)))
+             for i in range(3)]
+    return drone_plots.measure_drawn(str(photo), drawn, "found")
 
 
 def test_a_plot_picture_is_a_jpeg_of_the_plot_and_its_margin(photo):

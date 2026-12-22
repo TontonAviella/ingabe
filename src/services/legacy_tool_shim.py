@@ -1013,7 +1013,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
     from datetime import date as _date_cls
 
     try:
-        from src.services.insurance_engine import compute_insurance_intelligence, resolve_audience
+        from src.services.insurance_engine import compute_insurance_intelligence
 
         compare_level = ctx.arguments.get("compare_level")
         # Who the report's Brain page belongs to; a turn without a user
@@ -1027,10 +1027,13 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
             sector=ctx.arguments.get("sector"),
             cell=ctx.arguments.get("cell"),
             village=ctx.arguments.get("village"),
-            audience=await resolve_audience(ctx.conn, ctx.arguments.get("audience"), ctx.user_id, ctx.partner_id),
+            audience=ctx.arguments.get("audience"),
             compare_level=compare_level,
             owner_uuid=owner,
         )
+
+        if not ctx.arguments.get("audience"):
+            result.pop("audience", None)  # nobody named a reader: Sage is not told to write for an agronomist
 
         # Comparison mode carries its own presentation instruction; we're done.
         if result.get("mode") == "comparison" and result.get("status") == "ok":
@@ -2043,7 +2046,7 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
             "note": (
                 "Sentinel-2 L2A data with SCL cloud masking. "
                 "Cache TTL: 7 days (satellite revisit ~5 days). "
-                "NDVI 0.6-0.8=dense vegetation, 0.3-0.5=cropland, <0.1=bare. "
+                f"{ndvi_classes.scale_text()} "
                 "EVI less sensitive to atmosphere. "
                 "NDWI <0=vegetation, >0=water. "
                 "SAVI adjusts for soil. NDRE=nitrogen/chlorophyll. "

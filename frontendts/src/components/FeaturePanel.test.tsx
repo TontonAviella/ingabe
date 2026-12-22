@@ -10,7 +10,7 @@ const nothing = vi.fn();
 describe('what was tapped on the map', () => {
   it('leads a satellite hexagon with its reading and keeps the rest small under it', async () => {
     const properties = {
-      plants: 'Cropland or moderate vegetation',
+      plants: 'Green plants',
       ndvi: 0.52,
       weakest: 0.31,
       seen_on: '19 Nov 2026',
@@ -18,11 +18,11 @@ describe('what was tapped on the map', () => {
       h3_resolution: 10,
     };
     mount(<FeaturePanel layerName="Plants (NDVI) - Cyampirita" properties={properties} onZoom={nothing} onClose={nothing} />);
-    await findText('0.52');
-    expect(byText('NDVI')).not.toBeNull();
-    expect(byText('Cropland or moderate vegetation')).not.toBeNull();
+    // the words first, the index after them: "0.52" said nothing to whoever does not know the scale
+    await findText('Green plants');
+    expect(byText('NDVI 0.52')).not.toBeNull();
     expect(byText(/seen 19 Nov 2026/)).not.toBeNull();
-    expect(byText('Its weakest square')).not.toBeNull();
+    expect(byText('Its least green square')).not.toBeNull();
     expect(byText('about 1.5 ha')).not.toBeNull();
     // no table of attributes: the reading is not listed again, and nothing is headed "Attribute" or "Value"
     expect(document.querySelector('table')).toBeNull();

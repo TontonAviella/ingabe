@@ -358,7 +358,7 @@ export default function MapLibreMap({
   const tappingField = fieldAtWork !== null || movingPlot;
   const tappingRef = useRef(tappingField);
   tappingRef.current = tappingField;
-  // an answer to a question is drawn on the photo: the close-look bubbles step off it, as while a field is outlined
+  // an answer to a question is shown on the photo: the outlines a person kept step off it
   const [answerOnPhoto, setAnswerOnPhoto] = useState(false);
   const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
   const [fieldInUse, setFieldInUse] = useState(false); // a field is being outlined, or one is picked
@@ -1966,26 +1966,28 @@ export default function MapLibreMap({
               offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
             />
           </ToolSlot>
-          <ToolSlot tool="questions">
-            <TowerCards
-              key={`towers-${mapInstanceId}`}
+          {!farmProject && (
+            <ToolSlot tool="questions">
+              <TowerCards
+                key={`towers-${mapInstanceId}`}
+                map={mapRef.current}
+                layers={mapData?.layers ?? []}
+                hiddenLayerIDs={layersSwitchedOff}
+                historyOpen={mobileWorkspacePanel === 'history'}
+                chatsHidden={chatsHidden}
+                onAskSage={askSage}
+                sage={sageLink}
+              />
+            </ToolSlot>
+          )}
+          {!farmProject && (
+            <CloseLookBubbles
+              key={`close-look-${mapInstanceId}`}
               map={mapRef.current}
               layers={mapData?.layers ?? []}
-              // on a farm the checks of single photos come with the places they were taken from, when Layers shows those
-              hiddenLayerIDs={farmProject ? hiddenLayerIDs : layersSwitchedOff}
-              historyOpen={mobileWorkspacePanel === 'history'}
-              chatsHidden={chatsHidden}
-              onAskSage={askSage}
-              sage={sageLink}
+              hiddenLayerIDs={layersSwitchedOff}
             />
-          </ToolSlot>
-          <CloseLookBubbles
-            key={`close-look-${mapInstanceId}`}
-            map={mapRef.current}
-            layers={mapData?.layers ?? []}
-            hiddenLayerIDs={layersSwitchedOff}
-            quiet={tappingField || answerOnPhoto}
-          />
+          )}
         </div>
         {/* What went wrong is said under the map's name, beside the buttons that move the map. (Until 2026-12-22 at the
             foot, which the question box now covers, and on a phone over those buttons.) Not while Sage's side is open:
@@ -2257,8 +2259,6 @@ export default function MapLibreMap({
               setConversationId(id);
             }}
             activeActions={activeActions}
-            // who the answers are written for is said once: with the photo's answers, where there is a photo
-            farmControls={farmProject && !photoOnMap}
             // the drawer has its own close button: a second one here would do the same thing
             onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
             busy={sageBusy}

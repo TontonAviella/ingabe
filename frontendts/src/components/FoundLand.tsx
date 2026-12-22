@@ -15,7 +15,7 @@ import { FoundPlots } from './PlotList';
 
 type Row = PlotListData['rows'][number];
 
-/** The plots that are Ingabe's to show here: the fields among them have their place above, in "Outlined by hand". */
+/** The plots this part of Fields lists and draws: the fields people outlined among them come from their own panel. */
 export const notOwn = (found: DroneCardAnswer | null | undefined): Row[] => (found?.plot_list?.rows ?? []).filter((row) => !row.field_id);
 
 /** A plot's line, for a person to move. A plot that a field was drawn across is in pieces, the largest first: the line is
@@ -98,7 +98,6 @@ export function FoundLand({
   map,
   layerId,
   found,
-  title,
   all,
   onAll,
   lit,
@@ -113,8 +112,6 @@ export function FoundLand({
   map: MLMap | null;
   layerId: string;
   found: DroneCardAnswer;
-  /** Whose plots these are: "Found by Ingabe", or the reader's own map by its name. */
-  title: string;
   /** Whether the whole list is unfolded. */
   all: boolean;
   onAll: (all: boolean) => void;
@@ -139,7 +136,7 @@ export function FoundLand({
   const land = plot && found.overlay?.geojson.features.find((f) => f.properties?.number === plot.number);
   if (!plot || !land)
     return (
-      <FoundPlots title={title} said={found.what} rows={rows} all={all} onAll={onAll} lit={lit} onLight={onLight} onOpen={onOpen}>
+      <FoundPlots said={found.what} rows={rows} all={all} onAll={onAll} lit={lit} onLight={onLight} onOpen={onOpen}>
         {right && <TakenOff layerId={layerId} right={right} />}
       </FoundPlots>
     );

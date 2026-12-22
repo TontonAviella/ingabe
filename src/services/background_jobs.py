@@ -1,21 +1,27 @@
-"""Long work started by a request and finished in the background: one job per key, with its progress.
+"""Long work started by a request and finished in the background: one job per key, with its progress (`start`), or work whose
+result everyone who asked waits for (`shared`).
 
-The job lives in this process only. If the app restarts, the next request starts it again; results
-are kept by the caller (in object storage), not here.
+Both live in this process only. If the app restarts, the next request starts it again; results
+are kept by the caller (in object storage), not here. Work that no other process may start either holds a lock in Redis
+(`holding`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Optional, TypeVar
+
+from redis.exceptions import LockError, RedisError
 
 logger = logging.getLogger(__name__)
 
 Progress = Callable[[int, int], None]  # (parts done, parts)
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -72,3 +78,44 @@ def start(key: str, work: Callable[[Progress], Awaitable[None]]) -> Job:
 
     asyncio.get_running_loop().create_task(run())
     return _jobs[key]
+
+
+_shared: dict[str, asyncio.Task[Any]] = {}
+
+
+async def shared(key: str, work: Callable[[], Coroutine[Any, Any, T]], wait_s: Optional[float] = None) -> T:
+    """What `work` gives, or its error: run once for however many ask while it runs. It goes on when one who asked has left.
+    With `wait_s` nobody waits longer than that (TimeoutError), and whoever asks next finds the same work further on."""
+    task = _shared.get(key)
+    if task is None or task.done():
+        task = _shared[key] = asyncio.get_running_loop().create_task(work())
+        task.add_done_callback(lambda done: _shared.pop(key, None) if _shared.get(key) is done else None)
+    return await asyncio.wait_for(asyncio.shield(task), wait_s)
+
+
+@contextlib.asynccontextmanager
+async def holding(lock: Any, ttl_s: float, what: str) -> AsyncIterator[None]:
+    """Keeps an acquired Redis lock while the work inside goes on, however long that takes, and releases it after. `ttl_s`: the
+    lock's own time, after which another worker may take over from one that stopped."""
+    async def renew() -> None:
+        while True:
+            await asyncio.sleep(ttl_s / 3)
+            try:
+                await lock.reacquire()
+            except LockError:
+                logger.warning("%s lost its lock; another worker may take over", what)
+                return
+            except RedisError as e:  # away for a moment: the lock may still be there when it is back
+                logger.warning("%s could not renew its lock, and tries again: %s", what, e)
+
+    renewing = asyncio.create_task(renew())
+    try:
+        yield
+    finally:
+        renewing.cancel()
+        try:
+            await lock.release()
+        except LockError:
+            pass  # it ran out, and is another worker's by now
+        except RedisError as e:
+            logger.warning("%s could not release its lock, which runs out by itself: %s", what, e)

@@ -48,23 +48,23 @@ def same_field(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 
 def outlined(plots: Any) -> bool:
-    """Whether these plots are the fields the reader outlined (else Ingabe's own plots, or the reader's map)."""
+    """Whether these plots are the fields a person outlined, alone (else the plots Ingabe found, with theirs among them)."""
     return plots is not None and plots.source == drone_plots.OUTLINED_FIELDS_NAME
 
 
 def name(number: int, of_outlined: bool, own: Optional[str] = None) -> str:
-    """What a field is called everywhere: the reader's own name with its number ("Maize A · plot 3" from their map,
-    "Block A · field 7" for a field they outlined and named: the number is what they ask Sage by), else "Field 7"
-    for a field they outlined and "Plot 7" for one Ingabe found."""
+    """What a field is called everywhere: the name a person gave it with its number ("Maize A · plot 3", "Block A · field 7"
+    for one they outlined: the number is what they ask Sage by), else "Field 7" for a field a person outlined and "Plot 7"
+    for one Ingabe found."""
     if own:
         return f"{own} · {'field' if of_outlined else 'plot'} {number}"
     return f"{'Field' if of_outlined else 'Plot'} {number}"
 
 
 def own_name(props: dict[str, Any]) -> Optional[str]:
-    """The reader's own name for a plot: from their map ("name"), or given to it here ("field_name", laid over the plots
-    when read: photo_plots, plot_corrections)."""
-    return props.get("name") or props.get("field_name")
+    """The name a person gave a field or a plot ("field_name", laid over it when read: photo_plots, plot_corrections,
+    record_links)."""
+    return props.get("field_name")
 
 
 def name_of(props: dict[str, Any], of_outlined: bool = False) -> str:
@@ -101,13 +101,18 @@ def _square_metres(area_ha: float) -> str:
     return f"{round(m2, -1) if m2 >= 100 else round(m2):,.0f} m²"
 
 
+def sizes_said(areas_ha: Sequence[float]) -> list[str]:
+    """Sizes read next to each other, in one unit so they can be compared: on Murambi "0.08 ha" stood above "450 m²"
+    (2026-12-21). Square metres, where some of them are said so and none reaches a hectare."""
+    said = [area_said(area_ha) for area_ha in areas_ha]
+    small = [size.endswith("m²") for size in said]
+    if not any(small) or all(small) or max(areas_ha) >= 1:
+        return said
+    return [_square_metres(area_ha) for area_ha in areas_ha]
+
+
 def _in_one_unit(facts: list[FieldFacts]) -> list[FieldFacts]:
-    """The fields of one photo, their sizes in one unit so they can be compared: on Murambi "0.08 ha" stood above
-    "450 m²" (2026-12-21). Square metres, where some of them are said so and none reaches a hectare."""
-    small = [area_said(f.area_ha).endswith("m²") for f in facts]
-    if not any(small) or all(small) or max(f.area_ha for f in facts) >= 1:
-        return facts
-    return [replace(f, area_said=_square_metres(f.area_ha)) for f in facts]
+    return [replace(f, area_said=size) for f, size in zip(facts, sizes_said([f.area_ha for f in facts]))]
 
 
 def about(count: int) -> int:
@@ -177,7 +182,7 @@ class FieldFacts:
     # them (field_flights); () when this photo is the only one of the place
     flights: tuple[dict[str, Any], ...] = ()
     # from the satellite view kept for the photo (satellite_view.of_fields): the field's own NDVI where it holds enough
-    # whole 10 m squares ("satellite NDVI 0.52 on 19 Nov"), and the soil moisture of the 100 m square it sits in
+    # whole 10 m squares ("green plants on 19 Nov (satellite NDVI 0.52)"), and the soil moisture of the 100 m square it sits in
     satellite_said: Optional[str] = None
     soil_said: Optional[str] = None
 
@@ -188,19 +193,20 @@ class FieldFacts:
 def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
     """What a plot's or a field's card shows, in the words every surface uses. `crops`: the ids of the crops a person
     named in it."""
-    return {"name": facts.name, "area_said": facts.area_said, "plants_said": facts.plants_said, "no_number": facts.no_number,
+    return {"name": facts.name, "more": known(facts), "area_said": facts.area_said, "plants_said": facts.plants_said,
+            "no_number": facts.no_number,
             "crops_said": facts.crops_said, "crops": list(crops), "checked_said": facts.checked_said,
             "health_said": facts.health_said,
             "health_note": field_health.health_note(facts.health_from) if facts.health_said else None,
             "temperature_said": facts.temperature_said,
             "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
-            "satellite_said": facts.satellite_said and facts.satellite_said.removeprefix("satellite "),
+            "satellite_said": facts.satellite_said and facts.satellite_said.replace("(satellite NDVI", "(NDVI"),
             "soil_said": facts.soil_said, "soil_note": satellite_view.SOIL_AROUND if facts.soil_said else None,
             "flights": list(facts.flights), "records_said": list(facts.records_said)}
 
 
 def said(facts: FieldFacts) -> str:
-    """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · satellite NDVI 0.52 on 19 Nov"."""
+    """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · green plants on 19 Nov (satellite NDVI 0.52)"."""
     return " · ".join(part for part in (facts.name, facts.area_said, known(facts)) if part)
 
 

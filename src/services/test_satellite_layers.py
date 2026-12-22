@@ -3,6 +3,7 @@ layer of each kind a photo."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date, timedelta
 from typing import Any
@@ -59,28 +60,28 @@ def test_the_plants_layer_is_solid_hexagons_in_the_shared_shades_with_older_look
     legend = sl.plants_legend(_plants())
     assert legend["title"] == "Plants from the satellite (NDVI), seen 19 Nov 2026"
     assert [item["label"] for item in legend["items"]] == [
-        "Below 0.1: bare soil", "0.1-0.2: sparse vegetation", "0.2-0.3", "0.3-0.4: cropland or moderate vegetation",
-        "0.4-0.5", "0.5-0.6", "0.6-0.7: dense vegetation", "0.7 and above",
-        "Grey: an older look, darker where greener (tap it for its day)"]
+        "Below 0.1: bare soil", "0.1-0.2: thin plants", "0.2-0.3", "0.3-0.4: green plants",
+        "0.4-0.5", "0.5-0.6", "0.6-0.7: thick plants", "0.7 and above",
+        "Grey: seen earlier, darker where greener (tap it for its day)"]
     assert [item["color"] for item in legend["items"][:8]] == [shade for _, shade in ndvi_classes.NDVI_SHADES]
     assert len(sl.plants_legend(_plants(old_part=False))["items"]) == 8  # no older look: no such line
-    # the same shades as one strip from bare to dense, with the photo's own middle square marked on it
+    # the same shades as one strip from bare to dense, with the photo's own typical square marked on it
     assert (legend["name"], legend["when"]) == ("Plants · NDVI", "19 Nov 2026")
     scale = legend["scale"]
     assert scale["colors"] == [item["color"] for item in legend["items"][:8]]
     assert (scale["low"], scale["high"], scale["low_word"], scale["high_word"]) == (0.0, 0.8, "bare", "dense")
     assert scale["ticks"] == [{"at": 0.3, "label": "0.3"}, {"at": 0.6, "label": "0.6"}]  # where the classes' words change
-    assert scale["mark"] == {"at": 0.55, "label": "0.55", "says": "The middle square of this photo reads 0.55."}
+    assert scale["mark"] == {"at": 0.55, "label": "0.55", "says": "A typical square of this photo reads 0.55."}
     assert scale["mark"]["at"] == sv.plants_facts(_plants(), TODAY)["median"]  # the number the sentences say
-    assert legend["notes"] == [{"label": "Grey: an older look", "color": sl.OLDER_IN_LEGEND}]
+    assert legend["notes"] == [{"label": "Grey: seen earlier", "color": sl.OLDER_IN_LEGEND}]
     assert "notes" not in sl.plants_legend(_plants(old_part=False))
     # the grey is named by which side of the main look it lies on (the day in the title is the one in colour)
     newer = _plants(old_part=False)
     newer.seen[:, 3] = (TODAY - timedelta(days=31)).toordinal()
     newer.seen[:, :3] = (TODAY - timedelta(days=60)).toordinal()  # most of it seen long before: that is the main look
     assert sl.plants_legend(newer)["title"] == "Plants from the satellite (NDVI), seen 24 Sep 2026"
-    assert sl.plants_legend(newer)["notes"] == [{"label": "Grey: a newer look", "color": sl.OLDER_IN_LEGEND}]
-    assert sl.plants_legend(newer)["items"][-1]["label"] == "Grey: a newer look, darker where greener (tap it for its day)"
+    assert sl.plants_legend(newer)["notes"] == [{"label": "Grey: seen later", "color": sl.OLDER_IN_LEGEND}]
+    assert sl.plants_legend(newer)["items"][-1]["label"] == "Grey: seen later, darker where greener (tap it for its day)"
     both = _plants(old_part=False)
     both.seen[:, 0] = (TODAY - timedelta(days=31)).toordinal()
     both.seen[:, 1:3] = (TODAY - timedelta(days=60)).toordinal()
@@ -91,7 +92,7 @@ def test_the_plants_layer_is_solid_hexagons_in_the_shared_shades_with_older_look
     drawn = [{"properties": {"older": False, "newer": False}}, {"properties": {"older": False, "newer": False}}]
     assert "notes" not in sl.plants_legend(both, drawn) and len(sl.plants_legend(both, drawn)["items"]) == 8
     drawn[1]["properties"]["newer"] = True
-    assert sl.plants_legend(both, drawn)["notes"] == [{"label": "Grey: a newer look", "color": sl.OLDER_IN_LEGEND}]
+    assert sl.plants_legend(both, drawn)["notes"] == [{"label": "Grey: seen later", "color": sl.OLDER_IN_LEGEND}]
     layers = sl.plants_style("L1", legend, PLANTS_BANDS)
     assert [layer["id"] for layer in layers] == [
         "satellite-plants-L1-r10", "satellite-plants-edge-L1-r10", "satellite-plants-L1-r11", "satellite-plants-edge-L1-r11",
@@ -154,8 +155,8 @@ def test_the_soil_legend_is_one_figure_and_where_it_sits_in_its_year_in_the_sent
     assert f"from {facts['low']:.0f}% to {facts['high']:.0f}% across the photo" in facts["parts"]["reading"]
     # the gauge: the photo's readings now, on the range the centre ran over in the year before
     assert legend["gauge"] == {"low": 40.0, "high": 75.0, "from": 62.0, "to": 68.3, "low_label": "40%", "high_label": "75%",
-                               "caption": "over the year before", "says": "Near the top of its own year."}
-    assert "near the top of its own year" in facts["parts"]["year"] and "from 40% to 75%" in facts["parts"]["year"]
+                               "caption": "over the year before", "says": "Close to its wettest of the past year."}
+    assert "close to its wettest of the past year" in facts["parts"]["year"] and "from 40% to 75%" in facts["parts"]["range"]
     assert legend["notes"] == [{"label": "FAO's first estimate, 100 m squares"}]
     assert sl.soil_legend(_soil(first=False))["notes"] == [{"label": "FAO estimate, 100 m squares"}]
     # one line in the ink the map draws it in, for a key that only lists colours
@@ -169,9 +170,22 @@ def test_the_soil_legend_is_one_figure_and_where_it_sits_in_its_year_in_the_sent
 
 
 def test_the_stamps_change_when_the_satellites_have_something_newer_or_the_drawing_changes():
-    assert sl.plants_stamp(_plants()) == "hexagons-3:2026-10-23,2026-11-19"
-    assert sl.plants_stamp(_plants(old_part=False)) == "hexagons-3:2026-11-19"
-    assert sl.soil_stamp(_soil()) == "hexagons-3:2026-11-D1:first" and sl.soil_stamp(_soil(first=False)) == "hexagons-3:2026-11-D1:final"
+    assert sl.plants_stamp(_plants()) == "hexagons-4:2026-10-23,2026-11-19"
+    assert sl.plants_stamp(_plants(old_part=False)) == "hexagons-4:2026-11-19"
+    assert sl.soil_stamp(_soil()) == "hexagons-4:2026-11-D1:first" and sl.soil_stamp(_soil(first=False)) == "hexagons-4:2026-11-D1:final"
+
+
+def test_words_and_colours_change_only_together_with_the_name_of_the_drawing():
+    """A layer that is on a map is used again while its stamp is the same: when the words became plain ones and DRAWING stayed,
+    every map that had the layer would have kept "Cropland or moderate vegetation" (found in review, 2026-12-22)."""
+    plants, soil = _plants(), _soil()
+    drawn = [
+        sl.plants_legend(plants), sl.plants_style("L", {}, PLANTS_BANDS), sl.soil_legend(soil), sl.soil_style("L", {}, SOIL_BANDS),
+        [ndvi_classes.ground_label(cls) for cls in ndvi_classes.NDVI_CLASSES],
+        sorted({name for made in (sv.plants_hexagons(plants, BOX), sv.soil_hexagons(soil, BOX))
+                for feature in made["geojson"]["features"] for name in feature["properties"]})]
+    now = hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:12]
+    assert (sl.DRAWING, now) == ("hexagons-4", "d62b10d6fc18"), "drawn another way: give DRAWING its next name, and write both here"
 
 
 @pytest.fixture
@@ -206,10 +220,10 @@ async def test_two_layers_are_saved_plants_first_so_soil_moisture_is_drawn_over_
     plants, soil = saved
     assert soil["metadata"] == {
         "source": "satellite_view", "analysis_kind": sl.SOIL_KIND, "source_layer_id": "Lphoto",
-        "data_stamp": "hexagons-3:2026-11-D1:first", "h3_resolutions": [10],
+        "data_stamp": "hexagons-4:2026-11-D1:first", "h3_resolutions": [10],
         "zoom_resolution_map": [{"h3_resolution": 10, "minzoom": 0.0, "maxzoom": 24.0}], "square_m": 100, "period": "2026-11-D1"}
     assert plants["metadata"]["analysis_kind"] == sl.PLANTS_KIND
-    assert plants["metadata"]["data_stamp"] == "hexagons-3:2026-10-23,2026-11-19" and plants["metadata"]["h3_resolutions"] == [12]
+    assert plants["metadata"]["data_stamp"] == "hexagons-4:2026-10-23,2026-11-19" and plants["metadata"]["h3_resolutions"] == [12]
     assert plants["maxzoom"] == sl.PLANTS_MAXZOOM and soil["maxzoom"] == sl.SOIL_MAXZOOM
     assert {f["geometry"]["type"] for f in plants["feature_collection"]["features"]} == {"Polygon"}
     assert {f["geometry"]["type"] for f in soil["feature_collection"]["features"]} == {"Polygon", "Point"}
@@ -220,8 +234,8 @@ async def test_two_layers_are_saved_plants_first_so_soil_moisture_is_drawn_over_
 @pytest.mark.anyio
 async def test_asked_again_with_nothing_newer_the_layers_already_there_are_used(saving):
     there, saved = saving
-    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-3:2026-10-23,2026-11-19", list(BOX))
-    there[sl.SOIL_KIND] = ("Lold2", "Soil moisture - Cyampirita", "hexagons-3:2026-11-D1:first", list(BOX))
+    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-4:2026-10-23,2026-11-19", list(BOX))
+    there[sl.SOIL_KIND] = ("Lold2", "Soil moisture - Cyampirita", "hexagons-4:2026-11-D1:first", list(BOX))
     layers = await _put(_view())
     assert saved == [] and [(layer.layer_id, layer.reused) for layer in layers] == [("Lold1", True), ("Lold2", True)]
 
@@ -229,7 +243,7 @@ async def test_asked_again_with_nothing_newer_the_layers_already_there_are_used(
 @pytest.mark.anyio
 async def test_a_newer_picture_or_one_drawn_the_old_way_gives_its_place_on_the_map(saving):
     there, saved = saving
-    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-3:2026-10-23", list(BOX))
+    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-4:2026-10-23", list(BOX))
     there[sl.SOIL_KIND] = ("Lold2", "Soil moisture - Cyampirita", "2026-11-D1:first", list(BOX))  # squares, before hexagons
     layers = await _put(_view())
     assert [layer["replaces"] for layer in saved] == [("Lold1",), ("Lold2",)]

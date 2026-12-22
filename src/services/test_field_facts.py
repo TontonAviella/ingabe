@@ -87,7 +87,7 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
     checked["on"] = False
     assert (await field_facts.of_plots(None, "b", "photo", "L1", plots))[0].cover_said is None
     # Ingabe's own plots with the same numbers are not the reader's fields: no cover, no check, and "Plot"
-    own = _plots("found", (3, _square(31.0), 0.184, {}), (9, _square(32.0), 1.2, {"name": "Block A"}))
+    own = _plots("found", (3, _square(31.0), 0.184, {}), (9, _square(32.0), 1.2, {"field_name": "Block A"}))
     checked["on"] = True
     plot, named = await field_facts.of_plots(None, "b", "photo", "L1", own)
     assert plot.name == "Plot 3" and plot.kept_id is None and plot.cover_said is None and plot.checked_said is None
@@ -100,20 +100,20 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
 
     # what the photo's kept satellite view says of an outline reaches the plot and the kept field with that outline
     from src.services import field_health, satellite_view
-    satellite = {field_health.key_of(_square(30.0)): satellite_view.FieldWords("satellite NDVI 0.52 on 19 Nov", "74% for 1-10 Dec"),
+    satellite = {field_health.key_of(_square(30.0)): satellite_view.FieldWords("green plants on 19 Nov (satellite NDVI 0.52)", "74% for 1-10 Dec"),
                  field_health.key_of(_square(30.01)): satellite_view.FieldWords(None, "71% for 1-10 Dec")}
     with_view = await field_facts.of_plots(None, "b", "photo", "L1", plots, satellite=satellite)
-    assert field_facts.said(with_view[0]).endswith(" · satellite NDVI 0.52 on 19 Nov")
+    assert field_facts.said(with_view[0]).endswith(" · green plants on 19 Nov (satellite NDVI 0.52)")
     card = field_facts.for_card(with_view[0])
     assert (card["satellite_said"], card["soil_said"], card["soil_note"]) == (
-        "NDVI 0.52 on 19 Nov", "74% for 1-10 Dec", satellite_view.SOIL_AROUND)
+        "green plants on 19 Nov (NDVI 0.52)", "74% for 1-10 Dec", satellite_view.SOIL_AROUND)
     # too small for a figure of its own: the card shows none, and still says how wet the soil around it is
     small = field_facts.for_card(with_view[1])
     assert (small["satellite_said"], small["soil_said"]) == (None, "71% for 1-10 Dec")
     unseen = field_facts.for_card(with_view[2])  # no view said anything of it
     assert (unseen["satellite_said"], unseen["soil_said"], unseen["soil_note"]) == (None, None, None)
     kept_with_view = await field_facts.of_kept(None, "b", "photo", "L1", satellite=satellite)
-    assert kept_with_view["a"].satellite_said == "satellite NDVI 0.52 on 19 Nov" and kept_with_view["b"].satellite_said is None
+    assert kept_with_view["a"].satellite_said == "green plants on 19 Nov (satellite NDVI 0.52)" and kept_with_view["b"].satellite_said is None
     assert kept_facts["a"].satellite_said is None  # and with no view kept, nothing is said
 
     # the field among the plots Ingabe found is the same field: its name, cover, check and count, whichever of its two
@@ -141,9 +141,9 @@ async def test_a_plot_carries_the_kept_fields_cover_count_and_check(monkeypatch)
 
 def test_a_field_the_reader_named_is_said_with_its_name_and_its_number():
     assert field_facts.name(7, True, "Block A") == "Block A · field 7"
-    # a name given to an outlined field is laid over its plot as field_name; a map's own name is "name"
+    # a name a person gave a field or a plot is laid over it as field_name
     assert field_facts.own_name({"number": 7, "field_name": "Block A"}) == "Block A"
-    assert field_facts.own_name({"number": 3, "name": "Maize A"}) == "Maize A" and field_facts.own_name({"number": 1}) is None
+    assert field_facts.own_name({"number": 1}) is None
 
 
 @pytest.mark.anyio

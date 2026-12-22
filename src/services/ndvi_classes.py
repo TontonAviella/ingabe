@@ -16,8 +16,9 @@
 
 Sage's NDVI tool notes and the dashboard map used different cut-offs, so a
 district Sage called "cropland" could be coloured "sparse". Both now read
-this scale. Labels describe what the index usually means at district or
-field scale; they are not crop identification.
+this scale. Labels say in words anyone can read what the index usually means
+at district or field scale ("Cropland or moderate vegetation" until 2026-12-22);
+they are not crop identification.
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ class NdviClass:
 
 NDVI_CLASSES: tuple[NdviClass, ...] = (
     NdviClass("bare", "Bare soil or cloud", -1.0, "#d73027"),
-    NdviClass("sparse", "Sparse vegetation", 0.1, "#fc8d59"),
-    NdviClass("moderate", "Cropland or moderate vegetation", 0.3, "#a6d96a"),
-    NdviClass("dense", "Dense vegetation", 0.6, "#1a9850"),
+    NdviClass("sparse", "Thin plants", 0.1, "#fc8d59"),
+    NdviClass("moderate", "Green plants", 0.3, "#a6d96a"),
+    NdviClass("dense", "Thick plants", 0.6, "#1a9850"),
 )
 
 
@@ -107,7 +108,7 @@ def _range(i: int) -> str:
 
 def legend() -> dict[str, Any]:
     return {
-        "title": "Vegetation (NDVI)",
+        "title": "Greenness (NDVI)",
         "items": [{"key": c.key, "label": c.label, "range": _range(i), "color": c.color}
                   for i, c in enumerate(NDVI_CLASSES)],
     }

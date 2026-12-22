@@ -37,7 +37,7 @@ from typing import Any, Optional, Sequence
 
 from redis.exceptions import LockError
 
-from src.services import answer_levels, example_finder, part_outlines, photo_inspections, stored_files
+from src.services import answer_levels, background_jobs, example_finder, part_outlines, photo_inspections, stored_files
 from src.services.example_finder_pictures import (
     Box,
     FinderInputError,
@@ -51,16 +51,14 @@ logger = logging.getLogger(__name__)
 
 _SWITCH = "TOWERS"
 PARTS = ("tower_dish", "tower_antenna", "tower_radio_unit")  # Telecom Towers: the tower cards count these
-FARM_PARTS = ("maize_seedling",)  # Agriculture: marked and found on the photos; no cards yet
 # Telecom Towers' defects: marked and found on close-up photos of the steel (trained detector only); not equipment, so
 # the tower cards do not count them.
 DEFECT_PARTS = ("tower_bolt_missing", "tower_bolt_loose")
-ALL_PARTS = PARTS + FARM_PARTS + DEFECT_PARTS
-PARTS_BY_INDUSTRY = {"telecom": PARTS + DEFECT_PARTS, "agriculture": FARM_PARTS}
+ALL_PARTS = PARTS + DEFECT_PARTS
+PARTS_BY_INDUSTRY = {"telecom": ALL_PARTS}
 # How the marking screen names each part (one, many), in the order it offers them.
 PART_LABELS = {"tower_dish": ("Microwave dish", "microwave dishes"), "tower_antenna": ("Panel antenna", "panel antennas"),
-               "tower_radio_unit": ("Radio unit", "radio units"), "maize_seedling": ("Maize plant", "maize plants"),
-               "tower_bolt_missing": ("Missing bolt", "missing bolts"),
+               "tower_radio_unit": ("Radio unit", "radio units"), "tower_bolt_missing": ("Missing bolt", "missing bolts"),
                "tower_bolt_loose": ("Loose bolt", "loose bolts")}
 STORE_PREFIX = "towers/v1"
 REDIS_PREFIX = "towers:v1"
@@ -120,7 +118,7 @@ def check_part(part: Any, parts: Sequence[str] = ALL_PARTS) -> str:
 
 def _family(part: str) -> tuple[str, ...]:
     """The parts marked alongside this one (its industry's): only they can be its look-alike marks."""
-    return next(family for family in (PARTS, FARM_PARTS, DEFECT_PARTS) if part in family)
+    return next(family for family in (PARTS, DEFECT_PARTS) if part in family)
 
 
 # --------------------------------------------------------------------------- #
@@ -492,11 +490,10 @@ def scan_parts(parts: Sequence[str]) -> tuple[str, ...]:
     """The parts this server finds with a trained detector: they are scanned without marks. The others (the example
     finder) still need a person's marks first. Bolts are never scanned: on a wide photo a bolt is a few pixels and the
     bolt models boxed cars and bare steel (2026-10-14, a Louisville photo 64 m up); they run on a close-up a person
-    marked bolts on. Farm plants are never scanned either: nothing says which crop a farm's photos show, and a
-    field without maize was scanned for it (2026-12-16); a person asks for them by marking one."""
+    marked bolts on."""
     out = []
     for part in parts:
-        if part in DEFECT_PARTS + FARM_PARTS:
+        if part in DEFECT_PARTS:
             continue
         try:
             if example_finder.settings(part).uses_detector:
@@ -607,28 +604,13 @@ async def ensure_scan(redis: Any, s3: Any, bucket: str, project_id: str, user_id
         return True
 
     async def run() -> None:
-        async def keep() -> None:
-            while True:
-                await asyncio.sleep(SCAN_LOCK_TTL_S / 3)
-                try:
-                    await lock.reacquire()
-                except LockError:
-                    logger.warning("scan of %s lost its lock; another worker may take over", layer_id)
-                    return
-
-        keeper = asyncio.create_task(keep())
-        try:
-            started, again = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
-            await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_RETRY_S if again else SCAN_REST_S)
-            logger.info("scan of %s finished: %d finder jobs started", layer_id, started)
-        except Exception:
-            logger.exception("scan of %s stopped", layer_id)
-        finally:
-            keeper.cancel()
+        async with background_jobs.holding(lock, SCAN_LOCK_TTL_S, f"scan of {layer_id}"):
             try:
-                await lock.release()
-            except LockError:
-                pass
+                started, again = await scan(redis, s3, bucket, project_id, user_id, layer_id, layer_metadata, photos, parts)
+                await redis.set(_scan_rest_key(project_id, layer_id), "1", ex=SCAN_RETRY_S if again else SCAN_REST_S)
+                logger.info("scan of %s finished: %d finder jobs started", layer_id, started)
+            except Exception:
+                logger.exception("scan of %s stopped", layer_id)
 
     task = asyncio.get_running_loop().create_task(run())
     _scans.add(task)

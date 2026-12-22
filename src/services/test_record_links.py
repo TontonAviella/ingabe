@@ -13,7 +13,7 @@ def _field(number, west, south=-2.0, size=0.001, **extra):
                                                              [west, south + size], [west, south]]]}}
 
 
-FIELDS = [_field(7, 30.000), _field(8, 30.001), _field(9, 30.010, name="Block A")]  # 7 and 8 share an edge
+FIELDS = [_field(7, 30.000), _field(8, 30.001), _field(9, 30.010, field_name="Block A")]  # 7 and 8 share an edge
 
 
 def _soil(*samples):

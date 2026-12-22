@@ -5,11 +5,11 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { AskCloseLook } from '@/components/AskCloseLook';
 import { AskSageBox } from '@/components/AskSageBox';
 import { PANEL_FONT } from '@/components/CardAnswer';
-import { useReaderRole } from '@/components/ReportAudienceSelect';
 import { SageAnswerHere, type SageLink } from '@/components/SageReply';
 import { BOX_STYLE, type BoxKind, type CanvasBox, type CanvasTool, PhotoCanvas } from '@/components/towers/PhotoCanvas';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
 import { usePhotoCloseLook, useStartPhotoCloseLook } from '@/hooks/useCloseLook';
+import { useTowerRole } from '@/hooks/useTowerRole';
 import {
   photosToCheckNow,
   towerBase,
@@ -39,7 +39,6 @@ import {
   type CloseLookRegion,
   type CountedPart,
   type InspectionPhoto,
-  isTowerAudience,
   type PartLabel,
   type PhotoCloseLook,
   type PhotoQuestion,
@@ -1541,16 +1540,8 @@ export function PhotoMarking({
   const [dirty, setDirty] = useState(false);
   const [searching, setSearching] = useState(false);
   const [message, setMessage] = useState<string | null>(note ?? null);
-  const reader = useReaderRole();
-  const [picked, setPicked] = useState<TowerAudience | null>(null);
-  // The role picked here, else the one saved on the account, else the owner's questions.
-  const audience: TowerAudience = picked ?? (isTowerAudience(reader.role) ? reader.role : 'owner');
-  const setAudience = (role: TowerAudience) => {
-    setPicked(role);
-    reader.save.mutate(role);
-  };
+  const { audience, setAudience } = useTowerRole();
   const photo = photos[index];
-  const towerWork = parts.some((p) => TOWER_PARTS.some((t) => t.id === p.id));
 
   const mayLeave = () => !dirty || window.confirm('Leave this photo? Your unsaved marks or checks on it will be lost.');
   const go = (next: number) => {
@@ -1563,10 +1554,6 @@ export function PhotoMarking({
     if (mayLeave()) onClose();
   };
   const nextToCheck = async () => {
-    if (!towerWork) {
-      go((index + 1) % photos.length);
-      return;
-    }
     setSearching(true);
     setMessage(null);
     try {

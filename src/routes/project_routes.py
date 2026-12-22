@@ -28,14 +28,12 @@ import logging
 from datetime import datetime, date, timezone
 from src.dependencies.redis_client import get_redis_client
 import asyncio
-from botocore.exceptions import ClientError
 
 from src.utils import (
     get_bucket_name,
     get_async_s3_client,
     get_openai_client,
 )
-import io
 from opentelemetry import trace
 from src.database.models import MundiProject
 from src.structures import get_async_db_connection
@@ -57,18 +55,13 @@ from src.dependencies.dag import edit_project, get_project, may_edit, own_delete
 from src.services import industry, project_people, workos_auth
 from src.services.map_service import (
     generate_id,
-    get_map_style_internal,
-    render_map_internal,
+    map_picture,
 )
 from src.services.posthog_analytics import (
     capture_backend_event,
     capture_for_session,
     elapsed_ms,
 )
-
-# Global semaphore to limit concurrent social image renderings
-# This prevents OOM issues when many maps load simultaneously
-SOCIAL_RENDER_SEMAPHORE = asyncio.Semaphore(2)  # Max 2 concurrent renders
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -756,16 +749,7 @@ async def regenerate_database_documentation(
         )
 
 
-class SocialImageCacheBustedError(Exception):
-    pass
-
-
-def _default_social_preview_response(
-    base_map_provider: BaseMapProvider,
-    *,
-    cache_seconds: int = 900,
-    stand_in: bool = False,
-) -> Response:
+def _default_social_preview_response(base_map_provider: BaseMapProvider, *, stand_in: bool = False) -> Response:
     try:
         with open(base_map_provider.get_default_preview_path(), "rb") as f:
             image_data = f.read()
@@ -778,139 +762,25 @@ def _default_social_preview_response(
             headers={"Cache-Control": "no-store"},
         )
 
-    return Response(
-        content=image_data,
-        media_type="image/webp",
-        headers={
-            "Content-Type": "image/webp",
-            # A stand-in for a picture that cannot be drawn is kept by no one, so it does not outlast the failure
-            "Cache-Control": "no-cache" if stand_in else f"max-age={cache_seconds}, public",
-        },
-    )
+    # A stand-in for a picture that cannot be drawn is kept by no one, so it does not outlast the failure
+    return Response(content=image_data, media_type="image/webp", headers={"Cache-Control": "no-cache"} if stand_in else None)
 
 
 @project_router.get("/{project_id}/social.webp", response_class=Response)
 async def get_project_social_preview(
-    project_id: str,
+    project: MundiProject = Depends(get_project),
     base_map_provider: BaseMapProvider = Depends(get_base_map_provider),
 ):
-    # Public endpoint — thumbnails are loaded via CSS background-image which
-    # cannot send Authorization headers.  No sensitive data is exposed.
-    from src.database.pool import get_async_read_connection
-    from src.database.models import MundiProject
-
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            "SELECT * FROM user_mundiai_projects WHERE id = $1 AND soft_deleted_at IS NULL",
-            project_id,
-        )
-        if not row:
-            raise HTTPException(status_code=404, detail="Project not found")
-        project = MundiProject(**dict(row))
-
-    if not project.maps:
-        return _default_social_preview_response(base_map_provider)
-
-    latest_map_id = project.maps[-1]
-
-    # If map has no layers, stream the provider's default basemap preview directly
-    async with get_async_db_connection() as conn:
-        map_row = await conn.fetchrow(
-            """
-            SELECT layers
-            FROM user_mundiai_maps
-            WHERE id = $1 AND soft_deleted_at IS NULL
-            """,
-            latest_map_id,
-        )
-
-        layer_ids = (map_row["layers"] or []) if map_row else []
-    if not layer_ids:
-        return _default_social_preview_response(base_map_provider)
-
-    # S3 configuration - key by map_id instead of project_id
-    bucket_name = get_bucket_name()
-    s3_key = f"social_previews/map_{latest_map_id}.webp"
-
-    # Try to get the image from S3
+    """The picture of a project's map on its card on Home, for the people who may open the project."""
     try:
-        s3 = await get_async_s3_client()
-        s3_response = await s3.get_object(Bucket=bucket_name, Key=s3_key)
-        image_data = await s3_response["Body"].read()
+        picture = await map_picture(project.maps[-1], base_map_provider) if project.maps else None
+    except Exception as e:
+        logger.warning("Social image render failed for map %s; using default preview: %s", project.maps[-1], e)
+        return _default_social_preview_response(base_map_provider, stand_in=True)
+    if picture is None:
+        return _default_social_preview_response(base_map_provider)
 
-    except ClientError:
-        # Re-render with semaphore to limit concurrent renders
-        async with SOCIAL_RENDER_SEMAPHORE:
-            logger.info(
-                "Rendering social image for map %s (semaphore acquired)", latest_map_id
-            )
-
-            try:
-                style_json = await get_map_style_internal(
-                    latest_map_id,
-                    base_map_provider,
-                    only_show_inline_sources=True,
-                    inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"),
-                )
-
-                render_response, _ = await render_map_internal(
-                    map_id=latest_map_id,
-                    bbox=None,
-                    width=1200,
-                    height=630,
-                    renderer="mbgl",
-                    bgcolor="#ffffff",
-                    style_json=style_json,
-                    frame_on_drone=True,
-                )
-
-                from PIL import Image, UnidentifiedImageError
-
-                render_body = getattr(render_response, "body", b"") or b""
-                if not render_body:
-                    raise ValueError("renderer produced empty social preview")
-
-                try:
-                    img = Image.open(io.BytesIO(render_body))
-                    img.load()
-                except UnidentifiedImageError as e:
-                    raise ValueError(
-                        "renderer produced non-image social preview"
-                    ) from e
-
-                webp_buffer = io.BytesIO()
-                img.save(webp_buffer, format="WEBP", quality=80, lossless=False)
-                image_data = webp_buffer.getvalue()
-
-                s3 = await get_async_s3_client()
-                try:
-                    await s3.put_object(
-                        Bucket=bucket_name,
-                        Key=s3_key,
-                        Body=image_data,
-                        ContentType="image/webp",
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "Failed to cache social image for map %s: %s", latest_map_id, e
-                    )
-
-            except Exception as e:
-                logger.warning(
-                    "Social image render failed for map %s; using default preview: %s",
-                    latest_map_id,
-                    e,
-                )
-                return _default_social_preview_response(base_map_provider, stand_in=True)
-
-    return Response(
-        content=image_data,
-        media_type="image/webp",
-        headers={
-            "Content-Type": "image/webp",
-            "Cache-Control": "max-age=900, public",
-        },
-    )
+    return Response(content=picture, media_type="image/webp")
 
 
 @project_router.delete(

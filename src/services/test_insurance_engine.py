@@ -2163,9 +2163,11 @@ def test_dry_spells_reports_the_running_spell_and_unknowns():
 @pytest.mark.parametrize("given, expected", [
     ("farmer", "farmer"), ("Farmer", "farmer"), ("underwriter", "insurance"),
     ("insurer", "insurance"), ("extension officer", "agronomist"), ("researcher", "scientist"),
-    (None, DEFAULT_AUDIENCE), ("", DEFAULT_AUDIENCE), ("hacker_injection", DEFAULT_AUDIENCE),
+    ("cooperative", "farmer"), ("Farm manager", "farmer"), ("buyer / processor", DEFAULT_AUDIENCE), ("government", "insurance"),
+    (None, DEFAULT_AUDIENCE), ("", DEFAULT_AUDIENCE), ("hacker_injection", DEFAULT_AUDIENCE), ("technician", DEFAULT_AUDIENCE),
 ])
-def test_normalize_audience(given, expected):
+def test_whom_a_report_is_for_is_what_was_asked_and_nothing_else(given, expected):
+    """Unasked, it is the agronomist's for everyone: until 2026-12-22 a role saved on the account decided it, unseen."""
     assert normalize_audience(given) == expected
 
 
@@ -2185,73 +2187,3 @@ def test_comparison_ranks_areas_without_rain_data_last_not_as_zero():
     areas = [{"name": "Dry", "rainfall_mm": 0.0}, {"name": "Unknown B"}, {"name": "Wet", "rainfall_mm": 210.5},
              {"name": "Unknown A", "rainfall_mm": None}]
     assert [a["name"] for a in _rank_by_rainfall(areas)] == ["Wet", "Dry", "Unknown A", "Unknown B"]
-
-
-# ---------------------------------------------------------------------------
-# Saved audience: the user's role, else the partner default (decided 2026-10-04)
-# ---------------------------------------------------------------------------
-
-class _AudienceConn:
-    def __init__(self, user=None, partner=None):
-        self.user, self.partner, self.updates = user, partner, []
-
-    async def fetchval(self, sql, arg):
-        return self.user if "FROM users" in sql else self.partner
-
-    async def execute(self, sql, user_id, value):
-        self.updates.append((user_id, value))
-        return "UPDATE 1" if user_id == "known" else "UPDATE 0"
-
-
-@pytest.mark.parametrize("user, partner, expected", [
-    ("farmer", "insurance", ("farmer", "user")),
-    (None, "insurance", ("insurance", "partner")),
-    (None, None, (DEFAULT_AUDIENCE, "default")),
-    ("bogus", "also-bogus", (DEFAULT_AUDIENCE, "default")),
-])
-def test_audience_setting_order(user, partner, expected):
-    from src.services.insurance_engine import audience_setting
-    assert _run(audience_setting(_AudienceConn(user, partner), "u1", "p1")) == expected
-
-
-def test_an_explicit_request_beats_the_saved_role():
-    from src.services.insurance_engine import resolve_audience
-    conn = _AudienceConn(user="farmer")
-    assert _run(resolve_audience(conn, "underwriter", "u1", None)) == "insurance"
-    assert _run(resolve_audience(conn, None, "u1", None)) == "farmer"
-
-
-class _RolesConn:
-    """users.report_audience and users.asset_role, as reader_roles reads and writes them."""
-
-    def __init__(self, report=None, asset=None):
-        self.columns = {"report_audience": report, "asset_role": asset}
-
-    async def fetchval(self, sql, arg):
-        return next((v for k, v in self.columns.items() if f"SELECT {k} " in sql), None)
-
-    async def execute(self, sql, user_id, value):
-        column = next(k for k in self.columns if f"SET {k} " in sql)
-        self.columns[column] = value
-        return "UPDATE 1"
-
-
-def test_a_role_in_one_industry_never_changes_the_other():
-    from src.services import reader_roles
-    conn = _RolesConn(report="scientist")
-    assert _run(reader_roles.save_role(conn, "u1", "technician")) is True
-    assert conn.columns == {"report_audience": "scientist", "asset_role": "technician"}
-    assert _run(reader_roles.saved_role(conn, "telecom", "u1", None)) == ("technician", "user")
-    assert _run(reader_roles.saved_role(conn, "agriculture", "u1", None)) == ("scientist", "user")
-    _run(reader_roles.save_role(conn, "u1", None, "telecom"))  # clearing in Telecom keeps Agriculture's
-    assert conn.columns == {"report_audience": "scientist", "asset_role": None}
-
-
-def test_save_user_audience_validates_and_reports_missing_accounts():
-    from src.services.insurance_engine import save_user_audience
-    conn = _AudienceConn()
-    assert _run(save_user_audience(conn, "known", "Insurer")) is True and conn.updates[-1] == ("known", "insurance")
-    assert _run(save_user_audience(conn, "known", None)) is True and conn.updates[-1] == ("known", None)
-    assert _run(save_user_audience(conn, "legacy-no-row", "farmer")) is False
-    with pytest.raises(ValueError):
-        _run(save_user_audience(conn, "known", "astronaut"))

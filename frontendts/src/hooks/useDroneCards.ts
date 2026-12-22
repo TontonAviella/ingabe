@@ -18,6 +18,8 @@ export interface DroneCard {
   status_label: string;
   /** Its answer changed since this reader last looked. */
   new?: boolean;
+  /** Nothing is known until a person who may change this map asks for it. */
+  must_ask?: boolean;
 }
 
 export interface DroneDeck {
@@ -33,9 +35,6 @@ export interface DroneDeck {
     bounds: [number, number, number, number];
     photos_here: number;
   };
-  audience: string;
-  audience_label: string;
-  audiences: { id: string; label: string }[];
   for_you: DroneCard[];
   /** Every question's id, best first, in an order that stays the same from visit to visit. */
   order?: string[];
@@ -45,8 +44,6 @@ export interface DroneDeck {
   /** Questions for Sage built from what this photo shows. */
   ask_sage: AskSage[];
   seed: number;
-  /** Where the plots come from, when the reader has more than one source (their outlined fields, a plot map). */
-  choices?: DroneCardAnswer['choices'];
 }
 
 /** The plots drawn for an answer, as a list beside the map (src/services/stand_count.py). */
@@ -79,6 +76,30 @@ export interface PlotListData {
   apart: { label: string; plots: { number: number; name: string }[] }[];
 }
 
+/** A place a close look saw up close, 40 by 40 metres. */
+export interface SeenPlace {
+  /** The letter of its mark on the land. */
+  mark: string;
+  name: string;
+  lon: number;
+  lat: number;
+  /** The ground its picture shows. */
+  ground: GeoJSON.Polygon;
+  picture: string;
+  said: { label: string; text: string }[];
+}
+
+/** What an AI model saw on the photo when a person asked for a close look (src/services/close_look.py), or how that stands. */
+export interface CloseLook {
+  /** 'failed': one was asked for and gave no answer. 'spent': no more are taken today. */
+  state: 'ready' | 'working' | 'none' | 'failed' | 'spent';
+  /** Where a person asks for one. */
+  href: string;
+  /** What someone should check on the ground. */
+  checks: string[];
+  places: SeenPlace[];
+}
+
 export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   overlay: {
     kind: 'bare' | 'attention' | 'good' | 'outline' | 'plots' | 'plot_groups' | 'crop_map' | 'plot_flags' | 'plant_density';
@@ -95,15 +116,9 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   plot_list?: PlotListData | null;
   terms: AnswerTerm[];
   downloads: AnswerDownload[];
-  /** Options that change the answer (where the plots come from); picking one is sent to href. */
-  choices: {
-    label: string;
-    options: { id: string; label: string; detail: string | null; selected: boolean }[];
-    href: string;
-  } | null;
   ask_sage: AskSage[];
   /** A document the reader can add (soil lab report, harvest records) to answer with their own numbers. */
-  upload: { label: string; href: string; accept: string } | null;
+  upload: { label: string; href: string; accept: string; takes?: string } | null;
   /** The farm's documents this card reads; `href` removes one for good (DELETE). */
   documents?: { id: string; label: string; detail: string; href: string }[];
   /** Plots the reader can say the real crop of; href has a {number} slot. */
@@ -117,8 +132,9 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
     href: string;
     checked: number;
   } | null;
-  /** What a person can put right in the plots Ingabe found; null for plots that are not Ingabe's. */
+  /** What a person can put right in the plots, where they are listed (field_outlines). */
   put_right?: PutRight | null;
+  look?: CloseLook | null;
 }
 
 export interface PutRight {
@@ -145,20 +161,14 @@ export interface FarmRecordResult {
   warnings: string[];
 }
 
-function query(audience: string | null, seed: number) {
-  const params = new URLSearchParams({ seed: String(seed) });
-  if (audience) params.set('audience', audience);
-  return `?${params}`;
-}
-
 // While a card is still being worked out on the server, ask again at this pace.
 const WORKING_REFRESH_MS = 15_000;
 
 /** The deck for a photo; another seed picks other wordings and another mix of questions. */
-export function useDroneDeck(layerId: string | null, audience: string | null, seed: number) {
+export function useDroneDeck(layerId: string | null, seed: number) {
   return useQuery<DroneDeck, ServerError>({
-    queryKey: ['drone-cards', layerId, audience, seed],
-    queryFn: () => getJson<DroneDeck>(`/api/layer/${layerId}/cards${query(audience, seed)}`),
+    queryKey: ['drone-cards', layerId, seed],
+    queryFn: () => getJson<DroneDeck>(`/api/layer/${layerId}/cards?seed=${seed}`),
     placeholderData: (previous) => previous,
     enabled: !!layerId,
     staleTime: 10 * 60 * 1000,
@@ -169,28 +179,15 @@ export function useDroneDeck(layerId: string | null, audience: string | null, se
   });
 }
 
-export function useDroneCardAnswer(layerId: string | null, cardId: string | null, audience: string | null, seed: number) {
+export function useDroneCardAnswer(layerId: string | null, cardId: string | null, seed: number) {
   return useQuery<DroneCardAnswer, ServerError>({
-    queryKey: ['drone-card-answer', layerId, cardId, audience, seed],
-    queryFn: () => getJson<DroneCardAnswer>(`/api/layer/${layerId}/cards/${cardId}${query(audience, seed)}`),
+    queryKey: ['drone-card-answer', layerId, cardId, seed],
+    queryFn: () => getJson<DroneCardAnswer>(`/api/layer/${layerId}/cards/${cardId}?seed=${seed}`),
     enabled: !!layerId && !!cardId,
     staleTime: 10 * 60 * 1000,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.progress || query.state.data?.put_right?.counting ? WORKING_REFRESH_MS : false),
-  });
-}
-
-/** Pick where a photo's plots come from; every card of that photo is asked again. */
-export function useChoosePlotSource(layerId: string | null) {
-  const queryClient = useQueryClient();
-  return useMutation<void, ServerError, { href: string; source: string }>({
-    mutationFn: async ({ href, source }) => {
-      await sendJson(href, 'PUT', { source });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['drone-cards', layerId] });
-      queryClient.invalidateQueries({ queryKey: ['drone-card-answer', layerId] });
-    },
+    refetchInterval: ({ state: { data } }) =>
+      data?.progress || data?.put_right?.counting || data?.look?.state === 'working' ? WORKING_REFRESH_MS : false,
   });
 }
 
@@ -242,7 +239,7 @@ export function useCheckPlot(layerId: string | null) {
   });
 }
 
-/** Put a plot Ingabe found right: its line, its name, or that it is no field. Only what is given changes; null (or false)
+/** Put a plot right: its line, its name, or that it is no field. Only what is given changes; null (or false)
  * takes a correction back. Every answer, Sage and the downloads then follow. */
 export function usePutRight(layerId: string | null) {
   const queryClient = useQueryClient();

@@ -108,10 +108,12 @@ The **rail** is at the left; on a phone it runs along the bottom. Each name on i
 The map's name (click it to change it), the place it lies in, and **Share**: who else may look at this map or work on it. Someone who may only look sees the answers, the fields and the layers, without the buttons that change them.
 
 ### Answers
-Questions people ask of a farm, each with its answer in one line. Click one to read more; where there is something to see, it is drawn on the land. What the photo cannot tell comes after them, once for each reason. **Written for** sets the reader: farmer, insurer, agronomist or scientist.
+Questions people ask of a farm, each with its answer in one line. Click one to read more; where there is something to see, it is drawn on the land. What the photo cannot tell comes after them, once for each reason. The words are the same for everybody. Plain words come first; the exact names and figures (such as NDVI) are under **More about this answer**, and a hard word is explained at the end of the answer that uses it.
+
+One question, what to check on the ground, is answered by Claude, an AI model outside Ingabe, and only when someone presses **Take a close look**: parts of the photo are then sent to it. The answer lists what to go and see, and marks with letters the places it saw up close. It measures and counts nothing, and it can be wrong: go and look.
 
 ### Fields
-The plots Ingabe found on the photo and the fields outlined by hand. While Fields is open they are drawn on the land. Click one, in the list or on the map, to open its card.
+Every plot on the photo, in one list, with its size and what is known of it. While Fields is open they are drawn on the land. Click one, in the list or on the map, to open its card.
 
 Ingabe does not see everything a person on the ground knows, so you can put each one right:
 
@@ -205,7 +207,7 @@ Ask Sage in plain language. It finds the right data, runs the analysis, adds lay
 
 ### Tips
 - **Name the place, or select it on the map.** Sector and cell names repeat in different districts; add the district (*"Busasamana in Nyanza"*).
-- **Ask for your view.** Insurance reports can be written for a farmer, an insurer, an agronomist or a scientist: *"explain it for a farmer"*. Without that, Sage uses your team's usual view.
+- **Say who a report is for.** An insurance report can be written for a farmer, an insurer, an agronomist or a scientist: *"write it for a farmer"*.
 - **Ask where a number comes from.** Sage names its data source and you can ask for the date of the data.
 - **Some things Sage cannot do:** count buildings on the background picture, identify which crop is growing, or draw buffers and clip layers. Ask it what it can do instead.
 
@@ -233,7 +235,7 @@ Vegetation data comes from **Sentinel-2 L2A** satellite images (10 m) through **
 
 | Index | Measures |
 |-------|----------|
-| **NDVI** | Overall vegetation health |
+| **NDVI** | How green the land is |
 | **EVI** | Vegetation where the canopy is dense |
 | **NDWI** | Water in plants and soil |
 | **SAVI** | Vegetation where soil shows through |
@@ -243,14 +245,14 @@ Vegetation data comes from **Sentinel-2 L2A** satellite images (10 m) through **
 
 ### Reading NDVI
 
+The same words stand on the map, in its legend and in the answers:
+
 | NDVI | Usually means |
 |------|---------------|
-| below 0 | Water |
-| 0 – 0.2 | Bare soil |
-| 0.2 – 0.4 | Sparse or young vegetation |
-| 0.4 – 0.6 | Moderate vegetation |
-| 0.6 – 0.8 | Healthy, dense vegetation |
-| above 0.8 | Very dense vegetation |
+| below 0.1 | Bare soil or cloud (water reads below 0) |
+| 0.1 – 0.3 | Thin plants |
+| 0.3 – 0.6 | Green plants |
+| 0.6 and above | Thick plants |
 
 ### Ask Sage
 - *"NDVI for Gasabo district"*: the weekly district average.
@@ -425,7 +427,7 @@ The Brain holds what your team knows: fields, farmers, policies, claims, seasons
 | **GRVI** | A greenness index from ordinary colour photos (not NDVI) |
 | **Layer** | One thing on the map: a photo, a set of shapes or points |
 | **Plot / field** | A plot is a piece of land Ingabe found on the photo; a field is one a person outlined |
-| **NDVI** | Normalized Difference Vegetation Index: plant health from 0 (bare) to 1 (dense) |
+| **NDVI** | Normalized Difference Vegetation Index: how green the land is, from 0 (bare soil) to 1 (thick plants) |
 | **Orthophoto** | A drone image corrected so it lines up with the map |
 | **Season A / B** | Rwanda's two main growing seasons (from mid-September and mid-February) |
 | **Sentinel-1 / Sentinel-2** | European satellites for radar / optical images |

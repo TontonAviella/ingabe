@@ -674,12 +674,13 @@ describe('outlining a field by tapping it', () => {
     const more: Partial<FieldTapState> = { counts_by_itself: true, plants_counting: true };
     const server = fakeServer(true, undefined, more);
     const field = { id: 'a', number: 3, centre: [30.5, -1.5] as [number, number], geometry: square(1), area_ha: 0.18 };
-    server.kept.push({ ...field, corrections: 0, kept_at: 'then', facts: { area_said: '0.18 ha', plants_said: null, checked_said: null } });
+    const known = { area_said: '0.18 ha', plants_said: null, checked_said: null, more: 'green cover 60%' };
+    server.kept.push({ ...field, corrections: 0, kept_at: 'then', facts: known });
     const m = fakeMap();
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onTapping={() => undefined} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     click(byButton(/^1 field outlined · show$/) as HTMLButtonElement);
-    await vi.waitFor(() => expect(byButton(/^Field 3plants being counted…0\.18 ha$/)).not.toBeNull());
+    await vi.waitFor(() => expect(byButton(/^Field 3green cover 60% · plants being counted…0\.18 ha$/)).not.toBeNull());
     m.clickOn('a');
     await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'being counted…' }));
     expect(byButton('Count my crop')).toBeNull();
@@ -842,7 +843,7 @@ describe('outlining a field by tapping it', () => {
   it("shows what the satellite says of a field, in the server's own words, and nothing until a view is kept", async () => {
     const server = fakeServer(true);
     const seen = {
-      satellite_said: 'NDVI 0.59 on 19 Nov',
+      satellite_said: 'green plants on 19 Nov (NDVI 0.59)',
       soil_said: '67% for 1-10 Nov',
       soil_note: 'The 100 m around it, seen by satellite (FAO estimate)',
     };
@@ -876,7 +877,7 @@ describe('outlining a field by tapping it', () => {
       expect(card()).toEqual({
         name: 'Field 5',
         Size: '1.6 ha',
-        Satellite: 'NDVI 0.59 on 19 Nov',
+        Satellite: 'green plants on 19 Nov (NDVI 0.59)',
         'Soil moisture': '67% for 1-10 Nov | The 100 m around it, seen by satellite (FAO estimate)',
       }),
     );

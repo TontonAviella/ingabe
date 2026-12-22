@@ -46,9 +46,9 @@ const PLANTS: LayerLegend = {
       { at: 0.3, label: '0.3' },
       { at: 0.6, label: '0.6' },
     ],
-    mark: { at: 0.46, label: '0.46', says: 'The middle square of this photo reads 0.46.' },
+    mark: { at: 0.46, label: '0.46', says: 'A typical square of this photo reads 0.46.' },
   },
-  notes: [{ label: 'Grey: an older look', color: '#9ca3af' }],
+  notes: [{ label: 'Grey: seen earlier', color: '#9ca3af' }],
 };
 const SOIL: LayerLegend = {
   title: 'Soil moisture, 1-10 Nov 2026 (FAO estimate from 100 m readings), first estimate',
@@ -65,7 +65,7 @@ const SOIL: LayerLegend = {
     low_label: '40%',
     high_label: '75%',
     caption: 'over the year before',
-    says: 'Near the top of its own year.',
+    says: 'Close to its wettest of the past year.',
   },
   notes: [{ label: "FAO's first estimate, 100 m squares" }],
 };
@@ -91,14 +91,14 @@ describe("the map's key", () => {
     const strip = [...section.querySelectorAll<HTMLElement>('span[title]')].filter((el) => RANGES.includes(el.title));
     expect(strip.map((el) => el.title)).toEqual(RANGES);
     expect(byText('0.2-0.3')).toBeNull(); // no row for each shade
-    // the photo's middle square, 0.46 of the way from 0 to 0.8
+    // the photo's typical square, 0.46 of the way from 0 to 0.8
     const mark = byText('0.46') as HTMLElement;
     expect(percent(mark, 'left')).toBeCloseTo(57.5, 1);
-    expect(mark.title).toBe('The middle square of this photo reads 0.46.');
+    expect(mark.title).toBe('A typical square of this photo reads 0.46.');
     expect(byText('bare')).not.toBeNull();
     expect(byText('dense')).not.toBeNull();
     expect(percent(byText('0.3'), 'left')).toBeCloseTo(37.5, 1);
-    expect(byText('Grey: an older look')).not.toBeNull();
+    expect(byText('Grey: seen earlier')).not.toBeNull();
   });
 
   it('shows one reading as a figure and a gauge of where it sits in its range', async () => {
@@ -106,7 +106,7 @@ describe("the map's key", () => {
     await findText('Soil moisture');
     expect(byText('67%')).not.toBeNull();
     expect(byText('62-76% across the photo')).not.toBeNull();
-    const gauge = document.querySelector('[title="Near the top of its own year."]') as HTMLElement;
+    const gauge = document.querySelector('[title="Close to its wettest of the past year."]') as HTMLElement;
     const band = gauge.querySelector('span.absolute') as HTMLElement;
     // 62% is 62.9% of the way from 40% to 75%; 76% is past the end, so the band ends at the end
     expect(percent(band, 'left')).toBeCloseTo(62.86, 1);
@@ -151,7 +151,7 @@ describe("the map's key", () => {
     await findText('0.92');
     expect(document.querySelectorAll('section[aria-label^="Plants from the satellite"]')).toHaveLength(2);
     expect(percent(byText('0.92'), 'left')).toBe(92); // the figure stays inside the card; its tick is at the end
-    const band = document.querySelector('[title="Near the top of its own year."] span.absolute') as HTMLElement;
+    const band = document.querySelector('[title="Close to its wettest of the past year."] span.absolute') as HTMLElement;
     expect(percent(band, 'left')).toBe(0); // below the year's range: at its start, still wide enough to see
     expect(percent(band, 'width')).toBe(4);
   });

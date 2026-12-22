@@ -123,7 +123,7 @@ def reply(result: dict[str, Any]) -> str:
     if result.get("together"):
         head = result["together"]
     elif plants:
-        head = f"The middle square of {result['photo']} reads NDVI {plants['median']:.2f}."
+        head = plants["parts"]["green"]
     else:
         head = f"Soil moisture under {result['photo']} reads {soil['median']:.0f}%." if soil else "Here is what the satellites show."
     points = []
@@ -136,7 +136,7 @@ def reply(result: dict[str, Any]) -> str:
         points.append("- **Read with care:** " + " ".join(care))
     parts = [f"**{head}**", "\n".join(points)]
     layers = result.get("layers") or []
-    taps = {satellite_layers.PLANTS_KIND: "tap a hexagon for its NDVI and its date",
+    taps = {satellite_layers.PLANTS_KIND: "tap a hexagon to read how green it is and when it was seen",
             satellite_layers.SOIL_KIND: "tap a soil moisture figure for its reading"}
     how = " and ".join(taps[layer["kind"]] for layer in layers if layer.get("kind") in taps)
     how = f": {how}." if how else "."

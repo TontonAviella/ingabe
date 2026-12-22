@@ -1,5 +1,5 @@
 import type { ExpressionSpecification } from 'maplibre-gl';
-import { type ReactNode, useState } from 'react';
+import { type ButtonHTMLAttributes, type ReactNode, useState } from 'react';
 import type { PlotListData } from '@/hooks/useDroneCards';
 
 // The plots of an answer as a list beside the map. The list is the legend: a row's bar has the colour its plot has on
@@ -43,7 +43,7 @@ function AllPlots({ all, count, onChange }: { all: boolean; count: number; onCha
       onClick={() => onChange(!all)}
       className="mt-1 min-h-11 cursor-pointer self-start rounded-full px-2 text-[13px] font-semibold text-caramel hover:text-caramel-hi sm:min-h-9"
     >
-      {all ? 'Show fewer' : `All ${count} plots`}
+      {all ? 'Show fewer' : `Show ${count - SHOWN} more`}
     </button>
   );
 }
@@ -123,10 +123,34 @@ export function PlotList({
   );
 }
 
-/** The plots found on the photo, by number, each with its size and what is known of it: the list in Fields, while the same
- * plots are drawn on the land. Until 2026-12-21 they were inside one answer, and Fields was all but empty. */
+/** A piece of land in Fields: its name, what is known of it, its size. A field a person outlined and a plot Ingabe found
+ * read the same. */
+export function LandRow({
+  name,
+  more,
+  size,
+  lit,
+  ...button
+}: { name: string; more?: string | null; size: string; lit: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      {...button}
+      className={`flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 py-1 text-left hover:bg-white/[0.06] ${lit ? 'bg-white/10' : ''}`}
+    >
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-[14px] font-semibold">{name}</span>
+        {more && <span className="text-[13px] leading-snug text-fg-muted">{more}</span>}
+      </span>
+      <span className="shrink-0 text-[13px] text-fg-soft tabular-nums">{size}</span>
+    </button>
+  );
+}
+
+/** The plots of the photo in Fields, by number, while they are drawn on the land. What is said of them comes first in the
+ * drawer and is about every plot, the fields people outlined too. Those stand above this list, from their own panel
+ * (FieldTaps), in the same rows: who drew a line is not what a reader asks (Roger, 2026-12-22). */
 export function FoundPlots({
-  title,
   said,
   rows,
   all,
@@ -136,7 +160,6 @@ export function FoundPlots({
   onOpen,
   children,
 }: {
-  title: string;
   /** How many, how much of the photo they cover, and what they leave out. */
   said: string;
   rows: PlotListData['rows'];
@@ -151,30 +174,27 @@ export function FoundPlots({
 }) {
   const byNumber = [...rows].sort((a, b) => a.number - b.number);
   return (
-    <section aria-label={title} className="order-last mx-1 flex flex-col gap-1 border-t border-line pt-4 text-fg">
-      <h3 className="m-0 text-[15px] font-semibold">{title}</h3>
-      <p className="m-0 pb-1 text-[13px] leading-snug text-fg-muted">{said}</p>
-      <ul className="-mx-2 my-0 flex list-none flex-col p-0">
-        {(all ? byNumber : byNumber.slice(0, SHOWN)).map((row) => (
-          <li key={row.number}>
-            <button
-              type="button"
-              {...onTheLand(row.number, onLight, onOpen)}
-              className={`flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2 py-1 text-left ${lit === row.number ? 'bg-white/10' : ''}`}
-            >
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-[14px] font-semibold">{row.name}</span>
-                {row.more && <span className="text-[13px] leading-snug text-fg-muted">{row.more}</span>}
-              </span>
-              <span className="shrink-0 text-[13px] text-fg-soft tabular-nums">{row.value}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      <div className="-mx-2 flex flex-col">
-        <AllPlots all={all} count={rows.length} onChange={onAll} />
-      </div>
-      {children}
-    </section>
+    <>
+      <p className="order-first mx-1 my-0 text-[14px] leading-snug text-fg-soft">{said}</p>
+      <section aria-label="Plots" className="order-last mx-1 flex flex-col text-fg">
+        <ul className="-mx-2 my-0 flex list-none flex-col p-0">
+          {(all ? byNumber : byNumber.slice(0, SHOWN)).map((row) => (
+            <li key={row.number}>
+              <LandRow
+                name={row.name}
+                more={row.more}
+                size={row.value}
+                lit={lit === row.number}
+                {...onTheLand(row.number, onLight, onOpen)}
+              />
+            </li>
+          ))}
+        </ul>
+        <div className="-mx-2 flex flex-col">
+          <AllPlots all={all} count={rows.length} onChange={onAll} />
+        </div>
+        {children}
+      </section>
+    </>
   );
 }

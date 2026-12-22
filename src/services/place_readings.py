@@ -24,7 +24,9 @@ from src.services import isdasoil_service, wapor_service
 
 logger = logging.getLogger(__name__)
 
-SOIL = ("nitrogen_total", "phosphorous_extractable", "potassium_extractable", "ph")
+# what is read of the soil, by the name a farmer knows it by ("Extractable Phosphorus" is the laboratory's)
+SOIL = {"nitrogen_total": "Nitrogen", "phosphorous_extractable": "Phosphorus", "potassium_extractable": "Potassium",
+        "ph": "Acidity (pH)"}
 WATER_DAYS = (45, 5)  # how long ago the weeks read begin and end: the satellite's newest figures are some days old
 WATER_KEPT_DAYS = 5  # a new figure comes out every ten days; the soil's estimate does not change
 

@@ -1,7 +1,7 @@
 """What people ask Sage about their photos, and the questions learned from it (Roger, 2026-10-25).
 
 A person can ask Sage their own question on a photo (the drone cards' panel, the tower photo screen). Each question is
-kept with the industry, the role and who asked (asked_questions), and Sage's model reads it once:
+kept with the industry, the role (Telecom Towers) and who asked (asked_questions), and Sage's model reads it once:
 - the same as one of the industry's cards: counted for that card, nothing new to show;
 - the same as a question learned before: counted for it;
 - a question others could ask about their own photos: rewritten in general words (no names of people, companies,
@@ -75,8 +75,8 @@ def is_general(question: str) -> bool:
     return all(not w[:1].isupper() or w.strip("?,.'") == "I" for w in words[1:])
 
 
-async def record(*, user_id: Optional[str], org_id: Optional[str], industry: str, role: Optional[str],
-                 layer_id: str, question: str) -> Optional[int]:
+async def record(*, user_id: Optional[str], org_id: Optional[str], industry: str, layer_id: str, question: str,
+                 role: Optional[str] = None) -> Optional[int]:
     """Keep a question a person asked; its id, to learn from (None when nothing can be learned: no account, or an
     empty question). Words kept past RAW_DAYS are dropped here."""
     text = " ".join(question.split())[:QUESTION_CHARS]

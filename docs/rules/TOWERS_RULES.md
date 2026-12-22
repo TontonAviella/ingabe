@@ -6,13 +6,11 @@ counted. One owner (CODING_STANDARDS.md, H1): `src/services/tower_inspection.py`
 inventory, the photos to check, the camera facts, the same site before) with `src/services/tower_cards.py` (the
 tower question cards and the facts Sage reads).
 
-Agriculture uses the same photo work for maize plants (2026-10-12): on a photo inspection in an Agriculture project the
-one part is `maize_seedling` (`tower_inspection.PARTS_BY_INDUSTRY`, `parts_for`); its finder settings are the measured
-`maize_seedling` target (640 px squares read at 1280 px; a larger photo is shrunk to 640 px first, so upload squares of
-that size). The photos route lists the parts (`parts`: id, label, plural) and the marking screen offers only those; a
-part of another industry is refused (422). The cards serve Telecom Towers, with its own questions and words
-(`tower_cards.ASSETS`), and Sage's tower tools serve Telecom (Power Grid had its own until it was removed on
-2026-10-27): in Agriculture the cards answer 404 and the panel is "Photo checks" without them. A stored record keeps the tower parts as before and a farm part only once worked on.
+It serves Telecom Towers only: elsewhere every route answers 404 and the app shows nothing. Farms had the same photo
+work for maize plants (`maize_seedling`) from 2026-10-12 to 2026-12-22: 36 photos of one project were marked and none
+was ever reviewed, and plants are counted on the map itself (`src/services/sharp_plants.py`). The marks stay stored; a
+part this server no longer knows is left out when a record is read (`_record_from`). Power Grid had its own words until
+2026-10-27.
 Adapters only: `src/routes/tower_routes.py`,
 `src/tools/tower_tools.py`. Tests: `src/services/test_tower_inspection.py`, `test_tower_cards.py`,
 `src/routes/test_tower_routes.py`, `src/tools/test_tower_tools.py`, and the routing, industry and eval-corpus tests.
@@ -149,7 +147,7 @@ for the layer (data, or a 409): never while asking, on a 404 or on a failed requ
   has finished.
 - `GET /cards?audience=owner|technician` -> `{"cards": [{id, title, status, preview}]}`; `GET /cards/{card_id}` ->
   the drone cards' answer shape (`what, why, todo, how_sure, facts, terms, items, downloads, progress, overlay,
-  choices, upload, field_check, ask_sage`, plus `question` and `status_label`). Unknown audience: 422.
+  upload, field_check, ask_sage`, plus `question` and `status_label`). Unknown audience: 422.
 - **Project roles** (Roger, 2026-10-12; alembic `e7a1c4d9b2f3`): a project viewer who did not upload the inspection
   reads its tower work, a project editor also marks and reviews; anyone outside the project gets 404.
 

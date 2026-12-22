@@ -67,16 +67,13 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
 11. A kept field gets a number that never changes and is never given to another field on that photo, even after
    the field is removed. A click on a kept field shows its number and size; a question typed there goes to Sage
    with the field's number, size and centre.
-12. Kept fields are a source of the photo's plots (`photo_plots`), chosen by the reader: "Your outlined fields"
-   in the "Plots from" choice, which is on the list of questions and in every plot card. Each field is then a plot
-   under its own number (Field 7 is plot 7). With nothing chosen the plots are the ones Ingabe found, also when
-   fields are kept (Roger, 2026-11-19: one outlined field must not empty the analysis of a whole photo; from
-   2026-11-13 until then a kept field made the fields the plots). So Field 7 and Plot 7 can be two pieces of land
-   on one photo: Sage's `count_plants_in_plot` must be told which (`outlined_field`), and says so when the same number
-   exists in both. Since 2026-12-22 the kept fields are also among the plots Ingabe found, with their land taken out
-   of them (`PLOT_CORRECTIONS_RULES.md`, rules 4 and 5): before, a field was in its own list alone and its land was in
-   no answer, or in two. A person's crop checks stay with their field whatever its line: its number is never reused
-   (`field_checks.checks_set_id`). A photo holds at most 500 kept fields.
+12. Kept fields are among the photo's plots, with their land taken out of the plots Ingabe found
+   (`PLOT_CORRECTIONS_RULES.md`, rules 4 and 5), and one outlined field never empties the analysis of a whole photo
+   (Roger, 2026-11-19). There is nothing to choose: until 2026-12-22 a "Plots from" choice picked the found plots, the
+   fields or a map of the reader's own, and Roger took it out: whose line a plot has does not matter to who reads. So
+   Field 7 and Plot 7 can be two pieces of land on one photo: Sage's `count_plants_in_plot` must be told which
+   (`outlined_field`), and says so when the same number exists in both. A person's crop checks stay with their field
+   whatever its line: its number is never reused (`field_checks.checks_set_id`). A photo holds at most 500 kept fields.
 
 13. A hand-moved corner must be a real place within 500 m of the first tap; anything else is refused in plain
    words. Kept and turned-down records are read, changed and written as one step per photo, so two keeps at the
@@ -152,7 +149,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     the lock that orders two keeps on one field lives in one process, like rule 22's queue.
 25. One field, one set of facts (`src/services/field_facts.py`; Roger 2026-11-15: the cards, Sage, the field panel
     and the uploaded documents are one body). A field's name ("Field 7" when the reader outlined it, "Plot 7" when
-    Ingabe found it, "Maize A · plot 3" from the reader's own map), its size ("0.18 ha", "390 m²", "132 ha") and a
+    Ingabe found it, "Maize A · plot 3" once a person named it), its size ("0.18 ha", "390 m²", "132 ha") and a
     plant count ("about 700 plants", and when only part of the field could be counted, never without that part:
     "about 280 plants in the 40% of it that can be counted") are worded in that module and nowhere else. It
     gathers per field what is already kept: green cover (only on a photo the rule was checked on, only a figure
@@ -205,7 +202,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     The soil and harvest cards join a low harvest to a soil result only when both rows are linked to the same
     field. Each person's word is its own small object (the server runs several workers; one shared file would
     lose a link when two people link at once). The cards place rows on the plots they show and the panel on the
-    kept fields; they are the same fields when the cards show the outlined fields.
+    kept fields, which are among those plots (`plot_corrections.py`).
     Not tested: how well the vision model copies printed positions (no document with positions has been
     uploaded yet; the first one must be checked against the page by eye; a wrongly copied digit can put a row
     on a neighbouring field, which is why a linked row always shows the position it was linked by). Not built:
@@ -231,7 +228,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     quote in a question for Sage); it is at most 40 letters; an empty name takes it off. The panel's "Ask Sage"
     sends the field's number only: Sage reads the name from its own findings, as data. A document
     that uses the same name is offered for the field (rule 26), never linked by the name. Names are laid over
-    the measured plots when they are read (`photo_plots._with_field_names`, `properties.field_name`) and are no
+    the measured plots when they are read (`drone_plots.named`, `properties.field_name`) and are no
     part of them: naming a field measures nothing again, so fingerprints, looks, counts, cover and checks stay.
 28. The day a photo was flown is a fact of the photo, not of a field: it is asked, said and changed under the photo's
     name in Layers (`PhotoDay.tsx`, `GET`/`PUT .../field-taps/flown-on`), and a field's card only sets the field's

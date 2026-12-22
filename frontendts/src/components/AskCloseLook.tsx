@@ -1,11 +1,19 @@
 import { LoaderCircle } from 'lucide-react';
 import { Trouble } from '@/components/Trouble';
-import type { useStartCloseLook } from '@/hooks/useCloseLook';
+import type { useStartInspectionCloseLook } from '@/hooks/useCloseLook';
 import { useMayEdit } from '@/lib/mayEdit';
 
 /** The one way a close look starts: a person asks for it, told first that parts of the photo go to an AI model
  * outside Ingabe. Until 2026-12-16 it started by itself when a map or a photo was opened. */
-export function AskCloseLook({ working, start, of }: { working: boolean; start: ReturnType<typeof useStartCloseLook>; of: string }) {
+export function AskCloseLook({
+  working,
+  start,
+  of,
+}: {
+  working: boolean;
+  start: ReturnType<typeof useStartInspectionCloseLook>;
+  of: string;
+}) {
   const mayEdit = useMayEdit();
   if (working || start.isPending)
     return (

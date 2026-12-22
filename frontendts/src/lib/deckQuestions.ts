@@ -3,8 +3,12 @@ import type { DroneCard, DroneDeck } from '@/hooks/useDroneCards';
 const ANSWERED: DroneCard['status'][] = ['ready', 'partly', 'working'];
 
 /** A deck's questions in the order the server keeps for them: those this photo answers, and those it cannot, under the
- * reason why. What Ingabe does not answer anywhere yet is in neither: that is ours to do, not the reader's to read. */
-export function deckQuestions(deck: Pick<DroneDeck, 'services' | 'order' | 'later'>): {
+ * reason why. What Ingabe does not answer anywhere yet is in neither: that is ours to do, not the reader's to read. Nor is
+ * what a person has to ask for first, for a reader who may only look (`mayEdit`) and could not. */
+export function deckQuestions(
+  deck: Pick<DroneDeck, 'services' | 'order' | 'later'>,
+  mayEdit: boolean,
+): {
   answered: DroneCard[];
   later: { why: string; cards: DroneCard[] }[];
 } {
@@ -13,7 +17,9 @@ export function deckQuestions(deck: Pick<DroneDeck, 'services' | 'order' | 'late
   const later = (deck.later ?? []).map(({ why, cards: ids }) => ({ why, cards: cards.filter((card) => ids.includes(card.id)) }));
   const held = new Set(later.flatMap((group) => group.cards.map((card) => card.id)));
   return {
-    answered: cards.filter((card) => ANSWERED.includes(card.status) && !held.has(card.id)).sort((a, b) => place(a) - place(b)),
+    answered: cards
+      .filter((card) => ANSWERED.includes(card.status) && !held.has(card.id) && (mayEdit || !card.must_ask))
+      .sort((a, b) => place(a) - place(b)),
     later: later.filter((group) => group.cards.length > 0),
   };
 }

@@ -97,6 +97,19 @@ def test_sage_knows_before_offering_whether_plants_can_be_counted(cm, camera, st
     assert said.startswith("Yes") or "Do not offer a count" in said
 
 
+def test_sage_is_told_what_a_close_look_would_have_checked_as_something_to_check():
+    """Six things to check at Murambi were kept since 16 December and neither the map nor Sage ever said them."""
+    from src.services import close_look, drone_cards
+
+    look = close_look.FieldLook("ready", {"field": {"worth_a_look": ["the track is worn"], "cannot_tell": []}, "squares": []})
+    told = tools._to_check(drone_cards.Here(look=look))
+    assert told is not None and told["things"] == ["The track is worn."]
+    assert "never as found" in told["how_to_say_it"] and "an AI model" in told["how_to_say_it"]
+    for nothing in (None, close_look.FieldLook("none"),
+                    close_look.FieldLook("ready", {"field": {"worth_a_look": [], "cannot_tell": []}, "squares": []})):
+        assert tools._to_check(drone_cards.Here(look=nothing)) is None
+
+
 def test_no_answer_tells_anyone_to_fly():
     """Roger, 2026-10-11: Ingabe works with the photo it has; how and when to fly is not its business."""
     root = Path(tools.__file__).parents[1]

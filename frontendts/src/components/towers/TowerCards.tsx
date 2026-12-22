@@ -14,14 +14,14 @@ import {
   useCollapsed,
 } from '@/components/CardAnswer';
 import { useCardPlace } from '@/components/MapDrawer';
-import { useReaderRole } from '@/components/ReportAudienceSelect';
 import type { SageLink } from '@/components/SageReply';
 import { Trouble } from '@/components/Trouble';
 import { PhotoMarking } from '@/components/towers/PhotoMarking';
+import { useTowerRole } from '@/hooks/useTowerRole';
 import { photosToCheckNow, useInspectionPhotos, useScan, useTowerCardAnswer, useTowerCards } from '@/hooks/useTowers';
 import type { AnswerItem } from '@/lib/cardAnswer';
 import { isPhotoInspectionLayer } from '@/lib/inspectionPhoto';
-import { isTowerAudience, TOWER_AUDIENCES, type TowerAudience, type TowerCardAnswer } from '@/lib/towerContract';
+import { TOWER_AUDIENCES, type TowerCardAnswer } from '@/lib/towerContract';
 import { photoToOpen } from '@/lib/towerReview';
 import type { MapLayer } from '@/lib/types';
 
@@ -94,14 +94,7 @@ export function TowerCards({
     [layers, hiddenLayerIDs],
   );
   const [layerId, setLayerId] = useState<string | null>(null);
-  const reader = useReaderRole(inspections.length > 0);
-  const [picked, setPicked] = useState<TowerAudience | null>(null);
-  // The role picked here, else the one saved on the account, else the owner's questions.
-  const audience: TowerAudience = picked ?? (isTowerAudience(reader.role) ? reader.role : 'owner');
-  const setAudience = (role: TowerAudience) => {
-    setPicked(role);
-    reader.save.mutate(role);
-  };
+  const { audience, setAudience } = useTowerRole(inspections.length > 0);
   const [openCard, setOpenCard] = useState<string | null>(null);
   useCardPlace('questions', openCard);
   const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY);
@@ -126,13 +119,10 @@ export function TowerCards({
   const scanning = !!scan.data?.running;
 
   // The panel shows once the server has said this layer is tower work: an answer, or a conflict only a Telecom
-  // inspection can get (409). Not while asking (every photo inspection asks, in every project), not on a 404
-  // (switched off, or not a Telecom project) and not on a failed request.
-  // Outside Telecom the photos load but the cards answer 404 (no tower cards there): the panel shows the photos to
-  // mark without the cards.
-  const noCards = cards.error?.status === 404;
-  const heading = noCards ? 'Photo checks' : (cards.data?.heading ?? 'Tower checks');
-  const noTowers = photos.error?.status === 404 || (noCards && !photos.data);
+  // inspection can get (409). Not while asking, not on a 404 (switched off, or not a Telecom project) and not on a
+  // failed request.
+  const heading = cards.data?.heading ?? 'Tower checks';
+  const noTowers = [cards, photos].some((asked) => asked.error?.status === 404);
   const towerWork = !!(cards.data || photos.data) || cards.error?.status === 409 || photos.error?.status === 409;
   if (!layerId || noTowers || !towerWork) return null;
 
@@ -140,10 +130,6 @@ export function TowerCards({
   const photoList = photos.data?.photos ?? [];
 
   const checkPhotos = async () => {
-    if (noCards) {
-      setMarking({ index: 0, note: null });
-      return;
-    }
     setSearching(true);
     setSearchError(null);
     try {
@@ -204,23 +190,21 @@ export function TowerCards({
               )}
             </div>
 
-            {!noCards && (
-              <div className="grid grid-cols-3 gap-[2px] rounded-[12px] bg-raised p-[3px]" role="group" aria-label="Who is reading">
-                {TOWER_AUDIENCES.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    aria-pressed={audience === a.id}
-                    onClick={() => setAudience(a.id)}
-                    className={`min-h-8 rounded-[9px] text-[12px] cursor-pointer ${
-                      audience === a.id ? 'bg-raised text-fg font-bold' : 'text-fg-muted font-semibold hover:text-fg'
-                    }`}
-                  >
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="grid grid-cols-3 gap-[2px] rounded-[12px] bg-raised p-[3px]" role="group" aria-label="Who is reading">
+              {TOWER_AUDIENCES.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  aria-pressed={audience === a.id}
+                  onClick={() => setAudience(a.id)}
+                  className={`min-h-8 rounded-[9px] text-[12px] cursor-pointer ${
+                    audience === a.id ? 'bg-raised text-fg font-bold' : 'text-fg-muted font-semibold hover:text-fg'
+                  }`}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
 
             <div className="flex flex-col gap-1.5">
               <button
@@ -244,8 +228,8 @@ export function TowerCards({
                   : `${scan.data.scanned} of ${scan.data.photos} photos scanned.`}
               </p>
             )}
-            {cards.isPending && !noCards && <p className="m-0 py-2 text-[15px] text-fg-soft">Loading the checks…</p>}
-            {cards.error && !noCards && <Trouble className="py-2 text-[15px]">{cards.error.message}</Trouble>}
+            {cards.isPending && <p className="m-0 py-2 text-[15px] text-fg-soft">Loading the checks…</p>}
+            {cards.error && <Trouble className="py-2 text-[15px]">{cards.error.message}</Trouble>}
             {cards.data && (
               <div className="flex flex-col gap-2.5">
                 {cards.data.cards.map((card) => (
