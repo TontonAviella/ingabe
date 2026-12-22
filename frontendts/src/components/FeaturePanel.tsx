@@ -47,7 +47,7 @@ export function FeaturePanel({
   return (
     <section
       aria-label="What you tapped"
-      className="absolute bottom-10 left-4 z-[1] flex max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
+      className="absolute bottom-24 left-4 z-[1] flex max-lg:bottom-32 max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
       style={{ fontFamily: PANEL_FONT }}
     >
       <div className="flex items-center justify-between gap-2">

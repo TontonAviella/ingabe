@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { panelOffset } from '@/components/CardAnswer';
 import type { DroneCardAnswer } from '@/hooks/useDroneCards';
 import { showOutline } from '@/lib/showOutline';
+import { smallThingAt } from '@/lib/tappedFeature';
 
 /** The open answer's outlines on the map (drawn by DroneCards). */
 export const ANSWER_SOURCE = 'drone-card-overlay';
@@ -107,6 +108,7 @@ export function useAnswerPlots(
     if (!map || still) return;
     if (onPick) {
       const pick = (e: MapMouseEvent) => {
+        if (smallThingAt(map, e.point)) return; // a photo's dot on the plot was aimed at, not the plot
         const number = map.getLayer(ANSWER_FILL)
           ? map.queryRenderedFeatures(e.point, { layers: [ANSWER_FILL] })[0]?.properties?.number
           : null;
@@ -117,7 +119,9 @@ export function useAnswerPlots(
         map.off('click', pick);
       };
     }
-    const tap = (e: MapLayerMouseEvent) => card([e.lngLat.lng, e.lngLat.lat], e.features?.[0]?.properties?.label);
+    const tap = (e: MapLayerMouseEvent) => {
+      if (!smallThingAt(map, e.point)) card([e.lngLat.lng, e.lngLat.lat], e.features?.[0]?.properties?.label);
+    };
     map.on('click', ANSWER_FILL, tap);
     map.on('click', ANSWER_SPOTS, tap);
     return () => {

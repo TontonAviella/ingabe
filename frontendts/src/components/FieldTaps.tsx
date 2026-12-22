@@ -29,6 +29,7 @@ import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/lan
 import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { showOutline } from '@/lib/showOutline';
+import { smallThingAt } from '@/lib/tappedFeature';
 import type { MapLayer } from '@/lib/types';
 import { CountCheck } from './CountCheck';
 import { FieldFlights } from './FieldFlights';
@@ -42,7 +43,7 @@ import { MyCrop } from './MyCrop';
 // ("this part too" / "not this part"), goes back a step if a correction made it worse, and keeps it. Every outline,
 // area and limit comes from the server; this component draws them and sends taps.
 
-const SOURCE = 'field-taps';
+export const SOURCE = 'field-taps';
 const CHOICE_COLOURS = ['#f5a524', '#38bdf8', '#f472b6'];
 const KEPT_COLOUR = '#ffffff';
 const SELECTED_COLOUR = '#f5a524';
@@ -348,6 +349,7 @@ export function FieldTaps({
   useEffect(() => {
     if (!map || mode !== 'off' || !prepared || doing || paused) return; // while the crop is tapped, a click is a tap
     const onClick = (e: MapMouseEvent) => {
+      if (smallThingAt(map, e.point)) return; // a photo's dot on the field was aimed at, not the field
       const hit = map.queryRenderedFeatures(e.point, { layers: [outlineFill(SOURCE)] }).find((f) => f.properties?.id);
       setSelectedId(hit ? String(hit.properties.id) : null);
     };

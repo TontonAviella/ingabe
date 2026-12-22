@@ -158,7 +158,7 @@ import { panelPadding } from '@/components/CardAnswer';
 import { CloseLookBubbles } from '@/components/CloseLookBubbles';
 import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
-import { FieldTaps, type FieldWork } from '@/components/FieldTaps';
+import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
@@ -169,8 +169,10 @@ import { TowerCards } from '@/components/towers/TowerCards';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import VersionVisualization from '@/components/VersionVisualization';
+import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
+import { outlineFill } from '@/hooks/useOutlines';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
 import { MapButton, WHOLE } from '@/lib/mapButton';
@@ -178,7 +180,7 @@ import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
 import { sageStarters } from '@/lib/sageStarters';
-import { drawnAtZoom } from '@/lib/tappedFeature';
+import { tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
@@ -334,6 +336,8 @@ export default function MapLibreMap({
   const [fieldAtWork, setFieldAtWork] = useState<FieldWork>(null);
   const [movingPlot, setMovingPlot] = useState(false);
   const tappingField = fieldAtWork !== null || movingPlot;
+  const tappingRef = useRef(tappingField);
+  tappingRef.current = tappingField;
   // an answer to a question is drawn on the photo: the close-look bubbles step off it, as while a field is outlined
   const [answerOnPhoto, setAnswerOnPhoto] = useState(false);
   const [offerSlot, setOfferSlot] = useState<HTMLDivElement | null>(null);
@@ -1275,23 +1279,9 @@ export default function MapLibreMap({
     const map = mapRef.current;
     if (!map) return;
 
-    const onClick = (e: any) => {
-      // Use a small bounding box around the click point so that line-only
-      // layers (polygons rendered as outlines without a fill) are still
-      // clickable when the user clicks inside the polygon area.
-      const tolerance = 5;
-      const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
-        [e.point.x - tolerance, e.point.y - tolerance],
-        [e.point.x + tolerance, e.point.y + tolerance],
-      ];
-      const features = drawnAtZoom(map.queryRenderedFeatures(bbox), map.getZoom());
-      // Find the first feature that belongs to one of our layers (L-prefixed IDs)
-      const appFeature = features.find((f) => typeof f.source === 'string' && f.source.startsWith('L') && f.source.length === 12);
-      if (appFeature) {
-        selectFeature(appFeature);
-      } else {
-        selectFeature(null);
-      }
+    const onClick = (e: maplibregl.MapMouseEvent) => {
+      if (tappingRef.current) return; // the tap is for the line being drawn
+      selectFeature(tappedThing(map, e.point, [ANSWER_FILL, outlineFill(FIELDS_SOURCE)]));
     };
 
     map.on('click', onClick);
