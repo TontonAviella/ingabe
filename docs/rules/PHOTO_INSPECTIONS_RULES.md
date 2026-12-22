@@ -137,7 +137,8 @@ flight_yaw, make, model, orientation, position_error_m, placed_by`.
   `close-look-ground/v1`; a look of another method is not shown).
 - Shown (`close_look.ground_note`): the plants Claude names with their stage ("Looks like" with high confidence, "Maybe"
   with less, "Not known" for what it could not name), what it thinks is wrong with them, weeds, damage, and the signs it
-  describes with where, for a person to check. "Claude thinks" is one sentence, the cause of the sign it is surest of
+  describes with where, for a person to check. "Sage thinks" (the one name people know the assistant by; Claude is named where
+  they ask for the look, because the photo goes to it) is one sentence, the cause of the sign it is surest of
   (`close_look.likely_cause`); with low confidence everywhere it says that it is not sure. Measured on 2026-12-22 on 130
   expert-labelled phone photos of bean leaves: right on 64 of the 66 sick leaves where it named a cause, unsure on 21 of
   87, and a cause on 2 of 43 healthy leaves (`docs/evidence/ground_look_cause_2026_12_22/results.md`); the first test, of

@@ -37,8 +37,8 @@ export function GroundLook({ layerId, sha256 }: { layerId: string; sha256: strin
     );
   }
   return (
-    <section aria-label="Claude's close look" className="flex flex-col gap-2 border-t border-line pt-2.5">
-      {note.said.length === 0 && note.signs.length === 0 && <p className="m-0 leading-snug">Claude named nothing it could see here.</p>}
+    <section aria-label="Sage's close look" className="flex flex-col gap-2 border-t border-line pt-2.5">
+      {note.said.length === 0 && note.signs.length === 0 && <p className="m-0 leading-snug">Sage named nothing it could see here.</p>}
       {note.said.map(({ label, text }) => (
         <p key={`${label} ${text}`} className="m-0 leading-snug text-fg-soft">
           <b className="font-semibold text-fg">{label}: </b>
@@ -58,7 +58,7 @@ export function GroundLook({ layerId, sha256 }: { layerId: string; sha256: strin
         </div>
       )}
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
-        Said by Claude, an AI model, for a person to check. Tested on bean leaves only: the disease it named was right 64 times of 66, and
+        Said by an AI model, for a person to check. Tested on bean leaves only: the disease it named was right 64 times of 66, and
         it was not sure of 1 sick leaf in 4.
       </p>
     </section>

@@ -166,7 +166,7 @@ async def test_a_person_asks_for_a_look_at_one_phone_photo_and_sees_what_claude_
     shown = started.json()
     assert shown["state"] == "ready"
     assert shown["note"] == {"said": [{"label": "Looks like", "text": "Common bean. Vegetative."},
-                                      {"label": "Claude thinks", "text": "Angular leaf spot."},
+                                      {"label": "Sage thinks", "text": "Angular leaf spot."},
                                       {"label": "Weeds", "text": "None seen."}, {"label": "Damage", "text": "None seen."}],
                              "signs": ["Small brown spots (the leaf)"]}
     assert "grey growth" not in json.dumps(shown)  # what it would check and what it doubts are kept, not shown

@@ -348,7 +348,7 @@ def test_a_ground_photo_is_asked_about_whole_and_shown_with_what_claude_thinks(m
     assert result["method"] == close_look.GROUND_METHOD
     note = close_look.ground_note(result)
     assert note == {"said": [{"label": "Looks like", "text": "Common bean (Phaseolus vulgaris). Vegetative."},
-                             {"label": "Claude thinks", "text": "Bean rust."},
+                             {"label": "Sage thinks", "text": "Bean rust."},
                              {"label": "Weeds", "text": "None seen."}, {"label": "Damage", "text": "No hail or animal damage."}],
                     "signs": ["Small raised rust-brown spots (upper surface)"]}
     assert "angular" not in str(note) and "spores" not in str(note)  # its checks and doubts are kept, not shown
@@ -422,7 +422,7 @@ def test_a_plant_not_named_and_a_part_with_nothing_said_are_shown_as_that():
     assert close_look.ground_note(said) == {
         "said": [{"label": "Maybe", "text": "Maize."},
                  {"label": "Not known", "text": "1 other kind of plant it could not name."},
-                 {"label": "Claude thinks", "text": close_look.NOT_SURE}], "signs": ["Holes."]}
+                 {"label": "Not sure", "text": "Sage cannot tell what causes the signs it saw."}], "signs": ["Holes."]}
     assert close_look.ground_note({**said, "crops": [], "problems": []}) == {"said": [], "signs": []}
 
 

@@ -673,7 +673,8 @@ list what a person should look at on the ground. Do not count plants. {GROUND_HO
 
 
 _NO_CAUSE = re.compile(r"(?i)^\W*(cannot|can't|could not|unclear|unknown|not sure|none|no cause)\b|^\W*$")
-NOT_SURE = "It is not sure what causes the signs it saw."
+ASSISTANT = "Sage"  # the one name people know the assistant by; that the photo goes to Claude stands where they ask for it
+NOT_SURE = {"label": "Not sure", "text": f"{ASSISTANT} cannot tell what causes the signs it saw."}
 
 
 def likely_cause(result: dict[str, Any]) -> Optional[str]:
@@ -694,7 +695,7 @@ def ground_note(result: dict[str, Any]) -> dict[str, Any]:
     signs = [f"{sign['sign'].strip().rstrip('.')} ({sign['where'].strip().rstrip('.')})" if sign["where"].strip()
              else _sentence(sign["sign"]) for sign in result["problems"] if sign["sign"].strip()]
     if signs:
-        said.append({"label": "Claude thinks", "text": likely_cause(result) or NOT_SURE})
+        said.append({"label": f"{ASSISTANT} thinks", "text": cause} if (cause := likely_cause(result)) else NOT_SURE)
     said += [{"label": label, "text": _sentence(result[part])} for label, part in (("Weeds", "weeds"), ("Damage", "damage"))]
     return {"said": [line for line in said if line["text"]], "signs": signs}
 
