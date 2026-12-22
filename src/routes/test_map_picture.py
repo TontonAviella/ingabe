@@ -20,6 +20,7 @@ from src.dependencies.base_map import get_base_map_provider
 from src.dependencies.session import verify_session_required
 from src.routes.test_field_tap_routes import _admin, _as
 from src.services import map_service
+from src.upload import pmtiles
 from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
 
@@ -229,7 +230,7 @@ async def test_a_database_that_does_not_answer_holds_up_no_picture(farm, monkeyp
         return "test/picture.pmtiles"
 
     monkeypatch.setattr(map_service, "postgis_layer_pmtiles_key", copy)
-    monkeypatch.setattr(map_service, "COPY_WAIT_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(map_service, "COPY_WAIT_SECONDS", 0.05)
     layer = farm["spots"]
     await _change("UPDATE map_layers SET type = 'postgis' WHERE layer_id = $1", layer)
     style = {"sources": {layer: {"type": "vector", "tiles": [f"/api/layer/{layer}/{{z}}/{{x}}/{{y}}.mvt"]}},
@@ -247,17 +248,50 @@ async def test_a_database_that_does_not_answer_holds_up_no_picture(farm, monkeyp
 
 @pytest.mark.anyio
 async def test_a_map_that_cannot_be_drawn_is_tried_once_for_everybody_who_asks_meanwhile(client, farm, monkeypatch):
-    tries = []
+    looked, tries, look = [], [], map_service._kept_picture
+
+    async def looks(*args):
+        kept = await look(*args)
+        looked.append(1)
+        return kept
 
     async def takes_too_long(*args, **kwargs):
         tries.append(1)
-        await asyncio.sleep(0.4)
+        while len(looked) < 3:  # until all three have asked
+            await asyncio.sleep(0.01)
         raise HTTPException(504, "The map took too long to draw. Try again.")
 
+    monkeypatch.setattr(map_service, "_kept_picture", looks)
     monkeypatch.setattr(map_service, "render_map_internal", takes_too_long)
     replies = await asyncio.gather(*(client.get(f"/api/projects/{farm['project']}/social.webp") for _ in range(3)))
     assert [reply.status_code for reply in replies] == [200] * 3  # each has the stand-in
     assert len(tries) == 1
+
+
+def _instead_of(program: str, does: str, folder, monkeypatch) -> None:
+    """Puts a script in the place of a program: it writes its own number into `folder`/pid and does this."""
+    (folder / program).write_text(f"#!/bin/sh\necho $$ > {folder}/pid\n{does}\n")
+    (folder / program).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.anyio
+async def test_a_copy_that_never_comes_is_given_up_so_that_the_next_picture_can_ask_again(farm, monkeypatch, tmp_path):
+    """Every picture waits for the copy that is being made: while a database that never answered was still being read, no other
+    was tried, even once the database worked again."""
+    _instead_of("ogr2ogr", "exec sleep 600", tmp_path, monkeypatch)
+    monkeypatch.setattr(pmtiles, "EXPORT_SECONDS", 1.0)
+    connection = f"CP{RUN_TAG}"
+    await _change("INSERT INTO project_postgres_connections (id, project_id, user_id, connection_uri) "
+                  "VALUES ($1, $2, $3::uuid, 'postgresql://example.invalid/db')", connection, farm["project"], farm["owner"])
+    try:
+        with pytest.raises(RuntimeError, match="did not give"):
+            await asyncio.wait_for(pmtiles.generate_pmtiles_for_postgis_layer(
+                farm["spots"], connection, "SELECT 1", 1, farm["owner"], farm["project"]), 5)
+    finally:
+        await _change("DELETE FROM project_postgres_connections WHERE id = $1", connection)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tmp_path / "pid").read_text()), 0)
 
 
 def _alive(group: int) -> bool:
@@ -271,16 +305,13 @@ def _alive(group: int) -> bool:
 @pytest.mark.anyio
 async def test_a_drawing_that_never_ends_is_stopped_with_all_it_started(monkeypatch, tmp_path):
     """Two are drawn at once: two that never ended would leave every other map without a picture until a restart."""
-    stuck = tmp_path / "xvfb-run"
-    stuck.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/group\nsleep 600\n")
-    stuck.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    _instead_of("xvfb-run", "sleep 600", tmp_path, monkeypatch)
     monkeypatch.setattr(map_service, "DRAWING_SECONDS", 1.0)
     with pytest.raises(HTTPException) as stopped:
         await map_service.render_map_internal("M", "30.1,-1.95,30.11,-1.94", 64, 64, "mbgl", "#ffffff",
                                               {"version": 8, "sources": {}, "layers": []})
     assert stopped.value.status_code == 504
-    group = int((tmp_path / "group").read_text())
+    group = int((tmp_path / "pid").read_text())
     for _ in range(100):
         if not _alive(group):
             return

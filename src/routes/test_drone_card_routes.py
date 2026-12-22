@@ -208,10 +208,10 @@ async def test_there_is_no_close_look_at_a_photo_that_is_no_plain_picture(client
 async def test_a_close_look_that_takes_longer_than_its_lock_is_still_being_taken(monkeypatch):
     """A large photo is asked up to eleven questions, one after the other. When that took longer than the lock of a run that was
     cut off may stand, the answer said the look had failed, beside a button that started a second one."""
-    monkeypatch.setattr(close_look, "LOCK_TTL_S", 1)
+    monkeypatch.setattr(close_look, "LOCK_TTL_S", 2)
     redis, name, answered = get_async_redis(), f"raster:{uuid.uuid4().hex}", asyncio.Event()
     assert await close_look.run_once(redis, name, answered.wait)
-    await asyncio.sleep(1.6)
+    await asyncio.sleep(2.5)
     assert await close_look.running(redis, name)
     answered.set()
     await asyncio.gather(*close_look._tasks)

@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Optional, TypeVar
 
-from redis.exceptions import LockError
+from redis.exceptions import LockError, RedisError
 
 logger = logging.getLogger(__name__)
 
@@ -105,11 +105,17 @@ async def holding(lock: Any, ttl_s: float, what: str) -> AsyncIterator[None]:
             except LockError:
                 logger.warning("%s lost its lock; another worker may take over", what)
                 return
+            except RedisError as e:  # away for a moment: the lock may still be there when it is back
+                logger.warning("%s could not renew its lock, and tries again: %s", what, e)
 
     renewing = asyncio.create_task(renew())
     try:
         yield
     finally:
         renewing.cancel()
-        with contextlib.suppress(LockError):  # it ran out, and is another worker's by now
+        try:
             await lock.release()
+        except LockError:
+            pass  # it ran out, and is another worker's by now
+        except RedisError as e:
+            logger.warning("%s could not release its lock, which runs out by itself: %s", what, e)
