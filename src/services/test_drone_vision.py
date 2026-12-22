@@ -16,6 +16,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 from shapely.ops import transform as reproject
 
+from src._test_anthropic_api import HAIKU, AnthropicApi
 from src.services import drone_plots, drone_vision
 
 X0, Y0, PIXEL_M = 830000, 9810000, 0.5
@@ -194,26 +195,17 @@ def test_kept_surveys_from_before_still_match_and_anthropic_thinking_is_in_the_k
 
 
 async def test_a_look_through_anthropic_asks_for_a_thinking_budget(monkeypatch):
-    sent = {}
-
-    class Completions:
-        async def create(self, **kwargs):
-            sent.update(kwargs)
-            message = type("M", (), {"content": '{"main_crop": "maize"}'})
-            return type("R", (), {"choices": [type("C", (), {"message": message})], "usage": None})
-
-    client = type("Client", (), {"base_url": "https://api.anthropic.com/v1/",
-                                 "chat": type("Chat", (), {"completions": Completions()})})
+    api = AnthropicApi('{"main_crop": "maize"}')
 
     async def no_cache(kind, key, compute):
         return await compute(), False
 
     monkeypatch.delenv("DRONE_VISION_REQUESTS_PER_MINUTE", raising=False)
     monkeypatch.setattr(drone_vision.llm_cache, "answer", no_cache)
-    monkeypatch.setattr(drone_vision.llm_cache, "record", lambda kind, usage, model=None: 0.0)
-    answer, _ = await drone_vision._ask(client, "claude-haiku-5-5", "system", [], {}, "plot_look")
+    answer, _ = await drone_vision._ask(api.client(), HAIKU, "system", [], {}, "plot_look")
     assert answer == {"main_crop": "maize"}
-    assert sent["extra_body"]["thinking"] == {"type": "enabled", "budget_tokens": 8000}
+    (sent,) = api.sent
+    assert sent["thinking"] == {"type": "enabled", "budget_tokens": 8000}
     assert sent["max_tokens"] > 8000 and "reasoning_effort" not in sent
 
 

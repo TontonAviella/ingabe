@@ -4,16 +4,20 @@ storage. The remote sources are replaced; everything between them and the page i
 from __future__ import annotations
 
 import asyncio
+import json
 
 import numpy as np
 import pytest
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 
+from src._test_anthropic_api import AnthropicApi
 from src.dependencies.session import verify_session_required
 from src.routes import drone_card_routes as routes
 from src.routes.test_field_tap_routes import _admin, _as, photo  # noqa: F401  (photo is a fixture)
 from src.services import background_jobs, isdasoil_service, photo_context, place_readings, wapor_service
+from src.services.test_document_pages import _pdf
+from src.services.test_farm_records import SOIL_READING, _claude_reads
 from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
 
@@ -115,3 +119,28 @@ async def test_a_figure_that_could_not_be_read_is_in_the_list_once_its_answer_wa
     assert "about 1.2 mm of water a day" in answer["what"]
     assert (await _said(client, cards))["water"] == "About 1.2 mm a day over the last six weeks, seen from the satellite."
     assert sources["asked"] == ["soil", "water", "water"]
+
+
+@pytest.mark.anyio
+async def test_a_soil_report_added_as_a_pdf_answers_the_question_about_the_soil(client, photo, sources, monkeypatch):  # noqa: F811
+    """From the file a person adds to the words they read; only Claude itself is stood in for."""
+    api = AnthropicApi(json.dumps(SOIL_READING)[:300], "length")
+    _claude_reads(monkeypatch, api)
+    ids = await photo(prepared=False)
+    cards = await _green_photo(ids)
+    _as(ids["owner"])
+
+    async def add():
+        return await client.post(f"/api/layer/{ids['layer']}/records",
+                                 files={"file": ("report.pdf", _pdf("Sample S1 pH 4.9"), "application/pdf")})
+
+    cut = await add()
+    assert (cut.status_code, cut.json()["detail"]) == (
+        400, "This document could not be read to its end. Try again, or add it in smaller parts.")
+    api.text, api.finish_reason = json.dumps(SOIL_READING), "stop"
+    added = await add()
+    assert added.status_code == 200, added.text
+    assert added.json()["soil_samples"] == len(SOIL_READING["soil_samples"])
+    assert (await add()).json()["id"] == added.json()["id"]  # sent twice, it counts once
+    said = (await client.get(f"{cards}/soil")).json()["what"]
+    assert f"has {len(SOIL_READING['soil_samples'])} samples" in said  # the report's own numbers, not the estimate

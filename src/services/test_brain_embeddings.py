@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src._test_anthropic_api import BASE_URL, HAIKU, AnthropicApi
 from src.services import brain_embeddings
 from src.services.brain_service import BrainPageNotFoundError
 
@@ -141,3 +142,54 @@ async def test_a_caller_that_stops_waiting_leaves_two_calls_running_and_starts_n
     await asyncio.sleep(0.3)  # a queued call, were any left, would start now that the running ones end
     assert 0 < running <= 2  # Ollama's two threads at most (the whole shared pool before)
     assert len(started) == running
+
+
+def _claude_rewords(monkeypatch, api):
+    """The rewording of searches wired to `api`, with nothing kept; returns the warnings it logs."""
+    async def nothing_kept(kind, key, compute):
+        return await compute(), False
+
+    warnings: list[str] = []
+    monkeypatch.setenv("BRAIN_QUERY_EXPANSION_MODEL", HAIKU)
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("OPENAI_BASE_URL", BASE_URL)
+    monkeypatch.setattr("openai.AsyncOpenAI", api.client)
+    monkeypatch.setattr(brain_embeddings.llm_cache, "answer", nothing_kept)
+    monkeypatch.setattr(brain_embeddings, "_EXPAND_CACHE", {})
+    monkeypatch.setattr(brain_embeddings, "_auth_failed_at", 0.0)
+    monkeypatch.setattr(brain_embeddings.logger, "warning", lambda message, *args, **_: warnings.append(message))
+    return warnings
+
+
+@pytest.mark.asyncio
+async def test_claude_rewords_a_search(monkeypatch):
+    api = AnthropicApi("maize stand gaps\ndrought and missing maize\npoor emergence after dry weather")
+    warnings = _claude_rewords(monkeypatch, api)
+    assert await brain_embeddings.expand_query("maize gaps after dry spell") == [
+        "maize gaps after dry spell", "maize stand gaps", "drought and missing maize", "poor emergence after dry weather"]
+    assert warnings == [] and len(api.sent) == 1
+    said = api.sent[0]["messages"][0]["content"]
+    assert "farms" in said and "telecom towers" in said  # or "stand count" is reworded for drilling rigs
+
+
+@pytest.mark.asyncio
+async def test_a_search_goes_on_as_typed_when_the_rewording_fails_and_the_log_says_so(monkeypatch):
+    # The refusal of every rewording since 2026-10-10 was logged at debug level only, so nobody saw it.
+    api = AnthropicApi("maize stand", "length")
+    warnings = _claude_rewords(monkeypatch, api)
+    assert await brain_embeddings.expand_query("maize gaps") == ["maize gaps"]
+    assert len(warnings) == 1
+    api.text, api.finish_reason = "maize stand gaps", "stop"  # the failure is not remembered: the next search is reworded
+    assert await brain_embeddings.expand_query("maize gaps") == ["maize gaps", "maize stand gaps"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_does_not_wait_long_for_its_other_wordings(monkeypatch):
+    async def late(kind, key, compute):
+        await asyncio.sleep(1)
+        return {"text": "maize stand gaps"}, False
+
+    warnings = _claude_rewords(monkeypatch, AnthropicApi())
+    monkeypatch.setattr(brain_embeddings.llm_cache, "answer", late)
+    monkeypatch.setattr(brain_embeddings, "EXPAND_LIMIT_S", 0.05)
+    assert await brain_embeddings.expand_query("maize gaps") == ["maize gaps"] and len(warnings) == 1

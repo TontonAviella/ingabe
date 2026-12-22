@@ -6,6 +6,7 @@ model request with the same code instead of a copy that drifts (H2).
 """
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -27,6 +28,7 @@ from src.dependencies.sage_routing import (
     route_chat,
 )
 from src.geoprocessing.dispatch import get_tools
+from src.llm_defaults import accepts_forced_tool_call, supports_strict_tool_schema
 from src.services.brain_embeddings import embed_texts
 from src.services.industry import DEFAULT_INDUSTRY
 from src.services.life_harness import (
@@ -504,6 +506,26 @@ async def guard_tools(
         last_user_text, history, full_tools, k=k, embed=embed, cache=_TOOL_EMBEDDINGS,
     )
     return shortlist.tools + [_KEEP_ANSWER]
+
+
+_ASK_FOR_A_CALL = {"role": "user", "content": (
+    "Answer my last message by calling exactly one of your tools now, and write nothing before the call. "
+    f"If none of them can do what I asked, call {KEEP_ANSWER_TOOL}.")}
+
+
+def guard_request(turn: Mapping[str, Any], tools: list[dict]) -> dict[str, Any]:
+    """The guard's one retry, not streamed: the turn's own request (``turn``) over ``tools`` (guard_tools), with a call
+    forced, or asked for in words where the model refuses a forced one."""
+    model = str(turn.get("model") or "")
+    tools = copy.deepcopy(tools)
+    if not supports_strict_tool_schema(model):
+        for tool in tools:
+            tool.get("function", {}).pop("strict", None)
+    # A request that is not streamed may not carry stream options: Anthropic refuses it (HTTP 400).
+    request = {**{k: v for k, v in turn.items() if k != "stream_options"}, "tools": tools, "stream": False}
+    if accepts_forced_tool_call(model):
+        return {**request, "tool_choice": "required"}
+    return {**request, "tool_choice": "auto", "messages": [*turn["messages"], _ASK_FOR_A_CALL]}
 
 
 def add_tool_call_delta(acc: dict[int, dict], delta: Any) -> None:

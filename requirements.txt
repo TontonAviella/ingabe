@@ -481,6 +481,8 @@ pyparsing==3.3.2
     #   rasterio
 pypdf==6.13.3
     # via mundi-ai
+pypdfium2==5.9.0
+    # via mundi-ai
 pyproj==3.7.2
     # via
     #   geopandas
