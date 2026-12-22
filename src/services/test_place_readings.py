@@ -58,6 +58,25 @@ def test_a_part_that_could_not_be_read_is_not_kept_and_the_other_is(sources):
     assert [asked.split()[0] for asked in sources["asked"]] == ["soil", "water", "water"]
 
 
+def test_an_answer_that_is_opened_keeps_what_it_reads(sources):
+    """The list could say "could not be read. Open this to try again", the answer give the figure, and the list still not
+    have it; each opening asked the source again."""
+    assert place_readings.water(*PLACE, TODAY) == place_readings.Water(1.23, date(2026, 11, 7), date(2026, 12, 17))
+    assert [asked.split()[0] for asked in sources["asked"]] == ["water"]  # the answer about water waits for no soil
+    assert place_readings.soil(*PLACE, TODAY) == sources["soil"]
+    assert place_readings.kept(*PLACE, TODAY).whole and place_readings.refresh(*PLACE, TODAY).whole
+    assert place_readings.soil(*PLACE, TODAY) and place_readings.water(*PLACE, TODAY)
+    assert [asked.split()[0] for asked in sources["asked"]] == ["water", "soil"]
+
+
+def test_a_place_that_cannot_be_kept_is_still_answered_and_the_list_is_told(sources, monkeypatch, tmp_path):
+    (tmp_path / "blocked").write_text("a file where the folder would be")
+    monkeypatch.setattr(place_readings, "_KEEP_DIR", tmp_path / "blocked" / "readings")
+    assert place_readings.water(*PLACE, TODAY).mm_a_day == 1.23
+    with pytest.raises(RuntimeError, match="read and kept"):  # else the list would start this again at every asking
+        place_readings.refresh(*PLACE, TODAY)
+
+
 def test_a_soil_estimate_without_any_figure_is_none(sources):
     sources["soil"] = {"ph": {"label": "Soil pH", "value": None, "error": "timed out"}}
     assert place_readings.read_soil(*PLACE) is None

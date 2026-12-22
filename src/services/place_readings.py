@@ -2,9 +2,9 @@
 (WaPOR, seen from the satellite).
 
 Both are read over the web and are the same for everyone who asks about the place. They are read once, while the photo's
-questions are being listed, and kept on the cache volume: the list can then give the figure itself ("about 1.2 mm a day"),
-and an answer that is opened asks nobody again. Until 2026-12-22 the list could only promise one. What could not be read is
-not kept.
+questions are being listed (refresh), or when an answer is opened before that (soil, water), and kept on the cache volume:
+the list can then give the figure itself ("about 1.2 mm a day"), and nobody is asked again. Until 2026-12-22 the list could
+only promise one. What could not be read is not kept.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -85,18 +86,43 @@ def kept(lon: float, lat: float, today: date) -> Readings:
         return Readings()
 
 
-def refresh(lon: float, lat: float, today: date) -> Readings:
-    """Read what is not kept, or has grown old, and keep it. RuntimeError when a part could not be read (the other part is
-    kept all the same)."""
-    before = kept(lon, lat, today)
-    now = Readings(before.soil or read_soil(lon, lat), before.water or read_water(lon, lat, today))
-    if now != before:
-        path = _path(lon, lat)
+def _keep(lon: float, lat: float, now: Readings) -> None:
+    path = _path(lon, lat)
+    water = now.water and {"mm_a_day": now.water.mm_a_day, "start": now.water.start.isoformat(), "end": now.water.end.isoformat()}
+    half = path.with_suffix(f".{uuid.uuid4().hex[:8]}.part")  # the list and an answer can be keeping one place at once
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        half = path.with_suffix(f".{os.getpid()}.part")
-        water = now.water and {"mm_a_day": now.water.mm_a_day, "start": now.water.start.isoformat(), "end": now.water.end.isoformat()}
         half.write_text(json.dumps({"soil": now.soil, "water": water}))
         half.replace(path)
+    except OSError:  # the figures hold all the same
+        logger.exception("place readings: what was read could not be kept")
+
+
+def _read(lon: float, lat: float, today: date, *, soil: bool = True, water: bool = True) -> Readings:
+    """What is kept, with the parts asked for read now, and kept, when they are not or have grown old."""
+    before = kept(lon, lat, today)
+    now = Readings(before.soil or (read_soil(lon, lat) if soil else None),
+                   before.water or (read_water(lon, lat, today) if water else None))
+    if now != before:
+        _keep(lon, lat, now)
+    return now
+
+
+def soil(lon: float, lat: float, today: date) -> Optional[dict[str, Any]]:
+    """The soil's estimate, kept or read now; None when no figure could be read."""
+    return _read(lon, lat, today, water=False).soil
+
+
+def water(lon: float, lat: float, today: date) -> Optional[Water]:
+    """The water used over the last weeks, kept or read now; None when there is no figure."""
+    return _read(lon, lat, today, soil=False).water
+
+
+def refresh(lon: float, lat: float, today: date) -> Readings:
+    """Read and keep what is not kept or has grown old. RuntimeError when a part is still not there to be given again (the
+    other part is kept all the same)."""
+    _read(lon, lat, today)
+    now = kept(lon, lat, today)
     if not now.whole:
-        raise RuntimeError(f"could not be read: {'soil estimate' if now.soil is None else 'water use'}")
+        raise RuntimeError(f"could not be read and kept: {'soil estimate' if now.soil is None else 'water use'}")
     return now

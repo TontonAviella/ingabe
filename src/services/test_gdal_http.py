@@ -13,8 +13,9 @@ import time
 from collections.abc import Iterator
 
 import pytest
+from rasterio.errors import RasterioIOError
 
-from src.services import sentinel1_service, stac_service, wapor_service
+from src.services import isdasoil_service, sentinel1_service, stac_service, wapor_service
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 SHORT = {**GDAL_HTTP_TIMEOUTS, "GDAL_HTTP_TIMEOUT": "2"}
@@ -57,6 +58,14 @@ def test_a_wapor_point_read_gives_up(silent_server, monkeypatch):
     started = time.monotonic()
     value = wapor_service._read_point(f"{silent_server}/WAPOR-3.L2-AETI-D.2026-09-D1.tif", -1.9, 30.1, 0.1, 0.0)
     assert value is None
+    assert time.monotonic() - started < 20
+
+
+def test_a_soil_point_read_gives_up(silent_server, monkeypatch):
+    monkeypatch.setattr(isdasoil_service, "GDAL_HTTP_TIMEOUTS", SHORT)
+    started = time.monotonic()
+    with pytest.raises(RasterioIOError):
+        isdasoil_service._read_point_from_source(f"{silent_server}/ph.tif", 29.5, -2.2, 1)
     assert time.monotonic() - started < 20
 
 

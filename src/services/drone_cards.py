@@ -1214,7 +1214,7 @@ def _soil_said(ph: Optional[dict[str, Any]]) -> str:
 
 
 def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
-    props = here.readings.soil or place_readings.read_soil(*analysis.centre) or {}
+    props = here.readings.soil or place_readings.soil(*analysis.centre, date.today()) or {}
     facts = []
     for key in place_readings.SOIL:
         entry = props.get(key) or {}
@@ -1241,7 +1241,7 @@ def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
 
 
 def _water(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
-    water = here.readings.water or place_readings.read_water(*analysis.centre, date.today())
+    water = here.readings.water or place_readings.water(*analysis.centre, date.today())
     facts = []
     if water is not None:
         what = (f"Over the last weeks, the crops and soil in this area used about {water.mm_a_day:.1f} mm of water a day "

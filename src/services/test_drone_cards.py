@@ -21,12 +21,19 @@ from src.services import (
     drone_plots,
     drone_vision,
     isdasoil_service,
+    place_readings,
     wapor_service,
 )
 
 PIXEL_M = 0.5
 SIZE = 600  # 300 m x 300 m = 9 ha
 BARE_PX = 120  # 60 m x 60 m = 0.36 ha
+
+
+@pytest.fixture(autouse=True)
+def nothing_read_of_the_place(monkeypatch, tmp_path):
+    """What an answer reads of the soil and the water is kept on disk: each test starts without it."""
+    monkeypatch.setattr(place_readings, "_KEEP_DIR", tmp_path / "readings")
 
 
 @pytest.fixture
@@ -1428,12 +1435,10 @@ def test_no_question_about_water_or_seeds_promises_more_than_its_answer():
     assert all(words.startswith(("How much water", "How many plants")) for words in asked), asked
 
 
-def test_the_soil_estimate_is_said_before_its_figures(photo, monkeypatch):
+def test_the_soil_estimate_is_said_before_its_figures(photo):
     def estimate(ph, low, high):
-        entry = {"label": "pH", "value": ph, "unit": None, "likely_range": (low, high)}
-        monkeypatch.setattr(isdasoil_service, "query_soil_point",
-                            lambda *a, **k: {"status": "success", "properties": {"ph": entry}})
-        return drone_cards.answer_card("soil", _analysis(photo), "farmer", drone_cards.Here())["what"]
+        read = place_readings.Readings({"ph": {"label": "pH", "value": ph, "unit": None, "likely_range": (low, high)}})
+        return drone_cards.answer_card("soil", _analysis(photo), "farmer", drone_cards.Here(readings=read))["what"]
 
     # said to be acid only when the whole likely range lies below the guide
     assert estimate(5.28, 5.11, 5.45).startswith("The soil here is probably acid: pH about 5.3.")
