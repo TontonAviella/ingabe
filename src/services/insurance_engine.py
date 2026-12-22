@@ -1908,29 +1908,29 @@ async def compute_insurance_intelligence(
         try:
             accuracy_result = await compute_insurance_accuracy_safe(conn, district, season)
         except Exception:
-            logger.debug("insurance_accuracy fetch failed", exc_info=True)
+            logger.warning("insurance_accuracy fetch failed", exc_info=True)
             accuracy_result = None
 
         try:
             from src.services.weather_accuracy import detect_dry_spells
             dry_spells_result = await detect_dry_spells(
                 conn, district=district,
-                date_from=planting_date.strftime("%Y-%m-%d"),
-                date_to=today.strftime("%Y-%m-%d"),
+                date_from=planting_date,
+                date_to=today,
             )
         except Exception:
-            logger.debug("dry_spells fetch failed", exc_info=True)
+            logger.warning("dry_spells fetch failed", exc_info=True)
             dry_spells_result = None
 
         try:
             from src.services.weather_accuracy import compute_ndvi_concordance
             ndvi_conc_result = await compute_ndvi_concordance(
                 conn, district=district,
-                date_from=planting_date.strftime("%Y-%m-%d"),
-                date_to=today.strftime("%Y-%m-%d"),
+                date_from=planting_date,
+                date_to=today,
             )
         except Exception:
-            logger.debug("ndvi_concordance fetch failed", exc_info=True)
+            logger.warning("ndvi_concordance fetch failed", exc_info=True)
             ndvi_conc_result = None
 
         try:
@@ -1984,7 +1984,9 @@ async def compute_insurance_intelligence(
     # used to pass the dry-spell trigger whenever the cache was empty.
     max_dry_spell, active_dry_spell = _dry_spells(
         chirps_daily or {}, planting_date, _last_observed_day(chirps_daily or {}, today))
-    if max_dry_spell is None and dry_spells_result and dry_spells_result.get("status") == "success":
+    on_record = (dry_spells_result or {}).get("rain_on_record") or {}
+    if (max_dry_spell is None and dry_spells_result and dry_spells_result.get("status") == "success"
+            and on_record.get("days", 0) >= 0.8 * (today - planting_date).days):  # as _dry_spells: unknown is not dry
         max_dry_spell = dry_spells_result.get("longest_spell_days", 0)
         spells = dry_spells_result.get("dry_spells", [])
         if spells:
@@ -2052,11 +2054,12 @@ async def compute_insurance_intelligence(
 
     # Merge with existing accuracy components if available
     accuracy_components = None
-    if accuracy_result and accuracy_result.get("status") == "success":
+    if accuracy_result:
         binary = (accuracy_result.get("components") or {}).get(
             "binary_accuracy", {}
         ).get("overall_binary", {})
         accuracy_components = {
+            "season": accuracy_result.get("season"),
             "confidence_rating": accuracy_result.get("confidence_rating"),
             "recommendation": accuracy_result.get("recommendation"),
             "pod": binary.get("pod"),
@@ -2157,6 +2160,10 @@ def insurance_page_slug(
     return slug.lower()
 
 
+# The report waits this long for the rated season's CHIRPS days; they are normally kept on disk.
+_RATING_REFERENCE_TIMEOUT_S = 5.0
+
+
 async def compute_insurance_accuracy_safe(
     conn: asyncpg.Connection,
     district: Optional[str],
@@ -2165,9 +2172,10 @@ async def compute_insurance_accuracy_safe(
     """Safe wrapper around existing compute_insurance_accuracy."""
     try:
         from src.services.weather_accuracy import compute_insurance_accuracy
-        return await compute_insurance_accuracy(conn, district=district, season=season)
+        return await compute_insurance_accuracy(
+            conn, district=district, season=season, reference_timeout_s=_RATING_REFERENCE_TIMEOUT_S)
     except Exception:
-        logger.debug("compute_insurance_accuracy failed", exc_info=True)
+        logger.warning("compute_insurance_accuracy failed", exc_info=True)
         return None
 
 def _resolve_location_name(

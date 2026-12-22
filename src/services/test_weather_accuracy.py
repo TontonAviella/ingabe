@@ -6,12 +6,29 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+import uuid
+from datetime import date, datetime, timedelta
 
 import asyncpg
 import pytest
+import pytest_asyncio
 
 from src.database.pool import _build_postgres_url
+from src.services import forecast_fusion
+from src.services.weather_accuracy import (
+    NOT_RATED,
+    RATED,
+    BinaryMetrics,
+    ContinuousMetrics,
+    Season,
+    compute_binary_accuracy,
+    compute_insurance_accuracy,
+    compute_ndvi_concordance,
+    detect_dry_spells,
+    last_completed_season,
+)
+
+RUN_TAG = uuid.uuid4().hex[:8]
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
@@ -22,36 +39,6 @@ pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
 async def _get_conn() -> asyncpg.Connection:
     return await asyncpg.connect(_build_postgres_url())
-
-
-async def _seed_weather(conn, district: str, days: int = 30) -> None:
-    """Insert synthetic daily weather data into weather_daily_cache."""
-    today = date.today()
-    for i in range(days):
-        d = today - timedelta(days=days - i)
-        precip = 8.0 if i % 2 == 0 else 0.5
-        await conn.execute(
-            "INSERT INTO weather_daily_cache "
-            "(district, observation_date, temperature_mean, temperature_max, "
-            "temperature_min, precipitation, solar_radiation) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            district, d, 20.0, 25.0, 15.0, precip, 18.0,
-        )
-
-
-async def _seed_ndvi(conn, admin_name: str, weeks: int = 12) -> None:
-    """Insert synthetic weekly NDVI data into agri_indices_cache."""
-    today = date.today()
-    base_ndvi = 0.55
-    for i in range(weeks):
-        ws = today - timedelta(weeks=weeks - i)
-        ndvi = base_ndvi - (i * 0.01)
-        await conn.execute(
-            "INSERT INTO agri_indices_cache "
-            "(admin_level, admin_name, week_start, ndvi_mean, ndvi_std, valid_pixels) "
-            "VALUES ($1, $2, $3, $4, $5, $6)",
-            "district", admin_name, ws, ndvi, 0.05, 5000,
-        )
 
 
 async def _cleanup(conn, district: str) -> None:
@@ -71,8 +58,6 @@ async def _cleanup(conn, district: str) -> None:
 
 class TestBinaryMetrics:
     def test_perfect_detection(self):
-        from src.services.weather_accuracy import BinaryMetrics
-
         m = BinaryMetrics(hits=10, misses=0, false_alarms=0, correct_neg=10, n_total=20)
         assert m.pod == 1.0
         assert m.far == 0.0
@@ -81,8 +66,6 @@ class TestBinaryMetrics:
         assert m.accuracy_pct == 100.0
 
     def test_no_skill(self):
-        from src.services.weather_accuracy import BinaryMetrics
-
         m = BinaryMetrics(hits=5, misses=5, false_alarms=5, correct_neg=5, n_total=20)
         assert m.pod == 0.5
         assert m.far == 0.5
@@ -91,8 +74,6 @@ class TestBinaryMetrics:
         assert abs(m.hss) < 0.1
 
     def test_empty(self):
-        from src.services.weather_accuracy import BinaryMetrics
-
         m = BinaryMetrics()
         assert m.pod is None
         assert m.far is None
@@ -100,8 +81,6 @@ class TestBinaryMetrics:
         assert m.accuracy_pct is None
 
     def test_serializable(self):
-        from src.services.weather_accuracy import BinaryMetrics
-
         m = BinaryMetrics(hits=3, misses=1, false_alarms=2, correct_neg=4, n_total=10)
         s = json.dumps(m.to_dict())
         assert "pod" in s
@@ -110,8 +89,6 @@ class TestBinaryMetrics:
 
 class TestContinuousMetrics:
     def test_basic(self):
-        from src.services.weather_accuracy import ContinuousMetrics
-
         m = ContinuousMetrics(errors=[1.0, -1.0, 2.0, -2.0])
         assert m.n == 4
         assert m.mae == 1.5
@@ -119,35 +96,29 @@ class TestContinuousMetrics:
         assert m.rmse is not None
 
     def test_empty(self):
-        from src.services.weather_accuracy import ContinuousMetrics
-
         m = ContinuousMetrics()
         assert m.mae is None
         assert m.bias is None
         assert m.rmse is None
 
 
-class TestSeasonDates:
-    def test_season_a(self):
-        from src.services.weather_accuracy import _season_dates
+class TestLastCompletedSeason:
+    @pytest.mark.parametrize("label, today, name", [
+        ("A", date(2026, 12, 22), "Season A 2025/26"),  # A 2026/27 is still running
+        ("A", date(2027, 1, 31), "Season A 2025/26"),
+        ("A", date(2027, 2, 1), "Season A 2026/27"),
+        ("B", date(2026, 12, 22), "Season B 2026"),
+        ("b", date(2026, 6, 30), "Season B 2025"),
+        (None, date(2026, 12, 22), "Season B 2026"),
+        (None, date(2026, 3, 1), "Season A 2025/26"),
+        ("C", date(2026, 12, 22), "Season B 2026"),
+    ])
+    def test_a_running_season_is_never_the_one_rated(self, label, today, name):
+        assert last_completed_season(label, today).name == name
 
-        d_from, d_to = _season_dates("A", 2025)
-        assert d_from == "2025-09-01"
-        assert d_to == "2026-01-31"
-
-    def test_season_b(self):
-        from src.services.weather_accuracy import _season_dates
-
-        d_from, d_to = _season_dates("B", 2025)
-        assert d_from == "2025-02-01"
-        assert d_to == "2025-06-30"
-
-    def test_season_default(self):
-        from src.services.weather_accuracy import _season_dates
-
-        d_from, d_to = _season_dates("X")
-        assert d_from is not None
-        assert d_to is not None
+    def test_dates(self):
+        assert (Season("A", 2025).start, Season("A", 2025).end) == (date(2025, 9, 1), date(2026, 1, 31))
+        assert (Season("B", 2026).start, Season("B", 2026).end) == (date(2026, 2, 1), date(2026, 6, 30))
 
 
 # ---------------------------------------------------------------------------
@@ -184,8 +155,6 @@ class TestDrySpellDetector:
                     district, d, 0.3,
                 )
 
-            from src.services.weather_accuracy import detect_dry_spells
-
             result = await detect_dry_spells(
                 conn,
                 district=district,
@@ -208,8 +177,6 @@ class TestDrySpellDetector:
     async def test_no_data(self):
         conn = await _get_conn()
         try:
-            from src.services.weather_accuracy import detect_dry_spells
-
             result = await detect_dry_spells(
                 conn,
                 district="NonexistentDistrict999",
@@ -219,95 +186,214 @@ class TestDrySpellDetector:
             await conn.close()
 
 
-class TestNDVIConcordance:
-    async def test_concordance_with_synthetic_data(self):
-        """Seed matching weather + NDVI data and verify concordance."""
-        district = "_test_ndvi_concordance"
+    async def test_sage_sends_dates_as_text_and_a_lost_day_is_not_a_dry_one(self):
+        district = f"_test_gap_{RUN_TAG}"
         conn = await _get_conn()
         try:
-            await _cleanup(conn, district)
-            await _seed_weather(conn, district, days=60)
-            await _seed_ndvi(conn, district, weeks=8)
-
-            from src.services.weather_accuracy import compute_ndvi_concordance
-
-            result = await compute_ndvi_concordance(
-                conn,
-                district=district,
-            )
-
-            assert result["status"] in ("success", "insufficient_data")
-
-            if result["status"] == "success":
-                assert result["concordance_score"] is not None
-                assert 0.0 <= result["concordance_score"] <= 1.0
-                assert "interpretation" in result
-
-            json.dumps(result)
+            # Dry on 1-8 and 10-17 March; the 9th was never recorded.
+            await _put_rain(conn, district, {date(2026, 3, d): 0.0 for d in range(1, 18) if d != 9})
+            result = await detect_dry_spells(conn, district=district, date_from="2026-03-01", date_to="2026-03-31")
+            assert result["dry_spells"] == []
+            assert (result["rain_on_record"]["days"], result["rain_on_record"]["days_in_period"]) == (16, 31)
         finally:
             await _cleanup(conn, district)
             await conn.close()
 
 
-class TestComputeBinaryAccuracy:
-    async def test_with_seeded_data(self):
-        """Seed weather data and test binary accuracy computation."""
-        district = "_test_binary_accuracy"
-        conn = await _get_conn()
-        try:
-            await _cleanup(conn, district)
-            await _seed_weather(conn, district, days=30)
+# ---------------------------------------------------------------------------
+# The rating, over Season B 2027 (the first one whose plant readings are all cloud-checked)
+# ---------------------------------------------------------------------------
 
-            from src.services.weather_accuracy import compute_binary_accuracy
+SEASON = Season("B", 2027)
+AFTER = date(2027, 7, 20)
+SEASON_DAYS = [SEASON.start + timedelta(days=i) for i in range((SEASON.end - SEASON.start).days + 1)]
 
-            result = await compute_binary_accuracy(
-                conn,
-                district=district,
-                threshold_mm=5.0,
-            )
 
-            assert result["status"] in ("success", "no_data")
-            assert "n_observations" in result
-            json.dumps(result)
-        finally:
-            await _cleanup(conn, district)
-            await conn.close()
+class _WithCentroid:
+    """The real database, except for the district's place on the map: a made-up district has no outline."""
+
+    def __init__(self, conn, *districts):
+        self.conn, self.districts = conn, districts
+
+    async def fetch(self, sql, *params):
+        if "rwanda_district_boundaries" in sql:
+            return [{"district": name, "lat": -2.0, "lon": 30.0} for name in self.districts]
+        return await self.conn.fetch(sql, *params)
+
+
+async def _put_rain(conn, district, by_day):
+    await conn.executemany(
+        "INSERT INTO weather_daily_cache (district, observation_date, precipitation) VALUES ($1, $2, $3)",
+        [(district, day, mm) for day, mm in by_day.items()],
+    )
+
+
+async def _put_plants(conn, district, by_day, computed_at=None):
+    await conn.executemany(
+        "INSERT INTO agri_indices_cache (admin_level, admin_name, week_start, ndvi_mean, computed_at) VALUES ('district', $1, $2, $3, $4)",
+        [(district, day, ndvi, datetime.combine(computed_at or day + timedelta(days=7), datetime.min.time())) for day, ndvi in by_day.items()],
+    )
+
+
+def _wet_and_dry(day: date) -> float:
+    """Sixteen wet days, then sixteen dry ones, and so on."""
+    return 8.0 if ((day - SEASON.start).days // 16) % 2 == 0 else 0.0
+
+
+def _plants_that_answer() -> dict[date, float]:
+    """A row a day, as the nightly job writes; the picture changes every 8 days and follows the rain of 10 days before."""
+    ndvi, rows = 0.5, {}
+    for i, day in enumerate(SEASON_DAYS):
+        if i and i % 8 == 0:
+            before = [_wet_and_dry(day - timedelta(days=18 - k)) for k in range(8)]
+            ndvi = round(ndvi + (0.03 if sum(before) / 8 >= 5 else -0.03), 3)
+        rows[day] = ndvi
+    return rows
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def place():
+    district = f"_test_rating_{RUN_TAG}_{uuid.uuid4().hex[:6]}"
+    conn = await _get_conn()
+    yield _WithCentroid(conn, district), district
+    await _cleanup(conn, district)
+    await conn.close()
+
+
+@pytest.fixture
+def chirps(monkeypatch):
+    """CHIRPS saw what `rain` says; a day it does not have is None. Nothing goes to the network."""
+    asked = []
+
+    def _set(rain):
+        def fetch(lat, lon, dates, timeout_s=None):
+            asked.append(dates)
+            return {day: rain(date.fromisoformat(day)) for day in dates}, set()
+        monkeypatch.setattr(forecast_fusion, "fetch_chirps_daily", fetch)
+        monkeypatch.setattr(forecast_fusion, "_fetch_observed", lambda *a, **k: pytest.fail("ERA5 is not independent"))
+        return asked
+    return _set
+
+
+LEAD = [SEASON.start - timedelta(days=i) for i in range(1, 11)]
+
+
+async def _rate(conn, district, **more):
+    result = await compute_insurance_accuracy(conn, district=district, season="B", today=AFTER, **more)
+    json.dumps(result)
+    return result
 
 
 class TestInsuranceAccuracy:
-    async def test_full_pipeline(self):
-        """Test compute_insurance_accuracy runs without error."""
-        district = "_test_insurance_accuracy"
-        conn = await _get_conn()
-        try:
-            await _cleanup(conn, district)
-            await _seed_weather(conn, district, days=30)
-            await _seed_ndvi(conn, district, weeks=8)
+    async def test_a_whole_season_with_every_part_is_rated(self, place, chirps):
+        conn, district = place
+        asked = chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
+        await _put_plants(conn.conn, district, _plants_that_answer())
+        result = await _rate(conn, district)
+        assert (result["status"], result["season"], result["confidence_rating"]) == (RATED, "Season B 2027", 100)
+        assert asked == [[day.isoformat() for day in SEASON_DAYS]]  # the season's own days, not the last 150
 
-            from src.services.weather_accuracy import compute_insurance_accuracy
+    async def test_a_month_of_rain_is_not_a_season(self, place, chirps):
+        """22 December 2026: the live table held 31 days, and 100 of 100 was possible."""
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS[-31:]})
+        await _put_plants(conn.conn, district, _plants_that_answer())
+        result = await _rate(conn, district)
+        assert (result["status"], result["confidence_rating"]) == (NOT_RATED, None)
+        assert "rain is on record for 31 of the season's 150 days" in result["recommendation"]
 
-            result = await compute_insurance_accuracy(
-                conn,
-                district=district,
-                threshold_mm=5.0,
-            )
+    async def test_without_plants_there_is_no_rating_but_the_rain_is_still_checked(self, place, chirps):
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in SEASON_DAYS})
+        result = await _rate(conn, district)
+        assert (result["status"], result["confidence_rating"]) == (NOT_RATED, None)
+        assert result["missing"] == ["cloud-checked plant readings cover 0 of the season's 150 days"]
+        assert result["components"]["binary_accuracy"]["overall_binary"]["pod"] == 1.0
 
-            assert result["status"] == "success"
-            assert "confidence_rating" in result
-            assert 0 <= result["confidence_rating"] <= 100
-            assert "recommendation" in result
-            assert "components" in result
+    async def test_plants_seen_for_the_last_weeks_only_do_not_rate_the_season(self, place, chirps):
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
+        await _put_plants(conn.conn, district, {day: v for day, v in _plants_that_answer().items() if day >= date(2027, 4, 15)})
+        result = await _rate(conn, district)
+        assert result["components"]["ndvi_concordance"]["concordance_score"] == 1.0  # enough weeks to score, not to rate
+        assert result["confidence_rating"] is None and "plant readings cover" in result["missing"][0]
 
-            components = result["components"]
-            assert "binary_accuracy" in components
-            assert "dry_spells" in components
-            assert "ndvi_concordance" in components
+    async def test_a_district_without_any_rain_is_not_passed_over(self, place, chirps):
+        conn, district = place
+        chirps(_wet_and_dry)
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
+        await _put_plants(conn.conn, district, _plants_that_answer())
+        result = await _rate(_WithCentroid(conn.conn, district, f"{district}_empty"), district)
+        assert "rain is on record for 0 of the season's 150 days" in result["missing"][0]
 
-            s = json.dumps(result)
-            assert len(s) > 0
-        finally:
-            await _cleanup(conn, district)
-            await conn.close()
+    async def test_chirps_not_read_in_time_gives_no_rating(self, place, chirps):
+        conn, district = place
+        chirps(lambda day: _wet_and_dry(day) if day.month < 4 else None)
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
+        await _put_plants(conn.conn, district, _plants_that_answer())
+        result = await _rate(conn, district)
+        assert result["confidence_rating"] is None
+        assert "CHIRPS" in result["missing"][0] and "59 of the season's 150 days" in result["missing"][0]
+
+
+class TestComputeBinaryAccuracy:
+    async def test_a_miss_is_rain_that_only_chirps_saw_and_a_lost_day_does_not_count(self, place, chirps):
+        conn, district = place
+        days = [date(2026, 3, d) for d in range(1, 6)]
+        chirps(dict(zip(days, [9.0, 9.0, 9.0, 0.0, None])).get)
+        await _put_rain(conn.conn, district, dict(zip(days, [9.0, None, 1.0, 7.0, 9.0])))
+        result = await compute_binary_accuracy(conn, district=district, date_from=days[0], date_to=days[-1])
+        got = result["overall_binary"]
+        assert (got["hits"], got["misses"], got["false_alarms"], got["correct_negatives"]) == (1, 1, 1, 0)
+        assert result["n_observations"] == result["days_compared"] == 3
+        assert result["rain_on_record"]["days"] == 4
+        totals = result["per_district"][district]
+        assert (totals["our_rain_mm"], totals["chirps_rain_mm"]) == (17.0, 18.0)
+
+
+class TestNDVIConcordance:
+    async def _score(self, conn, district):
+        return await compute_ndvi_concordance(conn, district=district, date_from=SEASON.start, date_to=SEASON.end)
+
+    async def test_one_picture_in_eight_rows_is_one_look(self, place):
+        conn, district = place
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
+        await _put_plants(conn.conn, district, _plants_that_answer())
+        result = await self._score(conn, district)
+        assert result["concordance_score"] == 1.0
+        assert result["concordant_events"] + result["cannot_tell_events"] <= len(SEASON_DAYS) // 8
+
+    async def test_weeks_that_cannot_tell_are_not_agreement(self, place):
+        conn, district = place
+        await _put_rain(conn.conn, district, {day: 3.5 for day in LEAD + SEASON_DAYS})  # neither dry nor wet
+        await _put_plants(conn.conn, district, _plants_that_answer())
+        result = await self._score(conn, district)
+        assert (result["status"], result["concordance_score"], result["concordant_events"]) == ("insufficient_data", None, 0)
+        assert result["cannot_tell_events"] > 10
+
+    async def test_rain_that_was_not_recorded_is_not_drought(self, place):
+        conn, district = place
+        await _put_rain(conn.conn, district, {SEASON_DAYS[0]: 8.0})
+        fading = {day: round(0.6 - 0.03 * (i // 8), 3) for i, day in enumerate(SEASON_DAYS)}
+        await _put_plants(conn.conn, district, fading)
+        assert (await self._score(conn, district))["concordance_score"] is None
+
+    async def test_what_somebody_asked_sage_is_not_a_weekly_reading(self, place):
+        conn, district = place
+        await _put_rain(conn.conn, district, {day: _wet_and_dry(day) for day in LEAD + SEASON_DAYS})
+        await _put_plants(conn.conn, district, _plants_that_answer(), computed_at=AFTER)
+        assert (await self._score(conn, district))["days_covered"] == 0
+
+    async def test_readings_from_before_the_cloud_check_are_left_out(self, place):
+        conn, district = place
+        year_before = {day - timedelta(days=365): ndvi for day, ndvi in _plants_that_answer().items()}
+        await _put_plants(conn.conn, district, year_before)
+        result = await compute_ndvi_concordance(conn, district=district, date_from=date(2026, 2, 1), date_to=date(2026, 6, 30))
+        assert (result["status"], result["days_covered"]) == ("insufficient_data", 0)
 
 
 class TestToolsJsonValid:
