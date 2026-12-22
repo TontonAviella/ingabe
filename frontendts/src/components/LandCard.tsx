@@ -1,5 +1,5 @@
 import { ChevronLeft } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Trouble } from '@/components/Trouble';
 import type { LandFacts } from '@/hooks/useFieldTaps';
 import { PLAIN, STRONG } from '@/lib/landButtons';
@@ -91,6 +91,15 @@ export function LandCard({
 }) {
   const inDrawer = useInDrawer();
   const [step, setStep] = useState<'crops' | 'name' | 'off' | null>(null);
+  // A step takes the place of the buttons: whoever works with keys, or hears the page, is taken into it, and back to its
+  // button when it closes.
+  const card = useRef<HTMLDivElement>(null);
+  const was = useRef(step);
+  useEffect(() => {
+    const goTo = step ? `[data-step="${step}"]` : was.current && `[data-opens="${was.current}"]`;
+    was.current = step;
+    if (goTo) card.current?.querySelector<HTMLElement>(goTo)?.focus();
+  }, [step]);
   const [typed, setTyped] = useState('');
   const [question, setQuestion] = useState('');
   const [saving, setSaving] = useState(false);
@@ -110,7 +119,7 @@ export function LandCard({
   };
   const cropsNamed = !!crops?.named.length;
   return (
-    <div className="flex flex-col gap-3">
+    <div ref={card} className="flex flex-col gap-3">
       {onBack && (
         <button
           type="button"
@@ -135,7 +144,7 @@ export function LandCard({
       {step === null && (
         <div className="flex flex-wrap gap-2">
           {onCrops && !!crops?.options.length && (
-            <button type="button" className={PLAIN} onClick={() => go('crops')}>
+            <button type="button" data-opens="crops" className={PLAIN} onClick={() => go('crops')}>
               {cropsNamed ? 'Change the crops' : 'What grows here?'}
             </button>
           )}
@@ -147,6 +156,7 @@ export function LandCard({
           {onName && (
             <button
               type="button"
+              data-opens="name"
               className={PLAIN}
               onClick={() => {
                 setTyped(ownName ?? '');
@@ -157,7 +167,13 @@ export function LandCard({
             </button>
           )}
           {onTakeOff && (
-            <button type="button" className={PLAIN} disabled={saving} onClick={() => (off.sure ? go('off') : save(onTakeOff()))}>
+            <button
+              type="button"
+              data-opens="off"
+              className={PLAIN}
+              disabled={saving}
+              onClick={() => (off.sure ? go('off') : save(onTakeOff()))}
+            >
               {off.button}
             </button>
           )}
@@ -165,7 +181,9 @@ export function LandCard({
       )}
       {step === 'crops' && crops && onCrops && (
         <div className="flex flex-col gap-2">
-          <p className="m-0 text-[13px]">What grows here? Where crops grow mixed, tap the main one first.</p>
+          <p data-step="crops" tabIndex={-1} className="m-0 text-[13px] outline-none">
+            What grows here? Where crops grow mixed, tap the main one first.
+          </p>
           <CropPicker
             where={called}
             options={crops.options}
@@ -186,6 +204,7 @@ export function LandCard({
           }}
         >
           <input
+            data-step="name"
             className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
             placeholder="Your own name for it, e.g. Block A"
             aria-label={`Your own name for ${called}`}
@@ -204,7 +223,9 @@ export function LandCard({
       )}
       {step === 'off' && onTakeOff && off.sure && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="basis-full text-[13px]">{off.sure.ask}</span>
+          <span data-step="off" tabIndex={-1} className="basis-full text-[13px] outline-none">
+            {off.sure.ask}
+          </span>
           <button type="button" className={PLAIN} disabled={saving} onClick={() => save(onTakeOff())}>
             {off.sure.yes}
           </button>

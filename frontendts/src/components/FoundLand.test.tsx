@@ -23,8 +23,12 @@ const box = (lon: number): Ring => [
   [lon, -1.9],
 ];
 
+const closed = (ring: Ring): Ring => [...ring, ring[0]];
+
 interface Plot {
   ring: Ring;
+  /** Its other piece, when a field was drawn across it. */
+  rest?: Ring;
   name?: string;
   crops?: string[];
   field?: number;
@@ -33,10 +37,10 @@ interface Plot {
 
 /** The server's side of it (src/services/plot_corrections.py, drone_cards._field_outlines): the plots as people left them,
  * a field of the reader's own among them, and what was sent. */
-function fakeServer({ ownMap = false } = {}) {
+function fakeServer({ ownMap = false, inPieces = false } = {}) {
   const plots = new Map<number, Plot>([
     [1, { ring: box(30) }],
-    [2, { ring: box(30.2) }],
+    [2, { ring: box(30.2), rest: inPieces ? box(30.6) : undefined }],
     [10_001, { ring: box(30.4), field: 1 }],
   ]);
   const off = new Map<number, Plot>();
@@ -69,7 +73,9 @@ function fakeServer({ ownMap = false } = {}) {
         type: 'FeatureCollection',
         features: [...plots].map(([number, plot]) => ({
           type: 'Feature',
-          geometry: { type: 'Polygon', coordinates: [[...plot.ring, plot.ring[0]]] },
+          geometry: plot.rest
+            ? { type: 'MultiPolygon', coordinates: [[closed(plot.ring)], [closed(plot.rest)]] }
+            : { type: 'Polygon', coordinates: [closed(plot.ring)] },
           properties: { number, area_ha: 0.2, lon: plot.ring[0][0] + 0.05, lat: -1.95, label: `${name(number, plot)} · 0.20 ha` },
         })),
       },
@@ -140,7 +146,7 @@ function fakeServer({ ownMap = false } = {}) {
     if (url.includes('/cards/field_outlines')) return json(outlines());
     if (url.includes('/cards')) return json(deck);
     if (url.endsWith('/field-taps/moved-line'))
-      return json({ area_ha: 0.31, geometry: { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] }, tidied: false });
+      return json({ area_ha: 0.31, geometry: { type: 'Polygon', coordinates: [closed(body.moved)] }, tidied: false });
     const number = Number(url.match(/\/plots\/(\d+)/)?.[1]);
     const plot = plots.get(number) ?? off.get(number);
     if (init?.method && plot) {
@@ -176,12 +182,16 @@ function fakeMap() {
     fn: (fn ?? layer) as (e: unknown) => void,
   });
   const at = (c: [number, number]) => ({ x: c[0] * 1000, y: -c[1] * 1000 });
+  const pieces = ({ geometry }: GeoJSON.Feature) =>
+    geometry.type === 'MultiPolygon' ? geometry.coordinates.map(([ring]) => ring) : [(geometry as GeoJSON.Polygon).coordinates[0]];
   const under = ({ x, y }: { x: number; y: number }) =>
-    (sources['drone-card-overlay']?.features ?? []).filter((f) => {
-      const ring = (f.geometry as GeoJSON.Polygon).coordinates[0].map((c) => at(c as [number, number]));
-      const [xs, ys] = [ring.map((p) => p.x), ring.map((p) => p.y)];
-      return x >= Math.min(...xs) && x <= Math.max(...xs) && y >= Math.min(...ys) && y <= Math.max(...ys);
-    });
+    (sources['drone-card-overlay']?.features ?? []).filter((f) =>
+      pieces(f).some((piece) => {
+        const ring = piece.map((c) => at(c as [number, number]));
+        const [xs, ys] = [ring.map((p) => p.x), ring.map((p) => p.y)];
+        return x >= Math.min(...xs) && x <= Math.max(...xs) && y >= Math.min(...ys) && y <= Math.max(...ys);
+      }),
+    );
   const map = {
     getSource: (id: string) => (id in sources ? { setData: (next: GeoJSON.FeatureCollection) => (sources[id] = next) } : undefined),
     addSource: (id: string, source: { data: GeoJSON.FeatureCollection }) => (sources[id] = source.data),
@@ -195,7 +205,7 @@ function fakeMap() {
     project: (c: [number, number]) => at(c),
     unproject: ([x, y]: [number, number]) => ({ lng: x / 1000, lat: -y / 1000 }),
     queryRenderedFeatures: (point: { x: number; y: number }) => under(point),
-    cameraForBounds: () => ({ center: [30, -2], zoom: 18 }),
+    cameraForBounds: vi.fn((_: [[number, number], [number, number]]) => ({ center: [30, -2], zoom: 18 })),
     easeTo: vi.fn(),
     flyTo: vi.fn(),
     fitBounds: vi.fn(),
@@ -224,6 +234,18 @@ function fakeMap() {
       fire('mousemove', to);
       fire('mouseup', to);
     },
+    /** The box the map was last asked to show whole: west, south, east, north. */
+    shown: () =>
+      map.cameraForBounds.mock.calls
+        .at(-1)?.[0]
+        .flat()
+        .map((edge) => Number(edge.toFixed(6))),
+    /** The west edge of each piece of a plot on the land. */
+    west: (number: number) =>
+      (sources['drone-card-overlay']?.features ?? [])
+        .filter((f) => f.properties?.number === number)
+        .flatMap(pieces)
+        .map((ring) => Math.min(...ring.map((c) => c[0]))),
     /** The plots on the land, by number, and the line being moved. */
     plots: () => (sources['drone-card-overlay']?.features ?? []).map((f) => f.properties?.number),
     line: () => (sources['move-line']?.features.find((f) => f.geometry.type === 'Polygon')?.geometry as GeoJSON.Polygon)?.coordinates[0],
@@ -393,6 +415,46 @@ describe('the plots Ingabe found, in Fields', () => {
     click(await findButton("Use Ingabe's line again"));
     await vi.waitFor(() => expect(byButton("Use Ingabe's line again")).toBeNull());
     expect(server.sent[1]).toEqual(['PATCH /api/layer/L1/plots/2', { line: null }]);
+  });
+
+  it('that a field was drawn across are shown whole, and the line to move is that of the largest piece', async () => {
+    const server = fakeServer({ inPieces: true });
+    const m = fakeMap();
+    mount(<Screen map={m.map} />);
+    click(await findButton(/^Plot 2/));
+    await vi.waitFor(() => expect(m.shown()).toEqual([30.2, -2, 30.7, -1.9])); // both pieces, from the first to the last
+    expect(m.west(2)).toEqual([30.2, 30.6]);
+    m.tap([30.65, -1.95]); // the small piece is Plot 2 as much as the large one
+    await vi.waitFor(() => expect(title()).toBe('Plot 2'));
+
+    click(await findButton('Move its line'));
+    await vi.waitFor(() => expect(byText(/^Plot 2, its largest piece/)).not.toBeNull()); // its size is not the plot's: not said
+    expect(byText('0.20 ha')).toBeNull();
+    expect(m.line()?.map((c) => c[0])).toEqual(closed(box(30.2)).map((c) => c[0]));
+    expect(m.west(2)).toEqual([30.6]); // the other stays on the land
+    m.drag([30.3, -1.95], [30.35, -1.95]);
+    await vi.waitFor(() => expect(byText('0.31 ha')).not.toBeNull());
+    click(await findButton('Keep this line'));
+    await vi.waitFor(() => expect(m.west(2)).toEqual([30.2, 30.6]));
+    expect(server.sent).toHaveLength(1);
+  });
+
+  it('lead whoever works with keys into a step of the card, and back to its button', async () => {
+    fakeServer();
+    const m = fakeMap();
+    mount(<Screen map={m.map} />);
+    click(await findButton(/^Plot 1/));
+    const onIt = () => (document.activeElement as HTMLElement).getAttribute('aria-label') ?? document.activeElement?.textContent;
+    await vi.waitFor(() => expect(title()).toBe('Plot 1'));
+    expect(document.activeElement).toBe(document.body); // a card that opens takes nothing from the list or the map
+    click(await findButton('Name it'));
+    await vi.waitFor(() => expect(onIt()).toBe('Your own name for Plot 1'));
+    click(await findButton('Cancel'));
+    await vi.waitFor(() => expect(onIt()).toBe('Name it'));
+    click(await findButton('What grows here?'));
+    await vi.waitFor(() => expect(onIt()).toMatch(/^What grows here\? Where crops grow mixed/));
+    click(await findButton('Cancel'));
+    await vi.waitFor(() => expect(onIt()).toBe('What grows here?'));
   });
 
   it("step aside for the line of the reader's field, and let its card have the drawer", async () => {

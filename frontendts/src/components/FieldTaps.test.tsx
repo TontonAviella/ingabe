@@ -1,9 +1,11 @@
 import { apiFetch } from '@mundi/ee';
 import type { Map as MLMap } from 'maplibre-gl';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FieldTaps, type FieldWork } from '@/components/FieldTaps';
 import { timing } from '@/components/MyCrop';
 import type { FieldPreparing, FieldTapState, KeptOutline, Tap } from '@/hooks/useFieldTaps';
+import { MayEdit } from '@/lib/mayEdit';
 import type { MapLayer } from '@/lib/types';
 import { byButton, byText, click, findButton, mount, unmountAll } from '@/test/dom';
 
@@ -11,6 +13,7 @@ import { byButton, byText, click, findButton, mount, unmountAll } from '@/test/d
 // src/services/field_taps.py: one tap gives up to three outlines (choices 0, 1, 2); more taps need a pick and give
 // that one outline; a kept outline is computed from the taps and the pick; at most `max_corrections` corrections.
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
+vi.mock('sonner', () => ({ toast: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
 
 const LAYER = 'L1';
@@ -28,8 +31,22 @@ const square = (size: number): GeoJSON.Polygon => ({
   ],
 });
 
+/** Whether the boxes around two lines share land. */
+function meet(a: GeoJSON.Polygon, b: GeoJSON.Polygon) {
+  const [[w, s, e, n], [w2, s2, e2, n2]] = [a, b].map((line) => {
+    const [lons, lats] = [0, 1].map((i) => line.coordinates[0].map((c) => c[i]));
+    return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
+  });
+  return w < e2 && w2 < e && s < n2 && s2 < n;
+}
+
 function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial<FieldTapState> = {}) {
   const kept: KeptOutline[] = [];
+  /** The answer to a line just kept or moved: its field, and the one it was cut at. (The real one cuts the line there.) */
+  const answered = (row: KeptOutline) => {
+    const other = kept.find((k) => k !== row && meet(k.geometry, row.geometry));
+    return json({ ...row, ...(other && { cut_by: other.number }) });
+  };
   const asked: { taps: Tap[]; pick: number | null }[] = [];
   const turnedDown: { taps: Tap[]; pick: number | null; reason: string }[] = [];
   const measured: { first_tap: Tap; was?: GeoJSON.Polygon; moved: [number, number][] }[] = [];
@@ -63,9 +80,17 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
     if (url.endsWith('/moved-line')) {
       measured.push(body);
       // the fake's rules: a line pulled east of longitude 31.5 is refused, as the server refuses one that leaves the
-      // first tap outside; a line with a corner north of latitude -0.75 comes back tidied, as a crossed one does
+      // first tap outside, or no longer touches the field it was; a line with a corner north of latitude -0.75 comes back
+      // tidied, as a crossed one does
       if (body.moved.some((c: [number, number]) => c[0] > 31.5))
-        return json({ detail: 'The outline no longer covers the spot you first tapped. Use Undo last.' }, 422);
+        return json(
+          {
+            detail: body.was
+              ? 'The line no longer touches the field it belongs to. Use Undo last.'
+              : 'The outline no longer covers the spot you first tapped. Use Undo last.',
+          },
+          422,
+        );
       if (body.moved.some((c: [number, number]) => c[1] > -0.75)) return json({ area_ha: 0.33, geometry: square(3), tidied: true });
       return json({ area_ha: 0.42, geometry: { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] }, tidied: false });
     }
@@ -117,16 +142,24 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
     }
     if (url.endsWith('/line') && init?.method === 'PUT') {
       const field = kept.find((k) => url.includes(`/kept/${k.id}/`)) as KeptOutline;
+      // the fake's rule: a line with a corner south of latitude -2.2 lies on another field's land
+      if (body.moved.some((c: [number, number]) => c[1] < -2.2))
+        return json({ detail: "This land is in Field 9 already. Move that field's line first." }, 422);
       field.geometry = { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] };
       Object.assign(field, { area_ha: 0.42, by_hand: true });
-      return json(field);
+      return answered(field);
+    }
+    if (url.includes('/kept/') && init?.method === 'DELETE') {
+      const at = kept.findIndex((k) => url.endsWith(`/kept/${k.id}`));
+      if (at < 0) return json({ detail: 'No such kept outline on this photo' }, 404);
+      return json({ removed: kept.splice(at, 1)[0].id });
     }
     if (url.endsWith('/kept') && init?.method === 'POST') {
       if (body.pick === null && !body.moved) return json({ detail: 'Pick one of the outlines before keeping it.' }, 422);
       const line = body.moved && { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] };
       const row = {
         id: `k${kept.length + 1}`,
-        number: kept.length + 1,
+        number: Math.max(0, ...kept.map((k) => k.number)) + 1,
         centre: [30.5, -1.5],
         ...outlines(body.taps, body.pick).find((o) => o.choice === body.pick),
         ...(body.moved ? { area_ha: 0.42, by_hand: true, moved: body.moved, geometry: line } : {}),
@@ -134,7 +167,7 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
         kept_at: 'now',
       } as KeptOutline;
       kept.push(row);
-      return json(row);
+      return answered(row);
     }
     return json({ detail: 'Not Found' }, 404);
   });
@@ -247,6 +280,7 @@ afterEach(() => {
   timing.askAgainMs = 4000;
   unmountAll();
   fetchMock.mockReset();
+  vi.mocked(toast).mockReset();
 });
 
 describe('outlining a field by tapping it', () => {
@@ -965,20 +999,83 @@ describe('outlining a field by tapping it', () => {
     expect(server.turnedDown).toEqual([]); // nothing had been offered, so nothing was turned down
   });
 
-  it('says why when a field could not be removed', async () => {
+  it('removes a field once the reader says so twice, and says why when it could not be', async () => {
+    const server = fakeServer(true);
+    const field = { centre: [30.5, -1.5] as [number, number], geometry: square(1), area_ha: 0.18, corrections: 0, kept_at: 'then' };
+    server.kept.push({ id: 'a', number: 4, ...field }, { id: 'b', number: 5, ...field });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
+    const remove = async (id: string, name: string) => {
+      m.clickOn(id);
+      await vi.waitFor(() => expect(card()?.name).toBe(name));
+      click(byButton('Remove') as HTMLButtonElement);
+      await vi.waitFor(() => expect(byText(`Remove ${name}? Its number will not be used again.`)).not.toBeNull());
+      click(byButton('Remove') as HTMLButtonElement);
+    };
+    await remove('a', 'Field 4');
+    await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    expect(card()).toBeNull();
+    expect(server.kept.map((k) => k.number)).toEqual([5]);
+
+    const answer = fetchMock.getMockImplementation() as NonNullable<ReturnType<typeof fetchMock.getMockImplementation>>;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (init?.method === 'DELETE') server.kept.length = 0; // someone else took it off a moment ago
+      return answer(input, init);
+    });
+    await remove('b', 'Field 5');
+    await vi.waitFor(() => expect(byText('No such kept outline on this photo')).not.toBeNull());
+    expect(card()?.name).toBe('Field 5'); // still there and still selected
+  });
+
+  it('shows a person who may only look what is known of a field, and no button the server would refuse', async () => {
     const server = fakeServer(true);
     server.kept.push({ id: 'a', number: 4, centre: [30.5, -1.5], geometry: square(1), area_ha: 0.18, corrections: 0, kept_at: 'then' });
     const m = fakeMap();
-    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    mount(
+      <MayEdit.Provider value={false}>
+        <FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} onAskSage={vi.fn()} />
+      </MayEdit.Provider>,
+    );
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
+    expect(byButton('Outline a field')).toBeNull();
     m.clickOn('a');
-    await vi.waitFor(() => expect(card()?.name).toBe('Field 4'));
-    click(byButton('Remove') as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText('Remove Field 4? Its number will not be used again.')).not.toBeNull());
-    // the fake server knows no DELETE route, so it answers 404 "Not Found"
-    click(byButton('Remove') as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText('Not Found')).not.toBeNull());
-    expect(card()?.name).toBe('Field 4'); // the field is still there and still selected
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', Size: '0.18 ha' }));
+    for (const change of ['What grows here?', 'Move its line', 'Name it', 'Remove', 'Ask']) expect(byButton(change)).toBeNull();
+    expect(document.querySelector('input')).toBeNull();
+  });
+
+  it('says where a field ends when the land beyond is another field already', async () => {
+    const server = fakeServer(true);
+    const beside: GeoJSON.Polygon = { type: 'Polygon', coordinates: [square(1).coordinates[0].map(([lon, lat]) => [lon + 1.1, lat])] };
+    const field = { centre: [30.5, -1.5] as [number, number], area_ha: 0.18, corrections: 0, kept_at: 'then' };
+    server.kept.push({ id: 'a', number: 3, geometry: square(1), ...field }, { id: 'b', number: 4, geometry: beside, ...field });
+    const m = fakeMap();
+    mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
+    const move = async (east: number) => {
+      m.clickOn('a');
+      click(await findButton('Move its line'));
+      await vi.waitFor(() => expect(m.lineMoved()).not.toEqual([]));
+      const right = Math.max(...server.kept[0].geometry.coordinates[0].map((c) => c[0]));
+      m.draw([right, -1.5], [east, -1.5]);
+      await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
+      click(byButton('Keep this line') as HTMLButtonElement);
+      await vi.waitFor(() => expect(card()?.Size).toBe('0.42 ha | Line drawn by hand'));
+    };
+    await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
+    await move(31.05);
+    expect(toast).not.toHaveBeenCalled(); // there is nothing to say while each has its own land
+    await move(31.3);
+    expect(toast).toHaveBeenCalledExactlyOnceWith('Field 3 ends where Field 4 begins.');
+
+    // one just outlined ends there too
+    m.clickOn(null);
+    click(await findButton('Outline a field'));
+    await vi.waitFor(() => expect(m.listening()).toBe(true));
+    m.tap(30.1, -1.9);
+    click(await findButton(/^A · /));
+    click(await findButton('Keep'));
+    await vi.waitFor(() => expect(toast).toHaveBeenLastCalledWith('Field 5 ends where Field 3 begins.'));
   });
 
   it('tells the server each time offered outlines are not kept, with the reason', async () => {
@@ -1098,10 +1195,19 @@ describe('outlining a field by tapping it', () => {
     click(byButton('Move its line') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.lineMoved()).not.toEqual([]));
     m.draw([31, -1.5], [31.7, -1.5]);
-    await vi.waitFor(() => expect(byText('The outline no longer covers the spot you first tapped. Use Undo last.')).not.toBeNull());
+    await vi.waitFor(() => expect(byText('The line no longer touches the field it belongs to. Use Undo last.')).not.toBeNull());
     expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(true);
     click(byButton('Undo last') as HTMLButtonElement);
     await vi.waitFor(() => expect(server.measured).toHaveLength(3));
+
+    // and one the server refuses when it is to be kept stays in the reader's hand, to be moved on
+    m.draw([30, -2], [29.9, -2.3]);
+    await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
+    click(byButton('Keep this line') as HTMLButtonElement);
+    await vi.waitFor(() => expect(byText("This land is in Field 9 already. Move that field's line first.")).not.toBeNull());
+    expect(m.lineMoved()).not.toEqual([]);
+    click(byButton('Undo last') as HTMLButtonElement);
+    await vi.waitFor(() => expect(byText(/^This land is in Field 9/)).toBeNull());
 
     m.draw([31, -1.5], [31.2, -1.5]);
     await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));

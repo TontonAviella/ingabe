@@ -28,7 +28,8 @@ export function MoveLine({
   layerId: string;
   name: string;
   outline: GeoJSON.Polygon;
-  areaHa: number;
+  /** null: not known, and said once the line is moved. */
+  areaHa: number | null;
   /** Its size as the card says it; the moved line's is said in the same unit. */
   areaSaid: string;
   centre: [number, number];

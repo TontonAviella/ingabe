@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Fold } from '@/components/Fold';
 import { Trouble } from '@/components/Trouble';
 import {
@@ -75,6 +76,10 @@ const coverText = (field: KeptOutline) =>
 const fieldName = (k: KeptOutline) => (k.name ? `${k.name} · field ${k.number}` : `Field ${k.number}`);
 /** Its size in the server's words, and in the same ones until those are at hand. */
 const sizeOf = (k: KeptOutline) => k.facts?.area_said ?? ha(k.area_ha);
+/** The line on the map is then not quite the one the reader drew: say why. */
+const sayWhereItEnds = ({ number, cut_by }: KeptOutline) => {
+  if (cut_by) toast(`Field ${number} ends where Field ${cut_by} begins.`);
+};
 
 const closed = (ring: Corner[]): GeoJSON.Polygon => ({ type: 'Polygon', coordinates: [[...ring, ring[0]]] });
 
@@ -404,6 +409,21 @@ export function FieldTaps({
     line.start(squareAround(map, tap), null);
   };
 
+  /** Keeps the outline picked (null: none of them, the reader drew it), with its line as they moved it. */
+  const keepIt = (chosen: number | null) => {
+    if (!step) return;
+    keep.mutate(
+      { taps: step.taps, pick: chosen, ...(ring && { moved: ring }) },
+      {
+        onSuccess: (field) => {
+          sayWhereItEnds(field);
+          startAgain('off');
+        },
+        onError: (error) => setProblem(error.message),
+      },
+    );
+  };
+
   const back = () => {
     setProblem(null);
     if (ring) {
@@ -462,7 +482,7 @@ export function FieldTaps({
           areaHa={selected.area_ha}
           areaSaid={sizeOf(selected)}
           centre={selected.centre}
-          onKeep={(moved) => moveLine.mutateAsync({ id: selected.id, moved })}
+          onKeep={(moved) => moveLine.mutateAsync({ id: selected.id, moved }).then(sayWhereItEnds)}
           onClose={() => setDoing(null)}
         />
       )}
@@ -613,13 +633,7 @@ export function FieldTaps({
                   type="button"
                   className={strong}
                   disabled={keep.isPending || !line.canUndo || !ring || ringArea === null}
-                  onClick={() =>
-                    ring &&
-                    keep.mutate(
-                      { taps: step.taps, pick: null, moved: ring },
-                      { onSuccess: () => startAgain('off'), onError: (e) => setProblem(e.message) },
-                    )
-                  }
+                  onClick={() => keepIt(null)}
                 >
                   Keep this line
                 </button>
@@ -650,12 +664,7 @@ export function FieldTaps({
                   type="button"
                   className={strong}
                   disabled={busy || keep.isPending || !picked || (!!ring && ringArea === null)}
-                  onClick={() =>
-                    keep.mutate(
-                      { taps: step.taps, pick, ...(ring ? { moved: ring } : {}) },
-                      { onSuccess: () => startAgain('off'), onError: (e) => setProblem(e.message) },
-                    )
-                  }
+                  onClick={() => keepIt(pick)}
                 >
                   Keep
                 </button>

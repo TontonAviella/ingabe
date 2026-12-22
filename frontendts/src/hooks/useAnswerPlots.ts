@@ -67,7 +67,8 @@ export function useAnswerPlots(
       if (!map || typeof plot?.lon !== 'number' || typeof plot.lat !== 'number') return;
       if (onPick) {
         onPick(number);
-        if (land?.geometry.type === 'Polygon') showOutline(map, land.geometry, [plot.lon, plot.lat]);
+        const outline = land?.geometry;
+        if (outline?.type === 'Polygon' || outline?.type === 'MultiPolygon') showOutline(map, outline, [plot.lon, plot.lat]);
         return;
       }
       map.flyTo({ center: [plot.lon, plot.lat], zoom: Math.max(map.getZoom(), PLOT_ZOOM), offset: panelOffset(), duration: 800 });

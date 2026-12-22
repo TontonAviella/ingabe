@@ -18,17 +18,29 @@ type Row = PlotListData['rows'][number];
 /** The plots that are Ingabe's to show here: the fields among them have their place above, in "Outlined by hand". */
 export const notOwn = (found: DroneCardAnswer | null | undefined): Row[] => (found?.plot_list?.rows ?? []).filter((row) => !row.field_id);
 
+/** A plot's line, for a person to move. A plot that a field was drawn across is in pieces, the largest first: the line is
+ * that one's, and the others stay where they are (plot_corrections._moved keeps them). */
+const lineOf = ({ geometry }: GeoJSON.Feature): GeoJSON.Polygon | null =>
+  geometry.type === 'MultiPolygon'
+    ? { type: 'Polygon', coordinates: geometry.coordinates[0] }
+    : geometry.type === 'Polygon'
+      ? geometry
+      : null;
+const besideItsLine = (plot: GeoJSON.Feature): GeoJSON.Feature[] =>
+  plot.geometry.type === 'MultiPolygon'
+    ? [{ ...plot, geometry: { type: 'MultiPolygon', coordinates: plot.geometry.coordinates.slice(1) } }]
+    : [];
+
 /** The found plots as the land shows them in Fields: without the reader's own fields, which that panel draws itself, and
- * without the plot whose line is being moved. */
+ * without the line that is being moved. */
 export function onLand(found: DroneCardAnswer | null, moving: number | null): DroneCardAnswer | null {
   if (!found?.overlay) return found;
   const shown = new Set(notOwn(found).map((row) => row.number));
-  if (moving !== null) shown.delete(moving);
   const { geojson } = found.overlay;
-  return {
-    ...found,
-    overlay: { ...found.overlay, geojson: { ...geojson, features: geojson.features.filter((f) => shown.has(f.properties?.number)) } },
-  };
+  const features = geojson.features
+    .filter((f) => shown.has(f.properties?.number))
+    .flatMap((f) => (f.properties?.number === moving ? besideItsLine(f) : [f]));
+  return { ...found, overlay: { ...found.overlay, geojson: { ...geojson, features } } };
 }
 
 function TakenOff({ layerId, right }: { layerId: string; right: PutRight }) {
@@ -128,6 +140,8 @@ export function FoundLand({
     );
   const { number } = plot;
   const called = `Plot ${number}`;
+  const line = moving ? lineOf(land) : null;
+  const inPieces = land.geometry.type === 'MultiPolygon';
   // done at a tap and as easily undone, so nothing is asked first
   const takeOff = async ({ href }: PutRight) => {
     await put.mutateAsync({ href, number, off: true });
@@ -137,16 +151,16 @@ export function FoundLand({
   };
   return (
     <section aria-label={plot.name} className="order-first mx-1 flex flex-col text-fg">
-      {moving && land.geometry.type === 'Polygon' ? (
+      {line ? (
         <MoveLine
           map={map}
           layerId={layerId}
-          name={plot.name}
-          outline={land.geometry}
-          areaHa={land.properties?.area_ha}
+          name={inPieces ? `${plot.name}, its largest piece` : plot.name}
+          outline={line}
+          areaHa={inPieces ? null : land.properties?.area_ha}
           areaSaid={plot.value}
           centre={[land.properties?.lon, land.properties?.lat]}
-          onKeep={(line) => put.mutateAsync({ href: right?.href ?? '', number, line })}
+          onKeep={(moved) => put.mutateAsync({ href: right?.href ?? '', number, line: moved })}
           onClose={() => onMoving(false)}
         />
       ) : (

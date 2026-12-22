@@ -31,6 +31,9 @@ export interface KeptOutline {
   corrections: number;
   /** true: the reader moved the line by hand; the area is of their line, not the model's. */
   by_hand?: boolean;
+  /** Only in the answer to a line just kept or moved: the field it was cut at, since no land is in two fields. Missing when
+   * that changed nothing one would see. */
+  cut_by?: number;
   /** The farm's own name for the field ("Block A"), when the reader gave one. Said with the number, never instead. */
   name?: string;
   kept_at: string;
