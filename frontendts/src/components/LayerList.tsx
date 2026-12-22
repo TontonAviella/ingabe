@@ -296,7 +296,7 @@ const LayerList: React.FC<LayerListProps> = ({
                               { padding: 50, animate: true },
                             );
                           } else {
-                            toast.info('This layer has no extent to zoom to.');
+                            toast.info('Ingabe does not know where this layer lies.');
                           }
                         },
                       },
