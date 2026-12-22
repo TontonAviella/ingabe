@@ -110,6 +110,9 @@ async def test_a_layer_taken_off_is_put_back_where_it_was(test_setup, auth_clien
     back = await auth_client.put(f"/api/maps/{removed['dag_child_map_id']}/layer/{layers[0]}", json={})
     assert back.status_code == 200, back.text
     assert await order(removed["dag_child_map_id"]) == as_it_was
+    again = await auth_client.put(f"/api/maps/{removed['dag_child_map_id']}/layer/{layers[0]}", json={})
+    assert again.status_code == 400  # it is on the map already, and stays there once
+    assert await order(removed["dag_child_map_id"]) == as_it_was
 
 
 @pytest.mark.anyio

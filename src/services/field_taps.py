@@ -748,7 +748,7 @@ def _end_where_others_begin(row: dict[str, Any], others: Sequence[dict[str, Any]
     most = max(on, key=lambda number: shared[number])
     left = ground_area.beside(drawn, [fields[number] for number in on])
     if not left or left[0].area < OWN_LAND * drawn.area:
-        raise TapError(f"This land is in Field {most} already. Move that field's line first.")
+        raise TapError(f"This land is in Field {most} already. Move that field's line first, or remove it.")
     cut = ground_area.in_degrees(left[0], lat)
     row.update(geometry=mapping(cut), area_ha=round(ground_area.area_ha(cut), 3))
     row.pop("green_cover", None)  # it was read inside the line as it was drawn; it is read again in the background

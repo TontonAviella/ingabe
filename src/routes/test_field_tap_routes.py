@@ -191,7 +191,7 @@ async def test_a_tap_is_outlined_corrected_kept_and_removed(client, photo, taps_
     drawn = {**_json(_tap(60, 10), pick=0), "moved": square}
     again = await client.post(f"{base}/kept", json=drawn)  # the same land as the one just kept
     assert again.status_code == 422, again.text
-    assert again.json()["detail"] == "This land is in Field 1 already. Move that field's line first."
+    assert again.json()["detail"] == "This land is in Field 1 already. Move that field's line first, or remove it."
     assert (await client.delete(f"{base}/kept/{kept.json()['id']}")).status_code == 200
     by_hand = await client.post(f"{base}/kept", json=drawn)
     assert by_hand.status_code == 200, by_hand.text

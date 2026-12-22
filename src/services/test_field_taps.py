@@ -416,7 +416,7 @@ def test_land_that_is_a_field_already_is_not_kept_twice(monkeypatch):
     s3, _ = _prepared_store(monkeypatch)
     _draw(s3, 50, 0, 20, 20)
     for east, wide in ((50, 20), (52, 10), (51, 20)):  # the same field again, a part of it, nearly the same
-        with pytest.raises(field_taps.TapError, match="This land is in Field 1 already. Move that field's line first."):
+        with pytest.raises(field_taps.TapError, match="This land is in Field 1 already. Move that field's line first, or remove it."):
             _draw(s3, east, 0, wide, 20)
     assert len(asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1"))) == 1
     wide_around = _draw(s3, 40, -10, 40, 40)  # a field around it is the land beside it
@@ -458,7 +458,7 @@ def test_a_line_moved_onto_another_field_is_refused_and_nothing_changes(monkeypa
     west, _east = _draw(s3, 40, 0, 20, 20), _draw(s3, 58, 0, 40, 20)
     before = asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1"))
     onto = [_corner(59.5, 1), _corner(80, 1), _corner(80, 19), _corner(59.5, 19)]
-    with pytest.raises(field_taps.TapError, match="This land is in Field 2 already. Move that field's line first."):
+    with pytest.raises(field_taps.TapError, match="This land is in Field 2 already. Move that field's line first, or remove it."):
         asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", west["id"], onto, "user-2"))
     assert asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1")) == before
 

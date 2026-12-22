@@ -144,7 +144,7 @@ function fakeServer(prepared: boolean, preparing?: FieldPreparing, more: Partial
       const field = kept.find((k) => url.includes(`/kept/${k.id}/`)) as KeptOutline;
       // the fake's rule: a line with a corner south of latitude -2.2 lies on another field's land
       if (body.moved.some((c: [number, number]) => c[1] < -2.2))
-        return json({ detail: "This land is in Field 9 already. Move that field's line first." }, 422);
+        return json({ detail: "This land is in Field 9 already. Move that field's line first, or remove it." }, 422);
       field.geometry = { type: 'Polygon', coordinates: [[...body.moved, body.moved[0]]] };
       Object.assign(field, { area_ha: 0.42, by_hand: true });
       return answered(field);
@@ -1204,7 +1204,7 @@ describe('outlining a field by tapping it', () => {
     m.draw([30, -2], [29.9, -2.3]);
     await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
     click(byButton('Keep this line') as HTMLButtonElement);
-    await vi.waitFor(() => expect(byText("This land is in Field 9 already. Move that field's line first.")).not.toBeNull());
+    await vi.waitFor(() => expect(byText("This land is in Field 9 already. Move that field's line first, or remove it.")).not.toBeNull());
     expect(m.lineMoved()).not.toEqual([]);
     click(byButton('Undo last') as HTMLButtonElement);
     await vi.waitFor(() => expect(byText(/^This land is in Field 9/)).toBeNull());
