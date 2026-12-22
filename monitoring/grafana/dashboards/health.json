@@ -612,7 +612,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "count(changes(ingabe_container_started_at_seconds[1h]) > 2) or vector(0)",
+     "expr": "count(increase(ingabe_container_restart_count[1h]) > 2.5) or vector(0)",
      "instant": true
     }
    ],

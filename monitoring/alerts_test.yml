@@ -285,6 +285,25 @@ tests:
               where: "container mundi-app (the component check loop; COMPONENT_CHECKS, Redis lock component_checks:runner)"
               summary: No component check has run for 30 minutes; the self-tests are blind
 
+  # A quiet hour: 4 maps opened, one hiccup (2026-12-22 14:04 Kigali). Nobody is woken; a second one is an alarm.
+  - interval: 6m
+    input_series:
+      - series: 'frontend_map_events_total{job="mundi-app",event="map_load"}'
+        values: '176 176 176 177 178 179 180 180 180 180 180 180 180'
+      - series: 'frontend_map_events_total{job="mundi-app",event="map_error"}'
+        values: '5 5 5 5 5 5 6 6 6 6 7 7 7'
+    alert_rule_test:
+      - eval_time: 48m
+        alertname: MapsFailingForUsers
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: MapsFailingForUsers
+        exp_alerts:
+          - exp_labels: {area: maps, severity: warning}
+            exp_annotations:
+              where: "MapLibre / deck.gl in the browser: Grafana Components (maps) and Logs; frontendts/src/components/MapLibreMap.tsx"
+              summary: More than 1 in 5 maps opened in the last hour hit a map or 3D error
+
   # Maps in browsers: 10 maps opened in an hour, 4 hit errors; 6 tile errors.
   - interval: 6m
     input_series:
@@ -378,6 +397,31 @@ tests:
         alertname: DiskFullWithin7Days
         exp_alerts: []
 
+  # Deploys are not crashes: three in an hour, each a new container that is first seen before it starts (start time 0) and
+  # whose count of restarts begins at 0 again. The last one's program then keeps stopping: 2 restarts are quiet, 3 are not.
+  - interval: 1m
+    input_series:
+      - series: 'ingabe_container_started_at_seconds{job="docker-vm",name="mundi-app"}'
+        values: '100x4 0 400x9 0 900x9 0 1500 1500 1600 1600 1700 1700 1800x30'
+      - series: 'ingabe_container_restart_count{job="docker-vm",name="mundi-app"}'
+        values: '1x4 0x23 1 1 2 2 3x30'
+      - series: 'ingabe_container_watch_last_run_seconds{job="docker-vm"}'
+        values: '0+60x70'
+    alert_rule_test:
+      - eval_time: 27m
+        alertname: ContainerRestarting
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: ContainerRestarting
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels: {area: containers, severity: warning, job: docker-vm, name: mundi-app}
+            exp_annotations:
+              where: "docker logs mundi-app on the server (Grafana Logs, container mundi-app)"
+              summary: "Container mundi-app stopped by itself and restarted more than twice in the last hour"
+
   # Review cases: Redis stops while its exporter keeps running (only the exact name counts); a container stuck in a
   # restart loop; load 40 on 8 cores; then the watcher stops: the container alarms go quiet and one stale alarm fires.
   - interval: 1m
@@ -386,8 +430,8 @@ tests:
         values: '1x10 0x200'
       - series: 'ingabe_container_running{job="docker-vm",name="mundi-redis-exporter"}'
         values: '1x210'
-      - series: 'ingabe_container_started_at_seconds{job="docker-vm",name="mundi-rasterd"}'
-        values: '100 100 100 200 200 300 300 400 400 400x200'
+      - series: 'ingabe_container_restart_count{job="docker-vm",name="mundi-rasterd"}'
+        values: '0 0 0 1 1 2 2 3 3 3x200'
       - series: 'ingabe_container_watch_last_run_seconds{job="docker-vm"}'
         values: '0+60x120 7200x90'
       - series: 'node_load5{job="docker-vm",instance="node-exporter:9100"}'
@@ -422,7 +466,7 @@ tests:
           - exp_labels: {area: containers, severity: warning, job: docker-vm, name: mundi-rasterd}
             exp_annotations:
               where: "docker logs mundi-rasterd on the server (Grafana Logs, container mundi-rasterd)"
-              summary: "Container mundi-rasterd restarted more than twice in the last hour"
+              summary: "Container mundi-rasterd stopped by itself and restarted more than twice in the last hour"
       - eval_time: 45m
         alertname: CPUOverloaded
         exp_alerts:
