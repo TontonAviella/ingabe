@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from src._test_anthropic_api import BASE_URL, OPUS_5_6, AnthropicApi
 from src.services import close_look
 
 
@@ -81,6 +82,84 @@ def test_a_days_spending_stops_at_the_cap(monkeypatch):
     monkeypatch.setenv("CLOSE_LOOK", "0")
     with pytest.raises(close_look.Unavailable):
         asyncio.run(close_look._ask(_Redis(), "tower_whole", "q", [b"x"], close_look.WHOLE_SCHEMA))
+
+
+def _close_look_asks(monkeypatch, api, model):
+    """Close look wired to `api`, with an empty store of kept answers; returns the store."""
+    kept = {}
+
+    async def load(kind, key):
+        return kept.get(key)
+
+    async def save(kind, key, value):
+        kept[key] = value
+
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setattr(close_look.llm_cache, "_load", load)
+    monkeypatch.setattr(close_look.llm_cache, "_save", save)
+    monkeypatch.setattr(close_look, "_client", lambda: (api.client(), model))
+    return kept
+
+
+def test_an_unfinished_answer_counts_toward_the_days_money_but_is_never_used_or_kept(monkeypatch):
+    api = AnthropicApi('{"worries": [], "regions": []}', "length")  # Opus 5.6: it never fitted the schema
+    kept, redis = _close_look_asks(monkeypatch, api, OPUS_5_6), _Redis()
+
+    def ask():
+        return asyncio.run(close_look._ask(redis, "tower_whole", "q", [photo], close_look.WHOLE_SCHEMA))
+
+    photo = close_look.jpeg(Image.new("RGB", (8, 8)))
+    with pytest.raises(close_look.llm_cache.Unfinished):
+        ask()
+    assert kept == {} and len(api.sent) == 2  # asked once more, and no more than that
+    assert redis.values["spent"] == pytest.approx(2 * 0.006)  # each time 1,000 tokens in at $4 a million, 100 out at $20
+    api.finish_reason = "stop"
+    assert ask() == ask() == {"worries": [], "regions": []}
+    assert len(api.sent) == 3 and len(kept) == 1
+
+
+def test_a_look_goes_on_when_an_unfinished_answer_is_whole_the_second_time(monkeypatch):
+    class FirstTimeUnfinished(AnthropicApi):
+        def _answer(self, request):
+            self.finish_reason = "stop" if self.sent else "length"
+            return super()._answer(request)
+
+    api = FirstTimeUnfinished('{"worries": [], "regions": []}')
+    kept = _close_look_asks(monkeypatch, api, OPUS_5_6)
+    look = asyncio.run(close_look.look_at_photo(_Redis(), Image.new("RGB", (64, 64)), "taken 08:16", [], {}))
+    assert look["worries"] == [] and len(api.sent) == 2 and len(kept) == 1
+
+
+def test_a_model_whose_cost_nobody_can_tell_is_not_asked(monkeypatch):
+    api = AnthropicApi("{}")
+    _close_look_asks(monkeypatch, api, "claude-opus-9")
+    monkeypatch.setenv("OPENAI_BASE_URL", BASE_URL)
+    assert close_look.enabled()
+    monkeypatch.setenv("CLOSE_LOOK_MODEL", "claude-opus-9")
+    assert not close_look.enabled()
+    with pytest.raises(close_look.Unavailable):
+        asyncio.run(close_look._ask(_Redis(), "tower_whole", "q", [b"x"], close_look.WHOLE_SCHEMA))
+    assert api.sent == []
+
+
+def test_a_setting_left_empty_means_the_default(monkeypatch):
+    # docker-compose.yml passes a setting nobody filled in as "".
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    for name in ("CLOSE_LOOK", "CLOSE_LOOK_MODEL", "CLOSE_LOOK_DAILY_USD"):
+        monkeypatch.setenv(name, "")
+    assert close_look.enabled() and close_look.daily_usd() == close_look.DAILY_USD
+    assert close_look._client()[1] == close_look.MODEL
+
+
+@pytest.mark.parametrize("name, value", [
+    ("CLOSE_LOOK", "0"), ("CLOSE_LOOK", "False"), ("CLOSE_LOOK_DAILY_USD", "0"),
+    ("CLOSE_LOOK_DAILY_USD", "2,50"),  # no number: read as $5 before, twice what was meant
+])
+def test_a_setting_that_says_no_or_cannot_be_read_switches_close_looks_off(monkeypatch, name, value):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    assert close_look.enabled()
+    monkeypatch.setenv(name, value)
+    assert not close_look.enabled()
 
 
 def test_a_photos_facts_in_words():

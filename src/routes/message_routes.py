@@ -525,13 +525,13 @@ async def label_conversation_inline(conversation_id: int) -> Optional[str]:
             response = await openai_client.chat.completions.create(
                 model=title_model,
                 messages=title_messages,
-                # Thinking models spend tokens on reasoning before the title: with 20 Luna returned no title at
-                # all; with 150 it used about 70 (CODING_STANDARDS lesson).
-                max_tokens=150,
+                # Thinking models spend tokens on reasoning before the title: Luna gave none with 20 (CODING_STANDARDS
+                # lesson), and Haiku 5.5 and Opus 5.5 have used up to 93. A title cut at the limit is not used.
+                max_tokens=400,
                 extra_body=usage_extra_body(openai_client.base_url),
             )
             llm_cache.record("chat_title", response.usage, title_model)
-            return {"title": response.choices[0].message.content or ""}
+            return {"title": llm_cache.finished_text(response)}
 
         # Chats that start the same way (an Ask Sage question from a card) get their title for free.
         named, _ = await llm_cache.answer("chat_title", llm_cache.key_of(title_model, title_messages), name_it)

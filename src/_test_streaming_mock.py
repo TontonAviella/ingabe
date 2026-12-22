@@ -74,6 +74,8 @@ def _make_stream(content, tool_calls=None):
 
 
 class MockResponse:
+    model = "mock"
+
     def __init__(self, content, tool_calls=None):
         self._content = content
         self._tool_calls = tool_calls
@@ -93,6 +95,7 @@ class MockResponse:
                     content=self._content,
                     tool_calls=self._tool_calls,
                 ),
+                finish_reason="tool_calls" if self._tool_calls else "stop",
             )
         ]
 

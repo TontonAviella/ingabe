@@ -339,7 +339,7 @@ async def _ask(client: AsyncOpenAI, model: str, system: str, content: list[dict[
             response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}},
         )
         cost = llm_cache.record(f"vision_{name}", response.usage, model)
-        return {"answer": json.loads(response.choices[0].message.content or ""), "cost": cost}
+        return {"answer": llm_cache.finished_json(response), "cost": cost}
 
     # The same pictures with the same instructions (a survey run again, plots found again) cost nothing.
     kept, reused = await llm_cache.answer("vision", llm_cache.key_of(model, EFFORT, *_how(client.base_url), system, content, schema), look)

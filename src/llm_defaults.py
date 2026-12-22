@@ -76,6 +76,7 @@ MODEL_NAMES = {
     "claude-haiku-5-5": "Claude Haiku 5.5",
     "claude-sonnet-5-5": "Claude Sonnet 5.5",
     "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-opus-5-6": "Claude Opus 5.6",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
     "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
     "nemotron-3-super-120b-a12b:free": "Nemotron 3 Super",
@@ -104,6 +105,19 @@ def supports_strict_tool_schema(model: str | None) -> bool:
     if model_name.startswith("ollama:"):
         return True
     return "gemma" in model_name or "nemotron" in model_name
+
+
+# Claude models that refuse a request forcing a tool call ("tool_choice: type "tool" and "any" are not supported for
+# this model", HTTP 400): Anthropic's list, seen on Opus 5.5 and 5.6 on 2026-12-22. They are asked for a call in words.
+_NO_FORCED_TOOL_CALL = (
+    "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6",
+    "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
+)
+
+
+def accepts_forced_tool_call(model: str | None) -> bool:
+    """Whether a request to this model may force a tool call (tool_choice "required", or one tool by name)."""
+    return model_base(model, _NO_FORCED_TOOL_CALL) is None
 
 
 def usage_extra_body(base_url: Any) -> dict[str, Any]:

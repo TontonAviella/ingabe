@@ -14,7 +14,6 @@ typed are never shown to anyone else and are dropped after RAW_DAYS; the counts 
 
 from __future__ import annotations
 
-import json
 import logging
 import random
 import re
@@ -109,7 +108,7 @@ async def _read(industry: str, question: str, cards: dict[str, str], learned: di
                                                                     "schema": _SCHEMA}},
         )
         llm_cache.record("asked_question", response.usage, model)
-        return json.loads(response.choices[0].message.content or "{}")
+        return llm_cache.finished_json(response)
 
     reading, _ = await llm_cache.answer("asked_question", llm_cache.key_of(model, system, shown, _SCHEMA), ask)
     return reading
