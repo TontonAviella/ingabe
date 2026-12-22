@@ -31,6 +31,8 @@ from src.services.insurance_engine import (
     _season_ndvi_anomaly,
     _flatten_coords,
     _generate_recommendation,
+    _LIMIT_WORDS,
+    _limits_note,
     _load_triggers,
     _resolve_location_name,
     _season_to_date_spi,
@@ -2128,6 +2130,57 @@ class TestNothingChecked:
         """One that has none is a fault in the code: it took the last one, "payout conditions likely met"."""
         with pytest.raises(ValueError, match="UNKNOWN"):
             _generate_recommendation("UNKNOWN", "flowering", [])
+
+
+# ---------------------------------------------------------------------------
+# A report that could check only some of the limits (2026-12-22: "progressing normally. No intervention needed" on 2 of 6)
+# ---------------------------------------------------------------------------
+
+class TestPartlyChecked:
+    """The rain arrived; greenness and the water used by the plants did not. Radar never does: Ingabe has no source for it."""
+    RAIN = {day: 6.0 for day in TestNothingChecked.RAIN}  # as much as usual there: no limit is crossed
+    ALL_BUT_RADAR = [t for t in _SIX_LIMITS if t["signal"] not in ("ndvi_z_score", "et_anomaly")]
+    NOTE = ("Checked: 3 of the 6 drought limits that apply by now. Not checked: how green the plants are and water used by the plants"
+            " (no measurement yet); plant cover seen by radar (Ingabe does not measure it).")
+
+    def _report(self, **asked):
+        return TestNothingChecked()._report(**{"limits": _SIX_LIMITS, "crop": "maize", "chirps": self.RAIN, **asked})
+
+    @pytest.mark.parametrize("audience", ["farmer", "insurance", "agronomist"])
+    def test_every_reader_is_told_what_was_not_checked_and_nobody_that_all_is_well(self, audience):
+        report = self._report(audience=audience)["report"]
+        assert self.NOTE in report and "NO LIMIT CROSSED, BUT NOT ALL CHECKED" in report
+        assert not [word for word in ("safe", "normally", "no intervention", "partly_checked") if word in report.lower()]
+
+    def test_the_facts_name_them_too(self):
+        data = self._report()["data"]
+        assert data["overall_status"] == "PARTLY_CHECKED" and data["triggers_total"] == 3
+        assert data["limits_not_checked"] == ["how green the plants are", "water used by the plants", "plant cover seen by radar"]
+        assert data["recommendation"] == f"No drought limit was crossed, but not all of them could be checked. {self.NOTE}"
+
+    @pytest.mark.parametrize("audience", ["farmer", "insurance", "agronomist"])
+    def test_when_only_radar_is_missing_the_rating_stands_and_says_so(self, audience):
+        result = self._report(limits=self.ALL_BUT_RADAR, audience=audience)
+        assert result["data"]["overall_status"] == "SAFE"
+        assert "Checked: 3 of the 4" in result["report"] and "plant cover seen by radar (Ingabe does not measure it)" in result["report"]
+
+    def test_when_all_were_checked_nothing_is_added(self):
+        result = self._report(limits=[t for t in self.ALL_BUT_RADAR if t["signal"] != "sar_backscatter"])
+        assert result["data"]["limits_not_checked"] == [] and "hecked" not in result["report"]
+        assert result["data"]["recommendation"].endswith("progressing normally. No intervention needed.")
+
+    @pytest.mark.parametrize("audience", ["farmer", "insurance", "agronomist"])
+    def test_a_crossed_limit_is_told_with_what_was_not_checked(self, audience):
+        result = self._report(chirps={day: 0.2 for day in self.RAIN}, audience=audience)
+        assert result["data"]["overall_status"] not in ("SAFE", "PARTLY_CHECKED") and self.NOTE in result["report"]
+
+    def test_a_limit_of_one_stage_names_the_stage(self):
+        flowering = {**_SIX_LIMITS[0], "phase": "grain_fill"}
+        assert _limits_note([flowering, _SIX_LIMITS[1]], [flowering]) == (
+            "Checked: 1 of the 2 drought limits that apply by now. Not checked: total rain in the grain fill stage (no measurement yet).")
+
+    def test_every_limit_in_the_table_has_its_words(self):
+        assert {t["signal"] for t in _SIX_LIMITS} | {"soil_moisture"} == set(_LIMIT_WORDS)
 
 
 # ---------------------------------------------------------------------------
