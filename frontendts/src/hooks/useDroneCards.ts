@@ -195,6 +195,7 @@ export function useDroneCardAnswer(layerId: string | null, cardId: string | null
 export function useAddFarmRecord(layerId: string | null) {
   const queryClient = useQueryClient();
   return useMutation<FarmRecordResult, ServerError, { href: string; file: File }>({
+    retry: false, // read once per click: a refused document is refused again, a second reading costs money or adds it twice
     mutationFn: async ({ href, file }) => {
       const body = new FormData();
       body.append('file', file);

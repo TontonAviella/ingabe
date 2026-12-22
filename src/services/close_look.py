@@ -37,13 +37,13 @@ import numpy as np
 from openai import AsyncOpenAI
 from PIL import Image, ImageDraw, ImageFont
 
-from src.llm_defaults import model_name, resolve_chat_endpoint, thinking_kwargs
+from src.llm_defaults import ChatEndpoint, model_name, resolve_chat_endpoint, thinking_kwargs
 from src.services import background_jobs, llm_cache, part_outlines, stored_files
 
 logger = logging.getLogger(__name__)
 
 METHOD = "close-look/v1"  # changes when the questions do: answers of another method are not reused
-MODEL = "claude-opus-5-5"  # override with CLOSE_LOOK_MODEL
+MODEL = "claude-opus-5-5"  # override with CLOSE_LOOK_MODEL (an empty setting is this default)
 EFFORT = "medium"
 SEND_PX = 1568  # long side of every picture sent
 MAX_REGIONS = 4
@@ -77,33 +77,37 @@ class OverBudget(RuntimeError):
 
 
 class Unavailable(RuntimeError):
-    """Close looks are switched off, or have no key here."""
+    """Close looks are off here (`enabled`)."""
 
 
 def enabled() -> bool:
-    return os.environ.get("CLOSE_LOOK", "1").strip() != "0" and bool(os.environ.get("OPENAI_API_KEY", "").strip())
+    """Switched on, with a key, money for the day, and a model whose cost can be told: a call nobody can price counts
+    as $0, and the day's limit would never stop it."""
+    return (os.environ.get("CLOSE_LOOK", "1").strip().lower() not in {"0", "false", "no", "off"} and daily_usd() > 0
+            and bool(os.environ.get("OPENAI_API_KEY", "").strip()) and llm_cache.cost_known(_endpoint()))
 
 
 def daily_usd() -> float:
+    """The most that close looks may cost in a day; 0 where the setting is no number ("2,50"): a slip never costs more."""
     try:
         return max(0.0, float(os.environ.get("CLOSE_LOOK_DAILY_USD") or DAILY_USD))
     except ValueError:
-        return DAILY_USD
+        return 0.0
 
 
-def _model() -> str:
-    return os.environ.get("CLOSE_LOOK_MODEL", MODEL)
+def _endpoint() -> ChatEndpoint:
+    return resolve_chat_endpoint(os.environ.get("CLOSE_LOOK_MODEL") or MODEL, api_key=os.environ.get("OPENAI_API_KEY"),
+                                 base_url=os.environ.get("OPENAI_BASE_URL"),
+                                 ollama_base_url=os.environ.get("OLLAMA_BASE_URL"))
 
 
 def looked_by() -> str:
     """The model as a reader is told of it: its maker's name for the family ("Claude"), not the version."""
-    return model_name(_model()).split()[0]
+    return model_name(_endpoint().model).split()[0]
 
 
 def _client() -> tuple[AsyncOpenAI, str]:
-    endpoint = resolve_chat_endpoint(_model(), api_key=os.environ.get("OPENAI_API_KEY"),
-                                     base_url=os.environ.get("OPENAI_BASE_URL"),
-                                     ollama_base_url=os.environ.get("OLLAMA_BASE_URL"))
+    endpoint = _endpoint()
     return AsyncOpenAI(base_url=endpoint.base_url, api_key=endpoint.api_key), endpoint.model
 
 
@@ -128,7 +132,7 @@ async def spent_today(redis: Any) -> float:
 async def _ask(redis: Any, name: str, prompt: str, pictures: Sequence[bytes], schema: dict[str, Any]) -> dict[str, Any]:
     """One question, answered once per pictures and words (llm_cache); refused when today's budget is spent."""
     if not enabled():
-        raise Unavailable("Close looks are switched off on this server")
+        raise Unavailable("Close looks are off here: the switch, the key, the day's money or the model's price")
     client, model = _client()
     content: list[dict[str, Any]] = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,"
                                                                           + base64.b64encode(p).decode()}}
@@ -144,9 +148,14 @@ async def _ask(redis: Any, name: str, prompt: str, pictures: Sequence[bytes], sc
         cost = llm_cache.record(f"close_look_{name}", response.usage, model)
         await redis.incrbyfloat(_budget_key(), cost)
         await redis.expire(_budget_key(), 3 * 86400)
-        return {"answer": json.loads(response.choices[0].message.content or "{}"), "cost": cost}
+        return {"answer": llm_cache.finished_json(response), "cost": cost}
 
-    kept, _ = await llm_cache.answer("close_look", llm_cache.key_of(model, METHOD, EFFORT, prompt, *pictures, schema), look)
+    key = llm_cache.key_of(model, METHOD, EFFORT, prompt, *pictures, schema)
+    try:
+        kept, _ = await llm_cache.answer("close_look", key, look)
+    except llm_cache.Unfinished as e:  # asked once more, which can succeed; a look stopped here shows a person nothing
+        logger.warning("close look: %s is asked again: %s", name, e)
+        kept, _ = await llm_cache.answer("close_look", key, look)
     return kept["answer"]
 
 

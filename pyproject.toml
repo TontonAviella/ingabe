@@ -44,6 +44,7 @@ dependencies = [
     "pyarrow==23.0.1",
     "pyogrio==0.12.1",
     "pypdf==6.13.3",
+    "pypdfium2==5.9.0",
     "pyproj==3.7.2",
     "pystac-client==0.7.7",
     "psycopg2-binary==2.9.9",

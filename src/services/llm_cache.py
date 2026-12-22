@@ -4,7 +4,8 @@ every call costs.
 Two savings, both measured on GPT-6 Luna through OpenRouter (2026-10-07):
 - Answers kept: a call whose answer depends only on its input (a plot's pictures, a document, a chat title,
   search variants of a query) is stored under a hash of the model and the whole input; the same input again
-  returns the stored answer at no cost. Kept in object storage: llm_cache/v1/<kind>/<sha>.json.
+  returns the stored answer at no cost. Kept in object storage: llm_cache/v1/<kind>/<sha>.json. Only an answer the
+  model finished is kept (`finished_text`, `finished_json`): anything else would come back for that input for good.
 - The provider's prompt cache: a prompt whose start repeats an earlier one is served from OpenRouter's cache
   at about a tenth of the input price (3,232 cached tokens cost $0.000036 against $0.00041). Writing the
   cache costs 25% more than plain input, once. Callers put the fixed text first and the changing parts
@@ -22,20 +23,21 @@ import logging
 from dataclasses import asdict, dataclass
 from typing import Any, Awaitable, Callable, Optional
 
-from src.llm_defaults import model_base
+from src.llm_defaults import ChatEndpoint, model_base, usage_extra_body
 from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
 
 _STORE_PREFIX = "llm_cache/v1"
 
-# USD per million tokens (input, output), from Anthropic's price list (2026-10). Haiku 5.5 charges more once a
+# USD per million tokens (input, output), from Anthropic's price list (2026-12). Haiku 5.5 charges more once a
 # prompt passes 100k tokens. Used only when the provider sends no cost of its own.
 _LONG_PROMPT_TOKENS = 100_000
 _PRICES_PER_MILLION: dict[str, tuple[tuple[float, float], Optional[tuple[float, float]]]] = {
     "claude-haiku-5-5": ((0.10, 0.50), (0.50, 2.50)),
     "claude-sonnet-5-5": ((2.0, 10.0), None),
     "claude-opus-5-5": ((4.0, 20.0), None),
+    "claude-opus-5-6": ((4.0, 20.0), None),
 }
 
 
@@ -77,6 +79,13 @@ def price(model: Optional[str], prompt_tokens: int, output_tokens: int) -> Optio
     return (prompt_tokens * per_input + output_tokens * per_output) / 1_000_000
 
 
+def cost_known(endpoint: ChatEndpoint) -> bool:
+    """Whether `record` can tell what a call to this model costs: it runs on our own machine, its provider says, or its
+    price is listed here. A spending limit can only stop calls whose cost is known."""
+    return (endpoint.is_local_ollama or bool(usage_extra_body(endpoint.base_url))
+            or price(endpoint.model, 1, 1) is not None)
+
+
 def record(kind: str, usage: Any, model: Optional[str] = None) -> float:
     """Count one call's usage under `kind` and log it; returns its cost in USD. The provider's own cost wins; without
     it the cost is priced from the tokens (`price`). A call nobody can price counts as unpriced and returns 0."""
@@ -100,6 +109,42 @@ def record(kind: str, usage: Any, model: Optional[str] = None) -> float:
     logger.info("llm %s: $%.5f, prompt %d tokens (%d from the provider's cache), output %d", kind, cost, prompt, cached,
                 output)
     return cost
+
+
+class Unfinished(RuntimeError):
+    """The model did not finish its answer. The call is paid for; its answer is not used and not kept."""
+
+
+def finished_text(response: Any) -> str:
+    """The text of a chat answer the model finished; anything less raises `Unfinished`: an answer cut at max_tokens,
+    refused or empty, and one that never took the shape asked for, which Claude 5.6 and later end like a cut one
+    ("length") even when it reads as whole."""
+    choice = response.choices[0]
+    text = choice.message.content or ""
+    if choice.finish_reason != "stop" or not text.strip():
+        raise Unfinished(f"{response.model} did not finish its answer ({choice.finish_reason}, {len(text)} characters)")
+    return text
+
+
+def finished_json(response: Any) -> dict[str, Any]:
+    """`finished_text`, read as the JSON object that was asked for."""
+    text = finished_text(response)
+    try:
+        read = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise Unfinished(f"{response.model} answered with something that is not JSON ({e})") from e
+    if not isinstance(read, dict):
+        raise Unfinished(f"{response.model} answered with a JSON {type(read).__name__}, not an object")
+    return read
+
+
+def finished_calls(response: Any) -> list[Any]:
+    """The tool calls of a chat answer the model finished, none when it answered in words. One cut at max_tokens raises
+    `Unfinished`: its last call is half-written."""
+    choice = response.choices[0]
+    if choice.finish_reason not in ("tool_calls", "stop"):
+        raise Unfinished(f"{response.model} did not finish its tool calls ({choice.finish_reason})")
+    return list(choice.message.tool_calls or [])
 
 
 def spent() -> dict[str, dict[str, Any]]:
@@ -136,6 +181,11 @@ async def _save(kind: str, key: str, value: dict[str, Any]) -> None:
                         Body=json.dumps(value).encode(), ContentType="application/json")
 
 
+def _holds_nothing(kept: Any) -> bool:
+    """Whether what is kept is no answer: until 2026-12-22 one that the model did not give was kept like any other."""
+    return not isinstance(kept, dict) or kept in ({}, {"text": ""}, {"title": ""}) or kept.get("answer") == {}
+
+
 async def answer(kind: str, key: str, compute: Callable[[], Awaitable[dict[str, Any]]]) -> tuple[dict[str, Any], bool]:
     """(the kept answer for `key`, True), or (`compute()`'s answer, kept for next time, False). Storage trouble
     never blocks the call: the answer is then computed (and paid for) as if nothing were kept."""
@@ -144,7 +194,7 @@ async def answer(kind: str, key: str, compute: Callable[[], Awaitable[dict[str, 
     except Exception:
         logger.warning("llm cache read failed for %s", kind, exc_info=True)
         kept = None
-    if kept is not None:
+    if kept is not None and not _holds_nothing(kept):
         _spent.setdefault(kind, Spend()).kept += 1
         return kept, True
     value = await compute()

@@ -19,6 +19,7 @@ from src.dependencies.session import ServiceUserContext, verify_session_required
 from src.services import (
     count_check,
     drone_plots,
+    farm_records,
     field_checks,
     field_flights,
     field_prepare,
@@ -90,9 +91,11 @@ async def photo():
             await conn.execute("DELETE FROM map_layers WHERE layer_id = $1", ids["layer"])
             await conn.execute("DELETE FROM user_mundiai_maps WHERE id = $1", ids["map"])
             await conn.execute("DELETE FROM user_mundiai_projects WHERE id = $1", ids["project"])
-            for item in store.list_objects_v2(Bucket=bucket, Prefix=_store_folder(ids["key"]) + "/").get("Contents", []):
-                store.delete_object(Bucket=bucket, Key=item["Key"])
-            # the next test's photo has the same key: neither this one's file nor what was read in it may be its own
+            # the next test's photo has the same key and its project the same id: neither this one's file, nor what was read
+            # in it, nor its farm's documents may be its own
+            for folder in (_store_folder(ids["key"]), f"{farm_records._STORE_PREFIX}/{ids['project']}"):
+                for item in store.list_objects_v2(Bucket=bucket, Prefix=folder + "/").get("Contents", []):
+                    store.delete_object(Bucket=bucket, Key=item["Key"])
             for key in (ids["key"], field_flights.file_day_key(ids["key"])):
                 store.delete_object(Bucket=bucket, Key=key)
     finally:
@@ -491,8 +494,6 @@ async def test_a_count_is_checked_square_by_square_by_people_who_may_edit(client
 
 @pytest.mark.anyio
 async def test_a_document_row_is_linked_to_a_field_by_a_person_never_by_its_number(client, photo, taps_on, monkeypatch):
-    from src.services import farm_records
-
     ids = await photo()
     base = f"/api/layer/{ids['layer']}/field-taps"
     _as(ids["owner"])
@@ -530,8 +531,6 @@ async def test_a_document_row_is_linked_to_a_field_by_a_person_never_by_its_numb
 
 @pytest.mark.anyio
 async def test_a_field_is_given_the_farms_own_name_and_keeps_its_number(client, photo, taps_on, monkeypatch):
-    from src.services import farm_records
-
     ids = await photo()
     base = f"/api/layer/{ids['layer']}/field-taps"
     _as(ids["owner"])
@@ -603,7 +602,7 @@ async def test_an_uploaded_document_is_removed_for_good_with_its_links(client, p
     from fastapi import HTTPException
 
     from src.routes import drone_card_routes
-    from src.services import farm_records, record_links
+    from src.services import record_links
     from src.utils import get_async_s3_client
 
     async def fake_read(content, filename, content_type):

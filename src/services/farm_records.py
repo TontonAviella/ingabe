@@ -1,7 +1,7 @@
 """A farm's own records, read from the documents it already has: soil lab reports and harvest records.
 
-A reader adds a PDF, a photo of a page or a spreadsheet; the vision model (GPT-6 Luna, like the plot
-looks in drone_vision.py) reads it into fixed fields, and the soil and farm-history cards then show
+A reader adds a PDF, a photo of a page or a spreadsheet; the vision model (DRONE_VISION_MODEL, as for the
+plot looks in drone_vision.py) reads it into fixed fields, and the soil and farm-history cards then show
 those numbers instead of model estimates. The model only transcribes: units are converted, numbers
 judged and compared here, in code. Records are kept per project in object storage, with the original file.
 """
@@ -9,28 +9,29 @@ judged and compared here, in code. Records are kept per project in object storag
 from __future__ import annotations
 
 import asyncio
-import base64
-import io
+import hashlib
 import json
 import logging
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from src.llm_defaults import thinking_kwargs
-from src.services import drone_vision, llm_cache
+from src.services import document_pages, drone_vision, llm_cache
 
 logger = logging.getLogger(__name__)
 
 SOIL_REPORT = "soil_report"
 HARVEST_RECORDS = "harvest_records"
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
-MAX_SHEET_ROWS = 400  # rows of a spreadsheet sent to the model
+# The longest reading: about 80 lab samples or 180 harvest rows. Haiku 5.5 wrote 250 tokens a second (2026-12-22), so
+# it takes about a minute at most, and the page waits two.
+_READING_TOKENS = 16_000
+# Opening and reading together. The page waits 120 s, sending the file included; where a slow line makes it give up first,
+# the same file sent again counts once (`add_document`). A slower model than Haiku 5.5 needs shorter answers.
+READ_LIMIT_S = 100.0
 _STORE_PREFIX = "farm_records/v1"
-
-_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
-_SHEET_EXTENSIONS = (".xlsx", ".xls", ".csv")
 
 _NUMBER = {"type": ["number", "null"]}
 # Text the document does not give comes back as "" (and is kept as None): the model's provider refuses a schema with
@@ -70,7 +71,9 @@ _PROMPT = (
     "This is a farm document from Rwanda: a soil laboratory report, harvest records, or something else. "
     "Copy what it says into the fields; do not calculate, convert or guess. Units exactly as printed "
     "(%, g/kg, mg/kg, ppm, cmol/kg, meq/100g). A number you cannot read is null; a text field the document does not "
-    "give is an empty string. For harvest records, one row "
+    "give is an empty string. Where a machine read the text off a scan, the picture of the page is what counts: copy a "
+    "number from the picture, and one you cannot make out there is null, whatever the text says. "
+    "For harvest records, one row "
     "per entry, harvest in kg (if the page uses bags or tonnes, put that in warnings and leave harvest_kg null "
     "unless it gives kg). If the document prints a position for a sample or a plot (GPS latitude and longitude, "
     "or a grid reference), copy it into coordinates exactly as printed; otherwise an empty string. Put anything unclear, crossed out or unreadable in warnings, in plain words."
@@ -124,6 +127,7 @@ class FarmDocument:
     harvests: list[Harvest] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     model: str = ""
+    sha256: str = ""  # of the file's bytes; none for a document added before 2026-12-22
 
 
 # --- Units: the model copies them, the code converts them ------------------------------------
@@ -194,49 +198,32 @@ def _harvest(raw: dict[str, Any]) -> Harvest:
 
 # --- Reading a document -----------------------------------------------------------------------
 
-def _sheet_text(content: bytes, filename: str) -> str:
-    """A spreadsheet as plain rows of text (the model reads text, not .xlsx)."""
-    import pandas as pd
-
-    if filename.lower().endswith(".csv"):
-        # as text: a lab's file often opens with title lines of one cell, which a table reader refuses
-        return "\n".join(content.decode("utf-8-sig", errors="replace").splitlines()[:MAX_SHEET_ROWS])
-    frame = pd.read_excel(io.BytesIO(content), header=None, dtype=str)
-    lines = [" | ".join("" if pd.isna(v) else str(v) for v in row) for row in frame.head(MAX_SHEET_ROWS).itertuples(index=False)]
-    return "\n".join(lines)
-
-
-def _content_part(content: bytes, filename: str, content_type: str) -> dict[str, Any]:
-    if filename.lower().endswith(_SHEET_EXTENSIONS):
-        return {"type": "text", "text": "Spreadsheet rows:\n" + _sheet_text(content, filename)}
-    data = base64.b64encode(content).decode()
-    if content_type in _IMAGE_TYPES:
-        return {"type": "image_url", "image_url": {"url": f"data:{content_type};base64,{data}"}}
-    if content_type == "application/pdf" or filename.lower().endswith(".pdf"):
-        return {"type": "file", "file": {"filename": filename, "file_data": f"data:application/pdf;base64,{data}"}}
-    raise ValueError("Add a PDF, a photo (JPEG, PNG) or a spreadsheet (xlsx, csv)")
-
-
 async def read_document(content: bytes, filename: str, content_type: str) -> tuple[dict[str, Any], str]:
-    """What the vision model reads in a document (raw fields), and the model's name."""
+    """What the vision model reads in a document (raw fields), and the model's name. A ValueError says in plain words
+    why a document cannot be read."""
     if len(content) > MAX_DOCUMENT_BYTES:
         raise ValueError(f"The file is over {MAX_DOCUMENT_BYTES // (1024 * 1024)} MB")
     client, model = drone_vision.vision_client()
-    part = _content_part(content, filename, content_type)
 
     async def read() -> dict[str, Any]:
+        parts = await document_pages.open_document(content, filename, content_type)
         await drone_vision.pace(model)
         response = await client.chat.completions.create(
-            model=model, **thinking_kwargs(client.base_url, "low"),
-            messages=[{"role": "system", "content": _PROMPT}, {"role": "user", "content": [part]}],
+            model=model, **thinking_kwargs(client.base_url, "low", _READING_TOKENS),
+            messages=[{"role": "system", "content": _PROMPT}, {"role": "user", "content": parts}],
             response_format={"type": "json_schema", "json_schema": {"name": "farm_document", "strict": True,
                                                                     "schema": _SCHEMA}},
         )
         llm_cache.record("document", response.usage, model)
-        return json.loads(response.choices[0].message.content or "{}")
+        return llm_cache.finished_json(response)
 
     # The same file read again (another upload, another project) costs nothing.
-    raw, _ = await llm_cache.answer("document", llm_cache.key_of(model, _PROMPT, _SCHEMA, content), read)
+    try:
+        async with asyncio.timeout(READ_LIMIT_S):
+            raw, _ = await llm_cache.answer("document", llm_cache.key_of(model, _PROMPT, _SCHEMA, content), read)
+    except (llm_cache.Unfinished, TimeoutError) as e:
+        logger.warning("document %s was not read to its end: %r", filename, e)
+        raise ValueError("This document could not be read to its end. Try again, or add it in smaller parts.") from e
     return raw, model
 
 
@@ -310,17 +297,21 @@ async def load_records(s3: Any, bucket: str, project_id: str) -> list[FarmDocume
 
 async def add_document(s3: Any, bucket: str, project_id: str, content: bytes, filename: str,
                        content_type: str) -> FarmDocument:
-    """Keep the file, read it with the vision model, and add what it says to the project's records."""
+    """Keep the file, read it with the vision model, and add what it says to the project's records. A file that is there
+    already counts once: the document it gave then is returned."""
     doc_id = uuid.uuid4().hex[:12]
     extension = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     file_key = f"{_STORE_PREFIX}/{project_id}/files/{doc_id}{extension}"
     raw, model = await read_document(content, filename, content_type)
-    document = to_document(raw, filename, file_key, model, doc_id)
-    await s3.put_object(Bucket=bucket, Key=file_key, Body=content, ContentType=content_type or "application/octet-stream")
+    document = replace(to_document(raw, filename, file_key, model, doc_id), sha256=hashlib.sha256(content).hexdigest())
     async with _lock(project_id):  # with remove_document: one change to the project's list at a time in this process
-        records = await load_records(s3, bucket, project_id) + [document]
+        records = await load_records(s3, bucket, project_id)
+        # sent again, say, because its page had stopped waiting for the first answer
+        if (there := next((d for d in records if d.sha256 == document.sha256), None)) is not None:
+            return there
+        await s3.put_object(Bucket=bucket, Key=file_key, Body=content, ContentType=content_type or "application/octet-stream")
         await s3.put_object(Bucket=bucket, Key=_records_key(project_id), ContentType="application/json",
-                            Body=json.dumps([asdict(d) for d in records]).encode())
+                            Body=json.dumps([asdict(d) for d in [*records, document]]).encode())
     logger.info("farm document %s read as %s: %d soil samples, %d harvests", doc_id, document.kind,
                 len(document.soil_samples), len(document.harvests))
     return document

@@ -178,7 +178,8 @@ Hygiene checks (no baseline debt): `caplog` (a test takes pytest's `caplog`
 fixture), `compose-mem-limit` (an opt-in compose service without `mem_limit`),
 `compose-restart` (a long-running compose service without `restart:`),
 `zero-as-missing` (a number tested for truth before rounding), `ui-colour` (a colour
-typed into a class instead of named by its role) and `agents-md-sync` (CLAUDE.md must
+typed into a class instead of named by its role), `unfinished-answer` (a model's answer
+read without asking whether it finished) and `agents-md-sync` (CLAUDE.md must
 only import AGENTS.md, the single source of agent guidance).
 
 What the gate cannot see, so review and `standards-retro` must: duplicated
@@ -192,6 +193,16 @@ One entry per real mistake: date, what went wrong, the rule that prevents
 it, and the gate if there is one. Newest first. Keep each entry to three
 lines; promote a lesson that recurs into the sections above.
 
+- **2026-12-22** A new test passed on the Mac and failed on GitHub: its case was a made-up PDF without a name of its own, so its name was the
+  whole PDF: 545,724 letters, which pytest puts in an environment variable, and Linux starts no process with one over 128 KB. Rule: a case made
+  of a file gets a name, `pytest.param(..., id="...")`. Gate: conftest `pytest_runtest_setup`, `tests/test_test_names.py`.
+- **2026-12-22** The test of two people's insurance reports asked Open-Meteo and Digital Earth Africa: its list of stand-ins was copied from the
+  engine's own tests, which later gained two. On a slow day it used up its 60 s and stopped the whole run, on unchanged code. Rule: a test
+  replaces every outside service that its code asks. Gate: review only: other tests still use the network.
+- **2026-12-22** Anthropic refused five kinds of request we sent to Claude, and nobody saw it: search rewording (it carried a `temperature`), farm documents sent as a PDF file, photos too large or named as another kind of picture, and Sage's second try with a tool (all six in 14 days of logs). The tests' mocks took any request, and the rewording's failure was logged at debug level. Rule: what we send to an outside service is tested with the real client against a stand-in that refuses what the service refuses; a fallback that hides a failure logs a warning; a refusal met once is looked for in every caller. Gate: `src/_test_anthropic_api.py`; review only for new callers.
+- **2026-12-22** A soil report of 30 samples ran past the room for an answer, and its reader would have been told "Unterminated string starting at: line 1 column 1500": eight places read a model's answer without asking whether it finished, and six of them kept an empty one for good. Rule: a model's answer is read with `llm_cache.finished_text`, `finished_json` or `finished_calls`, and what a person is told is written by us, never an exception's own text. Gate: `unfinished-answer`.
+- **2026-12-22** The first version of the PDF reader opened files inside the app, in a thread behind a lock (found in review, before merging). A page with a million lines held it for over 80 s, a PNG of 0.6 MB took 1.5 GB, a crash in PDFium would have ended the app, and uploads waiting for the lock would have held the threads that sign-in uses. Rule: a file from outside is opened by a library in a process of its own, with a time limit, one at a time in each worker, and whoever waits for a turn holds no thread. Gate: `test_document_pages.py`; review only for new readers.
+- **2026-12-22** A page of a scan went to the model as its picture and as the text a scanner's app had read off it, without a word on which one counts. On a poor scan Haiku 5.5 copied 8 of 8 misread numbers from the text; told that the picture counts, none of them, though on a scan that is hardly readable still 5 or 6, with a warning (found in review, before merging). Rule: a model that is shown the same fact twice is told which one counts, and this is tried with the two disagreeing. Gate: `test_document_pages.py`; review only for new cases.
 - **2026-12-22** Screens said "something went wrong" in caramel, the colour of the buttons, in 14 files and in seven typed reds
   elsewhere. Rule: a colour has one meaning and is named by its role (`frontendts/src/index.css`); what went wrong is said with
   `components/Trouble.tsx`. Gate: `ui-colour`.

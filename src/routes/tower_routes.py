@@ -30,6 +30,7 @@ from src.services import (
     example_finder,
     example_finder_pictures,
     industry,
+    llm_cache,
     part_outlines,
     photo_context,
     photo_inspections,
@@ -498,9 +499,12 @@ async def start_tower_close_looks(inspection: _Inspection = Depends(_edited)) ->
                 if inputs is None:
                     continue
                 read, shown = inputs
-                await close_look.keep_photo(redis, s3, get_bucket_name(), inspection.project_id,
-                                            inspection.layer.layer_id, photo.sha256, read,
-                                            close_look.facts_of(photo, tower_inspection.compass), shown, _NOUNS)
+                try:
+                    await close_look.keep_photo(redis, s3, get_bucket_name(), inspection.project_id,
+                                                inspection.layer.layer_id, photo.sha256, read,
+                                                close_look.facts_of(photo, tower_inspection.compass), shown, _NOUNS)
+                except llm_cache.Unfinished:  # the next photos are still looked at; this one when a person asks again
+                    logger.warning("close look at photo %s was not finished", photo.sha256, exc_info=True)
 
         await close_look.run_once(redis, f"inspection:{inspection.project_id}:{inspection.layer.layer_id}", every_photo)
     return await get_tower_close_looks(inspection)

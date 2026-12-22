@@ -12,7 +12,15 @@ import uuid
 import pytest
 
 from src.dependencies.session import LegacyUserContext, ServiceUserContext, verify_session_required
-from src.services import example_finder, fastsam_model, part_outlines, tower_cards, tower_inspection
+from src.services import (
+    close_look,
+    example_finder,
+    fastsam_model,
+    llm_cache,
+    part_outlines,
+    tower_cards,
+    tower_inspection,
+)
 from src.services.test_example_finder import RecordedModel, _redis
 from src.wsgi import app
 from test_fixtures.towers import MARKS, SHA, Inspections, admin, sha_of, tower_facts, variant
@@ -274,6 +282,29 @@ async def test_photos_are_listed_as_the_contract_says(client, seeded, switched_o
     # A photo without GPS is listed too, its size as shown (turned a quarter), its unknowns None.
     assert (second["width"], second["height"], second["lat"], second["gimbal_pitch"]) == (750, 1333, None, None)
     assert (await client.get(f"{_base(ids['layer'])}/photos/{'cd' * 32}/work")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_a_photo_whose_close_look_is_not_finished_does_not_stop_the_next_ones(client, seeded, switched_on,
+                                                                                   monkeypatch):
+    ids = await seeded.make(facts=[tower_facts(), tower_facts(sha="ab" * 32, name="second.jpg")])
+    _as(ids["owner"])
+    looked_at = []
+
+    async def keep_photo(redis, s3, bucket, project_id, layer_id, sha256, *_):
+        looked_at.append(sha256)
+        if sha256 == SHA:
+            raise llm_cache.Unfinished("cut at its limit")
+
+    monkeypatch.setattr(close_look, "enabled", lambda: True)
+    monkeypatch.setattr(close_look, "keep_photo", keep_photo)
+    response = await client.post(f"{_base(ids['layer'])}/close-look")
+    deadline = time.monotonic() + 10
+    while response.json()["running"] and time.monotonic() < deadline:  # it goes on in the background
+        await asyncio.sleep(0.05)
+        response = await client.get(f"{_base(ids['layer'])}/close-look")
+    assert response.status_code == 200, response.text
+    assert looked_at == [SHA, "ab" * 32]
 
 
 @pytest.mark.anyio

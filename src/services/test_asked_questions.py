@@ -2,6 +2,7 @@
 
 import pytest
 
+from src._test_anthropic_api import HAIKU, AnthropicApi
 from src.services import asked_questions
 
 
@@ -73,3 +74,17 @@ async def test_a_learned_question_is_offered_only_once_three_people_asked_it(mon
         async with get_async_db_connection() as conn:
             await conn.execute("DELETE FROM asked_questions WHERE user_id = ANY($1)", users)
             await conn.execute("DELETE FROM common_questions WHERE question = $1", general)
+
+
+async def test_an_unfinished_reading_of_a_question_is_not_used(monkeypatch):
+    async def nothing_kept(kind, key, compute):
+        return await compute(), False
+
+    api = AnthropicApi('{"kind": "card", "id": "equipment", "question": ""}', "length")
+    monkeypatch.setattr(asked_questions.llm_cache, "answer", nothing_kept)
+    monkeypatch.setattr(asked_questions.drone_vision, "vision_client", lambda: (api.client(), HAIKU))
+    with pytest.raises(asked_questions.llm_cache.Unfinished):
+        await asked_questions._read("telecom", "What is up there?", {"equipment": "What is on the tower?"}, {})
+    api.finish_reason = "stop"
+    reading = await asked_questions._read("telecom", "What is up there?", {"equipment": "What is on the tower?"}, {})
+    assert reading["id"] == "equipment"

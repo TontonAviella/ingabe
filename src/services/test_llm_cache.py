@@ -6,6 +6,8 @@ import asyncio
 
 import pytest
 
+from src._test_anthropic_api import BASE_URL, OPUS_5_6, AnthropicApi
+from src.llm_defaults import MODEL_NAMES, resolve_chat_endpoint
 from src.services import llm_cache
 
 
@@ -80,6 +82,79 @@ def test_a_dated_or_routed_model_id_is_priced_as_its_base_model():
     assert llm_cache.price("claude-haiku-5-5-20261001", 50_000, 0) == pytest.approx(0.005)
     assert llm_cache.price("anthropic/claude-haiku-5-5", 0, 1_000_000) == pytest.approx(0.50)
     assert llm_cache.price("claude-haiku-5", 1_000, 1_000) is None  # a different model, not a prefix match
+
+
+def test_every_claude_model_named_to_readers_has_a_price():
+    # A model with no price counts as $0, and a spending limit then never stops it (Opus 5.6, found 2026-12-22).
+    claude = [m for m in MODEL_NAMES if m.startswith("claude-")]
+    assert [m for m in claude if llm_cache.price(m, 1, 1) is None] == []
+    assert llm_cache.price("claude-opus-5-6", 1_000_000, 0) == 4.0
+    assert llm_cache.price("claude-opus-5-6", 0, 1_000_000) == 20.0
+
+
+@pytest.mark.parametrize("model, base_url, known", [
+    ("claude-opus-5-6", BASE_URL, True),
+    ("claude-opus-9", BASE_URL, False),
+    ("some-lab/new-vision-1", "https://openrouter.ai/api/v1", True),  # OpenRouter sends each call's cost
+    ("ollama:gemma4:12b-it-qat", BASE_URL, True),  # our own machine: free
+])
+def test_whether_a_models_cost_can_be_told(model, base_url, known):
+    assert llm_cache.cost_known(resolve_chat_endpoint(model, base_url=base_url)) is known
+
+
+@pytest.mark.parametrize("text, finish_reason", [
+    ('{"crops": []}', "length"),  # reads as whole, but Claude 5.6 ends an answer that never fitted the schema so
+    ('{"crops": ["mai', "length"),  # cut at max_tokens
+    ("I can't help with that.", "content_filter"),
+    ("", "stop"),
+])
+def test_an_answer_the_model_did_not_finish_is_not_kept(store, text, finish_reason):
+    api = AnthropicApi(text, finish_reason)
+
+    async def ask():
+        response = await api.client().chat.completions.create(model=OPUS_5_6, messages=[{"role": "user", "content": "q"}])
+        return {"text": llm_cache.finished_text(response)}
+
+    with pytest.raises(llm_cache.Unfinished):
+        asyncio.run(llm_cache.answer("vision", "k", ask))
+    assert store == {}
+
+    api.text, api.finish_reason = "Maize", "stop"
+    assert asyncio.run(llm_cache.answer("vision", "k", ask)) == ({"text": "Maize"}, False)  # asked again, then kept
+    assert asyncio.run(llm_cache.answer("vision", "k", ask)) == ({"text": "Maize"}, True)
+    assert len(api.sent) == 2
+
+
+@pytest.mark.parametrize("nothing", [{}, {"text": ""}, {"title": ""}, {"answer": {}, "cost": 0.03}, ["maize"]])
+def test_an_answer_that_was_kept_empty_is_asked_for_again(store, nothing):
+    store["vision", "k"] = nothing  # as main kept them until 2026-12-22, and gave them back for good
+
+    async def ask():
+        return {"text": "Maize"}
+
+    assert asyncio.run(llm_cache.answer("vision", "k", ask)) == ({"text": "Maize"}, False)
+    assert store["vision", "k"] == {"text": "Maize"}
+    store["vision", "k"] = whole = {"kind": "soil_report", "title": "", "answer": None}  # a reading with an empty title is one
+    assert asyncio.run(llm_cache.answer("vision", "k", ask)) == (whole, True)
+
+
+def _said(text, finish_reason="stop", calls=()):
+    client = AnthropicApi(text, finish_reason, calls).client()
+    return asyncio.run(client.chat.completions.create(model=OPUS_5_6, messages=[{"role": "user", "content": "q"}]))
+
+
+def test_json_that_is_no_object_is_not_the_answer_asked_for():
+    assert llm_cache.finished_json(_said('{"crops": []}')) == {"crops": []}
+    with pytest.raises(llm_cache.Unfinished, match="list"):
+        llm_cache.finished_json(_said('["maize"]'))
+
+
+def test_tool_calls_are_read_from_a_finished_answer_only():
+    (call,) = llm_cache.finished_calls(_said("", calls=(("get_forecast", '{"district": "Musanze"}'),)))
+    assert call.function.name == "get_forecast"
+    assert llm_cache.finished_calls(_said("It will rain.")) == []
+    with pytest.raises(llm_cache.Unfinished):
+        llm_cache.finished_calls(_said("", "length", (("get_forecast", '{"district": "Mus'),)))
 
 
 def test_a_call_nobody_can_price_is_counted_as_unpriced_not_as_free(store):

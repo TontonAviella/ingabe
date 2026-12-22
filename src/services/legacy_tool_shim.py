@@ -3111,7 +3111,7 @@ async def _handle_search_brain(ctx: LegacyToolContext) -> Dict[str, Any]:
             _variants = await expand_query(_query)
             _all_embeddings, _ = await _get_embeddings(_variants)
         except Exception:
-            logger.debug("Query expansion/embedding failed, falling back to keyword-only")
+            logger.warning("A Brain search goes by its words alone: it could not be embedded", exc_info=True)
             _variants = [_query]
             _all_embeddings = []
 

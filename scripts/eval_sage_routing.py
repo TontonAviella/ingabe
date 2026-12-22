@@ -314,7 +314,13 @@ async def run_attempt(
         calls = getattr(message, "tool_calls", None) or []
         step_tools = plan.tools
         if not calls and step == 0 and guard is not None:
-            from src.dependencies.sage_turn_request import guard_tool_calls, guard_tools, is_abdication
+            from src.dependencies.sage_turn_request import (
+                guard_request,
+                guard_tool_calls,
+                guard_tools,
+                is_abdication,
+            )
+            from src.services import llm_cache
 
             if is_abdication(plan, guard["text"], message.content, False):
                 guard_fired = True
@@ -323,9 +329,8 @@ async def run_attempt(
                 guard_step = turn.observe("abdication_guard", kind="guardrail",
                                           input={"held_back_reply": message.content})
                 try:
-                    retry = await _complete(client, {**kwargs, "tools": step_tools,
-                                                     "tool_choice": "required"}, retries)
-                    retry_calls = guard_tool_calls(getattr(retry.choices[0].message, "tool_calls", None) or [])
+                    retry = await _complete(client, guard_request(kwargs, step_tools), retries)
+                    retry_calls = guard_tool_calls(llm_cache.finished_calls(retry))
                     guard_step.end(output=_calls_output(retry.choices[0].message),
                                    level=None if retry_calls else "WARNING")
                     if retry_calls:

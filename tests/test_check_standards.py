@@ -274,6 +274,22 @@ def test_src_module_named_like_a_dependency_is_flagged(repo):
     assert [(v.rule, v.detail) for v in found] == [("shadow-package", "duckdb"), ("shadow-package", "uvicorn")]
 
 
+def test_a_models_answer_read_without_asking_whether_it_finished_is_flagged(repo):
+    repo("src/services/looks.py", """
+        def read(response, answer, message, chunk):
+            a = json.loads(response.choices[0].message.content or "{}")
+            choice = answer.choices[0]  # however it is read from here on
+            said = message.content  # a message of the chat, not an answer just received
+            return a, choice, said, chunk.choices[0].delta, llm_cache.finished_text(response)
+    """)
+    repo("src/services/llm_cache.py", "def finished_text(response): return response.choices[0].message.content\n")
+    found = cs.check_unfinished_answers()
+    assert sorted((v.rule, v.path, v.detail) for v in found) == [
+        ("unfinished-answer", "src/services/looks.py", "answer.choices[0]"),
+        ("unfinished-answer", "src/services/looks.py", "response.choices[0]"),
+    ]
+
+
 def test_number_tested_for_truth_before_rounding_is_flagged(repo):
     repo("src/routes/r.py", """
         def row(r, x):

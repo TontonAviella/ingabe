@@ -1,4 +1,5 @@
 from src.llm_defaults import (
+    accepts_forced_tool_call,
     DEFAULT_CLOUD_BRAIN_MODEL,
     DEFAULT_CHAT_MODEL,
     DEFAULT_OLLAMA_BASE_URL,
@@ -78,6 +79,13 @@ def test_thinking_is_a_budget_on_anthropic_and_an_effort_elsewhere():
         "reasoning_effort": "high", "extra_body": {}}
 
 
+def test_claude_from_opus_5_5_on_takes_no_forced_tool_call():
+    for model in ("claude-opus-5-5", "claude-opus-5-6", "anthropic/claude-opus-5-6", "claude-sonnet-5-6"):
+        assert not accepts_forced_tool_call(model), model
+    for model in ("claude-haiku-5-5", "openai/gpt-6-luna", "gemma4:12b-it-qat", None):
+        assert accepts_forced_tool_call(model), model
+
+
 def test_a_routed_or_dated_model_id_is_a_version_of_its_base_model():
     bases = ("claude-haiku-5-5", "gemini-3.8-flash", "gemini-3.8-flash-lite")
     assert model_base("anthropic/claude-haiku-5-5", bases) == "claude-haiku-5-5"
@@ -90,6 +98,7 @@ def test_a_routed_or_dated_model_id_is_a_version_of_its_base_model():
 def test_a_model_is_named_by_its_name_or_else_by_its_own_id():
     assert model_name("claude-haiku-5-5") == "Claude Haiku 5.5"
     assert model_name("anthropic/claude-haiku-5-5-20261001") == "Claude Haiku 5.5"
+    assert model_name("claude-opus-5-6") == "Claude Opus 5.6"
     assert model_name("openai/gpt-6-luna") == "GPT-6 Luna"
     assert model_name("gemma4:12b-it-qat") == "Gemma 4 12B"
     assert model_name("some-lab/new-vision-1") == "new-vision-1"  # not listed: its id, never a guessed name

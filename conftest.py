@@ -342,6 +342,17 @@ def pytest_configure(config):
     ssl.create_default_context = cached_create_default_context
 
 
+# pytest puts the running test's name in an environment variable, and Linux starts no process with one of 128 KB or more
+# (a Mac does). A case without a name of its own is named after its content: once a whole PDF, 545,724 letters.
+MAX_TEST_NAME = 1000
+
+
+def pytest_runtest_setup(item):
+    if len(item.nodeid) > MAX_TEST_NAME:
+        pytest.fail(f"This test's name has {len(item.nodeid)} letters, because it holds the content of its case. "
+                    'Name the case: pytest.param(..., id="too many pages").', pytrace=False)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config):
     """Cap xdist workers at 4 to prevent resource exhaustion in Docker.
