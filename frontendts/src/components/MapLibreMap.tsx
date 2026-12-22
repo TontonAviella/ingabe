@@ -131,7 +131,6 @@ import {
   EyeOff,
   History,
   Layers3,
-  MousePointerClick,
   PanelRightOpen,
   Send,
   SignalLow,
@@ -178,13 +177,13 @@ import { WIDE_PX } from '@/components/Rail';
 import { TerrainOverlay } from '@/components/TerrainOverlay';
 import { TowerCards } from '@/components/towers/TowerCards';
 import { Input } from '@/components/ui/input';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import VersionVisualization from '@/components/VersionVisualization';
 import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
 import { useOffline } from '@/hooks/useOffline';
 import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
+import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
 import { MapButton, WHOLE } from '@/lib/mapButton';
@@ -1860,7 +1859,7 @@ export default function MapLibreMap({
     const photo = (mapData?.layers ?? []).find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id));
     if (photo) rememberAsked(`/api/layer/${encodeURIComponent(photo.id)}`, question);
     leaveAskBox();
-    askSage(picked ? `${picked.about} ${question}` : question);
+    askSage(asSent(question, asked));
   };
 
   // Handle input submission
@@ -1868,7 +1867,7 @@ export default function MapLibreMap({
     // with the one drawer the box is a form: Enter submits it, like its send button
     if (oneDrawer) return;
     if (e.key === 'Enter' && inputValue.trim()) {
-      sendMessage(inputValue);
+      sendMessage(asSent(inputValue, underChat));
       setInputValue('');
     }
   };
@@ -1919,12 +1918,10 @@ export default function MapLibreMap({
   const sageBusy = sageWorking(sageLink.waiting, streamingText, activeActions, criticalErrors);
   const photoOnMap = (mapData?.layers ?? []).some((l) => l.type === 'raster');
   const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
-  // In the drawer the column is narrow and its title already says Sage: the words must fit beside the button.
-  const askAbout = farmProject ? 'this photo, a plot or a place…' : 'this photo, the map or a place…';
-  const askPlaceholder = conversationId !== null ? 'Continue this chat…' : `${oneDrawer ? 'Ask about' : 'Ask Sage about'} ${askAbout}`;
-
   // A camera point of a photo inspection shows its photo in the feature panel.
   const selectedPhotoUrl = selectedFeature ? inspectionPhotoUrl(selectedFeature.source, selectedFeature.properties) : null;
+  const asked: Asked = { tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'), land: picked, farm: farmProject };
+  const underChat: Asked = { ...asked, inChat: conversationId !== null };
 
   return (
     <MapDrawerProvider drawer={drawer}>
@@ -2033,7 +2030,7 @@ export default function MapLibreMap({
         <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
         {oneDrawer && mayEdit && drawer.active !== 'sage' && !tappingField && (
           <AskBar
-            placeholder={`Ask about ${picked ? `${picked.name}…` : askAbout}`}
+            placeholder={boxSays(asked)}
             value={inputValue}
             onChange={setInputValue}
             onAsk={askOwn}
@@ -2176,7 +2173,7 @@ export default function MapLibreMap({
               className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (inputValue.trim()) void sendMessage(inputValue);
+                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
               }}
             >
               {conversationId !== null && readyState !== ReadyState.OPEN && (
@@ -2186,24 +2183,12 @@ export default function MapLibreMap({
                 </span>
               )}
               <Input
-                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
-                placeholder={askPlaceholder}
+                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
+                placeholder={boxSays(underChat)}
                 aria-label="Ask Sage"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
               />
-              {selectedFeature && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span onClick={() => selectFeature(null)} className="px-2 hover:cursor-pointer text-gray-400 hover:text-gray-200">
-                      <MousePointerClick className="h-6 w-6 inline-block" />
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>Sage can see your selected feature</p>
-                  </TooltipContent>
-                </Tooltip>
-              )}
               {sageBusy ? (
                 <button
                   type="button"
@@ -2234,23 +2219,11 @@ export default function MapLibreMap({
           >
             <Input
               className={`flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none`}
-              placeholder={askPlaceholder}
+              placeholder={boxSays(underChat)}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
             />
-            {selectedFeature && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span onClick={() => selectFeature(null)} className={`px-2 hover:cursor-pointer text-gray-400 hover:text-gray-200`}>
-                    <MousePointerClick className="h-6 w-6 inline-block" />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>Sage can see your selected feature</p>
-                </TooltipContent>
-              </Tooltip>
-            )}
           </div>
         )}
       </div>

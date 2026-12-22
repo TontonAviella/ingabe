@@ -65,7 +65,7 @@ describe('what was tapped on the map', () => {
       height: 6048,
       taken_at: '2026-11-30T16:07:50',
       lat: -1.9442949444444446,
-      lon: 30.124493305555556,
+      lon: 30.12449330555556,
       relative_altitude_m: 29.955,
       gimbal_pitch: -90,
       make: 'DJI',

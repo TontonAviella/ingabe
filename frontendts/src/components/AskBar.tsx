@@ -31,7 +31,7 @@ export function AskBar({
         }}
       >
         <input
-          className="h-12 min-w-0 flex-1 bg-transparent px-5 text-[15px] text-fg outline-none placeholder:text-fg-muted"
+          className="h-12 min-w-0 flex-1 bg-transparent px-5 text-[15px] text-ellipsis text-fg outline-none placeholder:text-fg-muted"
           placeholder={placeholder}
           aria-label={placeholder}
           value={value}
