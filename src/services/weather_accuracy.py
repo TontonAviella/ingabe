@@ -18,54 +18,114 @@
 Answers the question: "Can we trust our weather data enough to
 underwrite insurance for a given district/season?"
 
-Three components:
-  1. BinaryAccuracyScorer — POD, FAR, HSS, CSI for rainfall events
-  2. DrySpellDetector     — historical consecutive dry-day detection
-  3. NDVICrossValidator   — correlates NDVI response with weather record
+The rating is about the last season that is over, and needs all of its parts:
+  1. compute_binary_accuracy  — our daily rain (AgERA5) against CHIRPS: POD, FAR, HSS, CSI
+  2. compute_ndvi_concordance — did the plants answer the rain
+  3. the share of the season's days with rain on record
+A missing part, or less than MIN_COVERAGE of the days, gives no rating, never a
+higher one. A day without a record is unknown: neither wet nor dry.
+detect_dry_spells finds runs of dry days in the same record.
 
-All queries run against PostgreSQL tables that already exist:
-  - weather_daily_cache  (district, observation_date, precipitation, ...)
-  - agri_indices_cache   (admin_name, week_start, ndvi_mean, ...)
+Tables: weather_daily_cache (district, observation_date, precipitation, ...)
+and agri_indices_cache (admin_name, week_start, ndvi_mean, ...).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import time
 from dataclasses import dataclass, field
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, datetime, timedelta
+from itertools import groupby
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+
+from src.services import forecast_fusion
 
 logger = logging.getLogger(__name__)
 
-# Rwanda growing seasons
-SEASON_A = ("09-01", "01-31")  # Sep – Jan
-SEASON_B = ("02-01", "06-30")  # Feb – Jun
+RATED = "success"
+NOT_RATED = "not_rated"
+
+MIN_COVERAGE = 0.8  # share of days that must be known, as insurance_engine._dry_spells asks
+REFERENCE_TIMEOUT_S = 60.0  # for CHIRPS days not kept on disk yet; past it they count as missing
+UNKNOWN_DAYS_NOTE = "Days without a record are unknown, neither wet nor dry."
+
+# agri_indices_cache holds a row a day about the seven days before it, so one satellite picture comes back
+# in several rows; a new look is a new value at least this many days after the last one.
+MIN_DAYS_BETWEEN_LOOKS = 7
+MAX_DAYS_BETWEEN_LOOKS = 31
+MIN_TELLING_WINDOWS = 5  # with fewer, one window moves the score by more than 20 points
+NDVI_SCREENED_SINCE = date(2026, 12, 16)  # rows computed before this were not checked for cloud
+NIGHTLY_ROW_DAYS = 7  # the nightly job's rows start a week before they are computed; Sage's answers leave others
+
+_DateLike = Union[str, date]
 
 
-def _season_dates(season: str, year: Optional[int] = None) -> Tuple[str, str]:
-    """Return (date_from, date_to) for a season label.
+def _as_date(value: _DateLike) -> date:
+    """A date from Sage's text ("2026-02-01") or from code; asyncpg takes only date objects."""
+    return value if isinstance(value, date) else date.fromisoformat(value)
 
-    Season A spans two calendar years (Sep Y → Jan Y+1).
-    Season B is within one calendar year (Feb → Jun).
-    If year is None, uses the most recent completed or in-progress season.
-    """
-    from datetime import date as _date
 
-    today = _date.today()
-    if year is None:
-        year = today.year
+def _period(date_from: Optional[_DateLike], date_to: Optional[_DateLike], default_days: int) -> Tuple[date, date]:
+    end = _as_date(date_to) if date_to else date.today()
+    start = _as_date(date_from) if date_from else end - timedelta(days=default_days)
+    return start, end
 
-    season = season.upper()
-    if season == "A":
-        return f"{year}-09-01", f"{year + 1}-01-31"
-    elif season == "B":
-        return f"{year}-02-01", f"{year}-06-30"
-    else:
-        # Default: last 90 days
-        end = today
-        start = end - timedelta(days=90)
-        return start.isoformat(), end.isoformat()
+
+@dataclass(frozen=True)
+class Season:
+    """Season A: 1 September to 31 January. Season B: 1 February to 30 June. `year` is the year it starts."""
+    label: str
+    year: int
+
+    @property
+    def start(self) -> date:
+        return date(self.year, 9, 1) if self.label == "A" else date(self.year, 2, 1)
+
+    @property
+    def end(self) -> date:
+        return date(self.year + 1, 1, 31) if self.label == "A" else date(self.year, 6, 30)
+
+    @property
+    def name(self) -> str:
+        return f"Season A {self.year}/{(self.year + 1) % 100:02d}" if self.label == "A" else f"Season B {self.year}"
+
+
+def last_completed_season(label: Optional[str], today: date) -> Season:
+    """The last season that is over; with a label other than A or B, whichever of the two ended last."""
+    asked = (label or "").upper()
+    over = [
+        season for year in (today.year - 2, today.year - 1, today.year) for season in (Season("A", year), Season("B", year))
+        if season.end < today and asked in ("", season.label)
+    ] or [last_completed_season(None, today)]
+    return max(over, key=lambda season: season.end)
+
+
+async def _rain_rows(conn, district: Optional[str], start: date, end: date) -> List[Any]:
+    """The days with rain on record, by district and day."""
+    return await conn.fetch(
+        "SELECT district, observation_date, precipitation FROM weather_daily_cache "
+        "WHERE precipitation IS NOT NULL AND observation_date BETWEEN $1 AND $2 "
+        "AND ($3::text IS NULL OR district ILIKE $3) ORDER BY district, observation_date",
+        start, end, f"%{district}%" if district else None,
+    )
+
+
+def _rain_on_record(rows: List[Any], start: date, end: date, districts: Iterable[str] = ()) -> Dict[str, Any]:
+    """How many of the period's days the rain is known for; with several districts, in the one that has the fewest.
+    `districts` are those asked about: one without a single row has 0 days."""
+    known: Dict[str, set] = {name: set() for name in districts}
+    for r in rows:
+        known.setdefault(r["district"], set()).add(r["observation_date"])
+    return {
+        "from": start.isoformat(),
+        "to": end.isoformat(),
+        "days": min((len(days) for days in known.values()), default=0),
+        "days_in_period": (end - start).days + 1,
+        "note": UNKNOWN_DAYS_NOTE,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +140,24 @@ class BinaryMetrics:
     false_alarms: int = 0  # forecast YES, observed NO
     correct_neg: int = 0   # forecast NO, observed NO
     n_total: int = 0
+
+    def add(self, forecast: bool, observed: bool) -> None:
+        self.n_total += 1
+        if forecast and observed:
+            self.hits += 1
+        elif observed:
+            self.misses += 1
+        elif forecast:
+            self.false_alarms += 1
+        else:
+            self.correct_neg += 1
+
+    def merge(self, other: "BinaryMetrics") -> None:
+        self.hits += other.hits
+        self.misses += other.misses
+        self.false_alarms += other.false_alarms
+        self.correct_neg += other.correct_neg
+        self.n_total += other.n_total
 
     @property
     def pod(self) -> Optional[float]:
@@ -177,191 +255,83 @@ class ContinuousMetrics:
 async def compute_binary_accuracy(
     conn,
     district: Optional[str] = None,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: Optional[_DateLike] = None,
+    date_to: Optional[_DateLike] = None,
     threshold_mm: float = 5.0,
+    reference_timeout_s: float = REFERENCE_TIMEOUT_S,
 ) -> Dict[str, Any]:
-    """Compare forecast hindcasts vs AgERA5 observed for binary rainfall events.
+    """Did our rain record (AgERA5) see the rain that CHIRPS saw, day by day?
 
-    Uses the Open-Meteo forecast API's past_days data (already fetched by
-    forecast_fusion.py) against weather_daily_cache (AgERA5 observed).
-
-    For each overlapping (district, date) pair:
-      - observed: precipitation >= threshold_mm → rain event
-      - forecast: consensus mean >= threshold_mm → predicted rain event
-      - Builds 2x2 contingency table → POD, FAR, HSS, CSI
-
-    Args:
-        conn: asyncpg connection
-        district: Optional district filter (ILIKE)
-        date_from: Start date (ISO format)
-        date_to: End date (ISO format)
-        threshold_mm: Rainfall threshold for binary classification
-
-    Returns:
-        Dict with binary_metrics, continuous_metrics, and per-district breakdown
+    CHIRPS is the reference because it is independent: AgERA5 is made from ERA5, so
+    agreeing with ERA5 would prove nothing. A day is wet from threshold_mm up.
+    A hit is a day both call wet, a miss one that only CHIRPS does, a false alarm one
+    that only AgERA5 does. Only days known to both count. Default period: 90 days.
     """
-    # Query observed weather from PostgreSQL cache
-    params: list = []
-    where_clauses = []
-    pidx = 1
-
-    if district:
-        where_clauses.append(f"district ILIKE ${pidx}")
-        params.append(f"%{district}%")
-        pidx += 1
-    if date_from:
-        where_clauses.append(f"observation_date >= ${pidx}::date")
-        params.append(date_from)
-        pidx += 1
-    if date_to:
-        where_clauses.append(f"observation_date <= ${pidx}::date")
-        params.append(date_to)
-        pidx += 1
-
-    if not date_from and not date_to:
-        where_clauses.append("observation_date >= CURRENT_DATE - INTERVAL '90 days'")
-
-    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-
-    rows = await conn.fetch(
-        f"SELECT district, observation_date, precipitation "
-        f"FROM weather_daily_cache {where_sql} "
-        f"ORDER BY district, observation_date",
-        *params,
-    )
-
+    start, end = _period(date_from, date_to, 90)
+    rows = await _rain_rows(conn, district, start, end)
     if not rows:
         return {
             "status": "no_data",
             "error": "No observed weather data in cache for the specified period",
             "n_observations": 0,
+            "rain_on_record": _rain_on_record(rows, start, end),
         }
 
-    # Now fetch hindcast data for the same districts and dates.
-    # We use Open-Meteo's archive API to get what the models would have predicted.
-    # This is more reliable than storing hindcasts.
-    # For now, we compare AgERA5 against itself (observed-vs-observed baseline)
-    # and against the Open-Meteo recent forecast data if available.
-
-    # Build observed lookup
-    observed: Dict[Tuple[str, str], float] = {}
-    for r in rows:
-        d_name = r["district"]
-        d_date = str(r["observation_date"])
-        precip = float(r["precipitation"]) if r["precipitation"] is not None else 0.0
-        observed[(d_name, d_date)] = precip
-
-    # Get district centroids for hindcast fetching
-    district_filter = f"WHERE district ILIKE ${1}" if district else ""
-    district_params = [f"%{district}%"] if district else []
     centroids = await conn.fetch(
-        f"SELECT DISTINCT district, "
-        f"round(ST_Y(ST_Centroid(geom))::numeric, 4) as lat, "
-        f"round(ST_X(ST_Centroid(geom))::numeric, 4) as lon "
-        f"FROM rwanda_district_boundaries {district_filter}",
-        *district_params,
+        "SELECT district, ST_Y(ST_Centroid(geom)) AS lat, ST_X(ST_Centroid(geom)) AS lon "
+        "FROM rwanda_district_boundaries WHERE $1::text IS NULL OR district ILIKE $1",
+        f"%{district}%" if district else None,
     )
-
     centroid_map = {r["district"]: (float(r["lat"]), float(r["lon"])) for r in centroids}
 
-    # Fetch hindcasts from Open-Meteo archive for each district
-    import asyncio as _aio
-    from src.services.forecast_fusion import _fetch_observed as _fetch_era5_observed
-
-    overall_binary = BinaryMetrics()
-    overall_continuous = ContinuousMetrics()
+    overall = BinaryMetrics()
+    overall_errors = ContinuousMetrics()
     per_district: Dict[str, Dict[str, Any]] = {}
+    matched_days: List[int] = []
+    deadline = time.monotonic() + reference_timeout_s
 
-    # Group observed data by district
-    districts_in_data = sorted(set(d for d, _ in observed.keys()))
-    loop = _aio.get_event_loop()
+    for name, group in groupby(rows, key=lambda r: r["district"]):
+        ours = {r["observation_date"].isoformat(): float(r["precipitation"]) for r in group}
+        reference: Dict[str, Optional[float]] = {}
+        if name in centroid_map:
+            lat, lon = centroid_map[name]
+            reference, _ = await asyncio.to_thread(
+                forecast_fusion.fetch_chirps_daily, lat, lon, list(ours), max(0.0, deadline - time.monotonic()))
 
-    for d_name in districts_in_data:
-        if d_name not in centroid_map:
-            continue
-
-        lat, lon = centroid_map[d_name]
-
-        # Get this district's observed days
-        district_obs = {
-            d_date: precip
-            for (dn, d_date), precip in observed.items()
-            if dn == d_name
-        }
-
-        if len(district_obs) < 5:
-            continue
-
-        # Fetch ERA5 archive for comparison (this gives us an independent
-        # observation from a different source than AgERA5)
-        dates_sorted = sorted(district_obs.keys())
-
-        # Sync HTTP call — run in executor to avoid blocking the event loop
-        try:
-            era5_obs = await loop.run_in_executor(
-                None,
-                lambda _lat=lat, _lon=lon, _n=len(dates_sorted): _fetch_era5_observed(_lat, _lon, lookback_days=_n),
-            )
-        except Exception:
-            era5_obs = {}
-
-        era5_dates = era5_obs.get("dates", [])
-        era5_precip = era5_obs.get("precipitation_mm", [])
-        era5_by_date = {}
-        for i, d in enumerate(era5_dates):
-            if i < len(era5_precip) and era5_precip[i] is not None:
-                era5_by_date[d] = era5_precip[i]
-
-        d_binary = BinaryMetrics()
-        d_continuous = ContinuousMetrics()
-
-        for d_date, agera5_precip in district_obs.items():
-            # Use CHIRPS/ERA5 as "forecast" proxy for accuracy comparison
-            hindcast_precip = era5_by_date.get(d_date)
-            if hindcast_precip is None:
+        binary, errors, reference_mm = BinaryMetrics(), ContinuousMetrics(), 0.0
+        for day, our_mm in ours.items():
+            their_mm = reference.get(day)
+            if their_mm is None:
                 continue
+            binary.add(our_mm >= threshold_mm, their_mm >= threshold_mm)
+            errors.errors.append(our_mm - their_mm)
+            reference_mm += their_mm
 
-            obs_event = agera5_precip >= threshold_mm
-            fc_event = hindcast_precip >= threshold_mm
-
-            d_binary.n_total += 1
-            if fc_event and obs_event:
-                d_binary.hits += 1
-            elif fc_event and not obs_event:
-                d_binary.false_alarms += 1
-            elif not fc_event and obs_event:
-                d_binary.misses += 1
-            else:
-                d_binary.correct_neg += 1
-
-            d_continuous.errors.append(hindcast_precip - agera5_precip)
-
-        # Accumulate overall
-        overall_binary.hits += d_binary.hits
-        overall_binary.misses += d_binary.misses
-        overall_binary.false_alarms += d_binary.false_alarms
-        overall_binary.correct_neg += d_binary.correct_neg
-        overall_binary.n_total += d_binary.n_total
-        overall_continuous.errors.extend(d_continuous.errors)
-
-        if d_binary.n_total >= 5:
-            per_district[d_name] = {
-                "binary": d_binary.to_dict(),
-                "continuous": d_continuous.to_dict(),
+        matched_days.append(binary.n_total)
+        overall.merge(binary)
+        overall_errors.errors.extend(errors.errors)
+        if binary.n_total:
+            per_district[name] = {
+                "binary": binary.to_dict(),
+                "continuous": errors.to_dict(),
+                "our_rain_mm": round(reference_mm + sum(errors.errors), 1),
+                "chirps_rain_mm": round(reference_mm, 1),
             }
 
     return {
         "status": "success",
+        "reference": "CHIRPS",
         "threshold_mm": threshold_mm,
-        "n_observations": len(observed),
+        "n_observations": overall.n_total,
         "n_districts": len(per_district),
-        "overall_binary": overall_binary.to_dict(),
-        "overall_continuous": overall_continuous.to_dict(),
+        "rain_on_record": _rain_on_record(rows, start, end, centroid_map),
+        "days_compared": min(matched_days),
+        "overall_binary": overall.to_dict(),
+        "overall_continuous": overall_errors.to_dict(),
         "per_district": per_district,
         "min_sample_warning": (
             "Results may be unreliable with fewer than 20 matched days per district"
-            if overall_binary.n_total < 20 else None
+            if min(matched_days) < 20 else None
         ),
     }
 
@@ -392,8 +362,8 @@ class DrySpell:
 async def detect_dry_spells(
     conn,
     district: Optional[str] = None,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: Optional[_DateLike] = None,
+    date_to: Optional[_DateLike] = None,
     threshold_mm: float = 2.0,
     min_duration_days: int = 10,
 ) -> Dict[str, Any]:
@@ -401,57 +371,33 @@ async def detect_dry_spells(
 
     Scans weather_daily_cache for consecutive days where daily
     precipitation < threshold_mm for at least min_duration_days.
+    A day without a record ends a spell: a gap can shorten one, never invent
+    one, so `rain_on_record` says how much of the period was seen.
 
     Args:
         conn: asyncpg connection
         district: Optional district filter
-        date_from: Start date (ISO format)
-        date_to: End date (ISO format)
+        date_from: Start date (default: 180 days before date_to)
+        date_to: End date (default: today)
         threshold_mm: Daily precipitation threshold (mm)
         min_duration_days: Minimum consecutive days to qualify
 
     Returns:
         Dict with dry_spells list, summary stats, and per-district counts
     """
-    params: list = []
-    where_clauses = []
-    pidx = 1
-
-    if district:
-        where_clauses.append(f"district ILIKE ${pidx}")
-        params.append(f"%{district}%")
-        pidx += 1
-    if date_from:
-        where_clauses.append(f"observation_date >= ${pidx}::date")
-        params.append(date_from)
-        pidx += 1
-    if date_to:
-        where_clauses.append(f"observation_date <= ${pidx}::date")
-        params.append(date_to)
-        pidx += 1
-
-    if not date_from and not date_to:
-        where_clauses.append("observation_date >= CURRENT_DATE - INTERVAL '180 days'")
-
-    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-
-    rows = await conn.fetch(
-        f"SELECT district, observation_date, precipitation "
-        f"FROM weather_daily_cache {where_sql} "
-        f"ORDER BY district, observation_date",
-        *params,
-    )
+    start, end = _period(date_from, date_to, 180)
+    rows = await _rain_rows(conn, district, start, end)
+    on_record = _rain_on_record(rows, start, end)
 
     if not rows:
         return {
             "status": "no_data",
             "error": "No observed weather data for the specified period",
             "dry_spells": [],
+            "rain_on_record": on_record,
         }
 
     # Group by district, scan for consecutive dry days
-    from itertools import groupby
-
     dry_spells: List[DrySpell] = []
 
     for d_name, group in groupby(rows, key=lambda r: r["district"]):
@@ -463,7 +409,7 @@ async def detect_dry_spells(
 
         for r in sorted_days:
             obs_date = r["observation_date"]
-            precip = float(r["precipitation"]) if r["precipitation"] is not None else 0.0
+            precip = float(r["precipitation"])
 
             # Check if this is a consecutive day
             is_consecutive = (
@@ -526,6 +472,7 @@ async def detect_dry_spells(
         "longest_spell_days": max((ds.duration_days for ds in dry_spells), default=0),
         "dry_spells": [ds.to_dict() for ds in dry_spells],
         "per_district_counts": per_district_counts,
+        "rain_on_record": on_record,
     }
 
 
@@ -533,236 +480,119 @@ async def detect_dry_spells(
 # 3. NDVI-Weather Cross-Validator
 # ---------------------------------------------------------------------------
 
+def _looks(rows: List[Any]) -> List[Tuple[date, float]]:
+    """The separate satellite looks in one district's rows, oldest first: see MIN_DAYS_BETWEEN_LOOKS."""
+    looks: List[Tuple[date, float]] = []
+    for r in rows:
+        day, ndvi = r["week_start"], float(r["ndvi_mean"])
+        if not looks or (ndvi != looks[-1][1] and (day - looks[-1][0]).days >= MIN_DAYS_BETWEEN_LOOKS):
+            looks.append((day, ndvi))
+    return looks
+
+
 async def compute_ndvi_concordance(
     conn,
     district: Optional[str] = None,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: Optional[_DateLike] = None,
+    date_to: Optional[_DateLike] = None,
     ndvi_lag_days: int = 10,
 ) -> Dict[str, Any]:
-    """Cross-validate weather record against NDVI vegetation response.
+    """Did the plants answer the rain on record?
 
-    Logic: during dry spells, NDVI should decline. If weather says "rain"
-    but NDVI keeps dropping, the weather data is suspect. If weather says
-    "drought" but NDVI is stable, maybe there's irrigation or the weather
-    data is wrong.
+    Between two satellite looks, dry days (< 2 mm a day) with plants fading, or wet
+    days (>= 5 mm a day) with plants steady or greening, agree; the opposite
+    disagrees. Anything else cannot tell and is counted apart, never as agreement.
+    The rain is read ndvi_lag_days earlier than the looks, and a window whose rain is
+    known for less than MIN_COVERAGE of its days is left out. No score with fewer
+    than MIN_TELLING_WINDOWS windows that can tell. `days_covered` is how much of the
+    period the windows span, in the district where they span the least.
 
-    Uses a simple lagged correlation between cumulative precipitation
-    and NDVI change over rolling windows.
+    A weak check: on Season B 2026 another district's rain scored as well (0.78) as
+    the district's own (0.79), so it can show a wrong season, not a wrong district.
 
-    Args:
-        conn: asyncpg connection
-        district: Optional district filter
-        date_from: Start date
-        date_to: End date
-        ndvi_lag_days: Days of lag for NDVI response to rainfall
-
-    Returns:
-        Dict with concordance_score (0-1), anomalies, and per-district detail
+    Default period: 180 days.
     """
-    # Step 1: Get NDVI timeseries from agri_indices_cache
-    ndvi_params: list = []
-    ndvi_where = []
-    pidx = 1
-
-    if district:
-        ndvi_where.append(f"admin_name ILIKE ${pidx}")
-        ndvi_params.append(f"%{district}%")
-        pidx += 1
-    if date_from:
-        ndvi_where.append(f"week_start >= ${pidx}::date")
-        ndvi_params.append(date_from)
-        pidx += 1
-    if date_to:
-        ndvi_where.append(f"week_start <= ${pidx}::date")
-        ndvi_params.append(date_to)
-        pidx += 1
-
-    if not date_from and not date_to:
-        ndvi_where.append("week_start >= CURRENT_DATE - INTERVAL '180 days'")
-
-    ndvi_where_sql = f"WHERE admin_level = 'district' AND {' AND '.join(ndvi_where)}" if ndvi_where else "WHERE admin_level = 'district'"
-
+    start, end = _period(date_from, date_to, 180)
     ndvi_rows = await conn.fetch(
-        f"SELECT admin_name, week_start, ndvi_mean "
-        f"FROM agri_indices_cache {ndvi_where_sql} "
-        f"ORDER BY admin_name, week_start",
-        *ndvi_params,
+        "SELECT admin_name, week_start, ndvi_mean FROM agri_indices_cache "
+        "WHERE admin_level = 'district' AND ndvi_mean IS NOT NULL AND computed_at >= $1 "
+        "AND computed_at::date - week_start = $5 AND week_start BETWEEN $2 AND $3 AND ($4::text IS NULL OR admin_name ILIKE $4) "
+        "ORDER BY admin_name, week_start, computed_at",
+        datetime.combine(NDVI_SCREENED_SINCE, datetime.min.time()), start, end, f"%{district}%" if district else None,
+        NIGHTLY_ROW_DAYS,
     )
-
     if not ndvi_rows:
         return {
             "status": "insufficient_data",
-            "error": "No NDVI data in cache for the specified period",
+            "error": "No cloud-checked plant readings (NDVI) for the specified period",
             "concordance_score": None,
+            "days_covered": 0,
         }
 
-    # Step 2: Get precipitation timeseries
-    precip_params: list = []
-    precip_where = []
-    pidx = 1
+    rain: Dict[str, Dict[date, float]] = {}
+    for r in await _rain_rows(conn, district, start - timedelta(days=ndvi_lag_days), end):
+        rain.setdefault(r["district"], {})[r["observation_date"]] = float(r["precipitation"])
 
-    if district:
-        precip_where.append(f"district ILIKE ${pidx}")
-        precip_params.append(f"%{district}%")
-        pidx += 1
-    if date_from:
-        precip_where.append(f"observation_date >= ${pidx}::date")
-        precip_params.append(date_from)
-        pidx += 1
-    if date_to:
-        precip_where.append(f"observation_date <= ${pidx}::date")
-        precip_params.append(date_to)
-        pidx += 1
-
-    if not date_from and not date_to:
-        precip_where.append("observation_date >= CURRENT_DATE - INTERVAL '180 days'")
-
-    precip_where_sql = f"WHERE {' AND '.join(precip_where)}" if precip_where else ""
-
-    precip_rows = await conn.fetch(
-        f"SELECT district, observation_date, precipitation "
-        f"FROM weather_daily_cache {precip_where_sql} "
-        f"ORDER BY district, observation_date",
-        *precip_params,
-    )
-
-    if not precip_rows:
-        return {
-            "status": "insufficient_data",
-            "error": "No precipitation data for cross-validation",
-            "concordance_score": None,
-        }
-
-    # Step 3: Build per-district NDVI and precipitation series
-    from itertools import groupby as _groupby
-
-    # NDVI: {district -> [(week_start, ndvi_mean), ...]}
-    ndvi_by_district: Dict[str, List[Tuple[date, float]]] = {}
-    for r in ndvi_rows:
-        d = r["admin_name"]
-        if r["ndvi_mean"] is not None:
-            ndvi_by_district.setdefault(d, []).append(
-                (r["week_start"], float(r["ndvi_mean"]))
-            )
-
-    # Precip: {district -> {date -> mm}}
-    precip_by_district: Dict[str, Dict[date, float]] = {}
-    for r in precip_rows:
-        d = r["district"]
-        if r["precipitation"] is not None:
-            precip_by_district.setdefault(d, {})[r["observation_date"]] = float(r["precipitation"])
-
-    # Step 4: Compute concordance per district
-    concordant_events = 0
-    discordant_events = 0
-    total_events = 0
+    agree = disagree = neutral = 0
     anomalies: List[Dict[str, Any]] = []
-    per_district_detail: Dict[str, Dict[str, Any]] = {}
+    per_district: Dict[str, Dict[str, Any]] = {}
 
-    for d_name, ndvi_series in ndvi_by_district.items():
-        if len(ndvi_series) < 3:
-            continue
-
-        precip_series = precip_by_district.get(d_name, {})
-        if not precip_series:
-            continue
-
-        d_concordant = 0
-        d_discordant = 0
-        d_total = 0
-
-        # For each pair of consecutive NDVI observations, compute:
-        #   - NDVI change (delta)
-        #   - Cumulative precipitation in the window (lagged by ndvi_lag_days)
-        for i in range(1, len(ndvi_series)):
-            prev_date, prev_ndvi = ndvi_series[i - 1]
-            curr_date, curr_ndvi = ndvi_series[i]
-
-            ndvi_delta = curr_ndvi - prev_ndvi
-
-            # Sum precipitation in the window [prev_date - lag, curr_date - lag]
-            precip_window_start = prev_date - timedelta(days=ndvi_lag_days)
-            precip_window_end = curr_date - timedelta(days=ndvi_lag_days)
-
-            window_precip = sum(
-                mm for obs_date, mm in precip_series.items()
-                if precip_window_start <= obs_date <= precip_window_end
-            )
-
-            # Determine expected NDVI response
-            # Low precip (<10mm over window) + NDVI drop = concordant (drought stress)
-            # Low precip + NDVI rise = discordant (irrigation? or weather data wrong)
-            # High precip (>20mm) + NDVI rise/stable = concordant (healthy growth)
-            # High precip + NDVI drop = discordant (flood damage? or NDVI wrong)
-
-            window_days = (curr_date - prev_date).days
-            if window_days <= 0:
+    for name, group in groupby(ndvi_rows, key=lambda r: r["admin_name"]):
+        d_agree = d_disagree = d_neutral = d_covered = 0
+        looks = _looks(list(group))
+        for (prev_day, prev_ndvi), (day, ndvi) in zip(looks, looks[1:]):
+            length = (day - prev_day).days
+            if length > MAX_DAYS_BETWEEN_LOOKS:
                 continue
-
-            daily_precip = window_precip / max(window_days, 1)
-            d_total += 1
-
-            is_dry = daily_precip < 2.0   # matches _DRY_DAY_THRESHOLD
-            is_wet = daily_precip >= 5.0
-            ndvi_dropped = ndvi_delta < -0.02
-            ndvi_rose = ndvi_delta > 0.02
-
-            if is_dry and ndvi_dropped:
-                d_concordant += 1  # drought stress confirmed by NDVI
-            elif is_wet and (ndvi_rose or abs(ndvi_delta) <= 0.02):
-                d_concordant += 1  # rain confirmed by stable/rising NDVI
-            elif is_dry and ndvi_rose:
-                d_discordant += 1
+            first = prev_day - timedelta(days=ndvi_lag_days)
+            known = [mm for mm in (rain.get(name, {}).get(first + timedelta(days=i)) for i in range(length)) if mm is not None]
+            if len(known) < MIN_COVERAGE * length:
+                continue
+            d_covered += length
+            daily_mm, change = sum(known) / len(known), ndvi - prev_ndvi
+            is_dry, is_wet = daily_mm < 2.0, daily_mm >= 5.0
+            if (is_dry and change < -0.02) or (is_wet and change >= -0.02):
+                d_agree += 1
+            elif (is_dry and change > 0.02) or is_wet:
+                d_disagree += 1
                 anomalies.append({
-                    "district": d_name,
-                    "period": f"{prev_date} to {curr_date}",
-                    "type": "dry_but_ndvi_rose",
-                    "detail": f"Avg precip {daily_precip:.1f}mm/day but NDVI rose by {ndvi_delta:+.3f}",
-                    "possible_cause": "irrigation, shallow groundwater, or weather data underestimates rainfall",
-                })
-            elif is_wet and ndvi_dropped:
-                d_discordant += 1
-                anomalies.append({
-                    "district": d_name,
-                    "period": f"{prev_date} to {curr_date}",
-                    "type": "wet_but_ndvi_dropped",
-                    "detail": f"Avg precip {daily_precip:.1f}mm/day but NDVI dropped by {ndvi_delta:+.3f}",
-                    "possible_cause": "flood damage, waterlogging, pest/disease, or weather data overestimates rainfall",
+                    "district": name,
+                    "period": f"{prev_day} to {day}",
+                    "type": "dry_but_ndvi_rose" if is_dry else "wet_but_ndvi_dropped",
+                    "detail": f"Avg precip {daily_mm:.1f}mm/day but NDVI changed by {change:+.3f}",
+                    "possible_cause": (
+                        "irrigation, shallow groundwater, or weather data underestimates rainfall" if is_dry else
+                        "harvest, flood damage, waterlogging, pest/disease, or weather data overestimates rainfall"
+                    ),
                 })
             else:
-                # Neutral / ambiguous — count as concordant
-                d_concordant += 1
+                d_neutral += 1
 
-        concordant_events += d_concordant
-        discordant_events += d_discordant
-        total_events += d_total
+        agree, disagree, neutral = agree + d_agree, disagree + d_disagree, neutral + d_neutral
+        per_district[name] = {
+            "concordant": d_agree, "discordant": d_disagree, "cannot_tell": d_neutral, "days_covered": d_covered,
+            "concordance_score": _concordance_score(d_agree, d_disagree),
+        }
 
-        if d_total >= 3:
-            d_score = round(d_concordant / d_total, 2) if d_total > 0 else None
-            per_district_detail[d_name] = {
-                "concordant": d_concordant,
-                "discordant": d_discordant,
-                "total_windows": d_total,
-                "concordance_score": d_score,
-            }
-
-    overall_score = (
-        round(concordant_events / total_events, 2)
-        if total_events > 0 else None
-    )
-
+    score = _concordance_score(agree, disagree)
     return {
-        "status": "success",
+        "status": "success" if score is not None else "insufficient_data",
         "ndvi_lag_days": ndvi_lag_days,
-        "concordance_score": overall_score,
-        "concordant_events": concordant_events,
-        "discordant_events": discordant_events,
-        "total_events": total_events,
+        "concordance_score": score,
+        "concordant_events": agree,
+        "discordant_events": disagree,
+        "cannot_tell_events": neutral,
+        "days_covered": min(d["days_covered"] for d in per_district.values()),
+        "windows_needed": MIN_TELLING_WINDOWS,
         "anomalies": anomalies[:20],  # cap at 20 for token budget
-        "per_district": per_district_detail,
-        "interpretation": _interpret_concordance(overall_score),
+        "per_district": per_district,
+        "interpretation": _interpret_concordance(score),
     }
+
+
+def _concordance_score(agree: int, disagree: int) -> Optional[float]:
+    telling = agree + disagree
+    return round(agree / telling, 2) if telling >= MIN_TELLING_WINDOWS else None
 
 
 def _interpret_concordance(score: Optional[float]) -> str:
@@ -781,94 +611,84 @@ def _interpret_concordance(score: Optional[float]) -> str:
 # 4. Insurance Confidence Rating
 # ---------------------------------------------------------------------------
 
+def _missing_parts(binary: Dict[str, Any], ndvi: Dict[str, Any]) -> List[str]:
+    """What keeps the season from being rated, in plain words."""
+    on_record = binary["rain_on_record"]
+    needed = MIN_COVERAGE * on_record["days_in_period"]
+    missing = []
+    if on_record["days"] < needed:
+        missing.append(f"rain is on record for {on_record['days']} of the season's {on_record['days_in_period']} days")
+    elif binary["days_compared"] < needed:
+        missing.append(f"the independent rain record (CHIRPS) could be read for {binary['days_compared']} of the season's "
+                       f"{on_record['days_in_period']} days")
+    elif binary["overall_binary"]["pod"] is None:
+        missing.append("the independent rain record (CHIRPS) has no wet day to check against")
+    if ndvi["days_covered"] < needed or ndvi["concordance_score"] is None:
+        missing.append(f"cloud-checked plant readings cover {ndvi['days_covered']} of the season's {on_record['days_in_period']} days"
+                       if ndvi["days_covered"] < needed else "too few weeks had rain or drought that plants can confirm")
+    return missing
+
+
+def _recommendation(rating: int) -> str:
+    if rating >= 90:
+        return "SUITABLE for index insurance underwriting"
+    if rating >= 70:
+        return "USABLE with caveats — recommend periodic ground-truth checks"
+    if rating >= 50:
+        return "MARGINAL — supplement with rain gauge data before underwriting"
+    return "NOT RECOMMENDED — weather data quality insufficient for insurance"
+
+
 async def compute_insurance_accuracy(
     conn,
     district: Optional[str] = None,
     season: Optional[str] = None,
     threshold_mm: float = 5.0,
+    today: Optional[date] = None,
+    reference_timeout_s: float = REFERENCE_TIMEOUT_S,
 ) -> Dict[str, Any]:
-    """Compute overall insurance accuracy rating for a district/season.
+    """Rate the weather record of a district (or all) over the last completed season.
 
-    Combines binary accuracy, dry spell detection, and NDVI concordance
-    into a single confidence score.
-
-    Returns a confidence_rating from 0-100:
+    confidence_rating, 0-100: 40% our rain against CHIRPS (0.6 POD + 0.4 HSS), 35% NDVI
+    concordance, 25% share of the season's days on record.
       90+ = suitable for index insurance underwriting
       70-89 = usable with caveats
       50-69 = marginal, recommend ground-truth supplementation
       <50 = not recommended for insurance
+    It is None, with status NOT_RATED and what is missing, unless every part is there.
     """
-    # Determine date range
-    if season:
-        date_from, date_to = _season_dates(season)
+    rated = last_completed_season(season, today or date.today())
+    period = {"district": district, "date_from": rated.start, "date_to": rated.end}
+    binary = await compute_binary_accuracy(conn, **period, threshold_mm=threshold_mm, reference_timeout_s=reference_timeout_s)
+    dry_spells = await detect_dry_spells(conn, **period)
+    ndvi = await compute_ndvi_concordance(conn, **period)
+
+    missing = _missing_parts(binary, ndvi)
+    rating: Optional[int] = None
+    if missing:
+        recommendation = f"NOT RATED YET — for {rated.name}, {' and '.join(missing)}"
     else:
-        date_from, date_to = None, None
-
-    # Run all three components
-    binary_result = await compute_binary_accuracy(
-        conn, district=district, date_from=date_from, date_to=date_to,
-        threshold_mm=threshold_mm,
-    )
-
-    dry_spell_result = await detect_dry_spells(
-        conn, district=district, date_from=date_from, date_to=date_to,
-    )
-
-    ndvi_result = await compute_ndvi_concordance(
-        conn, district=district, date_from=date_from, date_to=date_to,
-    )
-
-    # Compute confidence rating (weighted average of sub-scores)
-    scores: List[Tuple[float, float]] = []  # (score_0_to_1, weight)
-
-    # Binary accuracy: 40% weight
-    binary_metrics = binary_result.get("overall_binary", {})
-    pod = binary_metrics.get("pod")
-    hss = binary_metrics.get("hss")
-    if pod is not None and hss is not None:
-        # Combine POD and HSS: POD matters more for insurance (catching real events)
-        binary_score = 0.6 * pod + 0.4 * max(0, hss)
-        scores.append((binary_score, 0.4))
-
-    # NDVI concordance: 35% weight
-    concordance = ndvi_result.get("concordance_score")
-    if concordance is not None:
-        scores.append((concordance, 0.35))
-
-    # Data completeness: 25% weight
-    n_obs = binary_result.get("n_observations", 0)
-    # 90 days of data = score 1.0, scale linearly
-    completeness = min(1.0, n_obs / 90.0)
-    scores.append((completeness, 0.25))
-
-    if scores:
-        total_weight = sum(w for _, w in scores)
-        confidence_rating = round(
-            100.0 * sum(s * w for s, w in scores) / total_weight, 0
-        )
-    else:
-        confidence_rating = 0
-
-    # Determine recommendation
-    if confidence_rating >= 90:
-        recommendation = "SUITABLE for index insurance underwriting"
-    elif confidence_rating >= 70:
-        recommendation = "USABLE with caveats — recommend periodic ground-truth checks"
-    elif confidence_rating >= 50:
-        recommendation = "MARGINAL — supplement with rain gauge data before underwriting"
-    else:
-        recommendation = "NOT RECOMMENDED — weather data quality insufficient for insurance"
+        metrics, on_record = binary["overall_binary"], binary["rain_on_record"]
+        rating = round(100 * (
+            0.4 * (0.6 * metrics["pod"] + 0.4 * max(0.0, metrics["hss"]))
+            + 0.35 * ndvi["concordance_score"]
+            + 0.25 * on_record["days"] / on_record["days_in_period"]
+        ))
+        recommendation = _recommendation(rating)
 
     return {
-        "status": "success",
+        "status": NOT_RATED if missing else RATED,
         "district": district or "all",
-        "season": season or "last_90_days",
+        "season": rated.name,
+        "period": f"{rated.start} to {rated.end}",
+        "season_note": "The rating is about the last season that is over. A season still running is not rated.",
         "threshold_mm": threshold_mm,
-        "confidence_rating": int(confidence_rating),
+        "confidence_rating": rating,
+        "missing": missing,
         "recommendation": recommendation,
         "components": {
-            "binary_accuracy": binary_result,
-            "dry_spells": dry_spell_result,
-            "ndvi_concordance": ndvi_result,
+            "binary_accuracy": binary,
+            "dry_spells": dry_spells,
+            "ndvi_concordance": ndvi,
         },
     }

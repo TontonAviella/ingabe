@@ -130,7 +130,7 @@ if HAS_DAGSTER:
 
     nightly_cache_cleanup_job = define_asset_job(
         name="nightly_cache_cleanup_job",
-        description="Nightly: purge stale DuckDB cache entries older than 30 days",
+        description="Nightly: purge analysis results older than 30 days; rain and NDVI records are kept",
         selection=AssetSelection.assets(rwanda_assets.nightly_cache_cleanup),
         tags={"category": "rwanda", "precompute": "true"},
     )
@@ -151,7 +151,7 @@ if HAS_DAGSTER:
 
     daily_weather_ingest_job = define_asset_job(
         name="daily_weather_ingest_job",
-        description="Daily AgERA5 weather data → district aggregation → DuckDB cache",
+        description="Daily: fill the missing days of AgERA5 weather per district → PostgreSQL",
         selection=AssetSelection.assets(rwanda_assets.daily_weather_ingest),
         tags={"category": "rwanda", "precompute": "true"},
     )
