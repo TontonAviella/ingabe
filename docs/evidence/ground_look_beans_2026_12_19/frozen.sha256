@@ -1,0 +1,5 @@
+15f43348612de6b0576925830004430d3e144c84fb3511b2d55423f6c7b5222b  .gstack/tmp/evals/ground-photo-beans/prereg.md
+4da3aff39359b527d47c16fc76d443eefeece0f809da2844ddad203b44ffc542  .gstack/tmp/evals/ground-photo-beans/retry-prompt.txt
+d45d43a28824cf001033bf1e4617ba101c0b07d329766c23aa609fe3df65506f  scripts/ground_look_eval/score.py
+f74e8c94c6e0af4b5f57b53122aa5da407c83f5febf9f7d0e57e7e5e335130e9  scripts/ground_look_eval/run.py
+23d089a3d28854c38b48fd5571e5b694f74edc4d7f023ff2c6c299e1b9968aca  src/services/close_look.py

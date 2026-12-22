@@ -126,3 +126,23 @@ def test_warm_light_is_read_off_the_brightest_surfaces_not_off_the_soil():
     edge[:50] = np.ma.masked  # the empty part of a photo counts for nothing
     assert warm_light(edge, np.ma.array(sunset[1], mask=edge.mask), np.ma.array(sunset[2], mask=edge.mask)) == \
         warm_light(*sunset[:, 50:])
+
+
+def test_a_point_is_named_by_its_hexagons_admin_units_or_not_at_all(monkeypatch):
+    asked = []
+
+    async def units(conn, cell):
+        asked.append(cell)
+        return {"units": {"cell": [{"name": "Kabarama"}], "sector": [{"name": "Ruhango"}],
+                          "district": [{"name": "Ruhango"}]}}
+
+    monkeypatch.setattr(fl, "admin_units_for_hexagon", units)
+    import asyncio
+    assert asyncio.run(fl.place_at(None, -2.22, 29.78)) == "Kabarama cell, Ruhango sector, Ruhango district"
+    assert len(asked) == 1 and asked[0] == fl.h3.latlng_to_cell(-2.22, 29.78, 9)
+
+    async def outside(conn, cell):
+        raise LookupError("no admin unit here")
+
+    monkeypatch.setattr(fl, "admin_units_for_hexagon", outside)
+    assert asyncio.run(fl.place_at(None, 0.35, 32.58)) is None  # outside Rwanda: the caller says where another way

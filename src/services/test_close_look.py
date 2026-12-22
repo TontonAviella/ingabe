@@ -5,6 +5,7 @@ person, squares spread over the valid part of an orthomosaic, and the day's spen
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -231,6 +232,375 @@ def test_a_look_told_what_people_named_is_that_projects_alone():
     assert len({shared, close_look.raster_key("cog/a.tif", "PA"), close_look.raster_key("cog/a.tif", "PB")}) == 3
     assert close_look.named_words([]) == ""
     assert "beans and Irish potato" in close_look.named_words(["beans and Irish potato"])
+
+
+# --- A photo taken on the ground (a phone photo of a farm) -----------------------------------------------------------
+
+_GROUND_ANSWER = {
+    "what_is_shown": "A hand holds a bean leaf with yellow-to-rust spots.",
+    "crops": [{"crop": "Common bean (Phaseolus vulgaris)", "where": "the held leaf", "stage": "vegetative",
+               "confidence": "high"}],
+    "problems": [{"sign": "Small raised rust-brown spots", "where": "upper surface", "likely_cause": "Bean rust",
+                  "confidence": "medium"}],
+    "weeds": "None seen.", "damage": "No hail or animal damage.",
+    "cannot_tell": ["Whether the spots carry spores underneath, which would confirm rust."],
+    "check": ["Turn the leaf over: powdery pustules point to rust, grey growth to angular leaf spot."],
+}
+
+
+class _Store:
+    """Object storage as close_look uses it: put_object, and get_object raising NoSuchKey for a missing key."""
+
+    class exceptions:
+        class NoSuchKey(Exception):
+            pass
+
+    def __init__(self):
+        self.objects = {}
+
+    async def put_object(self, Bucket, Key, Body, ContentType):
+        self.objects[Key] = Body
+
+    async def get_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise self.exceptions.NoSuchKey(Key)
+        data = self.objects[Key]
+
+        class _Body:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def read(self):
+                return data
+
+        return {"Body": _Body()}
+
+
+class _LockingRedis(_Redis):
+    """Redis as run_once and a ground look use it: a lock per run, keys that expire, the day's spending."""
+
+    def __init__(self, spent=0.0):
+        super().__init__(spent)
+        self.keys = {}  # key: the seconds it lives
+        self.at_release = []  # the keys there when each lock let go
+
+    async def set(self, key, value, ex=None):
+        self.keys[key] = ex
+        return True
+
+    async def exists(self, key):
+        return int(key in self.keys)
+
+    def lock(self, name, timeout, thread_local):
+        redis = self
+
+        class _Lock:
+            async def acquire(self, blocking):
+                if name in redis.keys:
+                    return False
+                redis.keys[name] = timeout
+                return True
+
+            async def release(self):
+                redis.at_release.append(set(redis.keys))
+                redis.keys.pop(name, None)
+
+        return _Lock()
+
+
+async def _picture():
+    return Image.new("RGB", (8, 8))
+
+
+def _place(words):
+    """The place as ensure_ground_photo reads it: an async function, called only when a look runs."""
+
+    async def read():
+        return words
+
+    return read
+
+
+async def _runs_done():
+    """Wait for the background runs started in this event loop (run_once keeps them in close_look._tasks)."""
+    loop = asyncio.get_running_loop()
+    await asyncio.gather(*[task for task in list(close_look._tasks) if task.get_loop() is loop])
+
+
+def test_a_ground_photo_is_asked_about_whole_and_shown_with_what_claude_thinks(monkeypatch):
+    asked = []
+
+    async def ask(redis, name, prompt, pictures, schema):
+        asked.append((name, prompt, Image.open(__import__("io").BytesIO(pictures[0])).size, schema))
+        return _GROUND_ANSWER
+
+    monkeypatch.setattr(close_look, "_ask", ask)
+    result = asyncio.run(close_look.look_at_ground_photo(_Redis(), Image.new("RGB", (4032, 3024)),
+                                                         "no date recorded", "Kabarama cell, Ruhango district, Rwanda"))
+    ((name, prompt, size, schema),) = asked
+    assert name == "ground_photo" and schema is close_look.GROUND_SCHEMA
+    assert max(size) == close_look.SEND_PX  # one picture, the whole photo, at most SEND_PX on its long side
+    assert "at a farm in Kabarama cell, Ruhango district, Rwanda (no date recorded)" in prompt
+    assert "Do not count plants" in prompt and "cannot_tell" in prompt and "can_see" not in prompt
+    assert result["method"] == close_look.GROUND_METHOD
+    note = close_look.ground_note(result)
+    assert note == {"said": [{"label": "Looks like", "text": "Common bean (Phaseolus vulgaris). Vegetative."},
+                             {"label": "Claude thinks", "text": "Bean rust."},
+                             {"label": "Weeds", "text": "None seen."}, {"label": "Damage", "text": "No hail or animal damage."}],
+                    "signs": ["Small raised rust-brown spots (upper surface)"]}
+    assert "angular" not in str(note) and "spores" not in str(note)  # its checks and doubts are kept, not shown
+
+
+@pytest.mark.parametrize(("signs", "thinks"), [
+    ([("bean rust; angular leaf spot is also possible", "medium")], "Bean rust; angular leaf spot is also possible."),
+    ([("a beetle", "low"), ("angular leaf spot", "medium"), ("bean rust", "medium")], "Angular leaf spot."),  # first of the alike
+    ([("angular leaf spot", "medium"), ("bean rust", "high")], "Bean rust."),  # the surest
+    ([("bean rust", "low")], None),  # a guess it is not even fairly sure of is not passed on
+    ([("cannot tell", "medium")], None), ([(" ", "medium")], None), ([], None),
+])
+def test_what_claude_thinks_is_the_cause_it_is_surest_of(signs, thinks):
+    result = {"problems": [{"sign": "spots", "where": "leaf", "likely_cause": cause, "confidence": sure} for cause, sure in signs]}
+    assert close_look.likely_cause(result) == thinks
+
+
+def test_ground_looks_are_off_unless_switched_on(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.delenv("CLOSE_LOOK", raising=False)
+    monkeypatch.delenv("GROUND_LOOK", raising=False)
+    assert not close_look.ground_enabled()
+    for on in ("1", "true", "ON"):
+        monkeypatch.setenv("GROUND_LOOK", on)
+        assert close_look.ground_enabled()
+    monkeypatch.setenv("CLOSE_LOOK", "0")  # close looks off: no ground looks either
+    assert not close_look.ground_enabled()
+
+
+def test_the_question_is_told_when_the_photo_was_taken():
+    assert close_look.ground_facts(SimpleNamespace(taken_at="2026-12-19T09:14:05")) == "taken 2026-12-19 09:14 local time"
+    assert close_look.ground_facts(SimpleNamespace(taken_at=None)) == "no date recorded"
+
+
+def test_a_ground_look_is_asked_once_and_kept_by_layer_and_photo(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("GROUND_LOOK", "1")
+    looked, reads = [], []
+
+    async def look(redis, picture, facts, place):
+        looked.append((facts, place))
+        return {"method": close_look.GROUND_METHOD, "place": place, **_GROUND_ANSWER}
+
+    async def inline(redis, lock_name, work):  # the background run, awaited here
+        await work()
+        return True
+
+    async def read():
+        reads.append(1)
+        return Image.new("RGB", (8, 8))
+
+    monkeypatch.setattr(close_look, "look_at_ground_photo", look)
+    monkeypatch.setattr(close_look, "run_once", inline)
+    store, sha = _Store(), "ab" * 32
+    ensure = close_look.ensure_ground_photo
+    assert asyncio.run(ensure(_Redis(), store, "b", "L1", sha, read, "no date recorded", _place("Rwanda")))
+    assert asyncio.run(close_look.load_ground(store, "b", "L1", sha))["crops"] == _GROUND_ANSWER["crops"]
+    assert not asyncio.run(ensure(_Redis(), store, "b", "L1", sha, read, "no date recorded", _place("Rwanda")))
+    assert looked == [("no date recorded", "Rwanda")] and reads == [1]  # kept: not asked, not read again
+    assert asyncio.run(close_look.load_ground(store, "b", "L2", sha)) is None  # the same photo in another layer: its own
+    monkeypatch.setenv("GROUND_LOOK", "0")
+    assert not asyncio.run(ensure(_Redis(), store, "b", "L2", sha, read, "no date recorded", _place("Rwanda")))
+    assert looked == [("no date recorded", "Rwanda")]
+
+
+def test_a_plant_not_named_and_a_part_with_nothing_said_are_shown_as_that():
+    said = {"crops": [{"crop": "Maize (likely)", "where": "left", "stage": "", "confidence": "medium"},
+                      {"crop": "a plant not named yet (low, bushy)", "where": "right", "stage": "broad leaves", "confidence": "low"}],
+            "problems": [{"sign": "Holes.", "where": " ", "likely_cause": "a beetle", "confidence": "low"},
+                         {"sign": " ", "where": "a leaf", "likely_cause": "", "confidence": "low"}], "weeds": "", "damage": " "}
+    assert close_look.ground_note(said) == {
+        "said": [{"label": "Maybe", "text": "Maize."},
+                 {"label": "Not known", "text": "1 other kind of plant it could not name."},
+                 {"label": "Claude thinks", "text": close_look.NOT_SURE}], "signs": ["Holes."]}
+    assert close_look.ground_note({**said, "crops": [], "problems": []}) == {"said": [], "signs": []}
+
+
+def test_where_a_ground_photo_was_taken_goes_out_to_about_a_kilometre():
+    # The question leaves our server: the place's name when it is known, else the position to 2 decimals (about
+    # 1 km), never closer. No position, an impossible one, or 0,0 (a camera without a fix) is an unrecorded place.
+    place = close_look.ground_place
+    assert place(-1.9441234, 30.0612345, "Kabarama cell, Byimana sector, Ruhango district") == (
+        "Kabarama cell, Byimana sector, Ruhango district, Rwanda")
+    assert place(-1.9441234, 30.0612345, None) == "the area at latitude -1.94, longitude 30.06"
+    for lat, lon in ((None, None), (-1.94, None), (0.0, 0.0), (91.0, 30.06), (-1.94, 181.0), (float("nan"), 30.06)):
+        assert place(lat, lon, None) == "an unrecorded place", (lat, lon)
+    assert close_look.known_position(-1.94, 30.06) and not close_look.known_position(0.0, 0.0)
+
+
+def test_at_most_two_ground_looks_run_at_once(monkeypatch):
+    # Each look holds a whole decoded phone photo, and the day's cap is checked before each call: two at a time, so
+    # parallel asks pass the cap together at most two by two.
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("GROUND_LOOK", "1")
+    monkeypatch.setattr(close_look, "_ground_work", asyncio.Semaphore(2))  # this test's own
+    now = most = 0
+
+    async def go():
+        nonlocal now, most
+        gate = asyncio.Event()
+
+        async def look(redis, picture, facts, place):
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            await gate.wait()
+            now -= 1
+            return {"method": close_look.GROUND_METHOD, "place": place, **_GROUND_ANSWER}
+
+        async def read():
+            return Image.new("RGB", (8, 8))
+
+        monkeypatch.setattr(close_look, "look_at_ground_photo", look)
+        redis, store, shas = _LockingRedis(), _Store(), [c * 64 for c in "abc"]
+        for sha in shas:
+            assert await close_look.ensure_ground_photo(redis, store, "b", "L1", sha, read, "no date recorded",
+                                                        _place("Rwanda"))
+        for _ in range(100):  # every run as far as it can go
+            await asyncio.sleep(0)
+        at_once = most
+        gate.set()
+        await _runs_done()
+        return at_once, [await close_look.load_ground(store, "b", "L1", sha) is not None for sha in shas]
+
+    assert asyncio.run(go()) == (2, [True, True, True])
+
+
+def test_a_ground_look_that_gave_no_answer_says_so_until_it_is_asked_again(monkeypatch):
+    # Without it the card went quietly back to "Take a close look".
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("GROUND_LOOK", "1")
+    redis, store, sha = _LockingRedis(), _Store(), "cd" * 32
+
+    async def ask(answer):
+        async def look(redis, picture, facts, place):
+            if isinstance(answer, Exception):
+                raise answer
+            return {"method": close_look.GROUND_METHOD, "place": place, **answer}
+
+        monkeypatch.setattr(close_look, "look_at_ground_photo", look)
+        assert await close_look.ensure_ground_photo(redis, store, "b", "L1", sha, _picture, "no date recorded", _place("Rwanda"))
+        assert (await close_look.of_ground_photo(redis, store, "b", "L1", sha))["state"] == "working"
+        await _runs_done()
+        return (await close_look.of_ground_photo(redis, store, "b", "L1", sha))["state"]
+
+    assert asyncio.run(close_look.of_ground_photo(redis, store, "b", "L1", sha)) == {"state": "none", "note": None}
+    assert asyncio.run(ask(RuntimeError("Claude did not answer"))) == "failed"
+    assert asyncio.run(ask(_GROUND_ANSWER)) == "ready"  # asked again, and it came
+    redis.values["spent"] = 99.0
+    assert asyncio.run(close_look.of_ground_photo(redis, store, "b", "L2", sha))["state"] == "spent"
+
+
+def test_the_question_sent_is_the_one_measured(monkeypatch):
+    # "The crop right 92 times in 100" under a look was measured with this question, byte for byte: its SHA-256 is in
+    # docs/evidence/ground_look_beans_2026_12_19/frozen.sha256, and question.txt there is its text. A changed
+    # question is a new measurement and a new GROUND_METHOD.
+    sent = []
+
+    async def ask(redis, name, prompt, pictures, schema):
+        sent.append(prompt)
+        return _GROUND_ANSWER
+
+    monkeypatch.setattr(close_look, "_ask", ask)
+    asyncio.run(close_look.look_at_ground_photo(_Redis(), Image.new("RGB", (8, 8)), "no date recorded", "Uganda"))
+    assert [hashlib.sha256(prompt.encode()).hexdigest() for prompt in sent] == [
+        "4da3aff39359b527d47c16fc76d443eefeece0f809da2844ddad203b44ffc542"]
+
+
+@pytest.mark.parametrize("slow", ["the turn", "the look"])
+def test_a_ground_look_is_given_up_when_its_turn_or_its_answer_takes_too_long(monkeypatch, slow):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("GROUND_LOOK", "1")
+    slot = asyncio.Semaphore(0 if slow == "the turn" else 1)
+    monkeypatch.setattr(close_look, "_ground_work", slot)
+    monkeypatch.setattr(close_look, "GROUND_WAIT_S" if slow == "the turn" else "GROUND_LOOK_S", 0.05)
+
+    async def hangs(redis, picture, facts, place):
+        await asyncio.Event().wait()
+
+    async def go():
+        monkeypatch.setattr(close_look, "look_at_ground_photo", hangs)
+        redis, store, sha = _LockingRedis(), _Store(), "ef" * 32
+        assert await close_look.ensure_ground_photo(redis, store, "b", "L1", sha, _picture, "no date recorded", _place("Rwanda"))
+        await asyncio.wait_for(_runs_done(), 2)
+        return (await close_look.of_ground_photo(redis, store, "b", "L1", sha))["state"]
+
+    assert asyncio.run(go()) == "failed"
+    assert slot.locked() == (slow == "the turn")  # a turn that was taken is given back, and one that was not is not
+
+
+def test_a_look_kept_while_waiting_for_a_slot_is_not_asked_again(monkeypatch):
+    # Should a lock be lost (Redis restarted), a second run of the same photo waits for a slot; by then the first one
+    # may have kept its look, and Claude must not be paid again.
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("GROUND_LOOK", "1")
+    slot = asyncio.Semaphore(1)
+    monkeypatch.setattr(close_look, "_ground_work", slot)
+    looked = []
+
+    async def look(redis, picture, facts, place):
+        looked.append(place)
+        return {"method": close_look.GROUND_METHOD, "place": place, **_GROUND_ANSWER}
+
+    async def go():
+        monkeypatch.setattr(close_look, "look_at_ground_photo", look)
+        redis, store, sha = _LockingRedis(), _Store(), "aa" * 32
+        await slot.acquire()  # the only slot is busy
+        assert await close_look.ensure_ground_photo(redis, store, "b", "L1", sha, _picture, "no date recorded",
+                                                    _place("Rwanda"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        kept = {"method": close_look.GROUND_METHOD, "place": "Rwanda", **_GROUND_ANSWER}
+        await store.put_object(Bucket="b", Key=close_look.ground_key("L1", sha), Body=json.dumps(kept).encode(),
+                               ContentType="application/json")
+        slot.release()
+        await _runs_done()
+
+    asyncio.run(go())
+    assert looked == []
+
+
+def test_the_place_is_read_in_the_background_only_when_a_look_runs(monkeypatch):
+    # Reading the place is a database read: never on a tap that starts nothing, and a failure there is said like a
+    # look that did not come back, not an error on the tap.
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("GROUND_LOOK", "1")
+    looked, reads = [], []
+
+    async def look(redis, picture, facts, place):
+        looked.append(place)
+        return {"method": close_look.GROUND_METHOD, "place": place, **_GROUND_ANSWER}
+
+    async def read_place():
+        reads.append(1)
+        return "Kabarama cell, Byimana sector, Ruhango district, Rwanda"
+
+    async def no_database():
+        raise ConnectionError("the database did not answer")
+
+    async def go():
+        monkeypatch.setattr(close_look, "look_at_ground_photo", look)
+        redis, store, ensure = _LockingRedis(), _Store(), close_look.ensure_ground_photo
+        assert await ensure(redis, store, "b", "L1", "ab" * 32, _picture, "no date recorded", read_place)
+        await _runs_done()
+        assert not await ensure(redis, store, "b", "L1", "ab" * 32, _picture, "no date recorded", read_place)
+        assert await ensure(redis, store, "b", "L1", "cd" * 32, _picture, "no date recorded", no_database)
+        await _runs_done()
+        return (await close_look.of_ground_photo(redis, store, "b", "L1", "cd" * 32))["state"]
+
+    state = asyncio.run(go())
+    assert looked == ["Kabarama cell, Byimana sector, Ruhango district, Rwanda"] and reads == [1]
+    assert state == "failed"
 
 
 def test_what_a_place_shows_is_said_in_short_lines_and_a_guess_as_a_guess():

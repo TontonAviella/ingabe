@@ -185,7 +185,7 @@ import { useOffline } from '@/hooks/useOffline';
 import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
 import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
-import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
+import { inspectionPhoto, inspectionPhotoUrl } from '@/lib/inspectionPhoto';
 import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
@@ -1928,6 +1928,7 @@ export default function MapLibreMap({
   const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
   // A camera point of a photo inspection shows its photo in the feature panel.
   const selectedPhotoUrl = selectedFeature ? inspectionPhotoUrl(selectedFeature.source, selectedFeature.properties) : null;
+  const selectedPhoto = selectedFeature ? inspectionPhoto(selectedFeature.source, selectedFeature.properties) : null;
   const photoAt = tappedPhotos.findIndex((f) => inspectionPhotoUrl(f.source, f.properties) === selectedPhotoUrl);
   const asked: Asked = { tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'), land: picked, farm: farmProject };
   const underChat: Asked = { ...asked, inChat: conversationId !== null };
@@ -2138,6 +2139,7 @@ export default function MapLibreMap({
               layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
               properties={selectedFeature.properties}
               photoUrl={selectedPhotoUrl}
+              photo={selectedPhoto}
               among={
                 photoAt >= 0 && tappedPhotos.length > 1
                   ? {

@@ -14,9 +14,10 @@ import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 import re
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import rasterio
+from PIL import Image
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
@@ -33,18 +34,22 @@ from src.services import (
     close_look,
     crop_calendar,
     drone_cards,
+    drone_first_look,
     drone_plots,
     drone_vision,
+    example_finder_pictures,
     farm_records,
     field_checks,
     field_taps,
     industry,
     photo_context,
+    photo_inspections,
     photo_plots,
     place_readings,
     plot_corrections,
     record_links,
     satellite_view,
+    tower_inspection,
 )
 from src.structures import async_read_conn, get_async_db_connection
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
@@ -310,6 +315,62 @@ async def start_field_close_look(layer: MapLayer = Depends(edit_layer),
         await close_look.ensure_raster(redis, s3, bucket, key, url, _place(layer), project_id if crops else None, crops)
         look = await close_look.of_raster(redis, s3, bucket, key, project_id)
     return {"state": look.state}
+
+
+# --- A close look at a photo taken on the ground (a phone photo of a farm photo inspection) -------------------------
+
+async def _ground_photo(layer: MapLayer, sha256: str) -> photo_inspections.PhotoFacts:
+    """The facts of a photo taken on the ground in this photo inspection; 404 while ground looks are switched off,
+    and for a photo taken from a drone (its look is the field's)."""
+    if not close_look.ground_enabled() or not photo_inspections.enabled():
+        raise HTTPException(404, "Close looks at phone photos are switched off")
+    if not photo_inspections.is_sha256(sha256):
+        raise HTTPException(400, "A photo is named by its SHA-256: 64 lower-case hexadecimal characters")
+    prefix = photo_inspections.stored_prefix(layer.metadata_dict or {}, cast(str, layer.layer_id))
+    if prefix is None:
+        raise HTTPException(404, "This layer is not a photo inspection")
+    photos = await tower_inspection.inspection_photos(await get_async_s3_client(), get_bucket_name(), prefix)
+    photo = tower_inspection.photo_named(photos or (), sha256)
+    if photo is None:
+        raise HTTPException(404, "No such photo in this inspection")
+    if not photo_inspections.on_ground(photo):
+        raise HTTPException(404, "This photo was taken from a drone: its close look is the field's")
+    return photo
+
+
+async def _place_of(photo: photo_inspections.PhotoFacts) -> str:
+    """Where the photo was taken, in words for the question (close_look.ground_place): the Rwandan cell, sector and
+    district its position falls in, looked up only for a position worth naming."""
+    lat, lon, named = photo.lat, photo.lon, None
+    if lat is not None and lon is not None and close_look.known_position(lat, lon):
+        async with async_read_conn("ground_look.place") as conn:
+            named = await drone_first_look.place_at(conn, lat, lon)
+    return close_look.ground_place(lat, lon, named)
+
+
+@router.get("/layer/{layer_id}/photos/{sha256}/close-look", operation_id="get_ground_photo_close_look")
+async def get_ground_photo_close_look(sha256: str, layer: MapLayer = Depends(get_layer)) -> dict[str, Any]:
+    """The close look kept for a photo taken on the ground, or how things stand without one (close_look.of_ground_photo)."""
+    await _ground_photo(layer, sha256)
+    return await close_look.of_ground_photo(get_async_redis(), await get_async_s3_client(), get_bucket_name(),
+                                            cast(str, layer.layer_id), sha256)
+
+
+@router.post("/layer/{layer_id}/photos/{sha256}/close-look", operation_id="start_ground_photo_close_look")
+async def start_ground_photo_close_look(sha256: str, layer: MapLayer = Depends(edit_layer)) -> dict[str, Any]:
+    """Start the close look at one photo taken on the ground, asked for by a person (once: a kept look is not asked
+    again). It sends this photo to Claude. Returns how it stands."""
+    photo = await _ground_photo(layer, sha256)
+    redis, s3, bucket, layer_id = get_async_redis(), await get_async_s3_client(), get_bucket_name(), cast(str, layer.layer_id)
+
+    async def read() -> Image.Image:
+        data = await example_finder_pictures.stored_inspection_photo(s3, bucket, layer_id, layer.metadata_dict or {}, sha256)
+        return await asyncio.to_thread(lambda: Image.fromarray(example_finder_pictures.decode_photo(data)))
+
+    if await close_look.spent_today(redis) < close_look.daily_usd():
+        await close_look.ensure_ground_photo(redis, s3, bucket, layer_id, sha256, read,
+                                             close_look.ground_facts(photo), lambda: _place_of(photo))
+    return await close_look.of_ground_photo(redis, s3, bucket, layer_id, sha256)
 
 
 @router.get("/layer/{layer_id}/close-look/squares/{number}.jpg", operation_id="field_close_look_square")

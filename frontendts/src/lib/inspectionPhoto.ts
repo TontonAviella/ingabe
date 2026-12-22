@@ -17,12 +17,21 @@ export function isPhotoInspectionLayer(layer: MapLayer): boolean {
   return layer.type === 'vector' && INSPECTION_FORMATS.includes(layer.metadata?.original_format ?? '');
 }
 
-/** The URL of the inspection photo for a feature of `layerId`, or null when the feature is not a camera point. */
-export function inspectionPhotoUrl(layerId: unknown, properties: Record<string, unknown> | null | undefined): string | null {
+/** The photo behind a feature of `layerId` (its layer and SHA-256), or null when the feature is not a camera point. */
+export function inspectionPhoto(
+  layerId: unknown,
+  properties: Record<string, unknown> | null | undefined,
+): { layerId: string; sha256: string } | null {
   if (typeof layerId !== 'string' || !properties) return null;
   const { sha256, photo_key: photoKey } = properties;
   if (typeof photoKey !== 'string' || typeof sha256 !== 'string' || !SHA256.test(sha256)) return null;
-  return `/api/layer/${encodeURIComponent(layerId)}/photos/${sha256}`;
+  return { layerId, sha256 };
+}
+
+/** The URL of the inspection photo for a feature of `layerId`, or null when the feature is not a camera point. */
+export function inspectionPhotoUrl(layerId: unknown, properties: Record<string, unknown> | null | undefined): string | null {
+  const photo = inspectionPhoto(layerId, properties);
+  return photo && `/api/layer/${encodeURIComponent(photo.layerId)}/photos/${photo.sha256}`;
 }
 
 // SURE_M in src/services/photo_inspections.py: a place further off than this names no farm.
