@@ -193,6 +193,9 @@ One entry per real mistake: date, what went wrong, the rule that prevents
 it, and the gate if there is one. Newest first. Keep each entry to three
 lines; promote a lesson that recurs into the sections above.
 
+- **2026-12-22** The insurance rating could say 100 of 100 on 31 days of rain: a nightly job deleted the rest, a deleted day counted as dry, a part
+  that failed was left out and the others weighed more, and text dates made every season's rating fail behind a debug log. Rule: a score needs
+  all its parts and says what is missing; a missing part never raises it. Gate: `test_weather_accuracy.py`, `test_daily_weather_ingest.py`.
 - **2026-12-22** The words of the satellite's key became plain ones, but a map that had the layer would have kept the old ones: a layer is used
   again while its stamp is the same, and the stamp had not moved (found in review, before merging). Rule: what is kept is stamped with
   everything it shows, words, colours and place too. Gate: `test_satellite_layers.py` (the drawing's name and what it says change together).
