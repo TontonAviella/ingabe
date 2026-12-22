@@ -71,29 +71,40 @@ function Screen({ map }: { map: MLMap }) {
   );
 }
 
-/** A map that knows how far it has gone up, and is on its way there until it has arrived. */
-function fakeMap() {
+/** A map that knows how far it has gone up. It moves as MapLibre does: a move is on its way until it has arrived; another one,
+ * or a finger, stops it where it is, and its end is told before the other has begun; a pan asks its own easing how far along
+ * it is, except where the reader wants no animation (`still`): there it arrives at once. */
+function fakeMap({ still = false } = {}) {
   let then: (() => void)[] = [];
+  let way: ((time: number) => void) | null = null;
+  const end = () => {
+    way = null;
+    const due = then;
+    then = [];
+    for (const next of due) next();
+  };
+  const move = (by: number, easing = (time: number) => time) => {
+    if (way) end();
+    const from = map.up;
+    way = (time) => {
+      map.up = from + by * (still ? 1 : easing(time));
+    };
+    if (still) map.stop(1);
+  };
   const map = {
     up: 0,
-    moving: false,
-    isMoving: () => map.moving,
-    panBy: ([, by]: [number, number]) => {
-      map.up += by;
-      map.moving = true;
-    },
+    isMoving: () => way !== null,
+    panBy: ([, by]: [number, number], { easing }: { easing?: (time: number) => number }) => move(by, easing),
+    fitBounds: (up: number) => move(up - map.up),
     project: ([, place]: [number, number]) => ({ x: 0, y: place - map.up }),
     once: (_: string, next: () => void) => then.push(next),
     off: (_: string, next: () => void) => {
       then = then.filter((t) => t !== next);
     },
-    arrive: () => {
-      while (map.moving) {
-        map.moving = false;
-        const due = then;
-        then = [];
-        for (const next of due) next();
-      }
+    /** A finger on the map after this part of the time a move takes. */
+    stop: (time: number) => {
+      way?.(time);
+      end();
     },
   };
   return map;
@@ -101,12 +112,20 @@ function fakeMap() {
 const show = (map: ReturnType<typeof fakeMap>) => mount(<Screen map={map as unknown as MLMap} />);
 const press = async (name: string) => click(await findButton(name));
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0)); // React has done what the press asked for
-/** Presses these one after another, each once the map has arrived; how far up it stands in the end. */
+/** The map has arrived, and nothing is left to do. How far up it stands. */
+const arrived = async (map: ReturnType<typeof fakeMap>) => {
+  await settled();
+  while (map.isMoving()) {
+    map.stop(1);
+    await settled();
+  }
+  return Math.round(map.up);
+};
+/** Presses these one after another, each once the map has arrived. */
 const after = async (map: ReturnType<typeof fakeMap>, ...names: string[]) => {
   for (const name of names) {
     await press(name);
-    await settled();
-    map.arrive();
+    await arrived(map);
   }
   return Math.round(map.up);
 };
@@ -159,13 +178,71 @@ describe('the map on a phone', () => {
     const map = fakeMap();
     show(map);
     for (const name of ['Fields', 'Close the drawer', 'Fields']) await press(name); // while it is still on its way
-    await settled();
-    map.arrive();
-    expect(Math.round(map.up)).toBe(183);
+    expect(await arrived(map)).toBe(183);
     for (const name of ['Close the drawer', 'Fields', 'Close the drawer']) await press(name);
+    expect(await arrived(map)).toBe(0);
+  });
+
+  it('comes back from where a finger stopped it', async () => {
+    const map = fakeMap();
+    show(map);
+    for (let time = 0; time < 3; time++) {
+      await press('Fields');
+      await settled();
+      map.stop(0.3);
+      expect(map.up).toBeLessThan(183);
+      expect(await after(map, 'Close the drawer')).toBe(0);
+    }
+  });
+
+  it('goes up and comes back at once for a reader who wants no animation', async () => {
+    const map = fakeMap({ still: true });
+    show(map);
+    expect(await after(map, 'Fields')).toBe(183);
+    expect(await after(map, 'Close the drawer')).toBe(0);
+  });
+
+  it('waits for the last of several moves', async () => {
+    const map = fakeMap();
+    show(map);
+    map.fitBounds(500);
+    await press('Fields');
     await settled();
-    map.arrive();
-    expect(Math.round(map.up)).toBe(0);
+    map.fitBounds(1000); // zoomed, say, before the first has arrived
+    await settled();
+    map.fitBounds(1500);
+    expect(await arrived(map)).toBe(1500 + 183);
+    expect(await after(map, 'Close the drawer')).toBe(1500);
+  });
+
+  it('does not stir for a sheet that is closed again before the map has arrived, or just as it arrives', async () => {
+    const map = fakeMap();
+    show(map);
+    map.fitBounds(500);
+    for (const name of ['Fields', 'Close the drawer']) await press(name);
+    await settled();
+    map.stop(1);
+    await settled();
+    expect(map.isMoving()).toBe(false);
+    map.fitBounds(1000);
+    await press('Fields');
+    const close = await findButton('Close the drawer');
+    map.stop(1);
+    click(close);
+    await settled();
+    expect(map.isMoving()).toBe(false);
+    expect(map.up).toBe(1000);
+  });
+
+  it('is not taken back to a thing the reader has moved away from', async () => {
+    const map = fakeMap();
+    show(map);
+    expect(await after(map, 'Middle thing')).toBe(183);
+    for (const far of [3000, -3000]) {
+      map.up = far;
+      expect(await after(map, 'Fields', 'Layers')).toBe(far); // a sheet covers as much as the card did
+      expect(await after(map, 'Close the drawer')).toBe(far);
+    }
   });
 
   it('keeps a tapped thing in view above its card, wherever it was, and stands still from one thing to the next', async () => {
@@ -190,7 +267,7 @@ describe('the map on a phone', () => {
     const map = fakeMap();
     show(map);
     await findButton('Plot 1');
-    map.arrive();
+    await arrived(map);
     map.up = 0;
     expect(drawerPadding()?.bottom).toBe(496); // the farm is shown in what the sheet leaves free
     expect(await after(map, 'Close the drawer')).toBe(-183);

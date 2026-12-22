@@ -161,29 +161,48 @@ export function drawerPadding(covered = openNow): { top: number; bottom: number;
 
 /** Phones: a tool's sheet, or the card of a thing tapped on the map (`over`: which), covers the lower half of the map. What was
  * in the middle goes to the middle of the part above, so the farm stays in view and the next thing on it can be tapped; once
- * nothing is over the map it comes back. `look`: the place whose card is open; the map goes only as far as keeps it in view. */
+ * nothing is over the map it comes back. `look`: the place whose card is open; as long as it is on the screen, the map goes only
+ * as far as keeps it in view. */
 export function useMapAboveSheet(map: RefObject<MLMap | null>, over: Tool | 'card' | null, look: [number, number] | null) {
   const [lon, lat] = look ?? [];
   useEffect(() => {
     const m = map.current;
     if (!WANTED || window.innerWidth >= WIDE_PX || !m) return;
+    let next: ReturnType<typeof setTimeout> | undefined;
     const settle = () => {
-      let height = over ? halfUp() : 0;
-      if (over && lon !== undefined && lat !== undefined) {
-        const { top, bottom } = roomOnPhone(true);
-        const place = m.project([lon, lat]).y + raised; // how far down the screen, with the map not raised
-        height = Math.min(Math.max(height, place - (window.innerHeight - bottom)), place - top - DOT_PX);
+      if (m.isMoving()) {
+        m.once('moveend', wait);
+        return;
       }
-      const up = height - raised;
+      let height = over ? halfUp() : 0;
+      const place = over && lon !== undefined && lat !== undefined ? m.project([lon, lat]) : null;
+      if (place && place.x >= 0 && place.x <= window.innerWidth && place.y >= 0 && place.y <= window.innerHeight) {
+        const { top, bottom } = roomOnPhone(true);
+        const y = place.y + raised; // with the map not raised
+        height = Math.min(Math.max(height, y - (window.innerHeight - bottom)), y - top - DOT_PX);
+      }
+      const from = raised;
+      const up = height - from;
       if (Math.abs(up) < 1) return;
-      raised = height;
-      m.panBy([0, up], { duration: 300 });
+      m.panBy([0, up], {
+        duration: 300,
+        easing: (time) => {
+          const way = time * (2 - time);
+          raised = from + way * up; // a finger can stop it before it has arrived
+          return way;
+        },
+      });
+      if (!m.isMoving()) raised = height; // where the reader wants no animation it has arrived already
     };
-    // a move under way arrives first: a second one would leave the map somewhere between the two
-    if (m.isMoving()) m.once('moveend', settle);
-    else settle();
+    // A move under way arrives first: a second one would leave the map somewhere between the two. It also ends when another
+    // takes its place, and that one is under way only once whoever asked for it has done so.
+    const wait = () => {
+      next = setTimeout(settle);
+    };
+    settle();
     return () => {
-      m.off('moveend', settle);
+      clearTimeout(next);
+      m.off('moveend', wait);
     };
   }, [map, over, lon, lat]);
   // another map starts with nothing over it
