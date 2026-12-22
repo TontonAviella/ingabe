@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import time
 
@@ -84,6 +85,18 @@ def test_the_crop_is_named_when_both_looks_agree(photo, plots, monkeypatch):
     assert result.cost_usd == pytest.approx(0.0012)  # two looks a plot
     # the first look sees the plot and 2 squares; the second also sees the 2 reference squares
     assert sorted(set(calls)) == [("plot_check", 5), ("plot_look", 3)] and seen[-1] == (3, 3)
+
+
+def test_a_persons_field_is_not_looked_at_for_every_copy_of_the_photo_and_a_plot_taken_off_has_no_look(photo, plots, monkeypatch):
+    """The survey is kept by the photo, which copies of the layer in other projects share: their Field 1 is other land."""
+    _fake_asks(monkeypatch, "maize", "maize")
+    features = [{**f, "properties": {**f["properties"], **({"field": 1} if f["properties"]["number"] == 3 else {})}}
+                for f in plots.geojson["features"]]
+    mixed = dataclasses.replace(plots, geojson={**plots.geojson, "features": features})
+    kept = asyncio.run(drone_vision.survey(str(photo), mixed, None, lambda d, n: None))
+    assert sorted(kept.looks) == [1, 2]
+    left = dataclasses.replace(plots, geojson={**plots.geojson, "features": features[1:]})
+    assert sorted(drone_vision.at_these(kept, left).looks) == [2] and sorted(kept.looks) == [1, 2]
 
 
 def test_when_the_looks_disagree_the_plot_is_not_sure_with_both_crops_kept(photo, plots, monkeypatch):

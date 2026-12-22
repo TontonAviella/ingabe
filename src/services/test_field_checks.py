@@ -64,6 +64,27 @@ def test_a_persons_field_keeps_its_crop_among_the_plots_it_joined():
     assert field_checks.kept_under("cog/a.tif", plots, "L1", field) == (own, 1)
 
 
+def test_what_was_said_of_a_plot_taken_off_counts_for_nothing_until_it_is_back():
+    s3, (one, two) = _FakeS3(), ({"properties": {"number": 1}}, {"properties": {"number": 2}})
+
+    def read(*on_map) -> dict[int, str]:
+        plots = drone_plots.PlotSet(geojson={"features": list(on_map)}, found_at="t", seconds=0, source="found", read_m_per_px=0.5)
+        return field_checks.said_of(asyncio.run(field_checks.of_plots(s3, "b", "P", "cog/a.tif", plots, "L1")))
+
+    found = field_checks.plot_set_id("cog/a.tif", _Plots(found_at="t"))
+    for number, crop in ((1, "maize"), (2, "beans")):
+        asyncio.run(field_checks.add_check(s3, "b", "P", found, number, crop))
+    assert read(one, two) == {1: "maize", 2: "beans"}
+    assert read(one) == {1: "maize"}  # "2 plots checked on the ground" was said of one plot
+    assert read(one, two) == {1: "maize", 2: "beans"}
+
+
+def test_a_persons_word_counts_for_a_plot_nobody_looked_at():
+    survey = field_checks.apply(_survey({1: "maize"}), {2: field_checks.Check(2, "beans", "t", also=("maize",))})
+    assert (survey.looks[2].main_crop, survey.looks[2].other_crops, survey.looks[2].stage) == ("beans", ["maize"], None)
+    assert survey.looks[1].main_crop == "maize" and field_checks.apply(None, {}) is None
+
+
 def test_the_model_is_scored_only_where_it_named_a_crop():
     survey = _survey({1: "maize", 2: "cassava", 3: "unsure"})
     checks = {n: field_checks.Check(n, "maize", "t") for n in (1, 2, 3)}

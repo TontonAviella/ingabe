@@ -283,11 +283,13 @@ async def _survey(s3: Any, bucket: str, metadata: dict[str, Any], plots: drone_p
                   retry_failed: bool) -> tuple[Optional[drone_vision.Survey], Optional[background_jobs.Job]]:
     key = drone_vision.survey_key(photo_plots.photo_key(metadata), plots, scope)
     survey = await drone_vision.load_survey(s3, bucket, key)
+    if survey is not None:
+        return drone_vision.at_these(survey, plots), None
     job = drone_vision.job(key)
-    if start and survey is None and (job is None or (retry_failed and job.state == "failed")):
+    if start and (job is None or (retry_failed and job.state == "failed")):
         job = drone_vision.start_survey(s3, bucket, key, await cog_url(s3, bucket, metadata, LONG_URL_SECONDS),
                                         plots, place, scope)
-    return survey, (None if survey is not None else job)
+    return None, job
 
 
 async def _fingerprints(s3: Any, bucket: str, metadata: dict[str, Any], plots: drone_plots.PlotSet, *, start: bool,

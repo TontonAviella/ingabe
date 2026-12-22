@@ -111,8 +111,11 @@ async def load_checks(s3: Any, bucket: str, project_id: Optional[str], plot_set:
 
 async def of_plots(s3: Any, bucket: str, project_id: Optional[str], photo_key: str, plots: Any,
                    layer_id: Optional[str]) -> dict[int, Check]:
-    """This project's checks on the plots of a set, each by the number its plot has in the set (kept_under)."""
-    checks = await load_checks(s3, bucket, project_id, checks_set_id(photo_key, plots, layer_id))
+    """This project's checks on the plots of a set, each by the number its plot has in the set (kept_under). What was
+    said of a plot that is off the map stays on record and counts for nothing until the plot is back."""
+    on_map = {props["number"] for props in plots.plots()}
+    kept = await load_checks(s3, bucket, project_id, checks_set_id(photo_key, plots, layer_id))
+    checks = {number: check for number, check in kept.items() if number in on_map}
     joined = {props["field"]: props["number"] for props in plots.plots() if props.get("field")}
     if joined and layer_id:
         own = await load_checks(s3, bucket, project_id, outlined_set_id(photo_key, layer_id))
@@ -194,15 +197,15 @@ def examples(checks: dict[int, Check]) -> dict[int, str]:
 
 
 def apply(survey: Optional[drone_vision.Survey], checks: dict[int, Check]) -> Optional[drone_vision.Survey]:
-    """The survey with checked plots' crops replaced by what was found, so every card uses them."""
+    """The survey with checked plots' crops replaced by what was found, so every card uses them. A plot nobody looked at
+    (a field outlined since, a line moved while the photo could not be read) has the person's word all the same."""
     if survey is None or not checks:
         return survey
     looks = dict(survey.looks)
     for number, check in checks.items():
-        look = looks.get(number)
-        if look is not None:
-            looks[number] = dataclasses.replace(look, main_crop=check.crop, candidates=(), confidence="high",
-                                                other_crops=list(check.also))
+        look = looks.get(number) or drone_vision.unseen(number)
+        looks[number] = dataclasses.replace(look, main_crop=check.crop, candidates=(), confidence="high",
+                                            other_crops=list(check.also))
     return dataclasses.replace(survey, looks=looks)
 
 

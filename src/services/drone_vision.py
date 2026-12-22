@@ -34,7 +34,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -401,14 +401,23 @@ def _measured(plots: drone_plots.PlotSet) -> list[dict[str, Any]]:
     return [f for f in plots.geojson["features"] if f["properties"].get("greenness") is not None]
 
 
+def unseen(number: int) -> PlotLook:
+    """What stands for the look at a plot nobody looked at: its crop not named yet ("unsure", for the fingerprint calls
+    and the checks to name) and its stage, cover, weeds and problems unknown."""
+    return PlotLook(number=number, main_crop="unsure", other_crops=[], stage=None, crop_cover_percent=None, weeds=None,
+                    problems=None, note="", confidence="low", source="checks")
+
+
 def no_looks(plots: drone_plots.PlotSet) -> Survey:
-    """What stands for the survey when it is switched off: one look per measured plot, its crop not named yet
-    ("unsure", for the fingerprint calls and the checks to name) and its stage, cover, weeds and problems unknown."""
-    looks = {f["properties"]["number"]: PlotLook(number=f["properties"]["number"], main_crop="unsure", other_crops=[],
-                                                 stage=None, crop_cover_percent=None, weeds=None, problems=None,
-                                                 note="", confidence="low", source="checks")
-             for f in _measured(plots)}
+    """What stands for the survey when it is switched off: no plot of those measured is looked at (unseen)."""
+    looks = {f["properties"]["number"]: unseen(f["properties"]["number"]) for f in _measured(plots)}
     return Survey(looks=looks, plots=len(looks), model=None, done_at=None, cost_usd=0.0)
+
+
+def at_these(kept: Survey, plots: drone_plots.PlotSet) -> Survey:
+    """A kept survey's looks at the plots that are still on the map: people take plots off after they were looked at."""
+    on_map = {f["properties"]["number"] for f in plots.geojson["features"]}
+    return replace(kept, looks={number: look for number, look in kept.looks.items() if number in on_map})
 
 
 async def survey(cog_url: str, plots: drone_plots.PlotSet, place: Optional[str],
@@ -417,7 +426,8 @@ async def survey(cog_url: str, plots: drone_plots.PlotSet, place: Optional[str],
     out, once against reference squares of checked crops, each look on its own squares from inside the plot."""
     client, model = _client()
     refs = references or []
-    asked = _measured(plots)
+    # a field a person outlined among the plots belongs to one layer of the photo; this survey is read by every copy of it
+    asked = [f for f in _measured(plots) if not f["properties"].get("field")]
     looks: dict[int, PlotLook] = {}
     failed = 0
     cost = 0.0
