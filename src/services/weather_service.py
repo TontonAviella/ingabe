@@ -33,9 +33,10 @@ Requires:
 
 import logging
 import os
+import re
 import tempfile
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -137,186 +138,92 @@ class WeatherService:
                 return None
         return self._client
 
-    def download_agera5_day(
-        self,
-        target_date: date,
-        variables: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
-        """Download AgERA5 data for a single day over Rwanda.
+    def download_agera5_month(self, days: List[date]) -> Dict[str, Any]:
+        """Download every AgERA5 variable over Rwanda for some days of one month.
 
-        Args:
-            target_date: Date to download (AgERA5 2_0 is ~8 days behind)
-            variables: List of variable keys from AGERA5_VARIABLES.
-                       Defaults to all variables.
+        One request a variable brings all the days asked for (about a minute,
+        for one day or for thirty). Days not published yet are simply not in the answer.
 
         Returns:
-            Dict with variable name -> numpy array (or path to NetCDF/GRIB)
+            {"days": {date: {variable key: grid}}, "errors": [text, ...]}
         """
+        months = {(day.year, day.month) for day in days}
+        if len(months) != 1:
+            raise ValueError(f"One month at a time, got {sorted(months)}")
+        (year, month), = months
+
         client = self._get_client()
         if client is None:
-            return {"error": "CDS API client not available"}
+            return {"days": {}, "errors": ["CDS API client not available"]}
 
-        if variables is None:
-            variables = list(AGERA5_VARIABLES.keys())
+        by_day: Dict[date, Dict[str, Any]] = {}
+        errors: List[str] = []
+        for var_key, var_info in AGERA5_VARIABLES.items():
+            request = {
+                "variable": [var_info["variable"]],
+                "year": [str(year)],
+                "month": [f"{month:02d}"],
+                "day": [f"{day.day:02d}" for day in sorted(days)],
+                "version": [AGERA5_VERSION],
+                "area": [RWANDA_BBOX["north"], RWANDA_BBOX["west"], RWANDA_BBOX["south"], RWANDA_BBOX["east"]],
+            }
+            if var_info["statistic"]:
+                request["statistic"] = [var_info["statistic"]]
 
-        year = str(target_date.year)
-        month = f"{target_date.month:02d}"
-        day = f"{target_date.day:02d}"
+            logger.info("Downloading AgERA5 %s for %d days of %d-%02d", var_key, len(days), year, month)
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    archive = os.path.join(folder, "agera5.zip")
+                    client.retrieve("sis-agrometeorological-indicators", request, archive)
+                    for day, grid in self._read_archive(archive, var_key).items():
+                        by_day.setdefault(day, {})[var_key] = grid
+            except Exception as e:  # noqa: BLE001 - reported to the caller, which decides
+                logger.error("AgERA5 %s for %d-%02d failed: %s", var_key, year, month, e)
+                errors.append(f"{var_key} {year}-{month:02d}: {e}")
 
-        results = {}
-        errors = []
+        return {"days": by_day, "errors": errors}
 
-        # Group requests by CDS variable to minimize API calls
-        # (temperature_mean/max/min are same variable, different statistics)
-        variable_groups: Dict[str, List[str]] = {}
-        for var_key in variables:
-            if var_key not in AGERA5_VARIABLES:
-                errors.append(f"Unknown variable: {var_key}")
-                continue
-            cds_var = AGERA5_VARIABLES[var_key]["variable"]
-            if cds_var not in variable_groups:
-                variable_groups[cds_var] = []
-            variable_groups[cds_var].append(var_key)
-
-        for cds_var, var_keys in variable_groups.items():
-            for var_key in var_keys:
-                var_info = AGERA5_VARIABLES[var_key]
-                try:
-                    with tempfile.NamedTemporaryFile(
-                        suffix=".zip", delete=False
-                    ) as tmp:
-                        tmp_path = tmp.name
-
-                    request = {
-                        "variable": [var_info["variable"]],
-                        "year": [year],
-                        "month": [month],
-                        "day": [day],
-                        "version": [AGERA5_VERSION],
-                        "area": [
-                            RWANDA_BBOX["north"],
-                            RWANDA_BBOX["west"],
-                            RWANDA_BBOX["south"],
-                            RWANDA_BBOX["east"],
-                        ],
-                    }
-                    if var_info["statistic"]:
-                        request["statistic"] = [var_info["statistic"]]
-
-                    logger.info(
-                        "Downloading AgERA5 %s (%s) for %s",
-                        var_key,
-                        var_info["statistic"],
-                        target_date,
-                    )
-
-                    client.retrieve(
-                        "sis-agrometeorological-indicators",
-                        request,
-                        tmp_path,
-                    )
-
-                    # Extract NetCDF from zip
-                    nc_data = self._extract_and_read_netcdf(tmp_path, var_key)
-                    if nc_data is not None:
-                        results[var_key] = nc_data
-                    else:
-                        errors.append(f"Failed to read {var_key} data")
-
-                except Exception as e:
-                    logger.error("Download failed for %s: %s", var_key, e)
-                    errors.append(f"{var_key}: {str(e)}")
-                finally:
-                    # Clean up temp file
-                    try:
-                        os.unlink(tmp_path)
-                    except Exception:
-                        pass
-
+    def download_agera5_day(self, target_date: date) -> Dict[str, Any]:
+        """One day of download_agera5_month, in the shape aggregate_to_districts takes."""
+        month = self.download_agera5_month([target_date])
         return {
             "date": str(target_date),
-            "variables": results,
-            "errors": errors if errors else None,
+            "variables": month["days"].get(target_date, {}),
+            "errors": month["errors"] or None,
         }
 
-    def _extract_and_read_netcdf(
-        self, zip_path: str, var_key: str
-    ) -> Optional[Dict[str, Any]]:
-        """Extract NetCDF from downloaded zip and read as numpy array.
+    def _read_archive(self, zip_path: str, var_key: str) -> Dict[date, Dict[str, Any]]:
+        """The grids in a downloaded zip, by day: one NetCDF a day, with the day in its name (..._20260201_...).
 
         Read through rasterio's GDAL (it has the netCDF driver); the image has
         no netCDF4/h5netcdf, so xarray's default engines cannot open the file.
         """
-        try:
-            import rioxarray
+        import rioxarray  # lazy: heavy, and only the daily job reads these files
 
-            # AgERA5 downloads come as zip containing NetCDF
-            extract_dir = tempfile.mkdtemp()
-            nc_path = None
-
-            if zipfile.is_zipfile(zip_path):
-                with zipfile.ZipFile(zip_path, "r") as zf:
-                    for name in zf.namelist():
-                        if name.endswith(".nc"):
-                            zf.extract(name, extract_dir)
-                            nc_path = os.path.join(extract_dir, name)
-                            break
-            else:
-                # Sometimes CDS returns the NetCDF directly (not zipped)
-                nc_path = zip_path
-
-            if nc_path is None or not os.path.exists(nc_path):
-                logger.warning("No NetCDF file found in download for %s", var_key)
-                return None
-
-            ds = rioxarray.open_rasterio(nc_path, mask_and_scale=True, decode_times=False)
-            if isinstance(ds, list):  # one entry per NetCDF subdataset
-                ds = ds[0]
-            if hasattr(ds, "data_vars"):  # a Dataset: take the first variable
-                data_vars = list(ds.data_vars)
-                if not data_vars:
-                    logger.warning("No data variables in NetCDF for %s", var_key)
-                    ds.close()
-                    return None
-                data_var = ds[data_vars[0]]
-            else:
-                data_var = ds
-
-            # GDAL exposes the grid as y (latitude) / x (longitude)
-            lats = data_var.coords["y"].values
-            lons = data_var.coords["x"].values
-
-            # Squeeze the band (time) dimension
-            values = data_var.values
-            if values.ndim == 3:
-                values = values[0]  # Take first time step
-
-            result = {
-                "values": values,
-                "lats": lats,
-                "lons": lons,
-                "unit": AGERA5_VARIABLES[var_key]["unit"],
-                "display_unit": AGERA5_VARIABLES[var_key]["display_unit"],
-            }
-
-            ds.close()
-
-            # Clean up extracted files
-            try:
-                import shutil
-
-                shutil.rmtree(extract_dir, ignore_errors=True)
-            except Exception:
-                pass
-
-            return result
-
-        except ImportError:
-            logger.error("xarray not available — cannot read NetCDF")
-            return None
-        except Exception as e:
-            logger.error("Failed to read NetCDF for %s: %s", var_key, e)
-            return None
+        grids: Dict[date, Dict[str, Any]] = {}
+        with zipfile.ZipFile(zip_path) as archive, tempfile.TemporaryDirectory() as folder:
+            for name in archive.namelist():
+                if not name.endswith(".nc"):
+                    continue
+                stamp = re.search(r"_(\d{8})_", os.path.basename(name))
+                if stamp is None:
+                    raise ValueError(f"No day in the name of {name}")
+                opened = rioxarray.open_rasterio(archive.extract(name, folder), mask_and_scale=True, decode_times=False)
+                if isinstance(opened, list):  # one entry per NetCDF subdataset
+                    opened = opened[0]
+                grid = opened[list(opened.data_vars)[0]] if hasattr(opened, "data_vars") else opened
+                # GDAL exposes the grid as (time) / y (latitude) / x (longitude); a file holds one time
+                grids[datetime.strptime(stamp[1], "%Y%m%d").date()] = {
+                    "values": grid.values[0] if grid.values.ndim == 3 else grid.values,
+                    "lats": grid.coords["y"].values,
+                    "lons": grid.coords["x"].values,
+                    "unit": AGERA5_VARIABLES[var_key]["unit"],
+                    "display_unit": AGERA5_VARIABLES[var_key]["display_unit"],
+                }
+                opened.close()
+        if not grids:
+            raise ValueError("The download holds no NetCDF file")
+        return grids
 
     def aggregate_to_districts(
         self,
