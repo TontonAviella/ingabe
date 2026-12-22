@@ -305,3 +305,23 @@ async def test_a_photos_look_is_its_projects_own_else_the_shared_one_else_how_it
     await keep("told of the beans", "P1")
     assert await look() == ("ready", "told of the beans", "P1")
     assert await look("P2") == ("ready", "shared", None) and await look(None) == ("ready", "shared", None)
+
+
+@pytest.mark.anyio
+async def test_a_look_that_ends_while_it_is_asked_about_was_asked_for(monkeypatch):
+    """It was looked for first and whether one runs after it: one that ended in between was neither, and for ten minutes the
+    answer said "Nobody has asked for this yet"."""
+    busy = {f"close_look:raster:{close_look.raster_key('a.tif', None)}"}
+
+    async def exists(name):
+        return name in busy
+
+    async def not_kept_yet(*args):
+        busy.clear()  # it is kept, and its lock given back, a moment after it was looked for
+        return None
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.delenv("CLOSE_LOOK", raising=False)
+    monkeypatch.setattr(close_look, "load_raster", not_kept_yet)
+    redis = SimpleNamespace(exists=exists, get=not_kept_yet)
+    assert (await close_look.of_raster(redis, None, "b", "a.tif", None)).state == "working"

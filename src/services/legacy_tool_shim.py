@@ -2046,7 +2046,7 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
             "note": (
                 "Sentinel-2 L2A data with SCL cloud masking. "
                 "Cache TTL: 7 days (satellite revisit ~5 days). "
-                "NDVI 0.6-0.8=dense vegetation, 0.3-0.5=cropland, <0.1=bare. "
+                f"{ndvi_classes.scale_text()} "
                 "EVI less sensitive to atmosphere. "
                 "NDWI <0=vegetation, >0=water. "
                 "SAVI adjusts for soil. NDRE=nitrogen/chlorophyll. "

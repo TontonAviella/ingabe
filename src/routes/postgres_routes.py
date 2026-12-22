@@ -2436,6 +2436,8 @@ async def render_map(
     all layers with well-defined bounding boxes. `bbox` must be in the format `xmin,ymin,xmax,ymax` (EPSG:4326).
 
     Width and height are in pixels.
+
+    A layer that cannot be read at this moment is left out of the image; the header `X-Layers-Not-Read` then names it.
     """
     style_json = await get_map_style_internal(
         str(map.id),
@@ -2444,11 +2446,10 @@ async def render_map(
         inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"),
     )
 
-    return (
-        await render_map_internal(
-            map.id, bbox, width, height, "mbgl", bgcolor, style_json
-        )
-    )[0]
+    picture, unread = await render_map_internal(map.id, bbox, width, height, "mbgl", bgcolor, style_json)
+    if unread:
+        picture.headers["X-Layers-Not-Read"] = ", ".join(unread)
+    return picture
 
 
 @router.delete(

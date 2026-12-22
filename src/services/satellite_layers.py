@@ -50,7 +50,8 @@ logger = logging.getLogger(__name__)
 
 PLANTS_KIND = "satellite_plants"
 SOIL_KIND = "satellite_soil_moisture"
-DRAWING = "hexagons-3"  # part of each layer's stamp: a layer drawn another way is made again, not reused
+# Part of each layer's stamp: a layer drawn another way, or whose key or hexagons say something else, is made again, not reused
+DRAWING = "hexagons-4"
 # Tiles are cut to this zoom and stretched beyond it. A tile's grid is 4,096 steps wide: 0.3 m at zoom 15, against
 # a smallest plants hexagon 9 m on a side; 1.2 m at zoom 13, against a smallest soil hexagon 66 m on a side.
 PLANTS_MAXZOOM = 15

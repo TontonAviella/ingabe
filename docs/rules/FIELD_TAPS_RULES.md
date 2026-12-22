@@ -202,7 +202,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     The soil and harvest cards join a low harvest to a soil result only when both rows are linked to the same
     field. Each person's word is its own small object (the server runs several workers; one shared file would
     lose a link when two people link at once). The cards place rows on the plots they show and the panel on the
-    kept fields; they are the same fields when the cards show the outlined fields.
+    kept fields, which are among those plots (`plot_corrections.py`).
     Not tested: how well the vision model copies printed positions (no document with positions has been
     uploaded yet; the first one must be checked against the page by eye; a wrongly copied digit can put a row
     on a neighbouring field, which is why a linked row always shows the position it was linked by). Not built:
@@ -228,7 +228,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     quote in a question for Sage); it is at most 40 letters; an empty name takes it off. The panel's "Ask Sage"
     sends the field's number only: Sage reads the name from its own findings, as data. A document
     that uses the same name is offered for the field (rule 26), never linked by the name. Names are laid over
-    the measured plots when they are read (`photo_plots._with_field_names`, `properties.field_name`) and are no
+    the measured plots when they are read (`drone_plots.named`, `properties.field_name`) and are no
     part of them: naming a field measures nothing again, so fingerprints, looks, counts, cover and checks stay.
 28. The day a photo was flown is a fact of the photo, not of a field: it is asked, said and changed under the photo's
     name in Layers (`PhotoDay.tsx`, `GET`/`PUT .../field-taps/flown-on`), and a field's card only sets the field's

@@ -356,6 +356,26 @@ def test_ground_no_pass_saw_is_said_and_not_counted_in_the_shares():
     assert drawn and all(f["properties"]["ndvi"] == 0.5 for f in drawn)  # no hexagon is drawn from ground no pass saw
 
 
+def test_a_share_that_is_next_to_nothing_or_next_to_all_is_said_as_that():
+    """Three green squares in a thousand were said as "under of this land 1% is green", and 997 of a thousand seen as "saw
+    100% of this photo clearly, and did not see the rest"."""
+    ndvi = np.full((20, 50), 0.05)
+    ndvi[:10] = 0.2
+    ndvi[0, :3] = 0.5
+    facts = sv.plants_facts(_plants(ndvi, np.full((20, 50), 4)), TODAY)
+    assert facts["parts"]["green"] == ("Under 1% of this land is green with crops or other plants. On the rest the plants are thin "
+                                       "or the soil is bare.")
+    assert facts["short"].startswith("Under 1% of this land is green with crops or other plants, 50% has thin plants and 50% is bare soil.")
+    bare = np.full((20, 50), 0.05)
+    bare[0, :4] = 0.2
+    facts = sv.plants_facts(_plants(bare, np.full((20, 50), 4)), TODAY)
+    assert facts["short"].startswith("Under 1% of this land has thin plants and over 99% is bare soil.")
+    days = np.full((20, 50), 4)
+    ndvi[0, :3], days[0, :3] = np.nan, -1
+    assert sv.plants_facts(_plants(ndvi, days), TODAY)["parts"]["covered"] == (
+        "The satellite (Sentinel-2) saw over 99% of this photo clearly, and did not see the rest in the last 180 days.")
+
+
 # --- Soil moisture ---------------------------------------------------------------------------------------------
 
 

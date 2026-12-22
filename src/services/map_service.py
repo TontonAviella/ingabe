@@ -1077,7 +1077,7 @@ class NativeRenderStyle(NamedTuple):
     style: dict
     # Sources the renderer could not be given; their layers are not drawn.
     left_out: list[str]
-    # Those among them that are layers kept here and could not be read this time: another try may draw them.
+    # The layers among them that are kept here and could not be read this time: another try may draw them.
     unread: list[str]
     # Box around the stored rasters drawn from their own COG (drone images), if any:
     # [west, south, east, north].
@@ -1086,7 +1086,7 @@ class NativeRenderStyle(NamedTuple):
 
 async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyle:
     """A copy of `style` that the native renderer (src/renderer/render.js) can draw, the ids of the
-    sources it left out, those of them it could not read this time, and where its drone images are.
+    sources it left out, the layers among them that it could not read this time, and where its drone images are.
 
     The renderer runs in the app with no page origin and no signed-in user, so it cannot fetch the
     app's own relative tile URLs (/api/layer/...): one such source fails the whole render with
@@ -1132,7 +1132,7 @@ async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyl
         style["layers"] = [ml for ml in style.get("layers", []) if ml.get("source") != sid]
         left_out.append(sid)
         if layer is not None and (layer["type"] == LAYER_TYPE_POSTGIS or _raster_file(layer)[0]):
-            unread.append(sid)
+            unread.append(layer["layer_id"])
     if left_out:
         logger.warning("Static render leaves out sources it cannot fetch: %s", ", ".join(left_out))
     drone_bounds = (
@@ -1169,7 +1169,7 @@ async def render_map_internal(
     style_json: dict,
     frame_on_drone: bool = False,
 ) -> tuple[Response, list[str]]:
-    """Render the map to a PNG: (it, the sources of layers kept here that could not be read for it). With no `bbox` the picture
+    """Render the map to a PNG: (it, the layers kept here that could not be read for it). With no `bbox` the picture
     frames every drawn layer, or, with `frame_on_drone`, the map's drone images when it has any (project cards)."""
     # The output PNG and the raster pictures the style points at live only for this render.
     with tempfile.TemporaryDirectory(prefix="render_") as workdir:
@@ -1356,16 +1356,17 @@ async def _kept_picture(map_id: str, shows: str) -> Optional[bytes]:
 
 
 async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]:
-    """What a map's picture is drawn from, as one stamp that moves when any of it does (its layers, their looks, the
-    background), and the layers left out of it: the dots where single photos were taken, when there is a photo of the whole
-    land for them to lie on. None: there is nothing on the map."""
+    """What a map's picture is drawn from, as one stamp that moves when any of it does (its layers, where they lie, their
+    looks, the colours a person gave them here, the background), and the layers left out of it: the dots where single photos
+    were taken, when there is a photo of the whole land for them to lie on. None: there is nothing on the map."""
     async with async_conn("map_picture.shown") as conn:
         rows = await conn.fetch(
             """
-            SELECT m.basemap, ml.layer_id, ml.type, ml.last_edited, ml.metadata, mls.style_id
+            SELECT m.basemap, ml.layer_id, ml.type, ml.last_edited, ml.bounds, ml.metadata, mls.style_id, lpo.overrides_json::text AS paint
             FROM user_mundiai_maps m
             JOIN map_layers ml ON ml.layer_id = ANY(m.layers)
             LEFT JOIN map_layer_styles mls ON mls.map_id = m.id AND mls.layer_id = ml.layer_id
+            LEFT JOIN layer_paint_overrides lpo ON lpo.map_id = m.id AND lpo.layer_id = ml.layer_id
             WHERE m.id = $1 AND m.soft_deleted_at IS NULL
             ORDER BY ml.layer_id
             """,
@@ -1374,7 +1375,7 @@ async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]
     if not rows:
         return None
     said = [_PICTURE_METHOD, rows[0]["basemap"] or ""]
-    said += [f"{row['layer_id']} {layer_version(row['last_edited'])} {row['style_id'] or ''}" for row in rows]
+    said += [f"{row['layer_id']} {layer_version(row['last_edited'])} {row['bounds']} {row['style_id']} {row['paint']}" for row in rows]
     metadata = {row["layer_id"]: json.loads(row["metadata"] or "{}") for row in rows}
     land = any(row["type"] == LAYER_TYPE_RASTER and metadata[row["layer_id"]].get("cog_key") for row in rows)
     dots = frozenset(layer_id for layer_id, facts in metadata.items() if land and photo_inspections.stored_prefix(facts, layer_id))
@@ -1382,13 +1383,17 @@ async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]
 
 
 async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozenset[str]) -> tuple[bytes, list[str]]:
-    """(the picture as WebP, the sources of layers that could not be read for it)."""
+    """(the picture as WebP, the layers that could not be read for it)."""
     style = await get_map_style_internal(map_id, base_map, only_show_inline_sources=True,
                                          inline_s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL"))
     style["sources"] = {name: source for name, source in style["sources"].items() if name not in left_out}
     style["layers"] = [layer for layer in style["layers"] if layer.get("source") not in left_out]
     drawn, unread = await render_map_internal(map_id=map_id, bbox=None, width=1200, height=630, renderer="mbgl",
                                               bgcolor="#ffffff", style_json=style, frame_on_drone=True)
-    webp = io.BytesIO()
-    Image.open(io.BytesIO(drawn.body)).save(webp, format="WEBP", quality=80)
-    return webp.getvalue(), unread
+
+    def smaller() -> bytes:
+        webp = io.BytesIO()
+        Image.open(io.BytesIO(drawn.body)).save(webp, format="WEBP", quality=80)
+        return webp.getvalue()
+
+    return await asyncio.to_thread(smaller), unread

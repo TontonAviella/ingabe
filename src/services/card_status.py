@@ -2,7 +2,7 @@
 
 The drone cards (src/services/drone_cards.py) and the tower cards (src/services/tower_cards.py) answer different
 questions, but a reader's screen styles them the same way, so the status values and the "how sure" shape have one
-home here. Each set of cards keeps its own status labels (a drone card "needs a second flight", a tower card "needs
+home here. Each set of cards keeps its own status labels (a drone card "needs a second photo", a tower card "needs
 a second inspection").
 """
 

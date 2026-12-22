@@ -147,7 +147,7 @@ for the layer (data, or a 409): never while asking, on a 404 or on a failed requ
   has finished.
 - `GET /cards?audience=owner|technician` -> `{"cards": [{id, title, status, preview}]}`; `GET /cards/{card_id}` ->
   the drone cards' answer shape (`what, why, todo, how_sure, facts, terms, items, downloads, progress, overlay,
-  choices, upload, field_check, ask_sage`, plus `question` and `status_label`). Unknown audience: 422.
+  upload, field_check, ask_sage`, plus `question` and `status_label`). Unknown audience: 422.
 - **Project roles** (Roger, 2026-10-12; alembic `e7a1c4d9b2f3`): a project viewer who did not upload the inspection
   reads its tower work, a project editor also marks and reviews; anyone outside the project gets 404.
 

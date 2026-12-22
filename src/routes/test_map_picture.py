@@ -18,6 +18,7 @@ from PIL import Image
 
 from src.dependencies.base_map import get_base_map_provider
 from src.dependencies.session import verify_session_required
+from src.routes import postgres_routes
 from src.routes.test_field_tap_routes import _admin, _as
 from src.services import map_service
 from src.upload import pmtiles
@@ -122,6 +123,16 @@ async def test_a_map_is_drawn_once_and_again_only_when_what_it_shows_has_changed
     await _picture(client, farm)
     await _picture(client, farm)
     assert len(farm["drawn"]) == 4
+    for colour in ("#00aa00", "#aa0000"):  # a colour a person gave the layer on this map
+        await _change("INSERT INTO layer_paint_overrides (map_id, layer_id, overrides_json) VALUES ($1, $2, $3::jsonb) "
+                      "ON CONFLICT (map_id, layer_id) DO UPDATE SET overrides_json = EXCLUDED.overrides_json",
+                      farm["map"], farm["spots"], json.dumps({"color": colour}))
+        await _picture(client, farm)
+        await _picture(client, farm)
+    assert len(farm["drawn"]) == 6
+    await _change("UPDATE map_layers SET bounds = ARRAY[30.1, -1.96, 30.12, -1.94] WHERE layer_id = $1", farm["photo"])
+    await _picture(client, farm)  # where the land lies is filled in later for some layers: the picture frames it
+    assert len(farm["drawn"]) == 7
     # the old ones are not left behind
     kept = get_s3_client().list_objects_v2(Bucket=get_bucket_name(), Prefix=_kept_under(farm))
     assert len(kept["Contents"]) == 1
@@ -196,6 +207,16 @@ async def test_a_picture_without_a_photo_that_could_not_be_read_is_drawn_again_a
 
 
 @pytest.mark.anyio
+async def test_a_picture_asked_for_by_its_address_names_the_layers_it_lacks(client, farm, monkeypatch):
+    monkeypatch.setattr(postgres_routes, "render_map_internal", map_service.render_map_internal)  # what `farm` put there
+    address = f"/api/maps/{farm['map']}/render.png"
+    whole = await client.get(address)
+    assert whole.status_code == 200 and "x-layers-not-read" not in whole.headers
+    farm["unread"].append(farm["photo"])
+    assert (await client.get(address)).headers["x-layers-not-read"] == farm["photo"]
+
+
+@pytest.mark.anyio
 async def test_a_map_two_people_open_at_once_is_drawn_once(client, farm):
     first, second = await asyncio.gather(_picture(client, farm), _picture(client, farm))
     assert first == second and len(farm["drawn"]) == 1
@@ -211,7 +232,7 @@ async def test_a_photo_that_cannot_be_read_now_is_told_from_one_still_being_prep
     style = {"sources": {source: {"type": "raster", "tiles": ["/api/layer/x/{z}/{x}/{y}.png"]}},
              "layers": [{"id": "photo", "type": "raster", "source": source}]}
     drawable = await map_service.style_for_native_render(style, str(tmp_path))
-    assert (drawable.left_out, drawable.unread) == ([source], [source]) and drawable.style["layers"] == []
+    assert (drawable.left_out, drawable.unread) == ([source], [farm["photo"]]) and drawable.style["layers"] == []
     # its picture is drawn again when its file is there: the layer has changed then
     await _change("UPDATE map_layers SET metadata = '{}'::jsonb WHERE layer_id = $1", farm["photo"])
     drawable = await map_service.style_for_native_render(style, str(tmp_path))
@@ -294,26 +315,19 @@ async def test_a_copy_that_never_comes_is_given_up_so_that_the_next_picture_can_
         os.kill(int((tmp_path / "pid").read_text()), 0)
 
 
-def _alive(group: int) -> bool:
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 @pytest.mark.anyio
 async def test_a_drawing_that_never_ends_is_stopped_with_all_it_started(monkeypatch, tmp_path):
-    """Two are drawn at once: two that never ended would leave every other map without a picture until a restart."""
-    _instead_of("xvfb-run", "sleep 600", tmp_path, monkeypatch)
+    """Two are drawn at once: two that never ended would leave every other map without a picture until a restart. What was
+    started is asked by what it does, not by its number: in a container nothing takes an ended one off the list."""
+    beats = tmp_path / "beats"
+    _instead_of("xvfb-run", f"(while :; do echo . >> {beats}; sleep 0.02; done) &\nwait", tmp_path, monkeypatch)
     monkeypatch.setattr(map_service, "DRAWING_SECONDS", 1.0)
-    with pytest.raises(HTTPException) as stopped:
-        await map_service.render_map_internal("M", "30.1,-1.95,30.11,-1.94", 64, 64, "mbgl", "#ffffff",
+    drawing = map_service.render_map_internal("M", "30.1,-1.95,30.11,-1.94", 64, 64, "mbgl", "#ffffff",
                                               {"version": 8, "sources": {}, "layers": []})
+    with pytest.raises(HTTPException) as stopped:
+        await asyncio.wait_for(drawing, 10)
     assert stopped.value.status_code == 504
-    group = int((tmp_path / "pid").read_text())
-    for _ in range(100):
-        if not _alive(group):
-            return
-        await asyncio.sleep(0.02)
-    pytest.fail("what it started is still running")
+    await asyncio.sleep(0.1)
+    last = beats.stat().st_size
+    await asyncio.sleep(0.5)
+    assert last and beats.stat().st_size == last, "what it started is still running"

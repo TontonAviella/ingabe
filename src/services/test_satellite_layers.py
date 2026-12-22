@@ -3,6 +3,7 @@ layer of each kind a photo."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date, timedelta
 from typing import Any
@@ -169,9 +170,22 @@ def test_the_soil_legend_is_one_figure_and_where_it_sits_in_its_year_in_the_sent
 
 
 def test_the_stamps_change_when_the_satellites_have_something_newer_or_the_drawing_changes():
-    assert sl.plants_stamp(_plants()) == "hexagons-3:2026-10-23,2026-11-19"
-    assert sl.plants_stamp(_plants(old_part=False)) == "hexagons-3:2026-11-19"
-    assert sl.soil_stamp(_soil()) == "hexagons-3:2026-11-D1:first" and sl.soil_stamp(_soil(first=False)) == "hexagons-3:2026-11-D1:final"
+    assert sl.plants_stamp(_plants()) == "hexagons-4:2026-10-23,2026-11-19"
+    assert sl.plants_stamp(_plants(old_part=False)) == "hexagons-4:2026-11-19"
+    assert sl.soil_stamp(_soil()) == "hexagons-4:2026-11-D1:first" and sl.soil_stamp(_soil(first=False)) == "hexagons-4:2026-11-D1:final"
+
+
+def test_words_and_colours_change_only_together_with_the_name_of_the_drawing():
+    """A layer that is on a map is used again while its stamp is the same: when the words became plain ones and DRAWING stayed,
+    every map that had the layer would have kept "Cropland or moderate vegetation" (found in review, 2026-12-22)."""
+    plants, soil = _plants(), _soil()
+    drawn = [
+        sl.plants_legend(plants), sl.plants_style("L", {}, PLANTS_BANDS), sl.soil_legend(soil), sl.soil_style("L", {}, SOIL_BANDS),
+        [ndvi_classes.ground_label(cls) for cls in ndvi_classes.NDVI_CLASSES],
+        sorted({name for made in (sv.plants_hexagons(plants, BOX), sv.soil_hexagons(soil, BOX))
+                for feature in made["geojson"]["features"] for name in feature["properties"]})]
+    now = hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:12]
+    assert (sl.DRAWING, now) == ("hexagons-4", "d62b10d6fc18"), "drawn another way: give DRAWING its next name, and write both here"
 
 
 @pytest.fixture
@@ -206,10 +220,10 @@ async def test_two_layers_are_saved_plants_first_so_soil_moisture_is_drawn_over_
     plants, soil = saved
     assert soil["metadata"] == {
         "source": "satellite_view", "analysis_kind": sl.SOIL_KIND, "source_layer_id": "Lphoto",
-        "data_stamp": "hexagons-3:2026-11-D1:first", "h3_resolutions": [10],
+        "data_stamp": "hexagons-4:2026-11-D1:first", "h3_resolutions": [10],
         "zoom_resolution_map": [{"h3_resolution": 10, "minzoom": 0.0, "maxzoom": 24.0}], "square_m": 100, "period": "2026-11-D1"}
     assert plants["metadata"]["analysis_kind"] == sl.PLANTS_KIND
-    assert plants["metadata"]["data_stamp"] == "hexagons-3:2026-10-23,2026-11-19" and plants["metadata"]["h3_resolutions"] == [12]
+    assert plants["metadata"]["data_stamp"] == "hexagons-4:2026-10-23,2026-11-19" and plants["metadata"]["h3_resolutions"] == [12]
     assert plants["maxzoom"] == sl.PLANTS_MAXZOOM and soil["maxzoom"] == sl.SOIL_MAXZOOM
     assert {f["geometry"]["type"] for f in plants["feature_collection"]["features"]} == {"Polygon"}
     assert {f["geometry"]["type"] for f in soil["feature_collection"]["features"]} == {"Polygon", "Point"}
@@ -220,8 +234,8 @@ async def test_two_layers_are_saved_plants_first_so_soil_moisture_is_drawn_over_
 @pytest.mark.anyio
 async def test_asked_again_with_nothing_newer_the_layers_already_there_are_used(saving):
     there, saved = saving
-    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-3:2026-10-23,2026-11-19", list(BOX))
-    there[sl.SOIL_KIND] = ("Lold2", "Soil moisture - Cyampirita", "hexagons-3:2026-11-D1:first", list(BOX))
+    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-4:2026-10-23,2026-11-19", list(BOX))
+    there[sl.SOIL_KIND] = ("Lold2", "Soil moisture - Cyampirita", "hexagons-4:2026-11-D1:first", list(BOX))
     layers = await _put(_view())
     assert saved == [] and [(layer.layer_id, layer.reused) for layer in layers] == [("Lold1", True), ("Lold2", True)]
 
@@ -229,7 +243,7 @@ async def test_asked_again_with_nothing_newer_the_layers_already_there_are_used(
 @pytest.mark.anyio
 async def test_a_newer_picture_or_one_drawn_the_old_way_gives_its_place_on_the_map(saving):
     there, saved = saving
-    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-3:2026-10-23", list(BOX))
+    there[sl.PLANTS_KIND] = ("Lold1", "Plants (NDVI) - Cyampirita", "hexagons-4:2026-10-23", list(BOX))
     there[sl.SOIL_KIND] = ("Lold2", "Soil moisture - Cyampirita", "2026-11-D1:first", list(BOX))  # squares, before hexagons
     layers = await _put(_view())
     assert [layer["replaces"] for layer in saved] == [("Lold1",), ("Lold2",)]

@@ -1205,7 +1205,13 @@ def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dic
 
 
 def _percent(share: float) -> str:
-    return "under 1%" if 0 < share < 0.005 else f"{share:.0%}"
+    """A share in whole percents; one that would round to nothing or to everything says that it is neither."""
+    said = f"{share:.0%}"
+    return "under 1%" if said == "0%" and share > 0 else "over 99%" if said == "100%" and share < 1 else said
+
+
+def _sentence(text: str) -> str:
+    return text[0].upper() + text[1:]
 
 
 def _list(parts: Sequence[str]) -> str:
@@ -1254,10 +1260,10 @@ def _land_said(land: str, green: float, thin: float, bare: float) -> tuple[str, 
     rest = " or ".join([*(["the plants are thin"] if thin else []), *(["the soil is bare"] if bare else [])])
     read = (f"{_percent(green)} of {land} is green with crops or other plants. On the rest {rest}." if green
             else f"None of {land} is green with crops or other plants: {rest}.")
-    shares = [f"{_percent(share)} {what}" for share, what in (
+    (first, is_what), *others = [(_percent(share), what) for share, what in (
         (green, "is green with crops or other plants"), (thin, "has thin plants"), (bare, "is bare soil")) if share]
-    share, _, what = shares[0].partition(" ")
-    return read, _list([f"{share} of {land} {what}", *shares[1:]]) + "."
+    every = _list([f"{first} of {land} {is_what}", *(f"{share} {what}" for share, what in others)]) + "."
+    return _sentence(read), _sentence(every)
 
 
 def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
@@ -1290,20 +1296,20 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     main = plants.main_day
     old = float(((plants.seen > 0) & (plants.seen <= main.toordinal() - OLDER_AFTER_DAYS)).mean())
     if old >= 0.05:
-        parts["older"] = (f"{_percent(old)} of the photo was last seen earlier and is drawn in grey: clouds hid it on "
-                          f"{_day_words(main, today)}. Do not compare it with the rest.")
+        parts["older"] = _sentence(f"{_percent(old)} of the photo was last seen earlier and is drawn in grey: clouds hid it on "
+                                   f"{_day_words(main, today)}. Do not compare it with the rest.")
     # The main look can itself be the older one: at 5 of 11 other farming places (2026-11-23) a newer look, two weeks
     # or more after the main one, covered 6% to 40% of the box. It is drawn in grey like an older one, and the
     # words say why.
     later = plants.seen >= main.toordinal() + OLDER_AFTER_DAYS
     if float(later.mean()) >= 0.05:
         newest = date.fromordinal(int(plants.seen[later].max()))
-        parts["newer"] = (f"{_percent(float(later.mean()))} of the photo was seen later (up to {_day_words(newest, today)}) and is "
-                          f"drawn in grey: the newest pass saw only this part. Do not compare it with the rest, seen "
-                          f"{_day_words(main, today)}.")
+        parts["newer"] = _sentence(f"{_percent(float(later.mean()))} of the photo was seen later (up to {_day_words(newest, today)}) "
+                                   f"and is drawn in grey: the newest pass saw only this part. Do not compare it with the rest, seen "
+                                   f"{_day_words(main, today)}.")
     haze_share = float(plants.hazy.mean())
     if haze_share >= 0.01:
-        parts["haze"] = f"{_percent(haze_share)} of the photo was seen only through haze and may look less green than it is."
+        parts["haze"] = _sentence(f"{_percent(haze_share)} of the photo was seen only through haze and may look less green than it is.")
     values = plants.ndvi[known]
     classes = []
     for i, cls in enumerate(ndvi_classes.NDVI_CLASSES):

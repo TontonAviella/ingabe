@@ -16,6 +16,7 @@ from rasterio.transform import from_origin
 from src.services import (
     photo_bands,
     background_jobs,
+    card_memory,
     close_look,
     drone_cards,
     drone_first_look,
@@ -508,7 +509,7 @@ def test_problem_answers_show_bare_spots_inside_plots_with_gaps(photo):
              "features": [{"type": "Feature", "properties": {"number": 3, "area_m2": 900.0},
                            "geometry": plots.geojson["features"][2]["geometry"]}]}
     answer = drone_cards.answer_card("plot_problems", _analysis(photo), _replace(here, spots))
-    assert answer["overlay"]["spots"]["features"] == spots["features"] and "1 spots of 1 m² or more" in answer["what"]
+    assert answer["overlay"]["spots"]["features"] == spots["features"] and "1 spot of 1 m² or more" in answer["what"]
     assert "open soil covers 10% or more of 1 of them" in answer["what"]
 
 
@@ -588,6 +589,20 @@ def test_the_soil_card_answers_from_the_lab_report(photo):
     assert answer["facts"][0]["value"] == "pH 4.9 · N 0.08 % · P 4.1 mg/kg · K 0.12 cmol/kg"
     assert "1 low phosphorus" in answer["what"] and "low p," not in answer["what"]
     assert answer["how_sure"]["level"] == "medium"  # numbers copied by a model from a document
+
+
+def test_one_of_a_thing_is_said_as_one(photo):
+    """The photo has one bare square: "in 1 patches"."""
+    analysis, (soil, harvest) = _analysis(photo), _records()
+    records = (dataclasses.replace(soil, soil_samples=soil.soil_samples[:1]),
+               dataclasses.replace(harvest, harvests=[dataclasses.replace(harvest.harvests[0], harvest_kg=None)]))
+    here = drone_cards.Here(records=records)
+    cards = _listed(drone_cards.build_deck(analysis, here))
+    assert cards["bare_ground"]["preview"].endswith("is bare ground, in 1 patch.")
+    assert "right now, in 1 patch, outlined on the photo." in drone_cards.answer_card("bare_ground", analysis, here)["what"]
+    assert cards["soil"]["preview"] == "The lab report: 1 of 1 sample needs attention."
+    assert "has 1 sample." in drone_cards.answer_card("soil", analysis, here)["what"]
+    assert cards["history"]["preview"] == "1 harvest recorded for 2026A."
 
 
 def test_the_history_card_answers_from_harvests_and_links_the_soil(photo):
@@ -1027,11 +1042,11 @@ def test_a_new_mark_stays_until_the_reader_opens_the_card():
 
 def test_the_season_never_lifts_a_question_ingabe_cannot_answer_yet(photo):
     analysis = _analysis(photo)
-    card = {"id": "yield", "status": drone_cards.TO_BUILD}
+    card = {"id": "yield", "status": drone_cards.TO_BUILD, "new": False}
     assert drone_cards._SEASON_BOOST["harvest"]["yield"]
     assert (drone_cards._score(card, analysis, drone_cards.Here(moment="harvest"))
             == drone_cards._score(card, analysis, drone_cards.Here()))
-    ready = {"id": "yield", "status": drone_cards.READY}
+    ready = {**card, "status": drone_cards.READY}
     assert (drone_cards._score(ready, analysis, drone_cards.Here(moment="harvest"))
             > drone_cards._score(ready, analysis, drone_cards.Here()))
 
@@ -1619,6 +1634,17 @@ def test_a_close_look_without_an_answer_says_how_it_stands_and_waits_for_a_perso
     assert state not in ("failed", "spent") or answer["what"].startswith(preview)
     assert answer["look"] == {"state": state, "href": "/api/layer/Ltest/close-look", "checks": [], "places": []}
     assert answer["ask_sage"] == []
+
+
+@pytest.mark.parametrize("state, new", [("failed", False), ("spent", False), ("ready", True)])
+def test_only_a_close_look_that_answers_is_announced_as_a_new_answer(photo, state, new):
+    """The reader saw it being taken. One that then failed was "1 new answer on this photo", first in the list."""
+    analysis, here = _analysis(photo), drone_cards.Here(look=_look(state))
+    before = {**drone_cards.statuses(analysis, here), "close_look": drone_cards.WORKING}
+    here = dataclasses.replace(here, changed=card_memory.changed(before, drone_cards.statuses(analysis, here)))
+    deck = drone_cards.build_deck(analysis, here)
+    assert _listed(deck)["close_look"]["new"] is new
+    assert (deck["for_you"][0]["id"] == "close_look") is new
 
 
 @pytest.mark.parametrize("look", [None, _look("off")])

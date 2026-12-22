@@ -546,11 +546,12 @@ class FieldLook:
 async def of_raster(redis: Any, s3: Any, bucket: str, cog_key: str, project_id: Optional[str]) -> FieldLook:
     """The project's own look when it has one, else the photo's; without either, how things stand."""
     whose = tuple(dict.fromkeys((project_id, None)))
+    names = [f"raster:{raster_key(cog_key, owner)}" for owner in whose]
+    being_taken = any([await running(redis, name) for name in names])  # before the look itself: one may end in between
     for owner in whose:
         if (result := await load_raster(s3, bucket, cog_key, owner)) is not None:
             return FieldLook("ready", result, owner)
-    names = [f"raster:{raster_key(cog_key, owner)}" for owner in whose]
-    if any([await running(redis, name) for name in names]):
+    if being_taken:
         return FieldLook("working")
     if not enabled():
         return FieldLook("off")

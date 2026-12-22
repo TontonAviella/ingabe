@@ -739,7 +739,11 @@ export function FieldTaps({
             <li key={k.id}>
               <LandRow
                 name={k.facts?.name ?? fieldName(k)}
-                more={k.facts?.more || (state.data?.plants_counting && !k.facts?.plants_said ? 'plants being counted…' : null)}
+                more={
+                  [k.facts?.more, state.data?.plants_counting && !k.facts?.plants_said ? 'plants being counted…' : null]
+                    .filter(Boolean)
+                    .join(' · ') || null
+                }
                 size={sizeOf(k)}
                 lit={k.id === selectedId}
                 aria-pressed={k.id === selectedId}
