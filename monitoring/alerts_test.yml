@@ -27,7 +27,7 @@ tests:
       - eval_time: 100s
         alertname: PostgresRecoveredRecently
         exp_alerts:
-          - exp_labels: {area: database, severity: warning, job: postgres}
+          - exp_labels: {area: database, severity: warning, job: postgres, notify: dashboard}
             exp_annotations: {where: "container postgresdb logs", summary: "Postgres was unavailable at least once in the last 15 minutes"}
       - eval_time: 6m
         alertname: DockerVMMemoryLow
@@ -386,8 +386,11 @@ tests:
         values: '1x10 0x200'
       - series: 'ingabe_container_running{job="docker-vm",name="mundi-redis-exporter"}'
         values: '1x210'
-      - series: 'ingabe_container_started_at_seconds{job="docker-vm",name="mundi-rasterd"}'
-        values: '100 100 100 200 200 300 300 400 400 400x200'
+      - series: 'ingabe_container_restart_count{job="docker-vm",name="mundi-rasterd"}'
+        values: '0 0 0 1 1 2 2 3 3 3x200'
+      # mundi-app recreated by four deploys in a row: its restart count goes back to 0 each time; not a restart loop.
+      - series: 'ingabe_container_restart_count{job="docker-vm",name="mundi-app"}'
+        values: '0x210'
       - series: 'ingabe_container_watch_last_run_seconds{job="docker-vm"}'
         values: '0+60x120 7200x90'
       - series: 'node_load5{job="docker-vm",instance="node-exporter:9100"}'

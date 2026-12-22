@@ -129,3 +129,63 @@ def test_new_areas_read_plainly():
     assert msg["title"] == "Needs a look: Server" and "will be soon" in msg["message"]
     [msg] = notifier.format_group(_payload(alertname="ContainerKilledOutOfMemory", area="containers"))
     assert msg["title"] == "RED: Containers"
+
+
+# Fewer, louder pushes (Gate): Alertmanager posts the whole group again each time one alarm in it changes.
+
+_NOON = notifier.datetime(2026, 12, 14, 10, 0, tzinfo=notifier.timezone.utc)  # 12:00 Kigali
+_NIGHT = notifier.datetime(2026, 12, 14, 1, 0, tzinfo=notifier.timezone.utc)  # 03:00 Kigali
+
+
+def _alert(fp, status="firing", severity="warning", area="components", summary=None):
+    return {"status": status, "fingerprint": fp,
+            "labels": {"alertname": f"Alarm{fp}", "area": area, "severity": severity},
+            "annotations": {"summary": summary or f"Part {fp} is not doing its job", "where": "somewhere"},
+            "startsAt": "2026-12-14T09:55:00Z", "endsAt": "2026-12-14T10:30:00Z"}
+
+
+def test_an_alarm_already_pushed_is_not_pushed_again_when_its_group_changes():
+    gate = notifier.Gate(quiet_hours="")
+    assert len(gate.select({"alerts": [_alert("a")]}, _NOON)) == 1
+    # Five minutes later a second alarm joins the group; Alertmanager posts both.
+    later = _NOON + notifier.timedelta(minutes=5)
+    [msg] = gate.select({"alerts": [_alert("a"), _alert("b")]}, later)
+    assert msg["message"].startswith("Part b")
+
+
+def test_a_red_alarm_still_firing_is_repeated_after_hours():
+    gate = notifier.Gate(quiet_hours="")
+    gate.select({"alerts": [_alert("a", severity="critical")]}, _NOON)
+    assert gate.select({"alerts": [_alert("a", severity="critical")]}, _NOON + notifier.timedelta(hours=1)) == []
+    assert len(gate.select({"alerts": [_alert("a", severity="critical")]}, _NOON + notifier.timedelta(hours=4))) == 1
+
+
+def test_many_new_alarms_at_once_are_one_push():
+    gate = notifier.Gate(quiet_hours="")
+    alerts = [_alert(x) for x in "abcde"] + [_alert("f", severity="critical", area="database")]
+    [msg] = gate.select({"alerts": alerts}, _NOON)
+    assert msg["title"] == "RED: 6 alarms (Components, Data stores)" and msg["priority"] == 4
+    assert msg["message"].count("\n- ") + 1 >= 6
+
+
+def test_a_fixed_warning_is_silent_and_only_for_alarms_that_were_pushed():
+    gate = notifier.Gate(quiet_hours="")
+    gate.select({"alerts": [_alert("a")]}, _NOON)
+    [msg] = gate.select({"alerts": [_alert("a", status="resolved")]}, _NOON)
+    assert msg["title"] == "Fixed: Components" and msg["priority"] == 1
+    # Never pushed (it started in quiet hours), so no "Fixed" either.
+    assert gate.select({"alerts": [_alert("z", status="resolved")]}, _NOON) == []
+
+
+def test_a_fixed_red_alarm_is_always_said():
+    gate = notifier.Gate(quiet_hours="")
+    [msg] = gate.select({"alerts": [_alert("r", status="resolved", severity="critical")]}, _NOON)
+    assert msg["title"] == "Fixed: Components" and msg["priority"] == 2
+
+
+def test_warnings_wait_for_the_morning_in_quiet_hours_but_red_ones_do_not():
+    gate = notifier.Gate(quiet_hours="22-7")
+    assert gate.select({"alerts": [_alert("a")]}, _NIGHT) == []
+    [msg] = gate.select({"alerts": [_alert("r", severity="critical")]}, _NIGHT)
+    assert msg["title"].startswith("RED")
+    assert notifier._in_quiet_hours(_NIGHT, "22-7") and not notifier._in_quiet_hours(_NOON, "22-7")
