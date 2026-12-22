@@ -128,6 +128,13 @@ class UserMapsResponse(BaseModel):
     maps: List[MapResponse]
 
 
+class PhotoSetSaid(BaseModel):
+    """What the screens are told of a layer of photos (photo_inspections.summary): not where they are stored."""
+
+    photos: Optional[int] = None
+    on_ground: Optional[int] = None  # none: added before 2026-12-22, when it was not counted
+
+
 # mundi-public/frontendts/src/lib/types.tsx
 class LayerMetadata(BaseModel):
     original_filename: Optional[str] = None
@@ -139,6 +146,7 @@ class LayerMetadata(BaseModel):
     raster_value_stats_b1: Optional[dict] = None  # {min: float, max: float}
     pointcloud_anchor: Optional[dict] = None  # {lon: float, lat: float}
     pointcloud_z_range: Optional[List[float]] = None  # [min_z, max_z]
+    photo_inspection: Optional[PhotoSetSaid] = None
 
 
 def _filter_layer_metadata(md: Optional[dict]) -> Optional[dict]:
@@ -155,6 +163,7 @@ def _filter_layer_metadata(md: Optional[dict]) -> Optional[dict]:
         "raster_value_stats_b1",
         "pointcloud_anchor",
         "pointcloud_z_range",
+        "photo_inspection",
     }
 
     out: dict = {}

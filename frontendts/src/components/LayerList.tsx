@@ -17,6 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { sendJson } from '@/lib/apiJson';
 import { useMayEdit } from '@/lib/mayEdit';
 import { serverError } from '@/lib/serverError';
+import { MOST_ZOOM } from '@/lib/showOutline';
 import type { PaintOverrides } from '../hooks/useLayerPaintOverrides';
 import type { ErrorEntry } from '../lib/frontend-types';
 import type { EphemeralAction, MapData, MapLayer, MapProject } from '../lib/types';
@@ -294,7 +295,7 @@ const LayerList: React.FC<LayerListProps> = ({
                                 [bounds[0], bounds[1]],
                                 [bounds[2], bounds[3]],
                               ],
-                              { padding: drawerPadding() ?? 50, animate: true },
+                              { padding: drawerPadding() ?? 50, animate: true, maxZoom: MOST_ZOOM },
                             );
                           } else {
                             toast.info('Ingabe does not know where this layer lies.');

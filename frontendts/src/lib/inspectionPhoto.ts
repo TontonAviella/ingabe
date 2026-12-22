@@ -25,9 +25,21 @@ export function inspectionPhotoUrl(layerId: unknown, properties: Record<string, 
   return `/api/layer/${encodeURIComponent(layerId)}/photos/${sha256}`;
 }
 
+// SURE_M in src/services/photo_inspections.py: a place further off than this names no farm.
+const SURE_M = 100;
+
+const farOff = (metres: number) => (metres < 950 ? `${Math.round(metres / 50) * 50} m` : `${(metres / 1000).toFixed(1)} km`);
+
+/** What is said of a photo's place when its dot alone would say too much: the phone was not sure where it was. */
+function placeSaid({ position_error_m: error, placed_by: by }: Record<string, unknown>): string | null {
+  if (typeof by === 'string') return `As ${by}, taken moments apart: the phone was not yet sure`;
+  if (typeof error === 'number' && error > SURE_M) return `May be ${farOff(error)} off: the phone was not sure`;
+  return null;
+}
+
 /** What the card of a photo says beside the photo itself: when it was taken, from how high, and its file's name, to find
- * it again on one's own disk. Where it was taken is where its dot stands; its key, its size in pixels and the angles
- * the camera wrote are for the machines. */
+ * it again on one's own disk. Where it was taken is where its dot stands, and is put in words only when the phone was
+ * not sure; its key, its size in pixels and the angles the camera wrote are for the machines. */
 export function photoRows(properties: Record<string, unknown>): FeatureFieldRow[] {
   const rows: FeatureFieldRow[] = [];
   const taken = typeof properties.taken_at === 'string' ? new Date(properties.taken_at) : null;
@@ -36,6 +48,8 @@ export function photoRows(properties: Record<string, unknown>): FeatureFieldRow[
   if (typeof height === 'number') {
     rows.push({ key: 'relative_altitude_m', label: 'Height', value: `${Math.round(height)} m above take-off` });
   }
+  const place = placeSaid(properties);
+  if (place) rows.push({ key: 'position_error_m', label: 'Place', value: place });
   if (typeof properties.filename === 'string') rows.push({ key: 'filename', label: 'File', value: properties.filename });
   return rows;
 }

@@ -1,6 +1,6 @@
 import type { Map as MLMap } from 'maplibre-gl';
 import { describe, expect, it } from 'vitest';
-import { drawnAtZoom, smallThingAt, tappedThing } from './tappedFeature';
+import { drawnAtZoom, photosUnder, smallThingAt, tappedThing } from './tappedFeature';
 
 const hexagon = (size: number, minzoom?: number, maxzoom?: number) => ({ size, layer: { minzoom, maxzoom } });
 
@@ -50,5 +50,25 @@ describe('one tap opens one card', () => {
     expect(tappedThing(map(plot, shape), at, LAND)).toBeNull(); // the plot's own card opens
     expect(tappedThing(map(shape), at, LAND)).toBe(shape);
     expect(tappedThing(map(), at, LAND)).toBeNull();
+  });
+});
+
+describe('photos on one spot', () => {
+  const photo = (source: string, letter: string, taken_at?: string) => ({
+    source,
+    layer: { id: source },
+    geometry: { type: 'Point' },
+    properties: { sha256: letter.repeat(64), photo_key: 'k', taken_at },
+  });
+  const map = (...under: object[]) => ({ getZoom: () => 18, queryRenderedFeatures: () => under }) as unknown as MLMap;
+  const at = { x: 100, y: 100 };
+
+  it('are all found under the tap, each once, in the order they were taken', () => {
+    const later = photo('LphotosAAAAA', 'b', '2026-10-09T09:30:43+02:00');
+    const first = photo('LphotosAAAAA', 'a', '2026-10-09T09:30:22+02:00');
+    const alone = photo('LphotosBBBBB', 'c', '2026-10-09T09:31:07+02:00'); // added by itself: a layer of its own
+    const place = { source: 'LplacesAAAAA', layer: { id: 'x' }, geometry: { type: 'Point' }, properties: { name: 'Well' } };
+    expect(photosUnder(map(later, alone, place, later, first), at)).toEqual([first, later, alone]);
+    expect(photosUnder(map(place), at)).toEqual([]);
   });
 });

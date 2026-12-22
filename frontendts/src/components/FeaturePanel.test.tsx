@@ -75,7 +75,21 @@ describe('what was tapped on the map', () => {
     expect(document.querySelector('img[alt="The photo taken here"]')).not.toBeNull();
     const rows = [...document.querySelectorAll('dl > div')].map((row) => [...row.children].map((c) => c.textContent).join(': '));
     expect(rows).toEqual(['Taken: 30 Nov 2026, 16:07', 'Height: 30 m above take-off', 'File: DJI_0042.JPG']);
+    expect(byButton('Next photo')).toBeNull(); // it is alone under the tap
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('several photos under one tap: says which one this is and steps to the others', async () => {
+    const step = vi.fn();
+    const properties = { sha256: 'a'.repeat(64), photo_key: 'k', filename: 'IMG_0001.jpeg' };
+    mount(
+      <FeaturePanel properties={properties} photoUrl="/photo.jpg" among={{ at: 0, count: 2, step }} onZoom={nothing} onClose={nothing} />,
+    );
+    await findText('Photo 1 of 2');
+    click(byButton('Next photo') as HTMLButtonElement);
+    click(byButton('Photo before') as HTMLButtonElement);
+    expect(step.mock.calls).toEqual([[1], [-1]]);
+    expect(unnamedControls()).toEqual([]);
   });
 });

@@ -7,6 +7,7 @@ import os
 import tempfile
 from typing import List, Optional
 
+import pyogrio
 from boto3.s3.transfer import TransferConfig
 
 from src.postgis_tiles import MVT_LAYER_NAME
@@ -21,6 +22,12 @@ logger = logging.getLogger(__name__)
 
 one_shot_config = TransferConfig(multipart_threshold=5 * 1024**3)  # 5 GiB
 MAX_TIPPECANOE_MAXZOOM = 22
+# Places are kept at this zoom or closer, or the map draws them where they are not: a tile has 4,096 steps across, so one
+# step is 0.6 m at zoom 14 and 10 km at zoom 0. Left alone (-zg), tippecanoe takes the lowest zoom that tells the places
+# apart: two farms 70 km apart stood 3.9 km off, and one place alone could not be guessed (2026-12-22). For points only:
+# a tile is written wherever a shape lies, and at zoom 14 a country's outline fills thousands.
+PLACES_ZOOM = 14
+_ONE_PLACE = "Can't guess maxzoom (-zg) without at least two distinct feature locations"
 EXPORT_SECONDS = 540.0  # somebody's own database may never answer; whoever waits for its copy holds a lock for ten minutes
 
 
@@ -74,6 +81,7 @@ def _build_tippecanoe_pmtiles_command(
     output_path: str,
     input_path: str,
     maxzoom: int | None = None,
+    places: bool = False,
 ) -> list[str]:
     command = [
         "tippecanoe",
@@ -84,6 +92,8 @@ def _build_tippecanoe_pmtiles_command(
     normalized_maxzoom = _normalize_tippecanoe_maxzoom(maxzoom)
     if normalized_maxzoom is None:
         command.append("-zg")
+        if places:
+            command.append(f"--smallest-maximum-zoom-guess={PLACES_ZOOM}")
     else:
         command.extend(["-z", str(normalized_maxzoom)])
     command.extend(
@@ -97,20 +107,22 @@ def _build_tippecanoe_pmtiles_command(
     return command
 
 
-def _build_ogr_pmtiles_fallback_command(
-    *,
-    output_path: str,
-    input_path: str,
-) -> list[str]:
-    return [
-        "ogr2ogr",
-        "-f",
-        "PMTiles",
-        "-nln",
-        MVT_LAYER_NAME,
-        output_path,
-        input_path,
-    ]
+async def _make_tiles(input_path: str, output_path: str, maxzoom: int | None = None) -> None:
+    """The PMTiles of a FlatGeobuf file in EPSG:4326, written to `output_path`; a layer of places keeps them where they are."""
+    info = await asyncio.to_thread(pyogrio.read_info, input_path)
+    places = "Point" in (info.get("geometry_type") or "")
+    code, said = await _tippecanoe(input_path, output_path, maxzoom, places)
+    if code != 0 and _ONE_PLACE in said and not places:  # shapes and points mixed, all on one spot
+        code, said = await _tippecanoe(input_path, output_path, maxzoom, True)
+    if code != 0:
+        raise Exception(f"tippecanoe command failed with exit code {code}: {said}")
+
+
+async def _tippecanoe(input_path: str, output_path: str, maxzoom: int | None, places: bool) -> tuple[int | None, str]:
+    command = _build_tippecanoe_pmtiles_command(output_path=output_path, input_path=input_path, maxzoom=maxzoom, places=places)
+    process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    _, stderr = await process.communicate()
+    return process.returncode, (stderr or b"").decode("utf-8", errors="ignore")
 
 
 async def generate_pmtiles_from_ogr_source(
@@ -152,45 +164,7 @@ async def generate_pmtiles_from_ogr_source(
                 "Failed to reproject geospatial data. Please check that the source contains valid geometry."
             )
 
-        # Run tippecanoe to generate pmtiles
-        tippecanoe_cmd = _build_tippecanoe_pmtiles_command(
-            output_path=local_output_file,
-            input_path=reprojected_file,
-            maxzoom=tippecanoe_maxzoom,
-        )
-
-        process = await asyncio.create_subprocess_exec(
-            *tippecanoe_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await process.communicate()
-
-        if process.returncode != 0:
-            err_text = (stderr or b"").decode("utf-8", errors="ignore")
-            # If tippecanoe can't guess maxzoom for single-point datasets, fall back to ogr2ogr PMTiles
-            if (
-                "Can't guess maxzoom (-zg) without at least two distinct feature locations"
-                in err_text
-            ):
-                pmtiles_ogr_cmd = _build_ogr_pmtiles_fallback_command(
-                    output_path=local_output_file,
-                    input_path=reprojected_file,
-                )
-                process2 = await asyncio.create_subprocess_exec(
-                    *pmtiles_ogr_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout2, stderr2 = await process2.communicate()
-                if process2.returncode != 0:
-                    raise Exception(
-                        f"ogr2ogr PMTiles fallback failed: {(stderr2 or b'').decode('utf-8', errors='ignore')}"
-                    )
-            else:
-                raise Exception(
-                    f"tippecanoe command failed with exit code {process.returncode}: {err_text}"
-                )
+        await _make_tiles(reprojected_file, local_output_file, tippecanoe_maxzoom)
 
         # Upload the PMTiles file to S3 with user_id and project_id in path if available
         if user_id and project_id:
@@ -324,48 +298,7 @@ async def generate_pmtiles_for_postgis_layer(
                 f"ogr2ogr PostGIS export failed: {(stderr or b'').decode('utf-8', errors='ignore')}"
             )
 
-        # Run tippecanoe to generate PMTiles
-        tippecanoe_cmd = [
-            "tippecanoe",
-            "-o", local_output_file,
-            "-q",
-            "-zg",
-            "--drop-densest-as-needed",
-            "-l", "reprojectedfgb",
-            reprojected_file,
-        ]
-
-        process = await asyncio.create_subprocess_exec(
-            *tippecanoe_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await process.communicate()
-
-        if process.returncode != 0:
-            err_text = (stderr or b"").decode("utf-8", errors="ignore")
-            if (
-                "Can't guess maxzoom (-zg) without at least two distinct feature locations"
-                in err_text
-            ):
-                pmtiles_ogr_cmd = [
-                    "ogr2ogr", "-f", "PMTiles",
-                    local_output_file, reprojected_file,
-                ]
-                process2 = await asyncio.create_subprocess_exec(
-                    *pmtiles_ogr_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout2, stderr2 = await process2.communicate()
-                if process2.returncode != 0:
-                    raise Exception(
-                        f"ogr2ogr PMTiles fallback failed: {(stderr2 or b'').decode('utf-8', errors='ignore')}"
-                    )
-            else:
-                raise Exception(
-                    f"tippecanoe command failed with exit code {process.returncode}: {err_text}"
-                )
+        await _make_tiles(reprojected_file, local_output_file)
 
         # Upload to S3
         pmtiles_key = f"pmtiles/{user_id}/{project_id}/{layer_id}.pmtiles"

@@ -87,7 +87,7 @@ async def test_a_zip_of_three_photos_becomes_one_layer_of_three_camera_points(au
 
     prefix = f"inspections/{created['project_id']}/{layer_id}/"
     assert (await _metadata(layer_id))["photo_inspection"] == {
-        "photos": 3, "with_gps": 3, "without_gps": [], "storage_prefix": prefix}
+        "photos": 3, "with_gps": 3, "on_ground": 0, "without_gps": [], "storage_prefix": prefix}
     shas = sorted(hashlib.sha256(data).hexdigest() for _, data in photos)
     assert await _stored_keys(prefix) == sorted([f"{prefix}{sha}.jpg" for sha in shas] + [f"{prefix}facts.json"])
     kept = await photo_inspections.load_facts(await get_async_s3_client(), get_bucket_name(), prefix)

@@ -192,10 +192,11 @@ import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
 import { sageStarters } from '@/lib/sageStarters';
 import { MOST_ZOOM } from '@/lib/showOutline';
-import { tappedThing } from '@/lib/tappedFeature';
+import { photosUnder, tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
+import { keepZoomLimit } from '../lib/keepZoomLimit';
 import { hideInStyle, isHiddenSource } from '../lib/layerVisibility';
 import { isServerTileFailure, reportMapHealth, stopWatchingGraphics, watchGraphics } from '../lib/mapHealth';
 import {
@@ -742,6 +743,7 @@ export default function MapLibreMap({
 
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
   const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped
+  const [tappedPhotos, setTappedPhotos] = useState<MapGeoJSONFeature[]>([]); // the photos under that tap, it among them
   useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature ? 'card' : null), selectedFeature ? tappedAt : (picked?.at ?? null));
   usePickedDot(mapRef.current, selectedFeature);
   useCardPlace('fields', picked?.name ?? null, drawer);
@@ -1000,6 +1002,7 @@ export default function MapLibreMap({
       };
 
       const newMap = new MLMap(mapOptions);
+      keepZoomLimit(newMap);
       setNoMap(null);
       localMapRef.current = newMap;
       watchGraphics(newMap.getCanvas());
@@ -1316,6 +1319,7 @@ export default function MapLibreMap({
       const thing = tappedThing(map, e.point, [ANSWER_FILL, outlineFill(FIELDS_SOURCE)]);
       selectFeature(thing);
       setTappedAt([e.lngLat.lng, e.lngLat.lat]);
+      setTappedPhotos(photosUnder(map, e.point));
       if (thing && window.innerWidth < WIDE_PX) closeDrawer.current(); // the sheet would lie over the thing's card
     };
 
@@ -1921,6 +1925,7 @@ export default function MapLibreMap({
   const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
   // A camera point of a photo inspection shows its photo in the feature panel.
   const selectedPhotoUrl = selectedFeature ? inspectionPhotoUrl(selectedFeature.source, selectedFeature.properties) : null;
+  const photoAt = tappedPhotos.findIndex((f) => inspectionPhotoUrl(f.source, f.properties) === selectedPhotoUrl);
   const asked: Asked = { tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'), land: picked, farm: farmProject };
   const underChat: Asked = { ...asked, inChat: conversationId !== null };
 
@@ -2130,6 +2135,15 @@ export default function MapLibreMap({
               layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
               properties={selectedFeature.properties}
               photoUrl={selectedPhotoUrl}
+              among={
+                photoAt >= 0 && tappedPhotos.length > 1
+                  ? {
+                      at: photoAt,
+                      count: tappedPhotos.length,
+                      step: (by) => selectFeature(tappedPhotos[(photoAt + by + tappedPhotos.length) % tappedPhotos.length]),
+                    }
+                  : undefined
+              }
               onZoom={() => {
                 if (selectedFeature.geometry && mapRef.current) {
                   const feature_bbox = bbox(selectedFeature.geometry);
