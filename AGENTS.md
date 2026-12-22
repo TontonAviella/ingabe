@@ -55,7 +55,7 @@ When bumping any Python dep, you MUST update `requirements.txt` (the actual inst
 
 ### Python Backend
 ```bash
-basedpyright                                   # Type checking
+python scripts/check_types.py                  # Type checking: what your change adds to origin/main (plain `basedpyright` lists the old errors too)
 ruff check .                                   # Linting
 pytest -xvs -n auto                            # Run all tests (parallel)
 pytest -xvs src/routes/test_postgres_routes.py  # Single test file
@@ -130,7 +130,7 @@ npm run watch                                  # Watch mode (tsc + vite)
 ## CI/CD
 
 - **cicd.yml**: Docker build via Depot → run tests → push to GCP Artifact Registry
-- **lint.yml**: coding-standards gate (`standards` job, see `CODING_STANDARDS.md`) + Ruff + basedpyright + Biome (runs on push to main and PRs)
+- **lint.yml**: coding-standards gate (`standards` job, see `CODING_STANDARDS.md`) + Ruff + basedpyright (`scripts/check_types.py`: a change may add no type error to product code) + Biome (runs on push to main and PRs)
 
 ## Key Environment Variables
 
