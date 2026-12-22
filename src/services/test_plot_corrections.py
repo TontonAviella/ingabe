@@ -142,6 +142,39 @@ def test_a_field_drawn_across_a_plot_leaves_both_its_ends(farm):
     assert left["area_ha"] == pytest.approx(0.24, rel=0.02) and "pieces" not in left and left["gave_to"] == ["Field 2"]
 
 
+def test_the_line_a_person_moved_is_the_one_they_can_move_again(farm):
+    """The largest piece comes first, and the first is the one the screen lets a person move. Putting pieces together
+    gives them in an order of its own."""
+    def served() -> list:
+        plot = next(f for f in farm.plots().geojson["features"] if f["properties"]["number"] == 1)
+        return [round(ground_area.area_ha(piece), 2) for piece in shape(plot["geometry"]).geoms]
+
+    for field, line in ((_land(30, 0, 20, 100), _land(50, 10, 40, 60)),  # the largest piece lies east of the other, ...
+                        (_land(50, 0, 20, 100), _land(10, 10, 40, 60)),  # ... west of it, ...
+                        (_land(0, 30, 100, 20), _land(10, 50, 60, 40)),  # ... south of it, ...
+                        (_land(0, 50, 100, 20), _land(10, 10, 60, 40))):  # ... and north of it
+        farm.say(1, line=None)
+        farm.outline(field)
+        farm.say(1, line=_ring(line))
+        assert served() == [0.24, 0.16]
+        farm.outline()  # with nothing left to cut the plot it is served as it was kept
+        assert served() == [0.24, 0.16]
+
+
+def test_a_field_that_is_removed_gives_its_land_back_but_a_line_a_person_drew_stays(farm):
+    field = _land(30, 0, 20, 100)
+    farm.outline(field)
+    assert farm.by_name()["Plot 1"]["area_ha"] == pytest.approx(0.48, rel=0.02)
+    farm.outline()
+    assert farm.by_name()["Plot 1"]["area_ha"] == farm.found.plots()[0]["area_ha"]
+    farm.outline(field)
+    farm.say(1, line=_ring(_land(50, 10, 40, 60)))
+    farm.outline()
+    assert farm.by_name()["Plot 1"]["area_ha"] == pytest.approx(0.16 + 0.24, rel=0.02)  # as they left it, ...
+    farm.say(1, line=None)
+    assert farm.by_name()["Plot 1"]["area_ha"] == farm.found.plots()[0]["area_ha"]  # ... until they take it back
+
+
 def test_of_two_lines_moved_over_the_same_land_the_later_one_has_it(farm):
     for first, then in ((1, 2), (2, 1)):
         lines = {1: _land(10, 10, 110, 80), 2: _land(80, 10, 110, 80)}  # 40 m of it in both

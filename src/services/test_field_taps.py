@@ -424,6 +424,45 @@ def test_land_that_is_a_field_already_is_not_kept_twice(monkeypatch):
     assert len(wide_around["geometry"]["coordinates"]) == 2 and shape(wide_around["geometry"]).contains(Point(wide_around["centre"]))
 
 
+def test_a_field_drawn_as_narrow_as_a_terrace_is_kept_beside_another(monkeypatch):
+    """Under 2 m wide is what two lines that do not meet leave between them, unless the person drew it that narrow."""
+    s3, _ = _prepared_store(monkeypatch)
+    _draw(s3, 50, 0, 20, 20)
+    terrace = _draw(s3, 69.9, 0, 1.7, 20)
+    assert ground_area.area_ha(shape(terrace["geometry"])) * 10_000 == pytest.approx(32, abs=0.6) and terrace["cut_by"] == 1
+    assert len(terrace["geometry"]["coordinates"][0]) == 5  # four corners to drag, as it was drawn
+    with pytest.raises(field_taps.TapError, match="This land is in Field 1 already"):
+        _draw(s3, 48.8, -1.2, 22.4, 22.4)  # around Field 1 with 1.2 m to spare: that is Field 1 drawn again
+
+
+def test_a_field_cut_in_two_by_a_narrow_one_says_where_it_ends(monkeypatch):
+    """The narrow field takes little of it, but half of what the person drew lies on its other side."""
+    s3, _ = _prepared_store(monkeypatch)
+    _draw(s3, 60, -5, 0.8, 30)
+    cut = _draw(s3, 40, 0, 40, 20)
+    assert cut["cut_by"] == 1 and cut["area_ha"] == pytest.approx(0.04, rel=0.02)
+
+
+def test_a_field_the_model_outlined_ends_where_another_begins(monkeypatch):
+    s3, _ = _prepared_store(monkeypatch)
+    whole = asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-2", [_tap(60, 10)], 1, "user-1"))
+    first = _draw(s3, 60, -30, 40, 80)
+    cut = asyncio.run(field_taps.keep(s3, "b", "photo.tif", "layer-1", [_tap(55, 10)], 1, "user-1"))
+    assert cut["cut_by"] == first["number"] and cut["by_hand"] is False and "green_cover" not in cut
+    assert 0.2 * whole["area_ha"] < cut["area_ha"] < 0.95 * whole["area_ha"]
+    assert shape(cut["geometry"]).intersection(shape(first["geometry"])).area < 1e-12
+
+
+def test_a_line_moved_onto_another_field_is_refused_and_nothing_changes(monkeypatch):
+    s3, _ = _prepared_store(monkeypatch)
+    west, _east = _draw(s3, 40, 0, 20, 20), _draw(s3, 58, 0, 40, 20)
+    before = asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1"))
+    onto = [_corner(59.5, 1), _corner(80, 1), _corner(80, 19), _corner(59.5, 19)]
+    with pytest.raises(field_taps.TapError, match="This land is in Field 2 already. Move that field's line first."):
+        asyncio.run(field_taps.move_line(s3, "b", "photo.tif", "layer-1", west["id"], onto, "user-2"))
+    assert asyncio.run(field_taps.kept(s3, "b", "photo.tif", "layer-1")) == before
+
+
 def test_a_line_moved_over_another_field_ends_at_its_edge(monkeypatch):
     s3, _ = _prepared_store(monkeypatch)
     west, east = _draw(s3, 40, 0, 20, 20), _draw(s3, 65, 0, 20, 20)

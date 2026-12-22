@@ -734,8 +734,9 @@ def _take_line(row: dict[str, Any], own: dict[str, Any]) -> None:
 
 def _end_where_others_begin(row: dict[str, Any], others: Sequence[dict[str, Any]]) -> Optional[int]:
     """Cut a field's outline where the other fields begin, so that no land is in two: two lines drawn along one edge then
-    meet exactly there. The number of the field it was cut by when that took more than the hair's breadth two such lines
-    differ by, to say so; TapError when hardly any of the land is left to it."""
+    meet exactly there. A field is one piece of land, so of an outline that another field lies across the largest piece is
+    kept. The number of the field it was cut by when it lost more than the hair's breadth two such lines differ by, to
+    say so; TapError when hardly any of the land is left to it."""
     outline = make_valid(shape(row["geometry"]))
     lat = outline.representative_point().y
     drawn = ground_area.in_metres(outline, lat)
@@ -751,7 +752,7 @@ def _end_where_others_begin(row: dict[str, Any], others: Sequence[dict[str, Any]
     cut = ground_area.in_degrees(left[0], lat)
     row.update(geometry=mapping(cut), area_ha=round(ground_area.area_ha(cut), 3))
     row.pop("green_cover", None)  # it was read inside the line as it was drawn; it is read again in the background
-    return most if shared[most] >= SAME_EDGE * drawn.area else None
+    return most if drawn.area - left[0].area >= SAME_EDGE * drawn.area else None
 
 
 async def move_line(s3: Any, bucket: str, photo_key: str, layer_id: str, outline_id: str,

@@ -20,14 +20,16 @@ not move the line of a field once it was kept, and could correct nothing in the 
 5. No land is in two plots. A person's field takes its land out of every plot it lies on; a plot whose line a person
    moved takes it out of the plots nobody touched, and out of those moved before it. What is left stays the plot, in
    pieces when the field was drawn across it (the card says how many), without pieces under a twentieth of it (`PIECE`)
-   and strips under 2 m wide beside the person's line (`ground_area.SLIVER_M`): those are two lines that do not meet.
-   With under a fifth of it left, or under 100 m2 (`LEFT_OVER`, `drone_plots.MIN_PLOT_M2`), the person drew that plot:
-   their outline stands for it. Of a plot in pieces the line to move is that of the largest; the others stay.
+   and land the person's line made narrower than 2 m (`ground_area.SLIVER_M`): that is two lines that do not meet. Land
+   that was found or drawn that narrow, a terrace or a path, stays. With under a fifth of it left, or under 100 m2
+   (`LEFT_OVER`, `drone_plots.MIN_PLOT_M2`), the person drew that plot: their outline stands for it. Of a plot in pieces
+   the line to move is that of the largest; the others stay. A field that is removed gives its land back to the plots
+   around it, but a line a person moved while the field was there stays as they drew it, until they take it back.
 6. Two lines drawn along one edge never meet exactly. A plot and an outline that share under 5% of the smaller one
    (`NEIGHBOUR`) are neighbours: both keep their lines. Two fields a person outlined never overlap: the line that is
    drawn or moved later is cut where the other field begins (`field_taps._end_where_others_begin`), so they meet
-   exactly, and the screen says so when that took more than 5% of it. Land that is a field already, with under a fifth
-   outside it, is not kept again.
+   exactly, and the screen says so when it lost more than 5%. A field is one piece: drawn across another, it keeps its
+   largest part. Land that is a field already, with under a fifth outside it, is not kept again.
 7. A line moved on the map must still share ground with the outline before, within 500 m of it, and be at most 2 ha,
    or twice the size before (`field_taps.redrawn_line`). No spot has to stay inside: a plot that joins two fields can
    be drawn in to either. Loops the hand made are cut away and never handed back to the person to repair.

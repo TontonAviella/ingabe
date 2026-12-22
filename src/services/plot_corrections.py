@@ -20,7 +20,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Collection, Iterable, Iterator, Optional, Sequence
 
-from shapely.geometry import MultiPolygon, mapping, shape
+from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
@@ -86,10 +86,11 @@ async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url
 
 def _moved(line: Sequence[Sequence[float]], was: dict[str, Any]) -> dict[str, Any]:
     """A plot's outline once a person moved its line. Of a plot in pieces that is the line of the largest, the first; the
-    others stay as they are."""
+    others stay as they are. What comes out is their word for the plot as they saw it, beside the fields outlined by
+    then: a field removed later gives it no land back."""
     own = field_taps.redrawn_line(line, was)["geometry"]
     others = list(getattr(shape(was), "geoms", ()))[1:]
-    return mapping(unary_union([shape(own), *others])) if others else own
+    return mapping(ground_area.together(ground_area.pieces(unary_union([shape(own), *others])))) if others else own
 
 
 def _names_of(land: Iterable[dict[str, Any]]) -> Iterator[tuple[str, str]]:
@@ -133,7 +134,7 @@ def _beside(plot: Any, drawn: Sequence[tuple[str, Any]]) -> tuple[Optional[Any],
     left = [g for g in ground_area.beside(plot, [outline for _, outline in on_it]) if g.area >= PIECE * plot.area]
     if sum(g.area for g in left) < max(LEFT_OVER * plot.area, drone_plots.MIN_PLOT_M2):
         return None, [who for who, _ in on_it]
-    return left[0] if len(left) == 1 else MultiPolygon(left), [who for who, _ in on_it]
+    return ground_area.together(left), [who for who, _ in on_it]
 
 
 def redrawn(features: Sequence[dict[str, Any]], lines: dict[int, dict[str, Any]], off: frozenset[int],
