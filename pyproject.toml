@@ -78,8 +78,6 @@ exclude = ["**/__pycache__", "**/.venv", "**/.mypy_cache", "**/.ruff_cache", "**
 
 pythonVersion = "3.11"
 
-baselineFile = ".basedpyright/baseline.json"
-
 # can tighten later to "recommended"
 typeCheckingMode = "standard"
 

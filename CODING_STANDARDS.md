@@ -193,6 +193,9 @@ One entry per real mistake: date, what went wrong, the rule that prevents
 it, and the gate if there is one. Newest first. Keep each entry to three
 lines; promote a lesson that recurs into the sections above.
 
+- **2026-12-22** GitHub's type check could not fail for ten months: before each check it wrote its list of known errors from the
+  very code it was about to check. Rule: a gate compares with something the change did not write, and before it is trusted it is seen
+  to fail on a planted fault. Gate: `scripts/check_types.py`, `tests/test_check_types.py`.
 - **2026-12-22** The words of the satellite's key became plain ones, but a map that had the layer would have kept the old ones: a layer is used
   again while its stamp is the same, and the stamp had not moved (found in review, before merging). Rule: what is kept is stamped with
   everything it shows, words, colours and place too. Gate: `test_satellite_layers.py` (the drawing's name and what it says change together).
