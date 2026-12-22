@@ -24,7 +24,7 @@ import random
 import zlib
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import numpy as np
@@ -51,13 +51,12 @@ from src.services import (
     field_health,
     field_taps,
     ground_area,
-    isdasoil_service,
+    place_readings,
     plant_finder,
     reader_roles,
     satellite_view,
     sharp_plants,
     stand_count,
-    wapor_service,
 )
 from src.services.card_status import (
     CANT_TELL,
@@ -220,6 +219,9 @@ class Here:
     # job making it while none is (running, or failed). The same view Sage puts on the map and the fields read.
     satellite: Optional[satellite_view.View] = None
     satellite_job: Optional[background_jobs.Job] = None
+    # What open sources say of the place itself (soil, water used), once read, and the job reading them.
+    readings: place_readings.Readings = place_readings.Readings()
+    readings_job: Optional[background_jobs.Job] = None
     seed: int = 0  # picks the wording of each question and shuffles the deck; 0 keeps both fixed
     role: Optional[str] = None  # the reader's role (reader_roles): the questions are worded for it
     moment: Optional[str] = None  # the moment of the season (crop_calendar.season_moment); None: not weighed
@@ -470,6 +472,8 @@ class _CardDef:
     # Wordings once the farmer's own documents answer it (a lab report, harvest records): before that,
     # "What does the soil test say?" would promise a test nobody has added.
     with_records: tuple[str, ...] = ()
+    # Wordings that ask what changed: only while the answer has an earlier look to compare with.
+    with_change: tuple[str, ...] = ()
 
     @property
     def question(self) -> str:
@@ -481,8 +485,8 @@ _CARDS = [
                                 "Where is the crop thinnest right now?")),
     _CardDef("weak_spots", 1, ("Which parts of my crop look weak?", "Is any part of this photo falling behind?")),
     _CardDef("satellite", 1, ("How are my plants and the soil doing, seen from the satellite?",
-                              "Is the crop greener or thinner than a few weeks ago?",
-                              "What does the satellite see over this photo?")),
+                              "What does the satellite see over this photo?"),
+             with_change=("Is the crop greener or thinner than a few weeks ago?",)),
     _CardDef("plot_problems", 4, ("What problems show from the air?", "Where are gaps, yellow leaves or standing water?",
                                   "Which plots should someone walk to first?")),
     _CardDef("crop_types", 5, ("What is growing in each plot?", "Which crops are planted here, and how much of each?",
@@ -586,7 +590,7 @@ _ROLE_WORDS: dict[str, dict[str, tuple[str, ...]]] = {
         "crop_types": ("How much of each crop is growing here?",),
         "plot_stage": ("Which plots are ahead, and which are behind?",),
         "growth": ("Is the crop growing on schedule?",),
-        "field_outlines": ("How many hectares are planted here?",),
+        "field_outlines": ("How many hectares do the plots cover?",),
         "history": ("What harvest records are kept for these fields?",),
         "plots_green": ("Which plots look weakest?",),
     },
@@ -752,6 +756,8 @@ def _status(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         return READY
     if card_id == "history" and here.photos < 2:
         return NEEDS_FLIGHT  # one photo and no harvest records: no past season to show
+    if card_id in ("water", "soil") and getattr(here.readings, card_id) is None and _running(here.readings_job):
+        return WORKING
     if card_id in ("water", "history", "soil"):
         return PARTLY
     if card_id == "fertilizer":
@@ -881,7 +887,9 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         return ("Needs a multispectral photo and soil tests per zone." if analysis.camera == "colour"
                 else "Zones inside each field, and a file for your agronomist.")
     if card_id == "water":
-        return "The last six weeks, seen from the satellite."
+        if (water := here.readings.water) is not None:
+            return f"About {water.mm_a_day:.1f} mm a day over the last six weeks, seen from the satellite."
+        return _not_read(here, "satellite's figure for this place")
     if card_id == "pests":
         return "Spots that look different, ranked; a leaf close-up names the cause."
     if card_id == "field_outlines" and plots is not None:
@@ -923,8 +931,14 @@ def _preview(card_id: str, analysis: PhotoAnalysis, here: Here) -> str:
         if samples:
             flagged = [s for _, s in samples if _soil_flags(s)]
             return f"Your lab report: {len(flagged)} of {len(samples)} samples need attention."
-        return "A first estimate: how acid it is, and its nitrogen, phosphorus and potassium."
+        if here.readings.soil is None:
+            return _not_read(here, "soil estimate for this place")
+        return f"{_acidity(here.readings.soil.get('ph')) or 'Nitrogen, phosphorus and potassium here.'} A first estimate."
     return "Your camera sees colour, not health. See what a special camera adds."
+
+
+def _not_read(here: Here, what: str) -> str:
+    return f"Reading the {what}." if _running(here.readings_job) else f"The {what} could not be read just now. Open this to try again."
 
 
 def _has_records(card_id: str, here: Here) -> bool:
@@ -944,6 +958,9 @@ def _wording(definition: _CardDef, here: Here) -> str:
         words = definition.with_records
     else:
         words = _ROLE_WORDS.get(here.role or "", {}).get(definition.id) or definition.questions
+    plants = here.satellite.plants if here.satellite is not None else None
+    if definition.with_change and plants is not None and plants.change is not None:
+        words = (*words, *definition.with_change)
     if not here.seed:
         return words[0]
     return words[(here.seed + zlib.crc32(definition.id.encode())) % len(words)]
@@ -1177,25 +1194,30 @@ def _bare_ground(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str
                    terms=["bare_ground", "hectare", "colour_camera"], audience=audience, overlay=overlay)
 
 
-def _soil_said(ph: dict[str, Any]) -> str:
-    """The estimate in words: whether the soil is acid when the whole likely range says so, else only what is given."""
-    where = "in the middle of this photo, in the top 20 cm"
-    value, likely = ph.get("value"), ph.get("likely_range")
+def _acidity(ph: Optional[dict[str, Any]]) -> Optional[str]:
+    """Whether the soil is acid, said for sure only when the whole likely range says so; None without a range."""
+    value, likely = (ph or {}).get("value"), (ph or {}).get("likely_range")
     if value is None or not likely:
-        return f"This is a first estimate of the soil {where}."
+        return None
     acid = "The soil here is probably acid" if likely[1] < SOIL_GUIDE["ph"] else (
         "The soil here is probably not acid" if likely[0] >= SOIL_GUIDE["ph"] else "The soil here may be acid")
-    return f"{acid}: pH about {value:.1f}. This is a first estimate {where}; only a lab test says how much lime or fertilizer it needs."
+    return f"{acid}: pH about {value:.1f}."
+
+
+def _soil_said(ph: Optional[dict[str, Any]]) -> str:
+    """The estimate in words, with where it is for and what it cannot say."""
+    where = "in the middle of this photo, in the top 20 cm"
+    acidity = _acidity(ph)
+    if acidity is None:
+        return f"This is a first estimate of the soil {where}."
+    return f"{acidity} This is a first estimate {where}; only a lab test says how much lime or fertilizer it needs."
 
 
 def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
-    lon, lat = analysis.centre
-    result = isdasoil_service.query_soil_point(
-        lon, lat, properties=["nitrogen_total", "phosphorous_extractable", "potassium_extractable", "ph"])
-    props = result.get("properties") if result.get("status") == "success" else None
+    props = here.readings.soil or place_readings.read_soil(*analysis.centre) or {}
     facts = []
-    for key in ("nitrogen_total", "phosphorous_extractable", "potassium_extractable", "ph"):
-        entry = (props or {}).get(key) or {}
+    for key in place_readings.SOIL:
+        entry = props.get(key) or {}
         if entry.get("value") is None:
             continue
         unit = f" {entry['unit']}" if entry.get("unit") else ""
@@ -1205,11 +1227,7 @@ def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
             low, high = entry["likely_range"]
             value += f" (likely {low:.{digits}f}-{high:.{digits}f})"
         facts.append({"label": entry["label"], "value": value})
-    if facts:
-        what = _soil_said((props or {}).get("ph") or {})
-    else:
-        logger.warning("soil estimate unavailable for %s: %s", analysis.layer_id, result.get("error"))
-        what = "The soil estimate could not be read right now. Try again in a moment."
+    what = _soil_said(props.get("ph")) if facts else "The soil estimate could not be read right now. Try again in a moment."
     return _answer(
         "soil", analysis, here, what=what,
         why="It shows what the soil may be short of before you test, and where testing matters most.",
@@ -1223,18 +1241,14 @@ def _soil(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
 
 
 def _water(analysis: PhotoAnalysis, audience: str, here: Here) -> dict[str, Any]:
-    lon, lat = analysis.centre
-    start, end = (date.today() - timedelta(days=days) for days in (45, 5))
-    result = wapor_service.query_et(lat, lon, date_from=start, date_to=end)
-    mean = (result.get("summary") or {}).get("mean_et_mm_per_day") if result.get("status") == "success" else None
+    water = here.readings.water or place_readings.read_water(*analysis.centre, date.today())
     facts = []
-    if mean is not None:
-        what = (f"Over the last weeks, the crops and soil in this area used about {mean:.1f} mm of water a day "
+    if water is not None:
+        what = (f"Over the last weeks, the crops and soil in this area used about {water.mm_a_day:.1f} mm of water a day "
                 "(satellite estimate). Dry patches inside the photo are not measured yet.")
-        facts.append({"label": "Water use, satellite (100 m)", "value": f"{mean:.1f} mm a day"})
-        facts.append({"label": "Period", "value": f"{start.day} {start:%b} to {end.day} {end:%b %Y}"})
+        facts.append({"label": "Water use, satellite (100 m)", "value": f"{water.mm_a_day:.1f} mm a day"})
+        facts.append({"label": "Period", "value": f"{water.start.day} {water.start:%b} to {water.end.day} {water.end:%b %Y}"})
     else:
-        logger.warning("water use unavailable for %s: %s", analysis.layer_id, result.get("error"))
         what = "There is no satellite reading of water use for this place yet."
     return _answer(
         "water", analysis, here, what=what,
@@ -1339,9 +1353,8 @@ def _plot_choices(analysis: PhotoAnalysis, here: Here) -> Optional[dict[str, Any
     """Where the plots come from: the plots Ingabe found, or one of the reader's maps that cover the photo."""
     if not here.plot_maps:
         return None
-    found_detail = (_found_and_yours(here.plots) if here.plots is not None and here.plot_map is None
-                    else "Outlined from the photo, with the fields outlined by hand")
-    options = [{"id": "found", "label": "Found by Ingabe", "detail": found_detail, "selected": here.plot_map is None}]
+    # how many were found is the plots' own answer, and is not said a second time here
+    options: list[dict[str, Any]] = [{"id": "found", "label": "Found by Ingabe", "detail": None, "selected": here.plot_map is None}]
     options += [{"id": m.layer_id, "label": m.name,
                  "detail": (f"Outlined by hand on this photo · {m.shapes} field{'s' if m.shapes != 1 else ''}"
                             if m.layer_id == drone_plots.OUTLINED_FIELDS

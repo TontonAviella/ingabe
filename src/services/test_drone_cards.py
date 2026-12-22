@@ -1099,14 +1099,14 @@ def test_a_sharp_photos_plots_are_counted_without_asking(photo):
     counting = drone_cards.Here(plots=_plots(0.2, 0.4, 2.5), fields=fields, count_job=job)
     assert drone_cards.statuses(sharp, counting)["plant_count"] == drone_cards.WORKING
     answer = drone_cards.answer_card("plant_count", sharp, "farmer", counting)
-    assert answer["what"] == "Plot 1 holds about 1.7 plants a square metre. 1 plot is being counted now."
+    assert answer["what"] == "Plot 1 holds about 3,400 plants: 1.7 a square metre. 1 plot is being counted now."
     assert answer["overlay"]["kind"] == "plant_density"
     assert [f["properties"]["said"] for f in answer["overlay"]["geojson"]["features"]] == ["3,400", "", ""]
     assert [(a["label"], [p["number"] for p in a["plots"]]) for a in answer["plot_list"]["apart"]] == [
         ("Being counted now", [2]), ("Larger than 0.5 ha, too large to count", [3])]
     assert answer["how_sure"]["because"][0].startswith("Counted from the photo.")
     assert "Check the count" not in str(answer)  # that check reads photos of about 3 cm only
-    assert drone_cards._preview("plant_count", sharp, counting) == "Plot 1 holds about 1.7 plants a square metre."
+    assert drone_cards._preview("plant_count", sharp, counting) == "Plot 1 holds about 3,400 plants: 1.7 a square metre."
     assert answer["ask_sage"][0]["label"] == "Show each plant counted in Plot 1"
     waiting = dataclasses.replace(counting, fields=(), count_job=None)
     assert drone_cards.statuses(sharp, waiting)["plant_count"] == drone_cards.PARTLY
@@ -1115,7 +1115,7 @@ def test_a_sharp_photos_plots_are_counted_without_asking(photo):
     # a plot that has its reason instead of a number is done with: nothing is left to count
     assert drone_cards.statuses(sharp, done)["plant_count"] == drone_cards.READY
     assert drone_cards.answer_card("plant_count", sharp, "farmer", done)["what"] == (
-        "Plot 1 holds about 1.7 plants a square metre. 1 other plot has no number yet.")
+        "Plot 1 holds about 3,400 plants: 1.7 a square metre. 1 other plot has no number yet.")
     # Sage is asked about a plot it can answer with a number, and about none when there is no such plot
     none = dataclasses.replace(done, plots=_plots(0.4), fields=(dataclasses.replace(done.fields[1], number=1),))
     assert drone_cards.answer_card("plant_count", sharp, "farmer", none)["ask_sage"] == []
@@ -1431,7 +1431,7 @@ def test_no_question_about_water_or_seeds_promises_more_than_its_answer():
 def test_the_soil_estimate_is_said_before_its_figures(photo, monkeypatch):
     def estimate(ph, low, high):
         entry = {"label": "pH", "value": ph, "unit": None, "likely_range": (low, high)}
-        monkeypatch.setattr(drone_cards.isdasoil_service, "query_soil_point",
+        monkeypatch.setattr(isdasoil_service, "query_soil_point",
                             lambda *a, **k: {"status": "success", "properties": {"ph": entry}})
         return drone_cards.answer_card("soil", _analysis(photo), "farmer", drone_cards.Here())["what"]
 
@@ -1439,6 +1439,51 @@ def test_the_soil_estimate_is_said_before_its_figures(photo, monkeypatch):
     assert estimate(5.28, 5.11, 5.45).startswith("The soil here is probably acid: pH about 5.3.")
     assert estimate(5.4, 5.1, 5.7).startswith("The soil here may be acid: pH about 5.4.")
     assert estimate(6.2, 5.9, 6.4).startswith("The soil here is probably not acid: pH about 6.2.")
+
+
+def test_the_list_gives_the_figures_of_the_soil_and_the_water_themselves(photo, monkeypatch):
+    """Until 2026-12-22 the list promised them ("The last six weeks, seen from the satellite") and never said one."""
+    from datetime import date
+
+    from src.services import background_jobs
+    from src.services.place_readings import Readings, Water
+
+    analysis, both = _analysis(photo), ("soil", "water")
+
+    def said(here):
+        status = drone_cards.statuses(analysis, here)
+        return [(status[card], drone_cards._preview(card, analysis, here)) for card in both]
+
+    ph = {"label": "Soil pH", "value": 5.28, "unit": "", "likely_range": [5.11, 5.45]}
+    read = drone_cards.Here(readings=Readings({"ph": ph}, Water(1.23, date(2026, 11, 6), date(2026, 12, 16))))
+    assert said(read) == [
+        (drone_cards.PARTLY, "The soil here is probably acid: pH about 5.3. A first estimate."),
+        (drone_cards.PARTLY, "About 1.2 mm a day over the last six weeks, seen from the satellite.")]
+    # an answer that is opened gives what was read, and asks nobody again
+    for service, ask in ((isdasoil_service, "query_soil_point"), (wapor_service, "query_et")):
+        monkeypatch.setattr(service, ask, lambda *a, **k: pytest.fail("asked again"))
+    soil, water = (drone_cards.answer_card(card, analysis, "farmer", read) for card in both)
+    assert soil["what"].startswith("The soil here is probably acid: pH about 5.3. This is a first estimate in the middle of this photo")
+    assert [fact["value"] for fact in water["facts"]] == ["1.2 mm a day", "6 Nov to 16 Dec 2026"]
+
+    job = background_jobs.Job(state="running", parts_done=0, parts=1, started=0.0)
+    assert said(drone_cards.Here(readings_job=job)) == [
+        (drone_cards.WORKING, "Reading the soil estimate for this place."),
+        (drone_cards.WORKING, "Reading the satellite's figure for this place.")]
+    assert said(drone_cards.Here(readings_job=dataclasses.replace(job, state="failed"))) == [
+        (drone_cards.PARTLY, "The soil estimate for this place could not be read just now. Open this to try again."),
+        (drone_cards.PARTLY, "The satellite's figure for this place could not be read just now. Open this to try again.")]
+
+
+def test_a_change_is_asked_about_only_while_there_is_an_earlier_look_to_compare_with(photo):
+    analysis = _analysis(photo)
+
+    def asked(seen):
+        return {drone_cards._card("satellite", analysis, drone_cards.Here(satellite=seen, seed=day))["question"] for day in range(1, 13)}
+
+    change = "Is the crop greener or thinner than a few weeks ago?"
+    assert change in asked(_satellite_view_over(analysis))
+    assert change not in asked(_satellite_view_over(analysis, moved=None)) | asked(None)
 
 
 def test_each_plot_of_the_outlines_brings_what_else_is_known_of_it(photo):

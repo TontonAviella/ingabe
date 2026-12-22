@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Mapping, Optional
 
 from src.services import (
@@ -30,6 +31,7 @@ from src.services import (
     field_taps,
     industry,
     photo_plots,
+    place_readings,
     plant_finder,
     reader_roles,
     satellite_view,
@@ -202,6 +204,11 @@ async def flights_here(conn: Any, layer_id: str, bounds: Any,
 def satellite_job_key(layer_id: str) -> str:
     """The background job that makes a photo's satellite view when its cards are opened before the night's run."""
     return f"satellite-view:{layer_id}"
+
+
+def readings_job_key(layer_id: str) -> str:
+    """The background job that reads what open sources say of a photo's place (place_readings)."""
+    return f"place-readings:{layer_id}"
 
 
 async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> dict[str, satellite_view.FieldWords]:
@@ -484,7 +491,9 @@ async def load(s3: Any, bucket: str, *, layer_id: str, name: str, bounds: Any, m
             satellite = await asyncio.to_thread(satellite_view.ready, [float(v) for v in bounds])
         except Exception:  # the other cards still answer; this one says it is not ready
             logger.exception("photo context: the kept satellite view of layer %s could not be read", layer_id)
+    readings = await asyncio.to_thread(place_readings.kept, *analysis.centre, date.today())
     here = drone_cards.Here(satellite=satellite, satellite_job=background_jobs.status(satellite_job_key(layer_id)),
+                            readings=readings, readings_job=background_jobs.status(readings_job_key(layer_id)),
                             zones=zones, fields=tuple(fields), photos=max(1, int(photos_here or 0)), plots=plots, plot_job=plot_job,
                             plot_maps=tuple(m for m, _ in maps), plot_map=plot_map, plot_map_error=map_error,
                             survey=looks.survey, survey_job=looks.survey_job,

@@ -38,20 +38,21 @@ def _range(rates: Sequence[float]) -> tuple[float, float]:
     return min(((said[i], said[i + take - 1]) for i in range(len(said) - take + 1)), key=lambda r: (r[1] - r[0], r[0]))
 
 
-def _plants_a_square_metre(low: float, high: float) -> str:
-    if low == high:
-        return f"about {low:g} plant{'' if low == 1 else 's'} a square metre"
-    return f"{low:g} to {high:g} plants a square metre"
+def _spread(low: float, high: float) -> str:
+    return f"{low:,g}" if low == high else f"{low:,g} to {high:,g}"
 
 
 def sentence(stand: Stand, thing: str) -> Optional[str]:
-    """The counts in one sentence; None when there is nothing to say yet. `thing`: "plot" or "field"."""
+    """How many plants, in one sentence: in a plot, and to the square metre, which is what plots of different sizes can be
+    compared by. None when there is nothing to say yet. `thing`: "plot" or "field"."""
     n = len(stand.counted)
     if n:
-        rate = _plants_a_square_metre(*_range([f.plants_per_m2 or 0 for f in stand.counted]))
-        who = (stand.counted[0].name + " holds" if n == 1 else f"The {n} {thing}s counted hold" if n < FEW
-               else f"Most of the {n} {thing}s counted hold")
-        return f"{who} {rate}."
+        plants = sorted(f.plants_about or 0 for f in stand.counted)
+        rate = f"{_spread(*_range([f.plants_per_m2 or 0 for f in stand.counted]))} a square metre"
+        if n == 1:
+            return f"{stand.counted[0].name} holds about {plants[0]:,} plant{'' if plants[0] == 1 else 's'}: {rate}."
+        return (f"The {n} {thing}s counted hold about {_spread(plants[0], plants[-1])} plants each: {rate}"
+                f"{' in most of them' if n >= FEW else ''}.")
     if len(stand.without) == 1:
         return {sharp_plants.TOO_SMALL: "The plants are too small to count yet.",
                 sharp_plants.OTHER_GREEN: "There is too much other green to count the plants."}[next(iter(stand.without))]

@@ -425,7 +425,7 @@ function Choices({ layerId, choices }: { layerId: string; choices: NonNullable<D
         </select>
         {choose.isPending && <LoaderCircle className="size-4 shrink-0 animate-spin text-caramel" aria-label="Changing the plots" />}
       </label>
-      {chosen && <span className="pl-[6.25rem] text-[12px] text-fg-muted">{chosen.detail}</span>}
+      {chosen?.detail && <span className="pl-[6.25rem] text-[12px] text-fg-muted">{chosen.detail}</span>}
       {choose.error && <Trouble>{choose.error.message}</Trouble>}
     </div>
   );

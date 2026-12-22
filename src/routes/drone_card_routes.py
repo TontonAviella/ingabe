@@ -41,6 +41,7 @@ from src.services import (
     industry,
     photo_context,
     photo_plots,
+    place_readings,
     plot_corrections,
     reader_roles,
     record_links,
@@ -133,6 +134,21 @@ def _warm_satellite_view(layer: MapLayer, asked: bool = False) -> None:
     background_jobs.start(key, work)
 
 
+def _warm_place_readings(layer_id: str, centre: tuple[float, float], readings: place_readings.Readings) -> Optional[background_jobs.Job]:
+    """Read what the open sources say of the photo's place while its questions are being listed, so that the list gives
+    the figures by its next asking: some seconds of remote reads, once. After a failure the list leaves it for
+    SATELLITE_RETRY_MINUTES, and an answer that is opened asks by itself."""
+    key = photo_context.readings_job_key(layer_id)
+    last = background_jobs.status(key)
+    if readings.whole or (last is not None and last.state == "failed" and time.time() - last.started < SATELLITE_RETRY_MINUTES * 60):
+        return last
+
+    async def work(progress: Any) -> None:
+        await asyncio.to_thread(place_readings.refresh, *centre, date.today())
+
+    return background_jobs.start(key, work)
+
+
 @router.get("/layer/{layer_id}/cards", operation_id="get_drone_cards")
 async def get_drone_cards(
     audience: Optional[str] = None,
@@ -147,6 +163,7 @@ async def get_drone_cards(
     reader_id = session.get_user_id() or "anonymous"
     seed = seed or card_memory.daily_seed(reader_id, layer.layer_id)
     analysis, here, reader = await _photo(layer, session, audience, seed=seed)
+    here = dataclasses.replace(here, readings_job=_warm_place_readings(layer.layer_id, analysis.centre, here.readings))
     redis = get_async_redis()
     seen, before = await card_memory.recall(redis, reader_id, layer.layer_id)
     now = await asyncio.to_thread(drone_cards.statuses, analysis, here)

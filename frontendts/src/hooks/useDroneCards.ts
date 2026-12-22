@@ -98,7 +98,7 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   /** Options that change the answer (where the plots come from); picking one is sent to href. */
   choices: {
     label: string;
-    options: { id: string; label: string; detail: string; selected: boolean }[];
+    options: { id: string; label: string; detail: string | null; selected: boolean }[];
     href: string;
   } | null;
   ask_sage: AskSage[];
