@@ -17,6 +17,7 @@ import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
+import { MOST_ZOOM } from '@/lib/showOutline';
 import { createTurns, sendPiece, stoppedWaiting, waitForOutcome } from '@/lib/uploadTransfer';
 import { fileAnalytics, track, trackDuration, trackError } from '../lib/analytics';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
@@ -505,7 +506,7 @@ export default function ProjectView() {
                 [west, south],
                 [east, north],
               ],
-              { animate: true, padding: drawerPadding() ?? 50 },
+              { animate: true, padding: drawerPadding() ?? 50, maxZoom: MOST_ZOOM }, // one photo is one place: closer is a blur
             );
           }
 

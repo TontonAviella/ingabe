@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 import asyncpg
 
-from src.services.insurance_engine import season_rainfall_sentence
+from src.services.insurance_engine import season_rainfall_sentence, status_shown
 from src.services.numbers import round_or_none
 from src.services import farm_emissions, industry, land_surface_temperature, ndvi_classes
 from src.services.forecast_openmeteo import without_farm_advice
@@ -898,7 +898,7 @@ def _build_insurance_briefing(data: Dict[str, Any], fired: list) -> str:
     phase = data.get("growth_phase", "?")
     dap = data.get("days_after_planting", "?")
     status_ = "not rated" if not data.get("triggers_total") else (
-        f"{data.get('overall_status', '?')} (confidence {data.get('confidence_score', '?')}/100)")
+        f"{status_shown(data.get('overall_status', '?'))} (confidence {data.get('confidence_score', '?')}/100)")
     rain = data.get("season_rainfall_mm", "?")
     spi = data.get("spi")
 
@@ -1056,6 +1056,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                 )
             result["triggers_total"] = (
                 f"{data.get('triggers_activated', 0)} of {data['triggers_total']} thresholds crossed"
+                + (f", {len(data['limits_not_checked'])} more could not be checked" if data.get("limits_not_checked") else "")
                 if data.get("triggers_total") else "no limit was checked"
             )
             result["recommendation"] = data.get("recommendation", "")
@@ -1101,6 +1102,11 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                     " No drought limit was checked: say so in one of the points, with the reason in 'recommendation',"
                     " and never that none was crossed."
                 )
+            if data.get("overall_status") == "PARTLY_CHECKED":
+                result["instruction"] += (
+                    " Only some of the drought limits could be checked: say so in one of the points, with those that were"
+                    " not ('recommendation' names them), and never that all is well."
+                )
             if result.get("coverage"):
                 # Tried in Sage on 2026-10-07: with only the note in the result, the answer never said NDVI was missing.
                 result["instruction"] += (
@@ -1143,7 +1149,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                 timeline_input = TimelineInput(
                     date=_date_cls.today(),
                     summary=(
-                        f"{data.get('overall_status', 'UNKNOWN')}: "
+                        f"{status_shown(data.get('overall_status', 'UNKNOWN'))}: "
                         f"{data.get('crop', '')} in {data.get('location', '')} "
                         f"Season {data.get('season', '')} — {result['triggers_total']}"
                         + ("" if data.get("confidence_score") is None else f", confidence {data['confidence_score']}/100")

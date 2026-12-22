@@ -43,6 +43,17 @@ describe('which layers show before anyone chose', () => {
     expect(shownAtFirst(farm, [places, farm])).toBe(true);
   });
 
+  it("shows photos taken on the ground on top of the drone's map", () => {
+    const phone = {
+      ...dots([29.522, -2.031, 29.527, -2.026]),
+      metadata: { original_format: 'photo_zip', photo_inspection: { on_ground: 4 } },
+    };
+    expect(shownAtFirst(phone, [phone, farm])).toBe(true);
+    expect(shownAtFirst({ ...phone, metadata: { original_format: 'photo_zip', photo_inspection: { on_ground: 0 } } }, [phone, farm])).toBe(
+      false,
+    );
+  });
+
   it('shows them where they are all there is to see', () => {
     const elsewhere = dots([30.1, -1.9, 30.2, -1.8]);
     expect(shownAtFirst(elsewhere, [elsewhere])).toBe(true);

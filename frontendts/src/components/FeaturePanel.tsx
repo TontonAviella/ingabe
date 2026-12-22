@@ -1,4 +1,4 @@
-import { X, ZoomIn } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X, ZoomIn } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { featureFieldRows, featureReading } from '@/lib/featureFields';
@@ -15,6 +15,7 @@ export function FeaturePanel({
   layerName,
   properties,
   photoUrl,
+  among,
   onZoom,
   onClose,
 }: {
@@ -23,6 +24,8 @@ export function FeaturePanel({
   properties: Record<string, unknown> | null | undefined;
   /** A camera point of a photo inspection shows its photo. */
   photoUrl?: string | null;
+  /** Several photos lay under the tap: which one this is, and the way to the one before or after it. */
+  among?: { at: number; count: number; step: (by: 1 | -1) => void };
   onZoom: () => void;
   onClose: () => void;
 }) {
@@ -44,6 +47,8 @@ export function FeaturePanel({
   }, []);
   const button =
     'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
+  const beside =
+    'absolute top-1/2 flex size-9 max-lg:size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80';
   return (
     <section
       aria-label="What you tapped"
@@ -52,7 +57,7 @@ export function FeaturePanel({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={layerName}>
-          {photoUrl ? 'Photo' : (layerName ?? 'On the map')}
+          {photoUrl ? (among ? `Photo ${among.at + 1} of ${among.count}` : 'Photo') : (layerName ?? 'On the map')}
         </span>
         <span className="-my-1 -mr-1 max-lg:-my-2.5 max-lg:-mr-2.5 flex">
           <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>
@@ -64,9 +69,21 @@ export function FeaturePanel({
         </span>
       </div>
       {photoUrl && (
-        <a href={photoUrl} target="_blank" rel="noreferrer" title="Open the full photo">
-          <img src={photoUrl} alt="The photo taken here" loading="lazy" className="w-full rounded-[10px]" />
-        </a>
+        <div className="relative">
+          <a href={photoUrl} target="_blank" rel="noreferrer" title="Open the full photo">
+            <img src={photoUrl} alt="The photo taken here" loading="lazy" className="w-full rounded-[10px]" />
+          </a>
+          {among && (
+            <>
+              <button type="button" className={`${beside} left-1.5`} aria-label="Photo before" onClick={() => among.step(-1)}>
+                <ChevronLeft className="size-5" aria-hidden="true" />
+              </button>
+              <button type="button" className={`${beside} right-1.5`} aria-label="Next photo" onClick={() => among.step(1)}>
+                <ChevronRight className="size-5" aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
       )}
       {reading && (
         <div>

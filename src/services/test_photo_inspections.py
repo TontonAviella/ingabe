@@ -11,7 +11,7 @@ from PIL import Image, PngImagePlugin
 
 from src.services import stored_files
 from src.services import photo_inspections as pi
-from test_fixtures.drone_photos import DJI_XMP, drone_jpg
+from test_fixtures.drone_photos import DJI_XMP, drone_jpg, phone_jpg
 from test_fixtures.wording import COLLECTION_INSTRUCTIONS
 
 
@@ -165,6 +165,58 @@ def test_an_unreadable_picture_names_a_3d_model_only_when_its_pictures_are_textu
     pi.check_unreadable_not_a_model([])  # a single photo uploaded on its own
 
 
+# A phone's place, and how sure it was. The first photo of a walk said "within 3,781 m" and lay 3.8 km from the farm; the
+# next, 21 seconds later, "within 6 m" (2026-12-22).
+FARM = (-1.9441, 30.0619)
+OFF = (-1.9101, 30.0619)  # 3.8 km north of it
+
+
+def _walk(tmp_path, *photos: bytes) -> list:
+    paths = []
+    for i, data in enumerate(photos):
+        path = tmp_path / f"IMG_{i}.jpeg"
+        path.write_bytes(data)
+        paths.append((str(path), path.name))
+    return pi.read_photos(paths)
+
+
+def test_a_photo_taken_before_the_phone_was_sure_stands_where_the_next_one_does(tmp_path):
+    first, second, third = _walk(tmp_path, phone_jpg(*OFF, error_m=3781.5, second=22), phone_jpg(*FARM, error_m=5.8, second=43),
+                                 phone_jpg(*FARM, error_m=13.4, second=48))
+    assert (first.lat, first.lon) == (second.lat, second.lon) and first.placed_by == "IMG_1.jpeg"  # the surest one
+    assert first.position_error_m == pytest.approx(5.8 + 1.4 * 21, abs=0.06)
+    assert second.placed_by is None and second.position_error_m == pytest.approx(5.8)
+    assert third.placed_by is None and third.position_error_m == pytest.approx(13.4)  # sure enough: its own place stands
+    points = pi.camera_points([first], "inspections/P1/L1/")["features"]
+    assert points[0]["geometry"]["coordinates"] == [second.lon, second.lat]
+
+
+@pytest.mark.parametrize("why,lat,other", [  # not the photos themselves: pytest names a case by what it is given, bytes and all
+    ("another phone", FARM[0], {"model": "iPhone 15"}),
+    ("80 m, and then 21 seconds on foot", FARM[0], {"error_m": 80.0}),
+    ("it does not say how sure it was", FARM[0], {"error_m": None}),
+    ("no more sure", FARM[0], {"error_m": 3000.0}),
+    ("another person with the same phone, 60 km away", -2.45, {}),
+    ("its clock names no zone", FARM[0], {"offset": None}),
+], ids=lambda given: given if isinstance(given, str) else "")
+def test_an_unsure_photo_stays_where_it_said_when_no_other_tells_better(tmp_path, why, lat, other):
+    first, _ = _walk(tmp_path, phone_jpg(*OFF, error_m=3781.5, second=22),
+                     phone_jpg(lat, FARM[1], **{"error_m": 5.8, "second": 43, **other}))
+    assert first.lat == pytest.approx(OFF[0], abs=1e-4) and first.placed_by is None, why
+    assert first.position_error_m == pytest.approx(3781.5), why  # and the card says so
+
+
+def test_a_drone_says_nothing_of_its_error_and_is_never_moved(tmp_path):
+    photos = _walk(tmp_path, drone_jpg(*OFF), drone_jpg(*FARM), drone_jpg(*FARM, gps_extra={31: 0.0}))
+    assert [(p.position_error_m, p.placed_by) for p in photos] == [(None, None)] * 3
+
+
+def test_photos_taken_on_the_ground_are_told_from_a_drones(tmp_path):
+    facts = _walk(tmp_path, phone_jpg(*FARM, error_m=5.8), drone_jpg(*FARM, xmp=DJI_XMP))
+    assert [pi.on_ground(f) for f in facts] == [True, False]
+    assert pi.summary(facts, "inspections/P1/L1/")["on_ground"] == 1
+
+
 def test_camera_points_and_summary(tmp_path):
     placed = pi.read_photo(_write(tmp_path, "a.jpg", drone_jpg(-1.9, 30.1, xmp=DJI_XMP)), "a.jpg")
     unplaced = pi.read_photo(_write(tmp_path, "b.png", drone_jpg(fmt="PNG")), "b.png")
@@ -178,7 +230,7 @@ def test_camera_points_and_summary(tmp_path):
     assert feature["properties"]["photo_key"] == f"inspections/Pproj/Llayer/{placed.sha256}.jpg"
     assert feature["properties"]["gimbal_pitch"] == pytest.approx(-30.1)
     assert pi.summary([placed, unplaced], prefix) == {
-        "photos": 2, "with_gps": 1, "without_gps": ["b.png"], "storage_prefix": prefix}
+        "photos": 2, "with_gps": 1, "on_ground": 1, "without_gps": ["b.png"], "storage_prefix": prefix}
 
 
 def test_only_this_layers_own_photo_keys_are_found():

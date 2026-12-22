@@ -54,8 +54,18 @@ def drone_jpg(lat: Optional[float] = None, lon: Optional[float] = None, *, altit
         exif.get_ifd(ExifTags.IFD.GPSInfo).update(gps)
     out = io.BytesIO()
     extra = {"xmp": xmp} if xmp else {}
+    if fmt == "MPO":  # two pictures in one file: how an iPhone keeps the brighter copy, and DJI its preview
+        extra |= {"save_all": True, "append_images": [image.resize((size[0] // 2, size[1] // 2))]}
     image.save(out, fmt, exif=exif, **extra)
     return out.getvalue()
+
+
+def phone_jpg(lat: float, lon: float, *, error_m: Optional[float], second: int = 0, model: str = "iPhone 14",
+              offset: Optional[str] = "+02:00") -> bytes:
+    """A photo as a phone writes it, taken at 09:30:`second`: its place, and how far off it says that may be
+    (GPSHPositioningError)."""
+    return drone_jpg(lat, lon, make="Apple", model=model, taken=f"2026:10:09 09:30:{second:02d}", offset=offset,
+                     gps_extra=None if error_m is None else {31: error_m}, fmt="MPO")
 
 
 def photo_zip(entries: list[tuple[str, bytes]]) -> bytes:

@@ -5,8 +5,8 @@ cAdvisor (v0.49 and v0.52) reports no containers on Docker 29 with the container
 Docker API instead and writes a node-exporter textfile (health-textfile volume) every INTERVAL seconds:
 
   ingabe_container_running{name}            1 running, 0 stopped (exited, restarting, paused, dead)
-  ingabe_container_started_at_seconds{name} when it last started; changes on every restart and recreate
-  ingabe_container_restart_count{name}      Docker's restart count (restart policy)
+  ingabe_container_started_at_seconds{name} when it last started; changes on every restart and recreate (0: made, not started)
+  ingabe_container_restart_count{name}      Docker's own restarts of a container that stopped; a new container starts at 0
   ingabe_container_oom_killed{name}         1 if its last stop was an out-of-memory kill
   ingabe_container_memory_bytes{name}       memory in use (as `docker stats` shows it: without page cache)
   ingabe_container_memory_limit_bytes{name} its mem_limit; 0 when it has none

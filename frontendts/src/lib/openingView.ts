@@ -46,10 +46,11 @@ export function openingBox(layers: readonly MapLayer[]): Box | null {
   return all[2] - all[0] > 180 ? null : all;
 }
 
-/** Whether a layer shows before anyone has chosen. Everything does, except the places photos were taken from when the
- * map made of those photos is there: a person looking at the farm did not ask for them, and Layers turns them on. */
+/** Whether a layer shows before anyone has chosen. Everything does, except the places a drone took its photos from when
+ * the map made of those photos is there: a person looking at the farm did not ask for them, and Layers turns them on.
+ * Photos taken on the ground, with a phone, made no map: each was added to be seen. */
 export function shownAtFirst(layer: MapLayer, layers: readonly MapLayer[]): boolean {
-  if (!isPhotoInspectionLayer(layer)) return true;
+  if (!isPhotoInspectionLayer(layer) || layer.metadata?.photo_inspection?.on_ground) return true;
   const points = box(layer.bounds);
   return points === null || !photoBoxes(layers).some((photo) => overlap(photo, points));
 }

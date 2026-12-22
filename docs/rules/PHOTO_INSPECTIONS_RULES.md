@@ -42,7 +42,7 @@ in `src/routes/layer_router.py`. Switch: `PHOTO_INSPECTIONS` (off by default; re
 ## Facts read from each photo
 
 `sha256, filename, width, height, taken_at, lat, lon, altitude_m, relative_altitude_m, gimbal_pitch, gimbal_yaw,
-flight_yaw, make, model, orientation`.
+flight_yaw, make, model, orientation, position_error_m, placed_by`.
 
 - Read from the photo itself: EXIF (Pillow, headers only, pixels are never decoded) and the XMP packet as text
   (DJI `drone-dji:RelativeAltitude`, `GimbalPitchDegree`, `GimbalYawDegree`, `FlightYawDegree`; any namespace prefix,
@@ -55,6 +55,14 @@ flight_yaw, make, model, orientation`.
 - Position: EXIF GPS latitude/longitude with their N/S and E/W references. No position (None) when the coordinates
   or a reference are missing, the receiver marked the fix void (`GPSStatus` = `V`), a value is not finite, or it is
   off the globe. A fix of exactly 0, 0 is kept as a value (it is not treated as missing).
+- `position_error_m` is how far off the phone says its position may be (EXIF `GPSHPositioningError`); None when it does
+  not say, as with a drone. **An unsure place** (over `SURE_M`, 100 m): a phone's first photo can carry an old position or
+  a phone mast's. One said "within 3,781 m" and lay 3.8 km from its farm; the next, 21 seconds later, "within 6 m"
+  (2026-12-22). Such a photo is given the place of the surest photo of the same phone (make and model) in the same
+  upload, when a person on foot cannot have been more than 100 m from it: its error plus 1.4 m for each second between
+  the two (`settle_places`). `placed_by` then names that photo and `position_error_m` is that sum; the original file
+  keeps what the phone wrote. With no such photo it stays where it said. The photo's card says both in words, and
+  nothing when the phone was sure (`frontendts/src/lib/inspectionPhoto.ts`).
 - `altitude_m` is the GPS altitude (negative when `GPSAltitudeRef` says below sea level); `relative_altitude_m` is
   DJI's height above the take-off point.
 - `taken_at` is ISO 8601 from `DateTimeOriginal` (else `DateTime`), with `OffsetTimeOriginal` when the camera wrote one;
@@ -88,10 +96,15 @@ flight_yaw, make, model, orientation`.
     the row): both upload paths call `handler.discard`. A retried upload that fails because the layer already exists
     leaves that layer's photos alone. A storage error while removing is logged; what is left is only storage.
 - The layer is a normal vector layer: one Point per photo with a position, properties = the facts + `photo_key`.
-  Its metadata holds `{"photo_inspection": {"photos", "with_gps", "without_gps": [filenames], "storage_prefix"}}`.
+  Its metadata holds `{"photo_inspection": {"photos", "with_gps", "on_ground", "without_gps": [filenames], "storage_prefix"}}`. `on_ground`
+  counts the photos with neither a drone's height nor its camera angle: with any, the layer shows from the start also on
+  top of a drone's map, where the places a drone's own photos were taken from stay off until asked for.
 - Camera points are not turned into Brain pages (they are not fields or places).
 
 ## Viewing a photo
+
+- Several photos under one tap (two of one plant stand on one spot): the card says "Photo 1 of 2" and steps through them
+  in the order they were taken (`photosUnder` in `frontendts/src/lib/tappedFeature.ts`).
 
 - `GET /api/layer/{layer_id}/photos/{sha256}`: view rights on the layer's project (the layer-read dependency
   `get_layer`), `sha256` = 64 lower-case hex characters (else 400), and only a key under the prefix recorded on that

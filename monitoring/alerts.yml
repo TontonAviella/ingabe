@@ -328,11 +328,15 @@ groups:
   - name: maps
     rules:
       - alert: MapsFailingForUsers
-        # From people's browsers (frontendts/src/lib/mapHealth.ts): map errors against maps loaded, last hour.
+        # From people's browsers (frontendts/src/lib/mapHealth.ts): map errors against maps loaded, last hour. Two at
+        # least: with the 3 or 4 maps of a quiet hour one hiccup was "more than 1 in 5" (2026-12-21 and 12-22), and a
+        # map that is really broken fails for the next person, or on the same person's next try, too.
+        # 1.5: increase() of two events reads a little under or over 2.
         expr: |
           sum(increase(frontend_map_events_total{event=~"map_error|deck_error|webgl_lost"}[1h]))
             / clamp_min(sum(increase(frontend_map_events_total{event="map_load"}[1h])), 1) > 0.2
           and sum(increase(frontend_map_events_total{event="map_load"}[1h])) >= 3
+          and sum(increase(frontend_map_events_total{event=~"map_error|deck_error|webgl_lost"}[1h])) > 1.5
         labels:
           severity: warning
           area: maps
@@ -451,14 +455,16 @@ groups:
           where: "container mundi-container-watch (docker logs); it writes containers.prom to the health-textfile volume"
           summary: "The container watch has not read Docker for 5 minutes; container alarms are blind"
       - alert: ContainerRestarting
-        # Each restart (by Docker's restart policy or a recreate) gives a new start time.
-        expr: changes(ingabe_container_started_at_seconds[1h]) > 2 and on() (time() - ingabe_container_watch_last_run_seconds < 300)
+        # Docker's own count: a container that stopped by itself and was started again. Not its start time, which a
+        # deploy changes too, and twice when the new container is seen before it starts (start time 0): two deploys
+        # in an hour rang as three restarts (2026-12-22). 2.5: increase() of two restarts reads a little over 2.
+        expr: increase(ingabe_container_restart_count[1h]) > 2.5 and on() (time() - ingabe_container_watch_last_run_seconds < 300)
         labels:
           severity: warning
           area: containers
         annotations:
           where: "docker logs {{ $labels.name }} on the server (Grafana Logs, container {{ $labels.name }})"
-          summary: "Container {{ $labels.name }} restarted more than twice in the last hour"
+          summary: "Container {{ $labels.name }} stopped by itself and restarted more than twice in the last hour"
       - alert: ContainerNearMemoryLimit
         expr: |
           ingabe_container_memory_bytes / (ingabe_container_memory_limit_bytes > 0) > 0.9 and on() (time() - ingabe_container_watch_last_run_seconds < 300)

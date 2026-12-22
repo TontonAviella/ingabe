@@ -15,7 +15,7 @@ import math
 import os
 import re
 import struct
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
@@ -65,6 +65,13 @@ _QUARTER_TURNS = frozenset({5, 6, 7, 8})
 _EXIF_IFD, _GPS_IFD = 0x8769, 0x8825
 _DATETIME_ORIGINAL, _OFFSET_TIME_ORIGINAL = 36867, 36881
 _GPS_LAT_REF, _GPS_LAT, _GPS_LON_REF, _GPS_LON, _GPS_ALT_REF, _GPS_ALT, _GPS_STATUS = 1, 2, 3, 4, 5, 6, 9
+_GPS_ERROR = 31  # GPSHPositioningError: how far off, in metres, the phone says its position may be
+
+# A phone's first photo can carry an old position, or a phone mast's: one lay 3.8 km from its farm and said "within
+# 3,781 m", the next, 21 seconds later, "within 6 m" (2026-12-22). A person on foot is no further from the next photo
+# than they can walk in between, so an unsure photo is given the place of a surer one of the same phone (settle_places).
+_WALK_M_S = 1.4  # a usual walking pace
+SURE_M = 100  # a place further off than this names no farm, let alone a field
 
 # DJI's XMP names (namespace drone-dji) for the values EXIF does not hold.
 _XMP_FIELDS = {
@@ -113,6 +120,8 @@ class PhotoFacts:
     make: Optional[str]
     model: Optional[str]
     orientation: Optional[int] = None  # EXIF orientation (1-8); None when the photo has none
+    position_error_m: Optional[float] = None  # how far off lat and lon may be, as the phone said; None: it did not say
+    placed_by: Optional[str] = None  # the photo whose place this one was given, its own being unsure (settle_places)
 
     @property
     def has_position(self) -> bool:
@@ -282,13 +291,66 @@ def read_photo(path: str, filename: str) -> PhotoFacts:
         make=_text(exif.get(_MAKE)),
         model=_text(exif.get(_MODEL)),
         orientation=_orientation(exif.get(_ORIENTATION)),
+        position_error_m=_position_error(gps) if lat is not None else None,
     )
 
 
 def read_photos(photos: Iterable[tuple[str, str]]) -> list[PhotoFacts]:
-    """The facts of each (path, filename), in the same order. Raises UnreadablePhoto for a file that is not a
-    photo."""
-    return [read_photo(path, filename) for path, filename in photos]
+    """The facts of each (path, filename), in the same order, each photo in the surest place known for it
+    (settle_places). Raises UnreadablePhoto for a file that is not a photo."""
+    return settle_places([read_photo(path, filename) for path, filename in photos])
+
+
+def settle_places(photos: list[PhotoFacts]) -> list[PhotoFacts]:
+    """The photos, each whose phone was not sure of its place (over SURE_M) moved to the place of the photo of the same
+    phone, taken just before or after, that says best where it was; with none that says it within SURE_M it stays."""
+    return [_settled(photo, photos) for photo in photos]
+
+
+def _settled(photo: PhotoFacts, photos: list[PhotoFacts]) -> PhotoFacts:
+    if photo.position_error_m is None or photo.position_error_m <= SURE_M:
+        return photo
+    known = [(error, other) for other in photos if (error := _error_by(other, photo)) is not None]
+    if not known:
+        return photo
+    error, other = min(known, key=lambda k: k[0])
+    return replace(photo, lat=other.lat, lon=other.lon, position_error_m=round(error, 1), placed_by=other.filename)
+
+
+def _error_by(other: PhotoFacts, photo: PhotoFacts) -> Optional[float]:
+    """How far off `photo` would be in `other`'s place, in metres; None when `other` does not say where it was taken: another
+    phone, no error stated, too long before or after, or so far away that it is another person with the same phone."""
+    seconds = _seconds_between(other.taken_at, photo.taken_at)
+    if (other.make, other.model) != (photo.make, photo.model) or not photo.model or seconds is None:
+        return None
+    if other.position_error_m is None or photo.position_error_m is None:
+        return None
+    error = other.position_error_m + _WALK_M_S * seconds
+    # The phone's own figure holds for about two positions in three: twice it is where the farm may still be.
+    return error if error <= SURE_M and _metres_between(other, photo) <= 2 * photo.position_error_m else None
+
+
+def _seconds_between(a: Optional[str], b: Optional[str]) -> Optional[float]:
+    if a is None or b is None:
+        return None
+    first, second = datetime.fromisoformat(a), datetime.fromisoformat(b)
+    if (first.tzinfo is None) != (second.tzinfo is None):
+        return None  # one says its hour's zone and the other does not: not comparable
+    return abs((first - second).total_seconds())
+
+
+def _metres_between(a: PhotoFacts, b: PhotoFacts) -> float:
+    if a.lat is None or a.lon is None or b.lat is None or b.lon is None:
+        return math.inf
+    north = (a.lat - b.lat) * 110_574
+    east = (a.lon - b.lon) * 111_320 * math.cos(math.radians(a.lat))
+    return math.hypot(north, east)
+
+
+def on_ground(facts: PhotoFacts) -> bool:
+    """Whether the photo was taken by someone standing there (with a phone, say): it has neither the height nor the camera
+    angle a drone writes."""
+    return facts.relative_altitude_m is None and facts.gimbal_pitch is None
 
 
 def view_of(facts: PhotoFacts) -> Optional[str]:
@@ -439,6 +501,7 @@ def summary(facts: list[PhotoFacts], prefix: str) -> dict:
     return {
         "photos": len(facts),
         "with_gps": sum(1 for f in facts if f.has_position),
+        "on_ground": sum(1 for f in facts if on_ground(f)),
         "without_gps": [f.filename for f in facts if not f.has_position],
         "storage_prefix": prefix,
     }
@@ -508,6 +571,12 @@ def _gps_position(gps: dict) -> tuple[Optional[float], Optional[float]]:
     if abs(lat) > 90 or abs(lon) > 180:
         return None, None
     return lat, lon
+
+
+def _position_error(gps: dict) -> Optional[float]:
+    """How far off the phone says its position may be, in metres; None when it does not say (0 is no answer either)."""
+    error = _finite(gps.get(_GPS_ERROR))
+    return error if error is not None and error > 0 else None
 
 
 def _gps_altitude(gps: dict) -> Optional[float]:

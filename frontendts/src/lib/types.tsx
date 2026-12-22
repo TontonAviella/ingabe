@@ -50,6 +50,7 @@ export interface MapLayerMetadata {
     lat: number;
   };
   pointcloud_z_range?: [number, number];
+  photo_inspection?: { photos?: number; on_ground?: number };
 }
 
 export interface MapLayer {

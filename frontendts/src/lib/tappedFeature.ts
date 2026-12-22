@@ -1,4 +1,5 @@
 import type { MapGeoJSONFeature, Map as MLMap, PointLike } from 'maplibre-gl';
+import { inspectionPhotoUrl } from '@/lib/inspectionPhoto';
 
 /**
  * The features under a tap that the map is drawing at this zoom, topmost first.
@@ -41,4 +42,16 @@ export function tappedThing(map: MLMap, point: Point, land: string[]): MapGeoJSO
   const layers = land.filter((id) => map.getLayer(id));
   if (layers.length && map.queryRenderedFeatures([point.x, point.y], { layers }).length) return null;
   return layerThings(map, point)[0] ?? null;
+}
+
+/** Every photo whose dot lies under the tap, in the order they were taken: photos of one plant stand on one spot, and
+ * only the topmost could be opened. */
+export function photosUnder(map: MLMap, point: Point): MapGeoJSONFeature[] {
+  const byPhoto = new Map<unknown, MapGeoJSONFeature>(); // a dot can be drawn, and so found, more than once
+  for (const f of layerThings(map, point)) {
+    const url = inspectionPhotoUrl(f.source, f.properties);
+    if (url && !byPhoto.has(url)) byPhoto.set(url, f);
+  }
+  const taken = (f: MapGeoJSONFeature) => String(f.properties?.taken_at ?? '');
+  return [...byPhoto.values()].sort((a, b) => taken(a).localeCompare(taken(b)));
 }
