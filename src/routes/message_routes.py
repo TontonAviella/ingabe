@@ -999,12 +999,12 @@ async def _run_abdication_guard(
     tools = await guard_tools(last_user_text, history, full_tools)
     try:
         # What asks for the call's cost (usage_extra_body) is already in the turn's own request.
-        response = await client.chat.completions.create(**guard_request(attempt_kwargs, tools), stream=False)
+        response = await client.chat.completions.create(**guard_request(attempt_kwargs, tools))
         llm_cache.record("sage_guard", getattr(response, "usage", None), attempt_kwargs.get("model"))
+        calls = guard_tool_calls(llm_cache.finished_calls(response))
     except Exception:
         logger.warning("sage_routing: abdication guard retry failed; keeping the prose answer", exc_info=True)
         return {}
-    calls = guard_tool_calls(getattr(response.choices[0].message, "tool_calls", None) or [])
     logger.info(
         "sage_routing: abdication guard fired (tools=%s) -> %s",
         ",".join(t["function"]["name"] for t in tools),

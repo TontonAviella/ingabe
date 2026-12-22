@@ -320,6 +320,7 @@ async def run_attempt(
                 guard_tools,
                 is_abdication,
             )
+            from src.services import llm_cache
 
             if is_abdication(plan, guard["text"], message.content, False):
                 guard_fired = True
@@ -329,7 +330,7 @@ async def run_attempt(
                                           input={"held_back_reply": message.content})
                 try:
                     retry = await _complete(client, guard_request(kwargs, step_tools), retries)
-                    retry_calls = guard_tool_calls(getattr(retry.choices[0].message, "tool_calls", None) or [])
+                    retry_calls = guard_tool_calls(llm_cache.finished_calls(retry))
                     guard_step.end(output=_calls_output(retry.choices[0].message),
                                    level=None if retry_calls else "WARNING")
                     if retry_calls:
