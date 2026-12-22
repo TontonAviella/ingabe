@@ -163,12 +163,11 @@ async def _projects_with_layer(conn, layer_id: str) -> list:
     look at it, or to change it."""
     return await conn.fetch(
         """
-        SELECT DISTINCT p.id, p.owner_uuid, p.editor_uuids, p.viewer_uuids
+        SELECT p.owner_uuid, p.editor_uuids, p.viewer_uuids
         FROM user_mundiai_projects p
-        JOIN user_mundiai_maps m ON m.project_id = p.id
-        WHERE $1 = ANY(m.layers)
-          AND p.soft_deleted_at IS NULL
-          AND m.soft_deleted_at IS NULL
+        WHERE p.soft_deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM user_mundiai_maps m
+                      WHERE m.project_id = p.id AND m.soft_deleted_at IS NULL AND $1 = ANY(m.layers))
         """,
         layer_id,
     )
