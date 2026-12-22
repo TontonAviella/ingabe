@@ -1442,19 +1442,19 @@ async def upload_document_to_brain(
     if ext not in DOC_ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(DOC_ALLOWED_EXTENSIONS))}",
+            detail=f"Sage cannot read {ext or 'these'} files. Choose a PDF, Word, Excel, PowerPoint, text or CSV file.",
         )
 
     data = await file.read()
     if len(data) > DOC_MAX_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File size {len(data) / 1024 / 1024:.1f} MB exceeds limit of {DOC_MAX_FILE_SIZE / 1024 / 1024:.0f} MB.",
+            detail=f"This file is {len(data) / 1024 / 1024:.1f} MB; the most Sage can take is {DOC_MAX_FILE_SIZE / 1024 / 1024:.0f} MB.",
         )
     if len(data) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty file.",
+            detail="This file is empty.",
         )
 
     extractors = {
@@ -1470,17 +1470,18 @@ async def upload_document_to_brain(
         except HTTPException:
             raise
         except Exception as e:
+            logger.exception("A %s document could not be read", ext)
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Could not extract text from {ext} file: {e}",
-            )
+                detail="This file could not be read. It may be damaged, or locked with a password.",
+            ) from e
     else:
         text = _extract_text_plain(data)
 
     if not text.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="No text could be extracted from this file.",
+            detail="There are no words in this file that Sage can read. A scanned page is a picture, not text.",
         )
 
     doc_id = uuid.uuid4().hex[:16]
