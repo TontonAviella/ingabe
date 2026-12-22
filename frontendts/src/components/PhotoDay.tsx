@@ -32,7 +32,13 @@ export function PhotoDay({ layerId, name }: { layerId: string; name: string }) {
             <button
               type="button"
               className={TEXT_BUTTON}
-              aria-label={`${data.said ? 'Change' : 'Say'} the day ${name} was flown`}
+              aria-label={
+                data.said
+                  ? `Change the day ${name} was flown`
+                  : offered
+                    ? `Another day: say when ${name} was flown`
+                    : `Say the day ${name} was flown`
+              }
               onClick={() => setTyped(data.flown_on ?? '')}
             >
               {data.said ? 'Change' : offered ? 'Another day' : 'Say the day'}
