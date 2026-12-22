@@ -1,6 +1,7 @@
 import { apiFetch } from '@mundi/ee';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import legendSymbol, { type RenderElement } from 'legend-symbol-ts';
+import { TroubleBox } from '@/components/Trouble';
 import { useMayEdit } from '@/lib/mayEdit';
 import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
 import { chosenBackground, keepBackground } from '../lib/background';
@@ -1954,24 +1955,11 @@ export default function MapLibreMap({
             it says it there, and twice is noise. Without the drawer, on a phone: Sage's card sits under the
             field bar there and the line was half covered, so it is said at the top instead. */}
         {errorsOnMap && criticalErrors.length > 0 && (
-          <div
-            role="alert"
-            className="absolute bottom-10 left-1/2 z-30 flex w-[min(92%,34rem)] -translate-x-1/2 flex-col gap-1.5 max-lg:top-16 max-lg:bottom-auto"
-          >
+          <div className="absolute bottom-10 left-1/2 z-30 flex w-[min(92%,34rem)] -translate-x-1/2 flex-col gap-1.5 max-lg:top-16 max-lg:bottom-auto">
             {criticalErrors.map((error) => (
-              <div
-                key={error.id}
-                className="flex items-start justify-between gap-3 rounded-[14px] border border-[#C2410C]/40 bg-panel px-3 py-2 shadow-lg"
-              >
-                <span className="text-[14px] leading-snug text-[#F3C9B4]">{error.message}</span>
-                <button
-                  type="button"
-                  onClick={() => dismissError(error.id)}
-                  className="shrink-0 cursor-pointer text-[12px] font-semibold text-caramel-hi hover:underline"
-                >
-                  Dismiss
-                </button>
-              </div>
+              <TroubleBox key={error.id} onDismiss={() => dismissError(error.id)}>
+                {error.message}
+              </TroubleBox>
             ))}
           </div>
         )}

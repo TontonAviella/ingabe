@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { type PhotoBands, useSayPhotoBands } from '@/hooks/usePhotoBands';
 import { useMayEdit } from '@/lib/mayEdit';
 
@@ -41,11 +42,7 @@ export function PhotoBandsForm({ layerId, bands }: { layerId: string; bands: Pho
           know anything about it: the person who flew or processed the photo can add that detail here in a minute. Until then Ingabe shows
           the picture and measures nothing from it, rather than guess.
         </p>
-        {bands.failed && (
-          <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-            The last try to add it did not work.
-          </p>
-        )}
+        {bands.failed && <Trouble>The last try to add it did not work.</Trouble>}
         {mayEdit && (
           <button
             type="button"
@@ -140,11 +137,7 @@ export function PhotoBandsForm({ layerId, bands }: { layerId: string; bands: Pho
       >
         Save the band names
       </button>
-      {(say.error || bands.failed) && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {say.error?.message ?? 'The band names could not be written. Try again.'}
-        </p>
-      )}
+      {(say.error || bands.failed) && <Trouble>{say.error?.message ?? 'The band names could not be written. Try again.'}</Trouble>}
     </div>
   );
 }

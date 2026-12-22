@@ -1,6 +1,7 @@
 import type { Map as MLMap } from 'maplibre-gl';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { Trouble } from '@/components/Trouble';
 import { type DroneCardAnswer, type PlotListData, type PutRight, useCheckPlot, usePutRight } from '@/hooks/useDroneCards';
 import { TEXT_BUTTON } from '@/lib/landButtons';
 import { useMayEdit } from '@/lib/mayEdit';
@@ -49,11 +50,7 @@ function TakenOff({ layerId, right }: { layerId: string; right: PutRight }) {
           </button>
         </span>
       ))}
-      {put.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {put.error.message}
-        </p>
-      )}
+      {put.error && <Trouble>{put.error.message}</Trouble>}
     </div>
   );
 }
@@ -80,11 +77,7 @@ function IngabesLine({ onUse }: { onUse: () => Promise<unknown> }) {
       >
         Use Ingabe's line again
       </button>
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
     </div>
   );
 }

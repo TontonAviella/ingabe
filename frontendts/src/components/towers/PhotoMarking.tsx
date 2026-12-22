@@ -81,7 +81,7 @@ const BIG =
   'inline-flex items-center justify-center gap-2 min-h-12 rounded-[14px] text-[16px] font-bold cursor-pointer disabled:opacity-50';
 const LINK = 'bg-transparent border-0 p-0 text-[13px] text-fg-muted underline underline-offset-[3px] hover:text-fg cursor-pointer';
 const EYEBROW = 'text-[11px] font-bold uppercase tracking-[0.12em] text-caramel';
-const ALERT = 'm-0 rounded-[12px] bg-caramel-hi/10 border border-caramel-hi/30 px-3 py-2 text-[14px] text-caramel-hi';
+const ALERT = 'm-0 rounded-[12px] bg-bad/10 border border-bad/50 px-3 py-2 text-[14px] text-fg';
 
 /** How a question's status looks. Caramel only where the reader has something to do (or it is being worked on);
  * every other state is one quiet pill, and a ready answer shows none: ready is the normal case. */
@@ -833,7 +833,7 @@ function PhotoWorkspace({
         <button type="button" onClick={() => decidePart(selectedSuggestion, 'keep')} className={`${SMALL} bg-caramel text-canvas`}>
           <Check className="size-4" strokeWidth={3} /> Keep
         </button>
-        <button type="button" onClick={() => decidePart(selectedSuggestion, 'reject')} className={`${SMALL} bg-[#FF4D1A] text-white`}>
+        <button type="button" onClick={() => decidePart(selectedSuggestion, 'reject')} className={`${SMALL} bg-bad text-canvas`}>
           <X className="size-4" strokeWidth={3} /> Reject
         </button>
       </>
@@ -1058,7 +1058,7 @@ function PhotoWorkspace({
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              className={`${BIG} border border-white/15 bg-white/[0.06] text-fg hover:bg-[#FF4D1A]/20`}
+              className={`${BIG} border border-white/15 bg-white/[0.06] text-fg hover:bg-bad/20`}
               onClick={() => answer('reject')}
             >
               No <kbd className="rounded border border-current px-1 font-mono text-[11px] opacity-60">N</kbd>
@@ -1141,7 +1141,7 @@ function PhotoWorkspace({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                className={`${BIG} border border-white/15 bg-white/[0.06] text-fg hover:bg-[#FF4D1A]/20`}
+                className={`${BIG} border border-white/15 bg-white/[0.06] text-fg hover:bg-bad/20`}
                 onClick={() => answerMissed('reject')}
               >
                 No <kbd className="rounded border border-current px-1 font-mono text-[11px] opacity-60">N</kbd>
@@ -1378,10 +1378,7 @@ function PhotoWorkspace({
               )}
             </div>
             {partJob.line && (
-              <p
-                role={partJob.failed ? 'alert' : 'status'}
-                className={`m-0 text-[14px] ${partJob.failed ? 'text-caramel-hi' : 'text-fg-soft'}`}
-              >
+              <p role={partJob.failed ? 'alert' : 'status'} className={`m-0 text-[14px] ${partJob.failed ? 'text-bad' : 'text-fg-soft'}`}>
                 {partJob.line}
               </p>
             )}

@@ -2,6 +2,7 @@ import type { GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Fold } from '@/components/Fold';
 import { drawerPadding } from '@/components/MapDrawer';
+import { Trouble } from '@/components/Trouble';
 import {
   type CheckedSquare,
   type CountChecked,
@@ -292,11 +293,7 @@ export function CountCheck({
           </Fold>
         </>
       )}
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
       <div className="flex flex-wrap items-center gap-2">
         {(stage === 'marking' || stage === 'saving') && (
           <>

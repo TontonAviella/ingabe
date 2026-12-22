@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { type FieldRecordRow, type KeptOutline, useFieldRecords, useLinkFieldRecord } from '@/hooks/useFieldTaps';
 import { useMayEdit } from '@/lib/mayEdit';
 
@@ -67,11 +68,7 @@ export function FieldRecords({ layerId, field }: { layerId: string; field: KeptO
           ))}
         </ul>
       )}
-      {link.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {link.error.message}
-        </p>
-      )}
+      {link.error && <Trouble>{link.error.message}</Trouble>}
     </div>
   );
 }

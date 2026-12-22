@@ -109,6 +109,18 @@ def test_render_threshold_typescript(repo):
     assert [v.detail for v in found] == ["ndvi<0.2"]
 
 
+def test_a_colour_typed_into_a_class(repo):
+    repo("frontendts/src/C.tsx", '''
+        <b className="text-[#F08A7E] hover:bg-[#C9473A]/20 border-red-800">typed</b>
+        <b className="text-bad bg-gray-900/70 border-line w-[34rem] translate-x-[-50%]">by role, and the greys index.css owns</b>
+        <p role="alert" className="m-0 text-caramel-hi">trouble in the colour of a button</p>
+        <button style={{ background: '#a86c35' }}>a data colour, passed as a value</button>
+    ''')
+    repo("frontendts/src/C.test.tsx", '<b className="text-red-400">in a test</b>')
+    found = cs.check_ui_colours()
+    assert [v.detail for v in found] == ["text-[#F08A7E]", "hover:bg-[#C9473A]/20", "border-red-800", "alert in caramel"]
+
+
 def test_duplicate_bodies(repo):
     body = """
         def {name}(x):

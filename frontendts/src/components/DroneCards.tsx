@@ -23,6 +23,7 @@ import { ToolSlot, useActiveTool, useInDrawer, useOpenTool } from '@/components/
 import { PhotoBandsForm } from '@/components/PhotoBands';
 import { BY_PLANTS, PlotList } from '@/components/PlotList';
 import { useReaderRole } from '@/components/ReportAudienceSelect';
+import { Trouble } from '@/components/Trouble';
 import { ANSWER_FILL, ANSWER_SOURCE, ANSWER_SPOTS, useAnswerPlots } from '@/hooks/useAnswerPlots';
 import { rememberAsked, useOthersAsked } from '@/hooks/useAskedQuestions';
 import {
@@ -258,7 +259,7 @@ function AddDocument({ layerId, upload }: { layerId: string; upload: NonNullable
           {result.warnings.length > 0 && ` Note: ${result.warnings.join(' ')}`}
         </p>
       )}
-      {add.error && <p className="m-0 text-[13px] text-caramel-hi">{add.error.message}</p>}
+      {add.error && <Trouble>{add.error.message}</Trouble>}
     </div>
   );
 }
@@ -301,7 +302,7 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
                 </span>
                 <button
                   type="button"
-                  className={`${small} font-semibold text-caramel-hi`}
+                  className={`${small} font-semibold text-bad`}
                   disabled={remove.isPending}
                   onClick={() => {
                     if (sending.current) return; // a second tap in the same instant sends nothing
@@ -337,11 +338,7 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
           The document is out of the cards and the fields. Its file could not be deleted from storage just now; Ingabe has noted it.
         </p>
       )}
-      {remove.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {remove.error.message}
-        </p>
-      )}
+      {remove.error && <Trouble>{remove.error.message}</Trouble>}
     </div>
   );
 }
@@ -392,7 +389,7 @@ function FieldCheck({
           </div>
         );
       })}
-      {save.error && <p className="m-0 text-[13px] text-caramel-hi">{save.error.message}</p>}
+      {save.error && <Trouble>{save.error.message}</Trouble>}
     </div>
   );
 }
@@ -429,7 +426,7 @@ function Choices({ layerId, choices }: { layerId: string; choices: NonNullable<D
         {choose.isPending && <LoaderCircle className="size-4 shrink-0 animate-spin text-caramel" aria-label="Changing the plots" />}
       </label>
       {chosen && <span className="pl-[6.25rem] text-[12px] text-fg-muted">{chosen.detail}</span>}
-      {choose.error && <p className="m-0 text-[13px] text-caramel-hi">{choose.error.message}</p>}
+      {choose.error && <Trouble>{choose.error.message}</Trouble>}
     </div>
   );
 }
@@ -499,7 +496,7 @@ function AnswerView({
 
       {answer.overlay?.spots && answer.overlay.spots.features.length > 0 && (
         <span className="self-start inline-flex items-center gap-2 rounded-full bg-white/[0.06] border border-white/10 px-3 py-1.5 text-[13px] font-semibold text-fg">
-          <span className="inline-block h-3 w-4 rounded-[3px] bg-[#FF4D1A] border border-fg" />
+          <span className="inline-block h-3 w-4 rounded-[3px] border border-fg" style={{ background: SPOT_COLOUR }} />
           {answer.overlay.spots_legend}
         </span>
       )}
@@ -997,9 +994,7 @@ export function DroneCards({
           </p>
         )}
         {askBands && bands.data && <PhotoBandsForm layerId={layerId} bands={bands.data} />}
-        {deck.error && deck.error.status !== 409 && !askBands && (
-          <p className="m-0 py-6 text-[15px] text-caramel-hi">{deck.error.message}</p>
-        )}
+        {deck.error && deck.error.status !== 409 && !askBands && <Trouble className="py-6 text-[15px]">{deck.error.message}</Trouble>}
         {deck.data && !openCard && (
           <DeckView
             deck={deck.data}
@@ -1021,7 +1016,7 @@ export function DroneCards({
         {openCard && answer.isPending && <p className="m-0 py-6 text-[15px] text-fg-soft">Working out the answer…</p>}
         {openCard && answer.error && (
           <div className="flex flex-col gap-3 py-4">
-            <p className="m-0 text-[15px] text-caramel-hi">{answer.error.message}</p>
+            <Trouble className="text-[15px]">{answer.error.message}</Trouble>
             <button
               type="button"
               onClick={() => setOpenCard(null)}

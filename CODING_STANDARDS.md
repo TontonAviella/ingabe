@@ -177,9 +177,9 @@ Sage tool handlers and React components, 16 duplicated function bodies.
 Hygiene checks (no baseline debt): `caplog` (a test takes pytest's `caplog`
 fixture), `compose-mem-limit` (an opt-in compose service without `mem_limit`),
 `compose-restart` (a long-running compose service without `restart:`),
-`zero-as-missing` (a number tested for truth before rounding) and
-`agents-md-sync` (CLAUDE.md must only import AGENTS.md, the single source
-of agent guidance).
+`zero-as-missing` (a number tested for truth before rounding), `ui-colour` (a colour
+typed into a class instead of named by its role) and `agents-md-sync` (CLAUDE.md must
+only import AGENTS.md, the single source of agent guidance).
 
 What the gate cannot see, so review and `standards-retro` must: duplicated
 expressions inside larger functions (H2 only matches whole function bodies),
@@ -192,6 +192,9 @@ One entry per real mistake: date, what went wrong, the rule that prevents
 it, and the gate if there is one. Newest first. Keep each entry to three
 lines; promote a lesson that recurs into the sections above.
 
+- **2026-12-22** Screens said "something went wrong" in caramel, the colour of the buttons, in 14 files and in seven typed reds
+  elsewhere. Rule: a colour has one meaning and is named by its role (`frontendts/src/index.css`); what went wrong is said with
+  `components/Trouble.tsx`. Gate: `ui-colour`.
 - **2026-12-19** Signed-in pages hung for minutes after each restart: the tool shortlist's warm-up sent ~55 Ollama embeddings at once through `run_in_executor(None, ...)`, each took 30-60 s on the server's CPU, and sign-in checks (`asyncio.to_thread`) queued behind them in the loop's shared pool; the 2026-10-07 rule asked for a cap and this path had none. Rule: slow outside calls that come in bursts run on a small pool of their own, sized to what the service serves fastest, never on the shared pool sign-in uses. Gate: `test_ollama_calls_leave_the_shared_threads_to_sign_in_checks`; review only for new callers.
 - **2026-12-16** Sage called a 480 m² plot the largest beside one of 0.10 ha, and offered a plant count its own tool refuses. Rule: what a model is asked to compare is given in one unit, with the ranking already worked out; a tool's answer says what cannot be done here before the model can offer it. Gate: `test_drone_photo_tools.py`, `test_no_answer_tells_anyone_to_fly`.
 - **2026-12-16** Sage told a person asking about a farm full of crops that 2.3 of its 2.9 ha was bare ground: the colour rule was checked on one photo in white light, and this one was taken in golden sun. Rule: a rule read off colours checks first that the light is like the light it was tested in, and says "can't tell" when it is not; every new photo's answers are read beside the photo once. Gate: `test_colour_answers_are_withheld_in_golden_sun`.

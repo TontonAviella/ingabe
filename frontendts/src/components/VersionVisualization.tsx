@@ -33,6 +33,7 @@ import { PANEL_FONT } from '@/components/CardAnswer';
 import { ToolSlot, useInDrawer } from '@/components/MapDrawer';
 import { ReportAudienceSelect } from '@/components/ReportAudienceSelect';
 import { Answer, AnswerRating, Sources } from '@/components/SageReply';
+import { Trouble } from '@/components/Trouble';
 import type { AskSage } from '@/lib/cardAnswer';
 import { dayAndTime } from '@/lib/dates';
 import { splitSources } from '@/lib/sageReplyText';
@@ -100,13 +101,13 @@ function MessageItem({
 
   const toolColorLookup: Record<string, string> = {
     success: 'text-muted-foreground',
-    error: 'text-red-400',
+    error: 'text-bad',
     pending: 'text-gray-300',
   };
 
   const toolHoverColorLookup: Record<string, string> = {
     success: 'hover:text-gray-100',
-    error: 'hover:text-red-300',
+    error: 'hover:text-bad',
     pending: 'hover:text-gray-100',
   };
 
@@ -492,7 +493,7 @@ export default function VersionVisualization({
                 type="button"
                 disabled={deleteChat.isPending}
                 onClick={() => deleteChat.mutate(c.id)}
-                className="rounded-full bg-[#B23A2E] px-3 py-1 text-[12.5px] font-semibold text-white hover:bg-[#C9473A] disabled:opacity-60 cursor-pointer"
+                className="rounded-full bg-bad px-3 py-1 text-[12.5px] font-semibold text-canvas hover:bg-bad/85 disabled:opacity-60 cursor-pointer"
               >
                 {deleteChat.isPending ? 'Deleting…' : 'Delete'}
               </button>
@@ -504,7 +505,7 @@ export default function VersionVisualization({
                 Cancel
               </button>
             </span>
-            {deleteChat.isError && <span className="text-[12.5px] text-[#F08A7E]">{(deleteChat.error as Error).message}</span>}
+            {deleteChat.isError && <Trouble>{(deleteChat.error as Error).message}</Trouble>}
           </div>
         ) : (
           <div key={c.id} role="listitem" className="group relative">

@@ -2,6 +2,7 @@ import { apiFetch } from '@mundi/ee';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { MapLayer } from '@/lib/types';
@@ -124,8 +125,8 @@ export default function AttributeTable({ layer, isOpen, onClose }: AttributeTabl
           {/* Table display with sticky header */}
           <div className="border border-border rounded-md flex-1 overflow-auto">
             {error ? (
-              <div className="flex items-center justify-center h-32 text-destructive">
-                <span>Failed to load attributes: {error.message}</span>
+              <div className="flex h-32 items-center justify-center">
+                <Trouble>The table could not be opened. Close it and open it again in a moment.</Trouble>
               </div>
             ) : data ? (
               <table className={`w-full text-sm relative ${isPlaceholderData ? 'opacity-50' : ''}`}>

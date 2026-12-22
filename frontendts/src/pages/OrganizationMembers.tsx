@@ -2,6 +2,7 @@ import { Building2, Copy, Loader2, Mail, RotateCw, Trash2, UserPlus, X } from 'l
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { roleLabel, useWorkOSSession } from '@/components/auth/WorkOSSession';
+import { TroubleBox } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { dayMonthYear } from '@/lib/dates';
@@ -181,7 +182,7 @@ export default function OrganizationMembers() {
   return (
     <div className="flex w-full max-w-4xl flex-col gap-6 p-6 text-gray-100">
       <div className="flex items-center gap-3">
-        <span className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-indigo-600 text-white">
+        <span className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-caramel text-canvas">
           <Building2 className="h-5 w-5" />
         </span>
         <div>
@@ -190,7 +191,7 @@ export default function OrganizationMembers() {
         </div>
       </div>
 
-      {error && <p className="rounded-md border border-red-800 bg-red-950/40 px-3 py-2 text-sm text-red-300">{error}</p>}
+      {error && <TroubleBox>{error}</TroubleBox>}
 
       {manage && (
         <form onSubmit={invite} className="flex flex-wrap items-center gap-2 rounded-md border border-gray-700 bg-gray-800/40 p-3">
@@ -213,8 +214,8 @@ export default function OrganizationMembers() {
       )}
 
       {manage && justInvited && (
-        <section className="flex flex-col gap-2 rounded-md border border-emerald-800/60 bg-emerald-950/30 p-3 text-sm">
-          <p className="m-0 text-emerald-200">
+        <section className="flex flex-col gap-2 rounded-md border border-ok/50 bg-ok/10 p-3 text-sm">
+          <p className="m-0 text-fg">
             WorkOS emailed the invitation to <b>{justInvited.email}</b>. If it does not arrive (spam folder, typing slip), send this message
             yourself:
           </p>
@@ -256,7 +257,7 @@ export default function OrganizationMembers() {
                       {m.last_sign_in_at ? `Last signed in ${ago(m.last_sign_in_at)}` : 'Not signed in yet'}
                     </span>
                   </span>
-                  {m.status !== 'active' && <span className="text-xs text-amber-400">{m.status}</span>}
+                  {m.status !== 'active' && <span className="text-xs text-warn">{m.status}</span>}
                   {manage && !isMe ? (
                     <>
                       <RoleSelect
@@ -281,7 +282,7 @@ export default function OrganizationMembers() {
                           run(m.id, () => call(`/members/${m.id}`, { method: 'DELETE' }), `${m.email ?? 'Member'} removed`);
                         }}
                       >
-                        <Trash2 className="h-4 w-4 text-red-400" />
+                        <Trash2 className="h-4 w-4 text-bad" />
                       </Button>
                     </>
                   ) : (
@@ -302,7 +303,7 @@ export default function OrganizationMembers() {
               <li key={inv.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{inv.email}</span>
-                  <span className={`block text-xs ${inv.state === 'expired' ? 'text-amber-400' : 'text-gray-500'}`}>
+                  <span className={`block text-xs ${inv.state === 'expired' ? 'text-warn' : 'text-gray-500'}`}>
                     {inv.state === 'expired'
                       ? `Invitation expired ${ago(inv.expires_at) ?? ''}: send it again`
                       : `Invited ${ago(inv.created_at) ?? ''}, not joined yet`}

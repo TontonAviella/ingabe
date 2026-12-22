@@ -1,5 +1,6 @@
 import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import type { LandFacts } from '@/hooks/useFieldTaps';
 import { PLAIN, STRONG } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
@@ -212,11 +213,7 @@ export function LandCard({
           </button>
         </div>
       )}
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
       {step !== 'off' && children}
       {onAsk && (
         // on a wide screen the map's own question box asks about the picked land; on a phone the drawer covers it

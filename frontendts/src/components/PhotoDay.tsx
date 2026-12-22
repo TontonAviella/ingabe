@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { usePhotoDay, useSayPhotoDay } from '@/hooks/usePhotoDay';
 import { TEXT_BUTTON } from '@/lib/landButtons';
 import { useMayEdit } from '@/lib/mayEdit';
@@ -64,11 +65,7 @@ export function PhotoDay({ layerId, name }: { layerId: string; name: string }) {
           </button>
         </form>
       )}
-      {say.error && (
-        <span role="alert" className="basis-full text-caramel-hi">
-          {say.error.message}
-        </span>
-      )}
+      {say.error && <Trouble className="basis-full">{say.error.message}</Trouble>}
     </div>
   );
 }

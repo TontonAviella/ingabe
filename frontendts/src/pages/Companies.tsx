@@ -18,6 +18,7 @@ import {
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { useWorkOSSession } from '@/components/auth/WorkOSSession';
+import { TroubleBox } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
@@ -198,7 +199,7 @@ function CompanyPeople({ company, myEmail, onChange }: { company: Company; myEma
                         {m.role ?? 'member'}
                         {m.last_sign_in_at ? `, last signed in ${m.last_sign_in_at.slice(0, 10)}` : ', never signed in'}
                       </span>
-                      {m.blocked && <span className="ml-2 rounded bg-red-900/50 px-1.5 py-0.5 text-xs text-red-300">Blocked</span>}
+                      {m.blocked && <span className="ml-2 rounded bg-bad/20 px-1.5 py-0.5 text-xs text-bad">Blocked</span>}
                     </span>
                     {me ? (
                       <span className="text-xs text-gray-500">You</span>
@@ -302,7 +303,7 @@ function BlockedPeople({ blocked, onChange }: { blocked: BlockedPerson[]; onChan
       </div>
       <ul className="flex flex-col gap-2">
         {blocked.map((b) => (
-          <li key={b.user_id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-red-900/60 px-3 py-2 text-sm">
+          <li key={b.user_id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-bad/40 px-3 py-2 text-sm">
             <span className="min-w-0 flex-1 break-words text-gray-200">
               {b.email ?? b.user_id}
               <span className="ml-2 text-xs text-gray-500">
@@ -322,9 +323,9 @@ function BlockedPeople({ blocked, onChange }: { blocked: BlockedPerson[]; onChan
 }
 
 const STATUS_STYLE: Record<Company['status']['code'], string> = {
-  active: 'bg-emerald-900/50 text-emerald-300',
-  invited: 'bg-sky-900/50 text-sky-300',
-  expired: 'bg-amber-900/50 text-amber-300',
+  active: 'bg-ok/20 text-ok',
+  invited: 'bg-kivu/20 text-kivu',
+  expired: 'bg-warn/20 text-warn',
   no_admin: 'bg-gray-800 text-gray-300',
 };
 
@@ -431,7 +432,7 @@ function AccessRequestRow({
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-base font-medium">{who}</span>
         {req.name && <span className="text-sm text-gray-400">{req.email}</span>}
-        <span className="rounded bg-sky-900/50 px-2 py-0.5 text-xs text-sky-300">{HOW_THEY_ASKED[req.source]}</span>
+        <span className="rounded bg-kivu/20 px-2 py-0.5 text-xs text-kivu">{HOW_THEY_ASKED[req.source]}</span>
         <span className="ml-auto text-xs text-gray-500">
           {req.created_at.slice(0, 10)}
           {req.attempts > 1 ? `, ${req.attempts} times` : ''}
@@ -478,7 +479,7 @@ function AccessRequestRow({
           {busy === 'decline' ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}
           Decline
         </Button>
-        <a href={`mailto:${req.email}`} className="ml-auto inline-flex items-center gap-1 text-sm text-emerald-400 hover:underline">
+        <a href={`mailto:${req.email}`} className="ml-auto inline-flex items-center gap-1 text-sm text-caramel hover:underline">
           <Mail className="h-4 w-4" />
           Write to them
         </a>
@@ -671,13 +672,13 @@ export default function Companies() {
       {companyFor && (
         <p className="-mt-4 flex items-center gap-2 text-sm text-gray-400">
           Adding a company for {companyFor.name || companyFor.email}: choose its industry, then Add company.
-          <button type="button" onClick={() => setCompanyFor(null)} className="text-emerald-400 hover:underline">
+          <button type="button" onClick={() => setCompanyFor(null)} className="text-caramel hover:underline">
             Cancel
           </button>
         </p>
       )}
 
-      {error && <p className="rounded-md border border-red-800 bg-red-950/40 px-3 py-2 text-sm text-red-300">{error}</p>}
+      {error && <TroubleBox>{error}</TroubleBox>}
 
       {requests.some((r) => r.status === 'open') && (
         <section className="flex flex-col gap-3">

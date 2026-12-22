@@ -1,6 +1,7 @@
 import type { ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Fold } from '@/components/Fold';
+import { Trouble } from '@/components/Trouble';
 import { countMyCrop, type KeptOutline, type MyCropFound, type Place } from '@/hooks/useFieldTaps';
 import type { ServerError } from '@/lib/serverError';
 import { inside } from '@/lib/traceEdge';
@@ -233,11 +234,7 @@ export function MyCrop({ map, layerId, field, onClose }: { map: MLMap | null; la
           </Fold>
         </>
       )}
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
       <div className="flex flex-wrap items-center gap-2">
         {stage === 'crop' && (
           <button type="button" className={strong} disabled={crop.length < MIN_TAPS} onClick={() => setStage('other')}>

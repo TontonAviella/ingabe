@@ -6,6 +6,7 @@ import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useInDrawer } from '@/components/MapDrawer';
+import { Trouble, TroubleBox } from '@/components/Trouble';
 import { splitSources } from '@/lib/sageReplyText';
 
 // Sage's reply over the map, in the question cards' look (night and chocolate glass, caramel accent, the
@@ -123,7 +124,7 @@ export function AnswerRating({ mapId, messageId, inChat = false }: { mapId: stri
         <span className="mr-1 text-[12px] text-fg-subtle">Was this answer right?</span>
         {button('up', 'Yes, this answer was right', ThumbsUp)}
         {button('down', 'No, this answer was wrong', ThumbsDown)}
-        {state === 'failed' && <span className="ml-1 text-[12px] text-[#F3C9B4]">Not saved. Try again.</span>}
+        {state === 'failed' && <Trouble className="ml-1 text-[12px]">Not saved. Try again.</Trouble>}
       </div>
       {(state === 'asking' || (state === 'sending' && rating === 'down') || (state === 'failed' && rating === 'down')) && (
         <div className="flex items-end gap-2 pb-1">
@@ -270,18 +271,8 @@ export function SageReply({
       </header>
 
       {listed.map((error) => (
-        <div
-          key={error.id}
-          className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-[14px] border border-[#C2410C]/40 bg-[#C2410C]/10 px-3 py-2"
-        >
-          <span className="text-[14px] leading-snug text-[#F3C9B4]">{error.message}</span>
-          <button
-            type="button"
-            onClick={() => onDismissError(error.id)}
-            className="shrink-0 text-[12px] font-semibold text-caramel-hi hover:underline cursor-pointer"
-          >
-            Dismiss
-          </button>
+        <div key={error.id} className="mx-4 mb-2">
+          <TroubleBox onDismiss={() => onDismissError(error.id)}>{error.message}</TroubleBox>
         </div>
       ))}
 
@@ -359,20 +350,9 @@ export function SageLive({
   return (
     <div className="flex flex-col gap-2 px-0.5">
       {listed.map((error) => (
-        <div
-          key={error.id}
-          role="alert"
-          className="flex items-start justify-between gap-3 rounded-[14px] border border-[#C2410C]/40 bg-[#C2410C]/10 px-3 py-2"
-        >
-          <span className="text-[14px] leading-snug text-[#F3C9B4]">{error.message}</span>
-          <button
-            type="button"
-            onClick={() => onDismissError(error.id)}
-            className="shrink-0 text-[12px] font-semibold text-caramel-hi hover:underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
+        <TroubleBox key={error.id} onDismiss={() => onDismissError(error.id)}>
+          {error.message}
+        </TroubleBox>
       ))}
       {streamingText ? (
         <Answer text={streamingText} streaming />
@@ -424,12 +404,9 @@ export function SageAnswerHere({ sage, since }: { sage: SageLink; since: number 
         {!answered && <span className="text-[12px] text-fg-muted">{sage.streamingText ? 'writing…' : 'working…'}</span>}
       </header>
       {sage.errors.map((error) => (
-        <p
-          key={error.id}
-          className="m-0 mx-4 mb-2 rounded-[14px] border border-[#C2410C]/40 bg-[#C2410C]/10 px-3 py-2 text-[14px] text-[#F3C9B4]"
-        >
-          {error.message}
-        </p>
+        <div key={error.id} className="mx-4 mb-2">
+          <TroubleBox>{error.message}</TroubleBox>
+        </div>
       ))}
       {answered ? (
         <>

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Fold } from '@/components/Fold';
+import { Trouble } from '@/components/Trouble';
 import {
   type Corner,
   type FieldPreparing,
@@ -685,11 +686,7 @@ export function FieldTaps({
           {step && pick !== null && !canCorrect && !ring && mode !== 'move' && !folded && (
             <p className="m-0 text-[12px] text-fg-muted">No corrections left for this field. Keep it, go back, or start again.</p>
           )}
-          {problem && (
-            <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-              {problem}
-            </p>
-          )}
+          {problem && <Trouble>{problem}</Trouble>}
           {missed && !busy && (
             <button type="button" className={`${plain} self-start`} onClick={() => drawIt(missed)}>
               Draw it myself

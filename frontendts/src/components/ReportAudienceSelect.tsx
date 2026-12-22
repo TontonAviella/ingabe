@@ -75,7 +75,7 @@ export function ReportAudienceSelect({ label = 'Answers for', compact = false }:
           </option>
         ))}
       </select>
-      {save.isError && <span className="text-red-400">{(save.error as Error).message}</span>}
+      {save.isError && <span className="text-bad">{(save.error as Error).message}</span>}
     </label>
   );
 }

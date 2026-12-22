@@ -110,7 +110,7 @@ const LayerList: React.FC<LayerListProps> = ({
     if (layerDetails.type === 'point_cloud') {
       return (
         <div className="w-4 h-4 flex items-center justify-center flex-shrink-0">
-          <div className="w-2 h-2 rounded-full bg-cyan-400 shadow-sm" title="Point cloud layer" />
+          <div className="w-2 h-2 rounded-full bg-kivu shadow-sm" title="Point cloud layer" />
         </div>
       );
     }
@@ -128,7 +128,7 @@ const LayerList: React.FC<LayerListProps> = ({
       if (geometryType.includes('line')) {
         return (
           <div className="w-4 h-4 flex items-center flex-shrink-0" title="PostGIS line layer">
-            <div className="h-0.5 w-full rounded-full bg-red-400" />
+            <div className="h-0.5 w-full rounded-full bg-bad" />
           </div>
         );
       }
@@ -422,7 +422,7 @@ const LayerList: React.FC<LayerListProps> = ({
               <DropdownMenuItem onClick={() => setShowUploadDocDialog(true)} className="cursor-pointer items-start">
                 <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
                 <span>
-                  <span className="block">Add documents for Sage</span>
+                  <span className="block">Add a document for Sage</span>
                   <span className="block text-xs text-muted-foreground">PDF, Word, Excel, PowerPoint, text or CSV</span>
                 </span>
               </DropdownMenuItem>

@@ -1,4 +1,5 @@
 import { LoaderCircle } from 'lucide-react';
+import { Trouble } from '@/components/Trouble';
 import type { useStartCloseLook } from '@/hooks/useCloseLook';
 import { useMayEdit } from '@/lib/mayEdit';
 
@@ -25,11 +26,7 @@ export function AskCloseLook({ working, start, of }: { working: boolean; start: 
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
         Sends pictures from {of} to Claude, an AI model outside Ingabe. It says what a person should check.
       </p>
-      {start.error && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {start.error.message}
-        </p>
-      )}
+      {start.error && <Trouble>{start.error.message}</Trouble>}
     </div>
   );
 }

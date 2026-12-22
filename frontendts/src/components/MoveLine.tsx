@@ -1,5 +1,6 @@
 import type { Map as MLMap } from 'maplibre-gl';
 import { useEffect, useMemo, useState } from 'react';
+import { Trouble } from '@/components/Trouble';
 import { type Corner, measureMovedLine } from '@/hooks/useFieldTaps';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
 import { useOutlines } from '@/hooks/useOutlines';
@@ -79,11 +80,7 @@ export function MoveLine({
           Cancel
         </button>
       </div>
-      {problem && (
-        <p role="alert" className="m-0 text-[13px] text-caramel-hi">
-          {problem}
-        </p>
-      )}
+      {problem && <Trouble>{problem}</Trouble>}
     </div>
   );
 }
