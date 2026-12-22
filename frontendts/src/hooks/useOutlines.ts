@@ -16,7 +16,10 @@ export const outlineFill = (name: string) => `${name}-fill`;
 
 /** Keeps `data` drawn on the map under `name`; null draws nothing. */
 export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.FeatureCollection | null) {
-  const shown = data ?? EMPTY;
+  // By what the outlines are, not by which copy they came in: handing the map the same ones again draws the whole map again,
+  // the screen follows the map, and that made the next copy (2026-12-22: 60 pictures a second on a map nobody touched).
+  const said = JSON.stringify(data ?? EMPTY);
+  const shown = useMemo<GeoJSON.FeatureCollection>(() => JSON.parse(said), [said]);
   useEffect(() => {
     if (!map) return;
     const apply = () => {
