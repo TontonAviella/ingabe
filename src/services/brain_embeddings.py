@@ -13,6 +13,7 @@ the box. Override path remains for any future cloud swap.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -48,6 +49,7 @@ _auth_failed_at: float = 0.0
 _AUTH_BACKOFF_SECONDS = 600
 _EXPAND_CACHE: dict[str, tuple[float, list[str]]] = {}
 _EXPAND_CACHE_TTL = 300  # 5 minutes
+EXPAND_LIMIT_S = 10.0  # Haiku 5.5 rewords in a second or two; a search waits no longer than this for other wordings
 
 # Model config — defaults to local Ollama nomic-embed-text (768-dim, English-strong,
 # Apache 2.0). Override via env if you ever need to swap to a cloud provider.
@@ -375,8 +377,6 @@ async def _get_embeddings(texts: list[str]) -> tuple[list[list[float]], str]:
         # threads (_ollama_pool) so the event loop never waits on it. When one
         # call fails, or the caller stops waiting, the calls not yet started
         # are dropped: they would only keep Ollama busy for nothing.
-        import asyncio
-
         loop = asyncio.get_running_loop()
         calls = [
             loop.run_in_executor(_ollama_pool, _ollama_embed_one, cfg["base_url"], cfg["model"], t)
@@ -429,7 +429,7 @@ async def expand_query(query: str, n_variants: int = 3) -> list[str]:
     """Generate search query variants via LLM for multi-query expansion.
 
     Returns the original query plus up to n_variants rewrites.
-    Falls back to [query] on any failure (LLM down, bad key, timeout).
+    Falls back to [query] on any failure (LLM down, bad key, no answer in EXPAND_LIMIT_S).
     Results cached for 5 minutes to avoid repeat LLM calls for identical queries.
     """
     global _auth_failed_at
@@ -454,8 +454,10 @@ async def expand_query(query: str, n_variants: int = 3) -> list[str]:
 
     client = AsyncOpenAI(api_key=endpoint.api_key, base_url=endpoint.base_url)
     system = (
-        f"Generate {n_variants} alternative search queries for a knowledge base. "
-        "Each should capture a different angle or phrasing of the same intent. "
+        # What the notes are about: without it "stand count" was reworded for drilling rigs, "last flight" for airlines.
+        f"Generate {n_variants} alternative search queries for a knowledge base of notes about farms (fields, plots, "
+        "crops, soil, weather, drone and satellite photos), telecom towers (sites, antennas, dishes), and the people "
+        "and companies who work with them. Each should capture a different angle or phrasing of the same intent. "
         "Return ONLY the queries, one per line, no numbering or bullets."
     )
 
@@ -463,25 +465,24 @@ async def expand_query(query: str, n_variants: int = 3) -> list[str]:
         resp = await client.chat.completions.create(
             model=endpoint.model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": query}],
-            temperature=0.7,
-            # 400 (not 200) to accommodate reasoning-model overhead.
-            # Thinking models can emit reasoning tokens that count toward this
-            # budget; tight caps truncate the alternative-query list.
-            max_tokens=400,
+            # No temperature: Claude refuses one from Haiku 5.5 on (HTTP 400). Thinking counts toward the tokens:
+            # three short lines took Haiku 5.5 between 34 and 242 (2026-12-22).
+            max_tokens=1000,
             extra_body=usage_extra_body(client.base_url),
         )
         llm_cache.record("brain_query_expansion", resp.usage, endpoint.model)
-        return {"text": resp.choices[0].message.content or ""}
+        return {"text": llm_cache.finished_text(resp)}
 
     try:
         # The same query asked again, in any chat or after a restart, costs nothing.
-        expanded, _ = await llm_cache.answer("brain_query_expansion",
-                                             llm_cache.key_of(endpoint.model, system, query), expand)
+        async with asyncio.timeout(EXPAND_LIMIT_S):
+            expanded, _ = await llm_cache.answer("brain_query_expansion",
+                                                 llm_cache.key_of(endpoint.model, system, query), expand)
     except AuthenticationError:
         _auth_failed_at = time.monotonic()
         return [query]
     except Exception:
-        logger.debug("Multi-query expansion failed, using original query")
+        logger.warning("A Brain search was not reworded; it runs as typed", exc_info=True)
         return [query]
 
     raw = expanded["text"].strip()
