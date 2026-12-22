@@ -9,13 +9,15 @@ import type { useSeenPlaces } from '@/hooks/useSeenPlaces';
 // What someone should check on the ground: the one answer about a farm photo that an AI model gives, when a person asks for
 // it. Until 2026-12-22 the things to check were shown nowhere, and the places it saw were numbered circles on the map.
 
-/** Before there is an answer: that nobody asked for it yet, with the button that does, or that it is being worked out. */
+/** Before there is an answer: how it stands, told to a screen reader when it changes, with the button that asks for one. */
 export function AskForCloseLook({ layerId, look, what }: { layerId: string; look: CloseLook; what: string }) {
   const start = useStartFarmCloseLook(layerId, look.href);
   return (
     <div className="flex flex-col gap-4">
-      <AnswerSaid what={what} />
-      {look.state === 'none' && <AskCloseLook working={false} start={start} of="this photo" />}
+      <div role="status">
+        <AnswerSaid what={what} />
+      </div>
+      {(look.state === 'none' || look.state === 'failed') && <AskCloseLook working={false} start={start} of="this photo" />}
     </div>
   );
 }

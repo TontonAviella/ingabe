@@ -184,16 +184,19 @@ def test_the_ground_of_a_place_is_the_40_metres_the_model_was_shown():
 
 @pytest.mark.anyio
 async def test_a_photos_look_is_its_projects_own_else_the_shared_one_else_how_it_stands(monkeypatch):
-    s3, busy = _FakeS3(), set()
+    s3, busy, spent = _FakeS3(), set(), {"usd": None}
 
     async def exists(name):
         return name in busy
+
+    async def get(name):
+        return spent["usd"]
 
     monkeypatch.setenv("OPENAI_API_KEY", "test")
     monkeypatch.delenv("CLOSE_LOOK", raising=False)
 
     async def look(project="P1"):
-        found = await close_look.of_raster(SimpleNamespace(exists=exists), s3, "b", "a.tif", project)
+        found = await close_look.of_raster(SimpleNamespace(exists=exists, get=get), s3, "b", "a.tif", project)
         return found.state, found.result and found.result["place"], found.project_id
 
     async def keep(place, project=None, method=close_look.METHOD):
@@ -208,6 +211,14 @@ async def test_a_photos_look_is_its_projects_own_else_the_shared_one_else_how_it
         busy.add(f"close_look:raster:{close_look.raster_key('a.tif', whose)}")
         assert await look() == ("working", None, None)
         busy.clear()
+        busy.add(f"close_look:asked:raster:{close_look.raster_key('a.tif', whose)}")  # asked for, and it gave no answer
+        assert await look() == ("failed", None, None)
+        busy.add(f"close_look:raster:{close_look.raster_key('a.tif', whose)}")  # and asked for again
+        assert await look() == ("working", None, None)
+        busy.clear()
+    spent["usd"] = str(close_look.daily_usd())  # nothing more is sent out today, whoever asks
+    assert await look() == ("spent", None, None)
+    spent["usd"] = None
     await keep("old questions", method="close-look/v0")
     assert await look() == ("none", None, None)
     await keep("shared")

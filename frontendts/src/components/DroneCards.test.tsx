@@ -163,6 +163,19 @@ describe('an answer in the drawer', () => {
     expect(fitBounds).toHaveBeenCalledWith(BOUNDS, expect.anything());
     expect(onPhoto).toHaveBeenLastCalledWith(true);
   });
+
+  it('says under the button for a document what it takes', async () => {
+    const upload = { label: 'Add a soil lab report', href: '/api/layer/L1/records', accept: '.pdf', takes: 'PDF, photo or spreadsheet' };
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      const body = url.includes('/cards/plots') ? { ...ANSWER, upload } : url.includes('/cards') ? DECK : {};
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    mount(<Screen map={fakeMap().map} />);
+    click(await findButton(/How many plots are there\?/));
+    await findText('Add a soil lab report');
+    expect(document.body.textContent).toContain('PDF, photo or spreadsheet');
+  });
 });
 
 describe('the list of answers', () => {
@@ -173,7 +186,7 @@ describe('the list of answers', () => {
     await vi.waitFor(() => expect(byButton(/How many plots are there\?/)).not.toBeNull());
     expect(panel()?.querySelectorAll('select, input')).toHaveLength(0);
     expect(panel()?.textContent).not.toMatch(/written for|plots from/i);
-    // whose words they are in is the server's to know, from the account
+    // one wording for everybody: nothing about the reader is sent
     expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => /audience/.test(url))).toEqual([]);
   });
 
@@ -229,16 +242,18 @@ describe('what someone should check on the ground', () => {
   const SAID = {
     none: 'Nobody has asked for this yet. Claude, an AI model, can look at the whole photo.',
     working: 'Claude is looking at this photo now. It takes a few minutes.',
+    failed: 'The close look did not work this time.',
+    spent: 'Ingabe has taken all the close looks it can for today. Ask again tomorrow.',
     ready: '2 things to check on the ground. Claude, an AI model, looked at the whole photo.',
   };
-  const STATUS = { none: 'partly', working: 'working', ready: 'ready' } as const;
+  const STATUS = { none: 'partly', failed: 'partly', spent: 'partly', working: 'working', ready: 'ready' } as const;
 
   /** A server whose close look stands at `state`; asking for one puts it to work. */
   function server(state: keyof typeof SAID) {
     const now = { state, asked: 0 };
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);
-      const card = { ...CARD, id: 'close_look', question: QUESTION, status: STATUS[now.state], must_ask: now.state === 'none' };
+      const card = { ...CARD, id: 'close_look', question: QUESTION, status: STATUS[now.state], must_ask: STATUS[now.state] === 'partly' };
       if (url === HREF && init?.method === 'POST') {
         now.asked += 1;
         now.state = 'working';
@@ -277,6 +292,26 @@ describe('what someone should check on the ground', () => {
     click(ask);
     await findText(/Claude is looking at this photo now\./);
     expect(now.asked).toBe(1);
+    expect(byButton('Take a close look')).toBeNull();
+    // the button is gone: a reader who cannot see is told what came of pressing it
+    expect(document.querySelector('[role=status]')?.textContent).toContain('Claude is looking at this photo now.');
+  });
+
+  it('can be asked for again when it gave no answer', async () => {
+    const now = server('failed');
+    mount(<Screen map={fakeMap().map} />);
+    click(await findButton(new RegExp(QUESTION)));
+    await findText(/did not work this time/);
+    click(await findButton('Take a close look'));
+    await findText(/Claude is looking at this photo now\./);
+    expect(now.asked).toBe(1);
+  });
+
+  it('offers no button on a day without any more close looks', async () => {
+    server('spent');
+    mount(<Screen map={fakeMap().map} />);
+    click(await findButton(new RegExp(QUESTION)));
+    await findText(/Ask again tomorrow/);
     expect(byButton('Take a close look')).toBeNull();
   });
 

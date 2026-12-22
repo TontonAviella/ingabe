@@ -599,7 +599,7 @@ def _satellite_preview(analysis: PhotoAnalysis, here: Here) -> str:
     plants, soil = said["plants"], said["soil"]
     parts = []
     if plants:
-        parts.append(f"{_pct(plants['green'])} of this land is green with plants" + {
+        parts.append(f"{_pct(plants['green'])} of {plants['land']} is green with plants" + {
             "rose": ", and rising", "fell": ", and falling", "steady": ", and steady"}.get(plants["direction"] or "", ""))
     if soil and seen.soil is not None:
         parts.append(f"soil moisture {soil['median']:.0f}% for {satellite_view.period_words(seen.soil.period, seen.today)}")
@@ -1050,11 +1050,27 @@ def _bare_ground(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
                    terms=["bare_ground", "hectare", "colour_camera"], overlay=overlay)
 
 
-def _close_look_preview(look: close_look.FieldLook) -> str:
+def _no_close_look(state: str) -> tuple[str, str, str]:
+    """While there is no close look to read, by how it stands: (its line in the list, what it says when opened, what to do)."""
     who = close_look.looked_by()
+    if state == "working":
+        return (f"{who} is looking at this photo. It takes a few minutes.",
+                f"{who} is looking at this photo now. It takes a few minutes, and goes on if you leave this page.",
+                "Come back in a few minutes.")
+    if state == "failed":
+        stopped = "The close look did not work this time."
+        return stopped, stopped, "Ask for it again."
+    if state == "spent":
+        no_more = "Ingabe has taken all the close looks it can for today."
+        return no_more, f"{no_more} Ask again tomorrow.", "Ask again tomorrow."
+    return (f"{who}, an AI model, can look for it when someone asks.",
+            f"Nobody has asked for this yet. {who}, an AI model, can look at the whole photo and, up close, at up to "
+            f"{close_look.SQUARES} places of it.", "Ask for a close look.")
+
+
+def _close_look_preview(look: close_look.FieldLook) -> str:
     if look.result is None:
-        return (f"{who} is looking at this photo. It takes a few minutes." if look.state == "working"
-                else f"{who}, an AI model, can look for it when someone asks.")
+        return _no_close_look(look.state)[0]
     things, places = len(close_look.to_check(look.result)), len(look.result["squares"])
     if not things:
         return "Nothing stood out."
@@ -1069,13 +1085,9 @@ def _close_look(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     why = ("It points at what the measurements miss: soil washing away, a worn track, a roof that is gone, plants that look "
            "different.")
     if result is None:
+        _, what, todo = _no_close_look(state)
         return _answer(
-            "close_look", analysis, here,
-            what=(f"{who} is looking at this photo now. It takes a few minutes, and goes on if you leave this page."
-                  if state == "working" else
-                  f"Nobody has asked for this yet. {who}, an AI model, can look at the whole photo and, up close, at up to "
-                  f"{close_look.SQUARES} places of it."),
-            why=why, todo="Come back in a few minutes." if state == "working" else "Ask for a close look.",
+            "close_look", analysis, here, what=what, why=why, todo=todo,
             how_sure=_how_sure("low", ["Not looked at yet"], None), terms=[],
             look={"state": state, "href": href, "checks": [], "places": []})
     checks, squares = close_look.to_check(result), result["squares"]
@@ -1192,7 +1204,7 @@ def _satellite(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
         return _answer(
             "satellite", analysis, here,
             what=stopped or ("Ingabe is reading the satellites over this photo: it can take a few minutes the first "
-                             "time. This answer fills in by itself."),
+                             "time. This fills in by itself."),
             why="The satellite passes every few days, so it shows which way the crop is going between two flights.",
             todo=("Keep the photo open, or come back later: the view is kept once made." if not stopped
                   else "Check where this photo sits on the map, or add it again with its position."
@@ -1207,7 +1219,9 @@ def _satellite(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     facts, because = [], []
     if plants:
         green = plants["parts"]["green"]
-        told += [f"Seen from the satellite, {green[0].lower()}{green[1:]}", plants["parts"].get("change")]
+        if plants["land"] == satellite_view.THIS_LAND:  # the other says itself whose view it is
+            green = f"Seen from the satellite, {green[0].lower()}{green[1:]}"
+        told += [green, plants["parts"].get("change")]
         shares = [(name, plants[key]) for name, key in (("Green with plants", "green"), ("Thin plants", "thin"),
                                                         ("Bare soil", "bare")) if plants[key]]
         facts += [{"label": name, "value": _pct(share)} for name, share in shares] if len(shares) > 1 else []
@@ -1256,7 +1270,7 @@ def _plots_pending(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[st
         "done": job.parts_done, "parts": job.parts, "minutes_left": job.minutes_left}
     return _answer(
         card_id, analysis, here,
-        what=_plot_job_words(job) + ("" if failed else " This answer fills in by itself."),
+        what=_plot_job_words(job) + ("" if failed else " This fills in by itself."),
         why="Every answer can then be given plot by plot, each with its own size, greenness and bare ground.",
         todo=("Open this question again to try once more." if failed
               else "Keep the photo open, or come back later: the plots are kept once found."),
@@ -1501,7 +1515,7 @@ def _survey_pending(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[s
         "done": job.parts_done, "parts": job.parts, "minutes_left": job.minutes_left}
     return _answer(
         card_id, analysis, here,
-        what=_survey_job_words(here) + ("" if failed else " This answer fills in by itself."),
+        what=_survey_job_words(here) + ("" if failed else " This fills in by itself."),
         why=("Each plot is looked at once; the crop, stage, weeds and problems then answer several questions."
              if here.vision_looks else "Once the plots are found, each plot's crop is named from the plots people check."),
         todo=("Open this question again to try once more." if failed

@@ -91,7 +91,8 @@ export interface SeenPlace {
 
 /** What an AI model saw on the photo when a person asked for a close look (src/services/close_look.py), or how that stands. */
 export interface CloseLook {
-  state: 'ready' | 'working' | 'none';
+  /** 'failed': one was asked for and gave no answer. 'spent': no more are taken today. */
+  state: 'ready' | 'working' | 'none' | 'failed' | 'spent';
   /** Where a person asks for one. */
   href: string;
   /** What someone should check on the ground. */

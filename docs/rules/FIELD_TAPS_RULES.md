@@ -149,7 +149,7 @@ with up to six more taps ("this part too" / "not this part"), and keep it with i
     the lock that orders two keeps on one field lives in one process, like rule 22's queue.
 25. One field, one set of facts (`src/services/field_facts.py`; Roger 2026-11-15: the cards, Sage, the field panel
     and the uploaded documents are one body). A field's name ("Field 7" when the reader outlined it, "Plot 7" when
-    Ingabe found it, "Maize A · plot 3" from the reader's own map), its size ("0.18 ha", "390 m²", "132 ha") and a
+    Ingabe found it, "Maize A · plot 3" once a person named it), its size ("0.18 ha", "390 m²", "132 ha") and a
     plant count ("about 700 plants", and when only part of the field could be counted, never without that part:
     "about 280 plants in the 40% of it that can be counted") are worded in that module and nowhere else. It
     gathers per field what is already kept: green cover (only on a photo the rule was checked on, only a figure

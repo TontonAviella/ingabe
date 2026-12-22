@@ -56,6 +56,7 @@ SQUARE_M = 40.0
 STORE_PREFIX = "close_look/v1"
 DAILY_USD = 5.0
 LOCK_TTL_S = 600
+ASKED_TTL_S = LOCK_TTL_S + 600  # one that was asked for and gave no answer says so until then (unanswered)
 
 WORRIES = ("structure", "theft_tampering", "alignment", "equipment", "damage", "hot_spots", "obstruction_light",
            "surroundings")
@@ -527,7 +528,9 @@ say what its leaves look like. Call weeds only what is clearly wild growth. Do n
 class FieldLook:
     """The close look at a drone photo as the people of one project have it."""
 
-    state: str  # "ready"; "working": one is being taken; "none": nobody asked for one yet; "off": this server takes none
+    # "ready"; "working": one is being taken; "none": nobody asked for one yet; "failed": one was asked for and gave no answer;
+    # "spent": no more are taken today; "off": this server takes none
+    state: str
     result: Optional[dict[str, Any]] = None
     project_id: Optional[str] = None  # the project whose look it is, told what its people named; None: the photo's own
 
@@ -538,10 +541,14 @@ async def of_raster(redis: Any, s3: Any, bucket: str, cog_key: str, project_id: 
     for owner in whose:
         if (result := await load_raster(s3, bucket, cog_key, owner)) is not None:
             return FieldLook("ready", result, owner)
-    for owner in whose:
-        if await running(redis, f"raster:{raster_key(cog_key, owner)}"):
-            return FieldLook("working")
-    return FieldLook("none" if enabled() else "off")
+    names = [f"raster:{raster_key(cog_key, owner)}" for owner in whose]
+    if any([await running(redis, name) for name in names]):
+        return FieldLook("working")
+    if not enabled():
+        return FieldLook("off")
+    if await spent_today(redis) >= daily_usd():
+        return FieldLook("spent")
+    return FieldLook("failed" if any([await unanswered(redis, name) for name in names]) else "none")
 
 
 def ground_of(square: dict[str, Any]) -> dict[str, Any]:
@@ -602,7 +609,9 @@ async def run_once(redis: Any, lock_name: str, work: Any) -> bool:
 
     async def run() -> None:
         try:
+            await redis.set(_asked_key(lock_name), "1", ex=ASKED_TTL_S)
             await work()
+            await redis.delete(_asked_key(lock_name))
         except (OverBudget, Unavailable) as e:
             logger.info("close look %s left: %s", lock_name, e)
         except Exception:
@@ -621,6 +630,16 @@ async def run_once(redis: Any, lock_name: str, work: Any) -> bool:
 
 async def running(redis: Any, lock_name: str) -> bool:
     return bool(await redis.exists(f"close_look:{lock_name}"))
+
+
+def _asked_key(lock_name: str) -> str:
+    return f"close_look:asked:{lock_name}"
+
+
+async def unanswered(redis: Any, lock_name: str) -> bool:
+    """Whether a run with this name was asked for not long ago and, once none runs any more, gave no answer: it failed, or the
+    server was restarted under it."""
+    return bool(await redis.exists(_asked_key(lock_name)))
 
 
 # --------------------------------------------------------------------------- one tower photo, start to finish

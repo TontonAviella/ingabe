@@ -750,7 +750,7 @@ const ANSWERED: DroneCard['status'][] = ['ready', 'partly'];
 export function waitingOnPhoto(cards: DroneCard[] | null): { label: string; teasers: PanelTeaser[] } {
   if (!cards) return { label: 'Reading your photo', teasers: [] };
   const fresh = cards.filter((c) => c.new);
-  const answered = cards.filter((c) => ANSWERED.includes(c.status));
+  const answered = cards.filter((c) => ANSWERED.includes(c.status) && !c.must_ask);
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const label = fresh.length
     ? `${plural(fresh.length, 'new answer')} on this photo`

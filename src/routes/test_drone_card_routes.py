@@ -4,7 +4,9 @@ storage. The remote sources are replaced; everything between them and the page i
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import uuid
 
 import numpy as np
 import pytest
@@ -19,6 +21,7 @@ from src.utils import get_bucket_name, get_s3_client
 from src.wsgi import app
 
 SOIL = {"ph": {"label": "Soil pH", "value": 5.28, "unit": "", "likely_range": [5.11, 5.45]}}
+WATER_SAID = "About 1.2 litres of water a day on each square metre, over the last six weeks."
 
 
 @pytest.fixture
@@ -48,17 +51,22 @@ def sources(monkeypatch, tmp_path):
     app.dependency_overrides.pop(verify_session_required, None)
 
 
-async def _green_photo(ids) -> str:
-    """Put a green photo of 50 by 50 metres in Rwanda in storage as this layer's; the address of its questions."""
+async def _green_photo(ids, dtype: str = "uint8") -> str:
+    """Put a green photo of 50 by 50 metres in Rwanda in storage as this layer's, under a name of its own (what is read of a
+    photo is kept by its name); the address of its questions."""
+    ids["key"] = f"test/field_taps/{uuid.uuid4().hex}.tif"
     west, south, east, north = 30.1240, -1.9450, 30.1245, -1.9445
     with MemoryFile() as memory:
-        with memory.open(driver="GTiff", width=100, height=100, count=3, dtype="uint8", crs="EPSG:4326",
+        with memory.open(driver="GTiff", width=100, height=100, count=3, dtype=dtype, crs="EPSG:4326",
                          transform=from_origin(west, north, (east - west) / 100, (north - south) / 100)) as ds:
-            ds.write(np.stack([np.full((100, 100), value, "uint8") for value in (80, 150, 60)]))
+            ds.write(np.stack([np.full((100, 100), value, dtype) for value in (80, 150, 60)]))
+            for band, colour in enumerate(("Red", "Green", "Blue"), 1):
+                ds.set_band_description(band, colour)
         get_s3_client().put_object(Bucket=get_bucket_name(), Key=ids["key"], Body=memory.read())
     conn = await _admin()
     try:
-        await conn.execute("UPDATE map_layers SET bounds = $2 WHERE layer_id = $1", ids["layer"], [west, south, east, north])
+        await conn.execute("UPDATE map_layers SET bounds = $2, metadata = metadata || $3::jsonb WHERE layer_id = $1", ids["layer"],
+                           [west, south, east, north], json.dumps({"cog_key": ids["key"]}))
     finally:
         await conn.close()
     return f"/api/layer/{ids['layer']}/cards"
@@ -94,7 +102,7 @@ async def test_the_list_reads_the_soil_and_the_water_of_its_place_once_and_then_
     for _ in range(2):
         assert await _said(client, cards) == {
             "soil": "The soil here is probably acid: pH about 5.3. A first estimate.",
-            "water": "About 1.2 mm a day over the last six weeks, seen from the satellite."}
+            "water": WATER_SAID}
     assert sources["asked"] == ["soil", "water"]
 
 
@@ -113,8 +121,8 @@ async def test_a_figure_that_could_not_be_read_is_in_the_list_once_its_answer_wa
     assert sources["asked"] == ["soil", "water"]
     sources["water"] = 1.23
     answer = (await client.get(f"{cards}/water")).json()
-    assert "about 1.2 mm of water a day" in answer["what"]
-    assert (await _said(client, cards))["water"] == "About 1.2 mm a day over the last six weeks, seen from the satellite."
+    assert "about 1.2 litres of water a day on each square metre" in answer["what"]
+    assert (await _said(client, cards))["water"] == WATER_SAID
     assert sources["asked"] == ["soil", "water", "water"]
 
 
@@ -184,6 +192,48 @@ async def test_a_close_look_is_taken_when_a_person_asks_and_answers_one_of_the_q
 
 
 @pytest.mark.anyio
+async def test_there_is_no_close_look_at_a_photo_that_is_no_plain_picture(client, photo, sources, monkeypatch):  # noqa: F811
+    """The model is shown the photo's red, green and blue as they are; values of sixteen bits are no picture."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.delenv("CLOSE_LOOK", raising=False)
+    ids = await photo(prepared=False)
+    cards = await _green_photo(ids, "uint16")
+    _as(ids["owner"])
+    assert set(await _said(client, cards)) == {"soil", "water"}
+    assert await _close_look_card(client, cards) is None
+
+
+@pytest.mark.anyio
+async def test_a_close_look_that_gave_no_answer_says_so_and_can_be_asked_for_again(client, photo, sources, monkeypatch):  # noqa: F811
+    ids = await photo(prepared=False)
+    cards = await _green_photo(ids)
+    here, looked = f"/api/layer/{ids['layer']}/close-look", []
+
+    async def look_at_raster(*args, **kwargs):
+        looked.append(1)
+        raise RuntimeError("the model did not answer")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.delenv("CLOSE_LOOK", raising=False)
+    monkeypatch.setattr(close_look, "look_at_raster", look_at_raster)
+    _as(ids["owner"])
+    for times in (1, 2):
+        assert (await client.post(here)).status_code == 200
+        for _ in range(200):
+            if (card := await _close_look_card(client, cards))["status"] != "working" and len(looked) == times:
+                break
+            await asyncio.sleep(0.02)
+        assert (card["preview"], card["must_ask"]) == ("The close look did not work this time.", True)
+        answer = (await client.get(f"{cards}/close_look")).json()
+        assert (answer["what"], answer["look"]["state"]) == ("The close look did not work this time.", "failed")
+    # with the day's money spent it says that before anyone asks, and asking starts nothing
+    monkeypatch.setenv("CLOSE_LOOK_DAILY_USD", "0")
+    assert (await _close_look_card(client, cards))["preview"] == "Ingabe has taken all the close looks it can for today."
+    assert (await client.post(here)).json() == {"state": "spent"}
+    assert len(looked) == 2
+
+
+@pytest.mark.anyio
 async def test_the_other_questions_are_there_when_the_close_look_cannot_be_read(client, photo, sources):  # noqa: F811
     ids = await photo(prepared=False)
     cards = await _green_photo(ids)
@@ -195,3 +245,27 @@ async def test_the_other_questions_are_there_when_the_close_look_cannot_be_read(
         assert set(await _said(client, cards)) == {"soil", "water"}
     finally:
         s3.delete_object(Bucket=bucket, Key=key)
+
+
+@pytest.mark.anyio
+async def test_the_zones_file_is_the_zones_of_this_photo_without_the_colour_key_of_the_map(client, photo, sources, monkeypatch):  # noqa: F811
+    ids = await photo(prepared=False)
+    zones = (await _green_photo(ids)).replace("/cards", "/zones.geojson")
+    _as(ids["owner"])
+    none = await client.get(zones)
+    assert none.status_code == 409 and none.json()["detail"] == "This photo has no field zones yet"
+
+    square = {"type": "Polygon", "coordinates": [[[30.1241, -1.9449], [30.1242, -1.9449], [30.1242, -1.9448], [30.1241, -1.9449]]]}
+    kept = {"geojson": {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "geometry": square, "properties": {"field": "Field 1", "zone": "low", "group": "least_green"}}]}}
+    whole = photo_context.load
+
+    async def with_zones(*args, **kwargs):
+        context = await whole(*args, **kwargs)
+        return dataclasses.replace(context, here=dataclasses.replace(context.here, zones=kept))
+
+    monkeypatch.setattr(photo_context, "load", with_zones)
+    got = await client.get(zones)
+    assert got.status_code == 200, got.text
+    assert got.json()["features"] == [{"type": "Feature", "geometry": square, "properties": {"field": "Field 1", "zone": "low"}}]
+    assert got.headers["content-disposition"].endswith('_zones.geojson"') and got.headers["cache-control"] == "private, no-store"

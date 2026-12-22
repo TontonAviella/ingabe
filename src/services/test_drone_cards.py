@@ -620,7 +620,7 @@ def test_without_records_the_soil_and_history_cards_offer_to_read_a_document(pho
     monkeypatch.setattr(isdasoil_service, "query_soil_point", lambda *a, **k: {"status": "error", "error": "offline"})
     for card in ("soil", "history"):
         answer = drone_cards.answer_card(card, _analysis(photo), drone_cards.Here())
-        assert answer["upload"]["accept"].startswith(".pdf")
+        assert answer["upload"]["accept"].startswith(".pdf") and answer["upload"]["takes"] == "PDF, photo or spreadsheet"
 
 
 def test_soil_and_history_only_promise_a_test_or_harvests_once_documents_are_added(photo):
@@ -1346,6 +1346,13 @@ def test_the_satellite_card_breaks_the_land_into_shares_and_says_which_part_is_m
     assert [(f["label"], f["value"]) for f in answer["facts"]] == [
         ("Green with plants", "69%"), ("Thin plants", "30%"), ("Bare soil", "1%"), ("Plants seen", "19 Nov"),
         ("Soil moisture", "69% for 1-10 Nov"), ("Over the past year", "40% to 75%")]
+    # clouds hid the rest: what it says is of what was seen
+    hidden = seen.plants.seen.copy()
+    hidden[15:] = -1
+    part = sv.Plants(seen.plants.grid, np.full_like(ndvi, 0.55), hidden, seen.plants.hazy, None, 3)
+    partly = drone_cards.answer_card("satellite", analysis, drone_cards.Here(photos=1, satellite=dataclasses.replace(seen, plants=part)))
+    assert partly["what"].startswith("All of the land the satellite saw is green with crops or other plants. The soil")
+    assert partly["preview"].startswith("100% of the land the satellite saw is green with plants")
     # thin all over: no share is called green
     dry = sv.Plants(seen.plants.grid, np.full_like(ndvi, 0.2), seen.plants.seen, seen.plants.hazy, None, 3)
     here = drone_cards.Here(photos=1, satellite=dataclasses.replace(seen, plants=dry))
@@ -1597,14 +1604,19 @@ def test_a_close_look_that_found_nothing_to_check_says_so(photo):
 @pytest.mark.parametrize("state, status, preview", [
     ("none", drone_cards.PARTLY, "Claude, an AI model, can look for it when someone asks."),
     ("working", drone_cards.WORKING, "Claude is looking at this photo. It takes a few minutes."),
+    ("failed", drone_cards.PARTLY, "The close look did not work this time."),
+    ("spent", drone_cards.PARTLY, "Ingabe has taken all the close looks it can for today."),
 ])
-def test_a_close_look_nobody_asked_for_waits_for_a_person_to_ask(photo, state, status, preview):
+def test_a_close_look_without_an_answer_says_how_it_stands_and_waits_for_a_person_to_ask(photo, state, status, preview):
     """It sends pictures of the land to a model outside Ingabe: only a person starts it (Roger, 2026-12-16). The card says
-    so to the browser, which leaves it out for someone who may only look at the map and could not ask."""
+    so to the browser, which leaves it out for someone who may only look at the map and could not ask. One that was asked
+    for and gave no answer said "Nobody has asked for this yet"."""
     analysis, here = _analysis(photo), drone_cards.Here(look=_look(state))
     card = _listed(drone_cards.build_deck(analysis, here))["close_look"]
-    assert (card["status"], card["preview"], card["must_ask"]) == (status, preview, state == "none")
+    assert (card["status"], card["preview"], card["must_ask"]) == (status, preview, state != "working")
     answer = drone_cards.answer_card("close_look", analysis, here)
+    assert ("Nobody has asked for this yet" in answer["what"]) == (state == "none")
+    assert state not in ("failed", "spent") or answer["what"].startswith(preview)
     assert answer["look"] == {"state": state, "href": "/api/layer/Ltest/close-look", "checks": [], "places": []}
     assert answer["ask_sage"] == []
 

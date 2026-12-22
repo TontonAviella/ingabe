@@ -48,14 +48,14 @@ def same_field(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 
 def outlined(plots: Any) -> bool:
-    """Whether these plots are the fields the reader outlined (else Ingabe's own plots, or the reader's map)."""
+    """Whether these plots are the fields a person outlined, alone (else the plots Ingabe found, with theirs among them)."""
     return plots is not None and plots.source == drone_plots.OUTLINED_FIELDS_NAME
 
 
 def name(number: int, of_outlined: bool, own: Optional[str] = None) -> str:
-    """What a field is called everywhere: the reader's own name with its number ("Maize A · plot 3" from their map,
-    "Block A · field 7" for a field they outlined and named: the number is what they ask Sage by), else "Field 7"
-    for a field they outlined and "Plot 7" for one Ingabe found."""
+    """What a field is called everywhere: the name a person gave it with its number ("Maize A · plot 3", "Block A · field 7"
+    for one they outlined: the number is what they ask Sage by), else "Field 7" for a field a person outlined and "Plot 7"
+    for one Ingabe found."""
     if own:
         return f"{own} · {'field' if of_outlined else 'plot'} {number}"
     return f"{'Field' if of_outlined else 'Plot'} {number}"

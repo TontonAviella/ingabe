@@ -301,7 +301,7 @@ async def start_field_close_look(layer: MapLayer = Depends(edit_layer),
     redis, s3, key = get_async_redis(), await get_async_s3_client(), _cog_key(metadata)
     project_id = await _project_of(layer, session.get_user_id())
     look = await close_look.of_raster(redis, s3, bucket, key, project_id)
-    if look.state == "none":
+    if look.state in ("none", "failed"):
         url = await _cog_url(s3, metadata, _LONG_URL_SECONDS)
         plots = await photo_plots.current_plots(s3, bucket, layer.layer_id, metadata, url)
         said = (field_checks.said_of(await field_checks.of_plots(
@@ -588,7 +588,7 @@ async def download_drone_field_zones(
     session: UserContext = Depends(verify_session_required),
 ) -> Response:
     """The zones inside the photo's fields, for the agronomist: one feature per zone, with an empty rate."""
-    _, here, _ = await _photo(layer, session, None)
+    _, here = await _photo(layer, session)
     if here.zones is None or not here.zones["geojson"]["features"]:
         raise HTTPException(409, "This photo has no field zones yet")
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", layer.name or layer.layer_id).strip("_")[:60] + "_zones"

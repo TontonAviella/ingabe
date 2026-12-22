@@ -98,6 +98,12 @@ describe('what the hidden button says about a drone photo', () => {
     expect(waiting.teasers.map((t) => t.id)).toEqual(['b', 'c']); // not 'a': it has no answer yet
   });
 
+  it('does not count what nobody asked for yet as an answer', () => {
+    const waiting = waitingOnPhoto([card('a', 'ready'), card('close_look', 'partly', { must_ask: true })]);
+    expect(waiting.label).toBe('1 answer ready on this photo');
+    expect(waiting.teasers.map((t) => t.id)).toEqual(['a']);
+  });
+
   it('puts new answers first', () => {
     const waiting = waitingOnPhoto([card('a', 'ready'), card('b', 'ready', { new: true })]);
     expect(waiting.label).toBe('1 new answer on this photo');

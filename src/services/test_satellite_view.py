@@ -349,6 +349,9 @@ def test_ground_no_pass_saw_is_said_and_not_counted_in_the_shares():
     assert facts["sentences"][0] == ("The satellite (Sentinel-2) saw 80% of this photo clearly, and did not see the rest in the "
                                      "last 180 days.")
     assert facts["classes"][2]["share"] == 1.0  # of the squares that were seen
+    # and the sentences say so: "all of this land" was said of a photo half under cloud
+    assert facts["parts"]["green"] == "All of the land the satellite saw is green with crops or other plants."
+    assert facts["short"].startswith("All of the land the satellite saw is green")
     drawn = sv.plants_hexagons(plants, BOX)["geojson"]["features"]
     assert drawn and all(f["properties"]["ndvi"] == 0.5 for f in drawn)  # no hexagon is drawn from ground no pass saw
 
@@ -1107,6 +1110,7 @@ def test_the_one_line_forms_say_the_sentences_own_numbers_and_care_keeps_the_cau
     # ground no pass saw is a caution too, said first
     patchy = sv.plants_facts(_plants(ndvi, [[4, 4, -1], [4, 4, -1]]), TODAY)
     assert patchy["care"] == [patchy["parts"]["covered"]] and patchy["care"][0].startswith("The satellite (Sentinel-2) saw 67% of this photo")
+    assert patchy["short"].startswith("75% of the land the satellite saw is green with crops or other plants and 25% has thin plants.")
     assert sv.plants_facts(_plants(ndvi, [[4] * 3] * 2), TODAY)["care"] == []  # all seen, one day, no haze: nothing to add
     soil = sv.soil_facts(_soil(), TODAY)
     assert soil["short"] == "68% for 1-10 Nov, from 62% to 76% across the photo; close to its wettest of the past year."

@@ -1242,27 +1242,32 @@ YEAR_PLACE_WORDS = {"low": "close to its driest of the past year",
                     "high": "close to its wettest of the past year"}
 
 
-def _land_said(green: float, thin: float, bare: float) -> tuple[str, str]:
+# What the shares are of: the second when clouds hid a part of the photo from every pass.
+THIS_LAND, LAND_SEEN = "this land", "the land the satellite saw"
+
+
+def _land_said(land: str, green: float, thin: float, bare: float) -> tuple[str, str]:
     """The land by how green it is: (one or two sentences to read, every share in one sentence)."""
     if green >= 0.995:
-        every = "All of this land is green with crops or other plants."
+        every = f"All of {land} is green with crops or other plants."
         return every, every
     rest = " or ".join([*(["the plants are thin"] if thin else []), *(["the soil is bare"] if bare else [])])
-    read = (f"{_percent(green)} of this land is green with crops or other plants. On the rest {rest}." if green
-            else f"None of this land is green with crops or other plants: {rest}.")
+    read = (f"{_percent(green)} of {land} is green with crops or other plants. On the rest {rest}." if green
+            else f"None of {land} is green with crops or other plants: {rest}.")
     shares = [f"{_percent(share)} {what}" for share, what in (
         (green, "is green with crops or other plants"), (thin, "has thin plants"), (bare, "is bare soil")) if share]
     share, _, what = shares[0].partition(" ")
-    return read, _list([f"{share} of this land {what}", *shares[1:]]) + "."
+    return read, _list([f"{share} of {land} {what}", *shares[1:]]) + "."
 
 
 def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     """The plants picture in numbers and sentences: {"sentences", "parts", "care", "direction", "median", "classes",
-    "green", "thin", "bare", "seen_said", "days"}. "seen_said" is the day it was seen ("19 Nov") or, over several days, each
-    day's share, largest first ("66% on 19 Nov"). "parts" names each sentence ("covered", "seen", "older", "newer", "haze",
-    "green", "change", "number"; only those said), so a surface with little room can say some of them in the same words. They
-    are words anyone can read; "number" is the one that holds the index (NDVI). "care" is the sentences among them a
-    reader must not miss even in a short answer: ground no pass saw, a look weeks older or newer than the main one, haze.
+    "land", "green", "thin", "bare", "seen_said", "days"}. "land" is what the shares are of, "seen_said" the day it was seen
+    ("19 Nov") or, over several days, each day's share, largest first ("66% on 19 Nov"). "parts" names each sentence
+    ("covered", "seen", "older", "newer", "haze", "green", "change", "number"; only those said), so a surface with little
+    room can say some of them in the same words. They are words anyone can read; "number" is the one that holds the index
+    (NDVI). "care" is the sentences among them a reader must not miss even in a short answer: ground no pass saw, a look
+    weeks older or newer than the main one, haze.
     "short" is every share of the land and "number" as one line, in the same numbers."""
     known = plants.seen > 0
     total = int(known.sum())
@@ -1270,7 +1275,8 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     by_day = sorted(((date.fromordinal(int(d)), int(n) / plants.seen.size) for d, n in zip(days, counts)),
                     key=lambda pair: pair[1], reverse=True)
     parts: dict[str, str] = {}
-    if plants.covered >= 0.999:
+    land = THIS_LAND if plants.covered >= 0.999 else LAND_SEEN
+    if land == THIS_LAND:
         parts["covered"] = "The satellite (Sentinel-2) saw all of this photo clearly."
     else:
         parts["covered"] = (f"The satellite (Sentinel-2) saw {_percent(plants.covered)} of this photo clearly, and did not see "
@@ -1306,7 +1312,7 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
         classes.append({"key": cls.key, "label": ndvi_classes.ground_label(cls), "share": share})
     share_of = {c["key"]: c["share"] for c in classes}
     green = share_of["moderate"] + share_of["dense"]
-    parts["green"], every_share = _land_said(green, share_of["sparse"], share_of["bare"])
+    parts["green"], every_share = _land_said(land, green, share_of["sparse"], share_of["bare"])
     median = middle_ndvi(plants)
     number = f"Greenness (NDVI) is {median:.2f} on a typical square"
     direction = None
@@ -1321,11 +1327,12 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
         number += f"; it {how} since {before}"
     parts["number"] = number + "."
     care = [parts[name] for name in ("older", "newer", "haze") if name in parts]
-    if plants.covered < 0.999:
+    if land == LAND_SEEN:
         care.insert(0, parts["covered"])
     return {"sentences": list(parts.values()), "parts": parts, "short": f"{every_share} {parts['number']}", "care": care,
             "direction": direction, "median": round(median, 2),
-            "classes": classes, "green": green, "thin": share_of["sparse"], "bare": share_of["bare"], "seen_said": shown,
+            "classes": classes, "land": land, "green": green, "thin": share_of["sparse"], "bare": share_of["bare"],
+            "seen_said": shown,
             "days": [{"day": day.isoformat(), "share": round(share, 3)} for day, share in by_day]}
 
 
