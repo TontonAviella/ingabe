@@ -1,4 +1,4 @@
-import posthog from 'posthog-js';
+import posthog, { type CaptureResult } from 'posthog-js';
 
 type AnalyticsValue = string | number | boolean | null | undefined;
 type AnalyticsProperties = Record<string, AnalyticsValue>;
@@ -19,6 +19,19 @@ const getErrorMessage = (error: unknown): string => {
   return '';
 };
 
+/** A link's address can be a name too (mailto:…, a document's file), and the library sends it whatever else is masked. */
+const withoutAddresses = (event: CaptureResult | null): CaptureResult | null => {
+  if (!event) return event;
+  const { properties } = event;
+  delete properties.$external_click_url;
+  for (const element of properties.$elements ?? []) delete element.attr__href;
+  // the same as one text: a:attr__href="mailto:…"href="mailto:…"nth-child="1"…, with \" for a quote inside
+  if (properties.$elements_chain) {
+    properties.$elements_chain = properties.$elements_chain.replace(/(attr__)?href="(\\.|[^"\\])*"/g, '');
+  }
+  return event;
+};
+
 export const initAnalytics = () => {
   const posthogKey = import.meta.env.VITE_POSTHOG_KEY;
   if (!posthogKey) return;
@@ -37,6 +50,12 @@ export const initAnalytics = () => {
     autocapture: true,
     capture_pageview: true,
     capture_pageleave: true,
+    // Names people gave (a farm, a plot, a layer, a person) stay here. Most of them stand on buttons or in their labels, so no
+    // word and no attribute of what is pressed is sent, only its kind and its place on the page. To tell a button by name
+    // in the statistics, give it one of ours: data-ph-capture-attribute-button="fields".
+    mask_all_text: true,
+    mask_all_element_attributes: true,
+    before_send: withoutAddresses,
     property_denylist: ['title'], // the page's title, which on a map is the farm's name
     persistence: 'localStorage+cookie',
     disable_external_dependency_loading: true,

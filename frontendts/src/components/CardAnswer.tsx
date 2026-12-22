@@ -106,6 +106,7 @@ export function CardButton({
     <button
       type="button"
       data-answer={card}
+      data-ph-capture-attribute-button={card}
       onClick={onClick}
       className="w-full text-left flex flex-col gap-1.5 rounded-[18px] bg-raised border border-line px-4 py-3.5 hover:border-caramel/50 focus-visible:outline-2 focus-visible:outline-caramel transition-colors cursor-pointer"
     >

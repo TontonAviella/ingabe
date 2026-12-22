@@ -532,6 +532,7 @@ function CantTell({
                 key={card.id}
                 type="button"
                 data-answer={card.id}
+                data-ph-capture-attribute-button={card.id}
                 onClick={() => onOpen(card.id)}
                 className="min-h-11 cursor-pointer text-left text-[13px] leading-snug sm:min-h-9 text-fg-muted hover:text-fg"
               >
@@ -551,6 +552,7 @@ function Question({ card, onOpen }: { card: DroneCard; onOpen: (id: string) => v
     <button
       type="button"
       data-answer={card.id}
+      data-ph-capture-attribute-button={card.id}
       onClick={() => onOpen(card.id)}
       className="flex w-full cursor-pointer items-center gap-3 border-b border-line py-3 pr-1 text-left last:border-b-0 hover:bg-white/[0.04]"
     >
