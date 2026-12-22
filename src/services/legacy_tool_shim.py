@@ -897,8 +897,8 @@ def _build_insurance_briefing(data: Dict[str, Any], fired: list) -> str:
     season = data.get("season", "?")
     phase = data.get("growth_phase", "?")
     dap = data.get("days_after_planting", "?")
-    status_ = data.get("overall_status", "?")
-    confidence = data.get("confidence_score", "?")
+    status_ = "not rated" if not data.get("triggers_total") else (
+        f"{data.get('overall_status', '?')} (confidence {data.get('confidence_score', '?')}/100)")
     rain = data.get("season_rainfall_mm", "?")
     spi = data.get("spi")
 
@@ -974,7 +974,7 @@ def _build_insurance_briefing(data: Dict[str, Any], fired: list) -> str:
         fired_str = "TRIGGERED ALERTS: " + "; ".join(parts)
 
     briefing_parts = [
-        f"Location: {loc}, Season {season}, currently in {phase} (day {dap}). Overall status: {status_} (confidence {confidence}/100).",
+        f"Location: {loc}, Season {season}, currently in {phase} (day {dap}). Overall status: {status_}.",
         f"{season_rainfall_sentence(data.get('season_rainfall_mm'))} {spi_str}.",
     ]
     if ndvi_str:
@@ -1055,8 +1055,8 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                     for t in fired
                 )
             result["triggers_total"] = (
-                f"{data.get('triggers_activated', 0)} of "
-                f"{data.get('triggers_total', 0)} thresholds crossed"
+                f"{data.get('triggers_activated', 0)} of {data['triggers_total']} thresholds crossed"
+                if data.get("triggers_total") else "no limit was checked"
             )
             result["recommendation"] = data.get("recommendation", "")
             result["sources"] = data.get("sources", [])
@@ -1065,8 +1065,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
             # Forecast narrative (multi-model consensus on payout risk).
             fo = data.get("forecast_outlook")
             if fo:
-                fo_risk = fo.get("rainfall_trigger_risk", "?")
-                fo_prob = round(fo.get("rainfall_trigger_probability", 0) * 100)
+                fo_risk = fo.get("rainfall_trigger_risk")
                 fo_total = fo.get("projected_season_total_mm", "?")
                 fo_thresh = fo.get("rainfall_trigger_threshold_mm", "?")
                 fo_models = ", ".join(fo.get("models_used", []))
@@ -1082,10 +1081,13 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                     f"will end with about {fo_total}mm total rainfall "
                     f"(range {fo.get('projected_season_p10_mm', '?')}-"
                     f"{fo.get('projected_season_p90_mm', '?')}mm). "
-                    f"The insurance payout threshold is {fo_thresh}mm — "
-                    f"risk of triggering a payout is {fo_risk} ({fo_prob}% probability). "
-                    f"{agreement_str}"
                 )
+                if fo_risk is not None:  # None: no limit for this crop and season to hold the rain against
+                    result["forecast"] += (
+                        f"The insurance payout threshold is {fo_thresh}mm — risk of triggering a payout is "
+                        f"{fo_risk} ({round(fo['rainfall_trigger_probability'] * 100)}% probability). "
+                    )
+                result["forecast"] += agreement_str
 
             del result["data"]
             result["instruction"] = (
@@ -1094,6 +1096,11 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                 "with its number and what area it covers (the 'situation' field pairs SPI, NDVI and ET with plain "
                 "words), the forecast as one of the points if present, and a last 'Sources:' line."
             )
+            if not data.get("triggers_total"):
+                result["instruction"] += (
+                    " No drought limit was checked: say so in one of the points, with the reason in 'recommendation',"
+                    " and never that none was crossed."
+                )
             if result.get("coverage"):
                 # Tried in Sage on 2026-10-07: with only the note in the result, the answer never said NDVI was missing.
                 result["instruction"] += (
@@ -1138,9 +1145,8 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                     summary=(
                         f"{data.get('overall_status', 'UNKNOWN')}: "
                         f"{data.get('crop', '')} in {data.get('location', '')} "
-                        f"Season {data.get('season', '')} — "
-                        f"confidence {data.get('confidence_score', 0)}/100, "
-                        f"{data.get('triggers_activated', 0)}/{data.get('triggers_total', 0)} triggers"
+                        f"Season {data.get('season', '')} — {result['triggers_total']}"
+                        + ("" if data.get("confidence_score") is None else f", confidence {data['confidence_score']}/100")
                     ),
                     source="insurance_engine",
                     detail=_json.dumps(data, default=str),

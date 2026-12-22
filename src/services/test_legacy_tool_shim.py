@@ -333,6 +333,36 @@ async def test_insurance_report_tells_sage_which_sources_did_not_arrive_in_time(
 
 
 @pytest.mark.asyncio
+async def test_sage_hears_that_no_drought_limit_was_checked_and_why(monkeypatch):
+    """Without a crop there is no limit to check. Sage got "0 of 0 thresholds crossed", "confidence 50/100",
+    "Payout conditions likely met" and a payout risk against 100 mm, which is no crop's limit (found 2026-12-22)."""
+    from src.services import insurance_engine
+
+    why = insurance_engine._nothing_checked("", "A", [], [])
+    outlook = {"projected_season_total_mm": 310.0, "projected_season_p10_mm": 250.0, "projected_season_p90_mm": 380.0,
+               "rainfall_trigger_threshold_mm": None, "rainfall_trigger_probability": None, "rainfall_trigger_risk": None,
+               "models_used": ["ECMWF"], "model_agreement": "HIGH"}
+    monkeypatch.setattr(insurance_engine, "compute_insurance_intelligence", AsyncMock(return_value={
+        "status": "ok", "report": "...", "geometry": None, "slug": "insurance-huye-A-20261222",
+        "data": {"location": "Huye", "season": "A", "crop": "", "triggers": [], "triggers_activated": 0, "triggers_total": 0,
+                 "confidence_score": None, "overall_status": "UNKNOWN", "recommendation": why, "season_rainfall_mm": 210.0,
+                 "forecast_outlook": outlook}}))
+    brain = MagicMock(put_page=AsyncMock(), add_timeline_entry=AsyncMock())
+    monkeypatch.setattr("src.dependencies.brain_dep.get_brain_service", lambda: brain)
+
+    result = await execute_legacy_tool("get_insurance_intelligence", _make_ctx({"district": "Huye"}))
+
+    assert result["recommendation"] == why and result["triggers_total"] == "no limit was checked"
+    assert "about 310.0mm" in result["forecast"]
+    assert "never that none was crossed" in result["instruction"]
+    told = json.dumps({k: v for k, v in result.items() if k != "instruction"}).lower()
+    kept = brain.add_timeline_entry.await_args.args[2].summary.lower()
+    for word in ("payout", "crossed", "/100", "none", "0/0"):
+        assert word not in told and word not in kept, word
+    assert "no limit was checked" in kept
+
+
+@pytest.mark.asyncio
 async def test_agri_indices_layer_leaves_out_a_district_too_cloudy_to_tell(monkeypatch):
     """An unknown NDVI was written into the layer as 0, which the map colours as bare ground."""
     from contextlib import asynccontextmanager

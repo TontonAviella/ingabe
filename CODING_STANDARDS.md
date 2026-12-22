@@ -196,6 +196,11 @@ lines; promote a lesson that recurs into the sections above.
 - **2026-12-22** GitHub's type check could not fail for ten months: before each check it wrote its list of known errors from the
   very code it was about to check. Rule: a gate compares with something the change did not write, and before it is trusted it is seen
   to fail on a planted fault. Gate: `scripts/check_types.py`, `tests/test_check_types.py`.
+- **2026-12-22** An insurance report that had checked no limit recommended starting a claim: the function gave its last sentence to every status
+  it did not know. Rule: the last branch names its case and anything else raises; what was not checked is said to be so, never given a number
+  (it rated itself 50 of 100). When the limits could not be read, six stand-ins that belong to no crop took their place and could say
+  "payout likely" as well (found in review, before merging): a failed read is said to have failed; no invented value steps in. Gate:
+  `test_insurance_engine.py` (`TestNothingChecked`, `TestLoadTriggers`).
 - **2026-12-22** The insurance rating could say 100 of 100 on 31 days of rain: a nightly job deleted the rest, a deleted day counted as dry, a part
   that failed was left out and the others weighed more, and text dates made every season's rating fail behind a debug log. Rule: a score needs
   all its parts and says what is missing; a missing part never raises it. Gate: `test_weather_accuracy.py`, `test_daily_weather_ingest.py`.
