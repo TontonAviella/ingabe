@@ -179,6 +179,16 @@ def place_name(units: dict[str, list[dict[str, Any]]]) -> Optional[str]:
     return ", ".join(parts) or None
 
 
+async def place_at(conn: Any, lat: float, lon: float) -> Optional[str]:
+    """place_name of the point's resolution-9 hexagon, or None where no admin unit is known (outside Rwanda, or
+    the index not built)."""
+    try:
+        return place_name((await admin_units_for_hexagon(conn, h3.latlng_to_cell(lat, lon, 9)))["units"])
+    except Exception:  # noqa: BLE001 - outside Rwanda or index not built: the caller says where it is another way
+        logger.info("no admin names near %.2f, %.2f", lat, lon, exc_info=True)  # to ~1 km: it can be a client's field
+        return None
+
+
 # ---------------------------------------------------------------------------
 # The message, per reader
 # ---------------------------------------------------------------------------
@@ -319,13 +329,8 @@ async def look_at_layer(conn: Any, layer: dict[str, Any], cog_url: str) -> Optio
         if bands.kind == photo_bands.UNKNOWN:
             logger.info("first look: layer %s does not say which band is which; nothing measured", layer["layer_id"])
         return None
-    place = None
-    if bounds:
-        try:
-            cell = h3.latlng_to_cell(lat, (bounds[0] + bounds[2]) / 2, 9)
-            place = place_name((await admin_units_for_hexagon(conn, cell))["units"])
-        except Exception:  # noqa: BLE001 - outside Rwanda or index not built: the message just says "your area"
-            logger.info("first look: no admin names for layer %s", layer["layer_id"], exc_info=True)
+    # Outside Rwanda, or without the index, the message just says "your area".
+    place = await place_at(conn, lat, (bounds[0] + bounds[2]) / 2) if bounds else None
     area_ha = round(_bbox_area_ha(bounds) * greenness.valid_pct / 100, 1) if bounds else None
     return FirstLook(layer_name=layer["name"], place=place, area_ha=area_ha,
                      resolution_cm=resolution_cm, green=greenness, bands=bands, health=health, warm_light=warm)

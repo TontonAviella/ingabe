@@ -1,0 +1,8 @@
+A photo taken on the ground at a farm in Uganda (no date recorded).
+Say what the photo shows. Name the crops you see, where in the photo, and their growth stage. Crops here often grow
+mixed; when a plant cannot be named with high confidence, write "a plant not named yet" as the crop and say what its
+leaves look like. Describe each sign of a problem on the plants (spots, pustules, lesions, holes, yellowing, wilting,
+insects, eggs, webs, mould): where it is, and its most likely cause by name (a disease, a pest, a nutrient shortage,
+drought, too much water), or "cannot tell" when the signs do not point to one cause. Leave the problems empty when the
+plants look healthy. Say whether you see weeds, and damage from flood, hail, drought, animals or people. In "check",
+list what a person should look at on the ground. Do not count plants. Answer only from what you can see. When something cannot be seen or judged in this photo, put it in cannot_tell with what photo would show it; never guess to fill a field.

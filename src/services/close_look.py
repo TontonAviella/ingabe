@@ -6,7 +6,10 @@ On a tower photo: the owner's eight worries from the whole photo (each "can see:
 what would answer it), then up to MAX_REGIONS close-ups it asks for at the photo's full resolution (rust, bolts,
 cables, connectors, nests, the light), then the boxes the trained models suggested, MAX_CHECKS at most, shown zoomed
 and numbered: what each one really is, and any damage seen. On an orthomosaic: the whole field once, then SQUARES
-squares of SQUARE_M metres spread over it at full detail (crops, stage, bare soil, weeds, stress, anything odd).
+squares of SQUARE_M metres spread over it at full detail (crops, stage, bare soil, weeds, stress, anything odd). On
+a photo taken on the ground (a phone photo of a farm; switch GROUND_LOOK, off by default): the whole photo once
+(crops and their stage, each sign of trouble with its likely cause, weeds, damage); people are shown the crops, the
+signs, and the one cause Claude is surest of (likely_cause says how often that was right).
 
 Tried 2026-10-14 on 3 Louisville tower photos and 20 squares of Cyampirita and Kabarama (Opus 5.5, $1.82), judged by
 eye, not measured: it said plainly what was out of frame, flagged slack cables, open pipe ends and possible nest
@@ -186,6 +189,13 @@ FIELD_SCHEMA = _obj({
 SQUARE_SCHEMA = _obj({
     "crops": {"type": "array", "items": _obj({"crop": _S, "where": _S, "stage": _S, "confidence": _CONF})},
     "bare_or_gaps": _S, "weeds": _S, "stress_or_disease": _S, "odd": _S, "cannot_tell": {"type": "array", "items": _S}})
+GROUND_SCHEMA = _obj({
+    "what_is_shown": _S,
+    "crops": {"type": "array", "items": _obj({"crop": _S, "where": _S, "stage": _S, "confidence": _CONF})},
+    "problems": {"type": "array", "items": _obj({"sign": _S, "where": _S, "likely_cause": _S, "confidence": _CONF})},
+    "weeds": _S, "damage": _S,
+    "cannot_tell": {"type": "array", "items": _S},
+    "check": {"type": "array", "items": _S}})
 
 
 # --------------------------------------------------------------------------- tower photos
@@ -551,13 +561,18 @@ async def of_raster(redis: Any, s3: Any, bucket: str, cog_key: str, project_id: 
     for owner in whose:
         if (result := await load_raster(s3, bucket, cog_key, owner)) is not None:
             return FieldLook("ready", result, owner)
+    return FieldLook(await _without_a_look(redis, names, being_taken))
+
+
+async def _without_a_look(redis: Any, names: Sequence[str], being_taken: bool) -> str:
+    """How things stand while there is no look to read (FieldLook.state); `names`: the runs that would give one."""
     if being_taken:
-        return FieldLook("working")
+        return "working"
     if not enabled():
-        return FieldLook("off")
+        return "off"
     if await spent_today(redis) >= daily_usd():
-        return FieldLook("spent")
-    return FieldLook("failed" if any([await unanswered(redis, name) for name in names]) else "none")
+        return "spent"
+    return "failed" if any([await unanswered(redis, name) for name in names]) else "none"
 
 
 def ground_of(square: dict[str, Any]) -> dict[str, Any]:
@@ -585,24 +600,165 @@ def could_not_tell(result: dict[str, Any]) -> list[str]:
     return [thing[0].lower() + thing[1:] if thing[1:2].islower() else thing for thing in said]
 
 
-def seen_in(square: dict[str, Any]) -> list[dict[str, str]]:
-    """What the look saw in one square, a line for each part it said something of. Only a plant named with high confidence is
-    said to look like one; the plants it could not name are counted once, whatever it said of their leaves."""
+_NOT_NAMED = "not named yet"  # in what the model writes for a plant it cannot name, whatever it adds of its leaves
+_HEDGE = re.compile(r"(?i)^(likely|probably|possibly) |,? \(?(most )?likely\)?$")
+
+
+def _plants_said(plants: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
+    """The plants a look named, a line each. Only one named with high confidence is said to look like it; those it could not
+    name are counted once, whatever it said of their leaves."""
     lines, unnamed = [], 0
-    for plant in square["crops"]:
-        if plant["crop"].strip().rstrip(".").lower() == UNNAMED:
+    for plant in plants:
+        if _NOT_NAMED in plant["crop"].lower():
             unnamed += 1
         else:
-            named = re.sub(r"(?i)^(likely|probably|possibly) ", "", plant["crop"].strip())  # the label says so already
+            named = _HEDGE.sub("", plant["crop"].strip())  # the label says so already
             lines.append({"label": "Looks like" if plant["confidence"] == "high" else "Maybe",
                           "text": f"{_sentence(named)} {_sentence(plant['stage'])}".strip()})
     if unnamed:
         other = "other " if lines else ""
         lines.append({"label": "Not known", "text": f"{unnamed} {other}kind{'' if unnamed == 1 else 's'} of plant it could not name."})
-    lines += [{"label": label, "text": _sentence(square[part])}
+    return lines
+
+
+def seen_in(square: dict[str, Any]) -> list[dict[str, str]]:
+    """What the look saw in one square, a line for each part it said something of."""
+    lines = _plants_said(square["crops"]) + [{"label": label, "text": _sentence(square[part])}
               for label, part in (("Bare soil", "bare_or_gaps"), ("Weeds", "weeds"), ("Health", "stress_or_disease"),
                                   ("Also seen", "odd"))]
     return [line for line in lines if line["text"]]
+
+
+# --------------------------------------------------------------------------- photos taken on the ground
+
+GROUND_METHOD = "close-look-ground/v1"  # changes when the question does: looks of another method are not reused
+GROUND_HONEST = ("Answer only from what you can see. When something cannot be seen or judged in this photo, put it "
+                 "in cannot_tell with what photo would show it; never guess to fill a field.")
+
+
+def ground_facts(photo: Any) -> str:
+    """A ground photo's own facts in words, for the question."""
+    return f"taken {photo.taken_at[:16].replace('T', ' ')} local time" if photo.taken_at else "no date recorded"
+
+
+def known_position(lat: float, lon: float) -> bool:
+    """A position worth naming: a possible one, and not 0,0 (what a camera that had no fix can write)."""
+    return -90 <= lat <= 90 and -180 <= lon <= 180 and (lat, lon) != (0, 0)
+
+
+def ground_place(lat: Optional[float], lon: Optional[float], named: Optional[str]) -> str:
+    """Where a ground photo was taken, in words for the question, which leaves our server: the Rwandan cell, sector
+    and district when they are known, else the position to about 1 km (2 decimals), never closer. No position, an
+    impossible one, or 0,0 is an unrecorded place."""
+    if lat is None or lon is None or not known_position(lat, lon):
+        return "an unrecorded place"
+    return f"{named}, Rwanda" if named else f"the area at latitude {lat:.2f}, longitude {lon:.2f}"
+
+
+async def look_at_ground_photo(redis: Any, photo: Image.Image, facts: str, place: str) -> dict[str, Any]:
+    """The close look at a photo taken on the ground: one question about the whole photo, sent at SEND_PX (one paid
+    call, kept by content). What it shows, the crops and their stage, each sign of a problem with its most likely
+    cause, weeds, damage, what it cannot tell and what a person should check. It never counts, a crop it cannot name
+    with confidence stays unnamed, and nothing it says changes a field's crop: a person does that."""
+    answer = await _ask(redis, "ground_photo", f"""A photo taken on the ground at a farm in {place} ({facts}).
+Say what the photo shows. Name the crops you see, where in the photo, and their growth stage. Crops here often grow
+mixed; when a plant cannot be named with high confidence, write "a plant not named yet" as the crop and say what its
+leaves look like. Describe each sign of a problem on the plants (spots, pustules, lesions, holes, yellowing, wilting,
+insects, eggs, webs, mould): where it is, and its most likely cause by name (a disease, a pest, a nutrient shortage,
+drought, too much water), or "cannot tell" when the signs do not point to one cause. Leave the problems empty when the
+plants look healthy. Say whether you see weeds, and damage from flood, hail, drought, animals or people. In "check",
+list what a person should look at on the ground. Do not count plants. {GROUND_HONEST}""",
+                        [await asyncio.to_thread(jpeg, photo)], GROUND_SCHEMA)  # resizing a phone photo: off the loop
+    return {"method": GROUND_METHOD, "place": place, **answer}
+
+
+_NO_CAUSE = re.compile(r"(?i)^\W*(cannot|can't|could not|unclear|unknown|not sure|none|no cause)\b|^\W*$")
+NOT_SURE = "It is not sure what causes the signs it saw."
+
+
+def likely_cause(result: dict[str, Any]) -> Optional[str]:
+    """What Claude thinks makes the plants look as they do, in its own sentence (it names what else it could be): the cause of
+    the sign it is surest of, the first of them when several are alike. None when it was not at least fairly sure of any.
+    Measured 2026-12-22 on 130 expert-labelled phone photos of bean leaves it was not made on (docs/evidence/
+    ground_look_cause_2026_12_22/results.md): right on 64 of the 66 sick leaves where it named one, unsure on 21 of 87, and a
+    cause named on 2 of 43 healthy leaves. Other crops and diseases are not measured."""
+    sure = [sign for sign in result["problems"] if sign["confidence"] != "low" and not _NO_CAUSE.search(sign["likely_cause"])]
+    surest = next((sign for sign in sure if sign["confidence"] == "high"), sure[0] if sure else None)
+    return _sentence(surest["likely_cause"]) if surest else None
+
+
+def ground_note(result: dict[str, Any]) -> dict[str, Any]:
+    """What a person is shown of a ground look: the plants Claude names, what it thinks is wrong with them (likely_cause), weeds
+    and damage ("said"), and the signs it describes, each with where ("signs")."""
+    said = _plants_said(result["crops"])
+    signs = [f"{sign['sign'].strip().rstrip('.')} ({sign['where'].strip().rstrip('.')})" if sign["where"].strip()
+             else _sentence(sign["sign"]) for sign in result["problems"] if sign["sign"].strip()]
+    if signs:
+        said.append({"label": "Claude thinks", "text": likely_cause(result) or NOT_SURE})
+    said += [{"label": label, "text": _sentence(result[part])} for label, part in (("Weeds", "weeds"), ("Damage", "damage"))]
+    return {"said": [line for line in said if line["text"]], "signs": signs}
+
+
+def ground_enabled() -> bool:
+    """A person may ask Claude to look at a photo taken on the ground: GROUND_LOOK=1/true/yes/on, and close looks on.
+    Off by default."""
+    return os.environ.get("GROUND_LOOK", "0").strip().lower() in {"1", "true", "yes", "on"} and enabled()
+
+
+def ground_key(layer_id: str, sha256: str) -> str:
+    return f"{STORE_PREFIX}/ground/{layer_id}/{sha256}.json"
+
+
+def ground_lock(layer_id: str, sha256: str) -> str:
+    return f"ground:{layer_id}:{sha256}"
+
+
+async def load_ground(s3: Any, bucket: str, layer_id: str, sha256: str) -> Optional[dict[str, Any]]:
+    data = await stored_files.load_json(s3, bucket, ground_key(layer_id, sha256))
+    return data if data is not None and data.get("method") == GROUND_METHOD else None
+
+
+async def of_ground_photo(redis: Any, s3: Any, bucket: str, layer_id: str, sha256: str) -> dict[str, Any]:
+    """The close look at one photo taken on the ground, as its card shows it: {"state": as FieldLook, "note": ground_note or
+    None}."""
+    name = ground_lock(layer_id, sha256)
+    being_taken = await running(redis, name)  # before the look itself: it may end in between
+    if (result := await load_ground(s3, bucket, layer_id, sha256)) is not None:
+        return {"state": "ready", "note": ground_note(result)}
+    return {"state": await _without_a_look(redis, [name], being_taken), "note": None}
+
+
+# Ground looks at once in one app process: each holds a whole decoded phone photo, and the day's cap is checked before
+# each call, so at most this many calls pass it together.
+GROUND_AT_ONCE = 2
+_ground_work = asyncio.Semaphore(GROUND_AT_ONCE)
+GROUND_WAIT_S = 300  # a look waits this long for its turn, and then says that it gave no answer
+GROUND_LOOK_S = 240  # and takes this long at most
+
+
+async def ensure_ground_photo(redis: Any, s3: Any, bucket: str, layer_id: str, sha256: str,
+                              read_picture: Any, facts: str, read_place: Any) -> bool:
+    """Look at one photo taken on the ground, in the background, unless its look is kept (or one runs). Only a
+    person asking for this photo starts it: the photo goes to Claude. `read_picture` and `read_place` (where it was
+    taken, in words: a database read) are async functions, called only when the look runs. True while one runs."""
+    if not ground_enabled() or await load_ground(s3, bucket, layer_id, sha256) is not None:
+        return False
+
+    async def look() -> dict[str, Any]:
+        return await look_at_ground_photo(redis, await read_picture(), facts, await read_place())
+
+    async def work() -> None:
+        await asyncio.wait_for(_ground_work.acquire(), GROUND_WAIT_S)
+        try:
+            if await load_ground(s3, bucket, layer_id, sha256) is not None:
+                return  # kept while this one waited for its turn
+            result = await asyncio.wait_for(look(), GROUND_LOOK_S)
+        finally:
+            _ground_work.release()
+        await s3.put_object(Bucket=bucket, Key=ground_key(layer_id, sha256), Body=json.dumps(result).encode(),
+                            ContentType="application/json")
+
+    return await run_once(redis, ground_lock(layer_id, sha256), work)
 
 
 # --------------------------------------------------------------------------- running once, in the background

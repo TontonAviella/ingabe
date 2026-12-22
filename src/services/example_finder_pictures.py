@@ -186,29 +186,39 @@ class InspectionPhoto:
     view: str
 
     async def read(self) -> Picture:
-        prefix = photo_inspections.stored_prefix(self.layer_metadata, self.layer_id)
-        if prefix is None:
-            raise FinderInputError("this layer is not a photo inspection")
-        if not photo_inspections.is_sha256(self.sha256):
-            raise FinderInputError("a photo is named by its SHA-256: 64 lower-case hexadecimal characters")
-        try:
-            key = await photo_inspections.stored_photo_key(self.s3, self.bucket, prefix, self.sha256)
-            if key is None:
-                raise FinderInputError("this inspection has no such photo")
-            response = await self.s3.get_object(Bucket=self.bucket, Key=key)
-            if response["ContentLength"] > MAX_PHOTO_BYTES:
-                raise FinderInputError(f"the photo is {response['ContentLength']:,} bytes; at most "
-                                       f"{MAX_PHOTO_BYTES:,} are read")
-            async with response["Body"] as body:
-                data = await body.read()
-        except FinderInputError:
-            raise
-        except Exception as e:  # storage or network: asking again may work
-            raise PictureReadError(f"the photo could not be read from storage ({type(e).__name__})") from e
-        picture = await Photo(data=data, view=self.view).read()
-        if picture.sha256 != self.sha256:
-            raise PictureReadError("the stored photo is not the one its name says")
-        return picture
+        data = await stored_inspection_photo(self.s3, self.bucket, self.layer_id, self.layer_metadata, self.sha256)
+        view = check_view(self.view)  # the bytes are checked against self.sha256 already: not hashed twice
+        return Picture(pixels=await asyncio.to_thread(decode_photo, data), sha256=self.sha256, view=view)
+
+
+async def stored_inspection_photo(s3: Any, bucket: str, layer_id: str, layer_metadata: dict[str, Any],
+                                  sha256: str) -> bytes:
+    """The bytes of an original photo of a photo inspection: only a photo stored under the prefix recorded on this
+    layer (photo_inspections.stored_prefix checks the prefix is the layer's own), named by its sha256, at most
+    MAX_PHOTO_BYTES, and the photo its name says. FinderInputError for a photo that is not there (asking again will
+    not help), PictureReadError for storage or network (it may)."""
+    prefix = photo_inspections.stored_prefix(layer_metadata, layer_id)
+    if prefix is None:
+        raise FinderInputError("this layer is not a photo inspection")
+    if not photo_inspections.is_sha256(sha256):
+        raise FinderInputError("a photo is named by its SHA-256: 64 lower-case hexadecimal characters")
+    try:
+        key = await photo_inspections.stored_photo_key(s3, bucket, prefix, sha256)
+        if key is None:
+            raise FinderInputError("this inspection has no such photo")
+        response = await s3.get_object(Bucket=bucket, Key=key)
+        if response["ContentLength"] > MAX_PHOTO_BYTES:
+            raise FinderInputError(f"the photo is {response['ContentLength']:,} bytes; at most "
+                                   f"{MAX_PHOTO_BYTES:,} are read")
+        async with response["Body"] as body:
+            data = await body.read()
+    except FinderInputError:
+        raise
+    except Exception as e:  # storage or network: asking again may work
+        raise PictureReadError(f"the photo could not be read from storage ({type(e).__name__})") from e
+    if await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest()) != sha256:  # up to 100 MB: off the loop
+        raise PictureReadError("the stored photo is not the one its name says")
+    return data
 
 
 def _window_raw(url: str, bbox: Box, bbox_crs: Optional[str], max_px: int, env: dict[str, str]) -> tuple[str, Any]:

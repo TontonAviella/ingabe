@@ -9,10 +9,13 @@ export function AskCloseLook({
   working,
   start,
   of,
+  sends = `pictures from ${of}`,
 }: {
   working: boolean;
   start: ReturnType<typeof useStartInspectionCloseLook>;
   of: string;
+  /** What goes to Claude, in words, when it is more than close-ups cut from the photo. */
+  sends?: string;
 }) {
   const mayEdit = useMayEdit();
   if (working || start.isPending)
@@ -32,7 +35,7 @@ export function AskCloseLook({
         Take a close look
       </button>
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
-        Sends pictures from {of} to Claude, an AI model outside Ingabe. It says what a person should check.
+        Sends {sends} to Claude, an AI model outside Ingabe. It says what a person should check.
       </p>
       {start.error && <Trouble>{start.error.message}</Trouble>}
     </div>

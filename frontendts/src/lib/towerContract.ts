@@ -265,3 +265,12 @@ export interface InspectionCloseLooks {
   /** Small enough to be looked at whole; a larger inspection is looked at photo by photo. */
   whole: boolean;
 }
+
+/** GET/POST /api/layer/{layer_id}/photos/{sha256}/close-look: the close look at a photo taken on the ground (a phone
+ * photo of a farm), as the photo's card shows it: the plants Claude names, what it thinks is wrong with them and the
+ * signs it saw, for a person to check (src/services/close_look.py ground_note). */
+export interface GroundCloseLook {
+  /** As CloseLook in hooks/useDroneCards.ts. */
+  state: 'ready' | 'working' | 'none' | 'failed' | 'spent';
+  note: { said: { label: string; text: string }[]; signs: string[] } | null;
+}

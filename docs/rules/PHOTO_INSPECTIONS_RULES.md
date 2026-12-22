@@ -109,3 +109,38 @@ flight_yaw, make, model, orientation, position_error_m, placed_by`.
 - `GET /api/layer/{layer_id}/photos/{sha256}`: view rights on the layer's project (the layer-read dependency
   `get_layer`), `sha256` = 64 lower-case hex characters (else 400), and only a key under the prefix recorded on that
   layer and shaped `<prefix><sha256><photo ext>` is served (another layer's photo is 404). Switch off: 404.
+
+## Claude's close look at a photo taken on the ground
+
+- Switch `GROUND_LOOK` (off by default; `close_look.ground_enabled()`, which also needs close looks on: `CLOSE_LOOK`
+  not `0` and a model key), with `PHOTO_INSPECTIONS`. Off: both routes answer 404.
+- Routes, in `src/routes/drone_card_routes.py` (farm projects only: a Telecom Towers project gets 404):
+  `GET /api/layer/{layer_id}/photos/{sha256}/close-look` (view rights) says how the look stands, in the words of every
+  close look (`FieldLook.state`): `ready` with its note, `working`, `none`, `spent` (the day's money) or `failed` (it was
+  asked for and gave no answer: the card says so and offers it again); `POST` (edit rights) asks for it.
+- Only a photo taken on the ground: no DJI height above take-off and no gimbal pitch (`photo_inspections.on_ground`).
+  A drone still gets 404: its look is the field's. A drone still whose height and gimbal facts were stripped
+  (re-saved, or sent through a messenger) is taken for a photo taken on the ground.
+- Only a person asking, for one photo, sends it: the photo goes to Claude (`CLOSE_LOOK_MODEL`, default
+  `claude-opus-5-5`), never from background work. The photo is read by `example_finder_pictures.stored_inspection_photo`
+  (the layer's own prefix, at most 100 MB, its SHA-256 checked) and sent whole, at most 1,568 px on its long side. A
+  kept look is not asked again. The day's cap (`CLOSE_LOOK_DAILY_USD`, $5) is shared with every close look: once it
+  is spent the state is `spent` and nothing is sent. At most two ground looks run at once in one app process
+  (`close_look.GROUND_AT_ONCE`): each holds a whole decoded photo, and the cap is checked before each call, so at
+  most two calls pass it together. A look waits at most 5 minutes for its turn (`GROUND_WAIT_S`) and takes 4 at most
+  (`GROUND_LOOK_S`); past that it is `failed`. One kept while another waited for its turn is not asked again.
+- The question says where and when, read when the look runs (a database read), not on the tap: the photo's Rwandan
+  cell, sector and district (`drone_first_look.place_at`), else its position to about 1 km (2 decimals, never
+  closer: the question leaves our server); no position, an impossible one, or 0,0 (what a camera without a fix can
+  write) is "an unrecorded place" (`close_look.ground_place`). And its EXIF date, else "no date recorded".
+- Kept by layer and photo at `close_look/v1/ground/<layer_id>/<sha256>.json` (method
+  `close-look-ground/v1`; a look of another method is not shown).
+- Shown (`close_look.ground_note`): the plants Claude names with their stage ("Looks like" with high confidence, "Maybe"
+  with less, "Not known" for what it could not name), what it thinks is wrong with them, weeds, damage, and the signs it
+  describes with where, for a person to check. "Claude thinks" is one sentence, the cause of the sign it is surest of
+  (`close_look.likely_cause`); with low confidence everywhere it says that it is not sure. Measured on 2026-12-22 on 130
+  expert-labelled phone photos of bean leaves: right on 64 of the 66 sick leaves where it named a cause, unsure on 21 of
+  87, and a cause on 2 of 43 healthy leaves (`docs/evidence/ground_look_cause_2026_12_22/results.md`); the first test, of
+  2026-12-19, is in `docs/evidence/ground_look_beans_2026_12_19.md`. Its checks and doubts are kept, not shown. A change of
+  the question, the model or the rule needs the test again, on photos it was not made on. Nothing Claude says
+  changes a field's crop. An answer the model did not finish is never kept (`llm_cache.finished_json`).

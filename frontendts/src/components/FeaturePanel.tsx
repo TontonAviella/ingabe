@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, X, ZoomIn } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
+import { GroundLook } from '@/components/GroundLook';
 import { featureFieldRows, featureReading } from '@/lib/featureFields';
 import { photoRows } from '@/lib/inspectionPhoto';
 
@@ -15,6 +16,7 @@ export function FeaturePanel({
   layerName,
   properties,
   photoUrl,
+  photo,
   among,
   onZoom,
   onClose,
@@ -24,6 +26,8 @@ export function FeaturePanel({
   properties: Record<string, unknown> | null | undefined;
   /** A camera point of a photo inspection shows its photo. */
   photoUrl?: string | null;
+  /** The same photo by its layer and SHA-256: a photo taken on the ground can have Claude's close look under it. */
+  photo?: { layerId: string; sha256: string } | null;
   /** Several photos lay under the tap: which one this is, and the way to the one before or after it. */
   among?: { at: number; count: number; step: (by: 1 | -1) => void };
   onZoom: () => void;
@@ -85,6 +89,7 @@ export function FeaturePanel({
           )}
         </div>
       )}
+      {photoUrl && photo && <GroundLook key={`${photo.layerId}/${photo.sha256}`} layerId={photo.layerId} sha256={photo.sha256} />}
       {reading && (
         <div>
           <div className="flex items-baseline gap-1.5">
