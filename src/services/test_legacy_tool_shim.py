@@ -363,6 +363,28 @@ async def test_sage_hears_that_no_drought_limit_was_checked_and_why(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_sage_hears_which_drought_limits_could_not_be_checked(monkeypatch):
+    """Sage got "SAFE" and "No intervention needed" when 2 of 6 limits had been checked (found 2026-12-22)."""
+    from src.services import insurance_engine
+
+    monkeypatch.setattr(insurance_engine, "compute_insurance_intelligence", AsyncMock(return_value={
+        "status": "ok", "report": "...", "geometry": None, "slug": "insurance-karongi-A-20261222",
+        "data": {"location": "Karongi", "season": "A", "crop": "tea", "triggers": [], "triggers_activated": 0, "triggers_total": 2,
+                 "confidence_score": 33, "overall_status": "PARTLY_CHECKED", "recommendation": "Not checked: total rain",
+                 "limits_not_checked": ["total rain", "soil moisture"]}}))
+    brain = MagicMock(put_page=AsyncMock(), add_timeline_entry=AsyncMock())
+    monkeypatch.setattr("src.dependencies.brain_dep.get_brain_service", lambda: brain)
+
+    result = await execute_legacy_tool("get_insurance_intelligence", _make_ctx({"district": "Karongi", "crop": "tea"}))
+
+    assert result["triggers_total"] == "0 of 2 thresholds crossed, 2 more could not be checked"
+    assert "never that all is well" in result["instruction"]
+    assert "NO LIMIT CROSSED, BUT NOT ALL CHECKED (confidence 33/100)" in result["situation"]
+    assert "NOT ALL CHECKED" in brain.add_timeline_entry.await_args.args[2].summary
+    assert "PARTLY_CHECKED" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
 async def test_agri_indices_layer_leaves_out_a_district_too_cloudy_to_tell(monkeypatch):
     """An unknown NDVI was written into the layer as 0, which the map colours as bare ground."""
     from contextlib import asynccontextmanager

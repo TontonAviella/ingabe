@@ -90,7 +90,7 @@ TOOLS: dict[str, ToolCoverage] = {
 }
 
 
-def _and_list(words: tuple[str, ...]) -> str:
+def and_list(words: tuple[str, ...]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
@@ -106,7 +106,7 @@ def describe(source_key: str, value_covers: str) -> dict[str, Any]:
         note = (f"One value for the whole {value_covers} (about {area:g} km2 on average), "
                 f"from {src.name} measured on {src.measured_every}.")
         if finer:
-            note += f" Every {_and_list(finer)} in the {value_covers} gets this same value."
+            note += f" Every {and_list(finer)} in the {value_covers} gets this same value."
         if src.square_km2 > area:
             shared = round(src.square_km2 / area)
             note += (f" One measurement is larger than a {value_covers}, so about {shared} "

@@ -32,7 +32,7 @@ from src.services import land_surface_temperature
 from src.services.land_surface_temperature import heat_lines
 from src.services import wapor_service
 from src.services.crop_calendar import crop_key
-from src.services.data_coverage import point_sample_note
+from src.services.data_coverage import and_list, point_sample_note
 from src.services.numbers import round_or_none
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,8 @@ class InsuranceReport:
     confidence_score: Optional[int] = None  # None: nothing was checked
     overall_status: str = "UNKNOWN"
     recommendation: str = ""
+    limits_not_checked: list[str] = field(default_factory=list)  # of the limits that apply by now, in plain words
+    limits_note: str = ""  # which were not checked and why; "" when all were, or none (the recommendation says why)
 
     accuracy_components: Optional[dict] = None
 
@@ -209,6 +211,7 @@ class InsuranceReport:
             "confidence_score": self.confidence_score,
             "overall_status": self.overall_status,
             "recommendation": self.recommendation,
+            "limits_not_checked": self.limits_not_checked,
             "accuracy_components": self.accuracy_components,
             "forecast_outlook": self.forecast_outlook,
             "heat": self.heat,
@@ -999,6 +1002,44 @@ def _compute_forecast_outlook(
         "terrain_corrected": terrain_corrected,
     }
 
+# What each limit measures, in words anyone can read.
+_LIMIT_WORDS = {
+    "rainfall_cumulative": "total rain",
+    "spi": "rain compared with usual (SPI)",
+    "dry_spell_days": "the longest dry spell",
+    "ndvi_z_score": "how green the plants are",
+    "et_anomaly": "water used by the plants",
+    "soil_moisture": "soil moisture",
+    "sar_backscatter": "plant cover seen by radar",
+}
+# No VH/VV source yet: the read this used to make got scenes, never the statistics it looked for (2026-10-07).
+_NEVER_MEASURED = frozenset({"sar_backscatter"})
+
+
+def _limit_in_words(trig: dict) -> str:
+    signal: str = trig["signal"]
+    phase: str = trig.get("phase") or "full_season"
+    words = _LIMIT_WORDS.get(signal, signal.replace("_", " "))
+    return words if phase == "full_season" else f"{words} in the {phase.replace('_', ' ')} stage"
+
+
+def _measured(trig: dict, current_values: dict[str, Optional[float]]) -> Optional[float]:
+    """What a limit is held against; None: not measured. Stage-scoped triggers carry their own value."""
+    return trig["value"] if "value" in trig else current_values.get(trig["signal"])
+
+
+def _limits_note(due: list[dict], missing: list[dict]) -> str:
+    """How many of the limits that apply by now were checked, which were not, and why; "" when all were, or none."""
+    if not missing or len(missing) == len(due):
+        return ""
+    groups = (
+        ([_limit_in_words(t) for t in missing if t["signal"] not in _NEVER_MEASURED], "no measurement yet"),
+        ([_limit_in_words(t) for t in missing if t["signal"] in _NEVER_MEASURED], "Ingabe does not measure it"),
+    )
+    named = "; ".join(f"{and_list(tuple(words))} ({why})" for words, why in groups if words)
+    return f"Checked: {len(due) - len(missing)} of the {len(due)} drought limits that apply by now. Not checked: {named}."
+
+
 def _evaluate_triggers(
     trigger_defs: list[dict],
     current_values: dict[str, Optional[float]],
@@ -1007,8 +1048,7 @@ def _evaluate_triggers(
     results = []
     for trig in trigger_defs:
         signal = trig["signal"]
-        # Stage-scoped triggers carry their own value (measured over the stage).
-        value = trig["value"] if "value" in trig else current_values.get(signal)
+        value = _measured(trig, current_values)
         if value is None:
             continue
 
@@ -1046,11 +1086,13 @@ def _evaluate_triggers(
 def _compute_confidence(
     triggers: list[TriggerResult],
     expected_signals: int = 0,
+    awaited: int = 0,
 ) -> tuple[Optional[int], str]:
     """Weighted composite confidence score (0-100) and status label; (None, "UNKNOWN") when nothing was checked.
 
     When expected_signals > len(triggers), confidence is penalized
     proportionally — missing data means lower certainty.
+    ``awaited``: limits that Ingabe can check and could not this time. With one of them open nothing is called SAFE.
     """
     total_weight = sum(t.weight for t in triggers)
     if total_weight == 0:
@@ -1067,7 +1109,7 @@ def _compute_confidence(
     high_weight_activated = any(t.triggered and t.weight >= 0.8 for t in triggers)
 
     if activated == 0:
-        status = "SAFE"
+        status = "PARTLY_CHECKED" if awaited else "SAFE"
     elif activated == 1 and not high_weight_activated:
         status = "WATCH"
     elif activated <= 2:
@@ -1077,11 +1119,22 @@ def _compute_confidence(
 
     return score, status
 
+# Statuses that are not shown by their own name.
+_STATUS_SHOWN = {"UNKNOWN": "NOT RATED", "PARTLY_CHECKED": "NO LIMIT CROSSED, BUT NOT ALL CHECKED"}
+
+
+def status_shown(status: str) -> str:
+    return _STATUS_SHOWN.get(status, status)
+
+
 def _generate_recommendation(
     status: str, phase: str, triggers: list[TriggerResult],
 ) -> str:
     """Generate actionable recommendation based on trigger results."""
     activated = [t for t in triggers if t.triggered]
+
+    if status == "PARTLY_CHECKED":
+        return "No drought limit was crossed, but not all of them could be checked."
 
     if status == "SAFE":
         return f"Conditions in {phase} are progressing normally. No intervention needed."
@@ -1146,7 +1199,7 @@ def _format_farmer(r: InsuranceReport) -> str:
     status_word = {
         "SAFE": "SAFE", "WATCH": "NEEDS WATCHING",
         "WARNING": "AT RISK", "PAYOUT_LIKELY": "INSURANCE MAY PAY",
-    }.get(r.overall_status, "NOT RATED")
+    }.get(r.overall_status, status_shown(r.overall_status))
 
     lines = [
         f"{status_emoji} {r.location_name}: {status_word}.",
@@ -1164,12 +1217,13 @@ def _format_farmer(r: InsuranceReport) -> str:
         lines.append(labels.get(r.drought_diagnostic, r.drought_diagnostic))
 
     activated = [t for t in r.triggers if t.triggered]
-    if r.overall_status == "UNKNOWN":
+    if r.overall_status in ("UNKNOWN", "PARTLY_CHECKED"):
         lines.append(r.recommendation)
-    elif not activated:
-        lines.append("No drought trigger activated.")
     else:
-        lines.append(f"{len(activated)} trigger(s) activated — contact your insurance agent.")
+        lines.append(f"{len(activated)} trigger(s) activated — contact your insurance agent." if activated
+                     else "No drought trigger activated.")
+        if r.limits_note:
+            lines.append(r.limits_note)
 
     if r.forecast_outlook:
         fo = r.forecast_outlook
@@ -1216,7 +1270,7 @@ def _format_insurance(r: InsuranceReport) -> str:
 
     activated = sum(1 for t in r.triggers if t.triggered)
     status_line = f"Status: NOT RATED. {r.recommendation}" if r.overall_status == "UNKNOWN" else (
-        f"Status: {r.overall_status} | "
+        f"Status: {status_shown(r.overall_status)} | "
         f"Triggers: {activated}/{r.triggers_total} activated | "
         f"Confidence: {r.confidence_score}/100"
     )
@@ -1250,7 +1304,7 @@ def _format_insurance(r: InsuranceReport) -> str:
         for t in r.triggers if t.full_season_threshold is not None
     ]
     vs_normal = _season_vs_normal_line(r)
-    sections = [header, status_line, *([vs_normal] if vs_normal else []), "", *table, *prorated, *([""] if table else [])]
+    sections = [header, status_line, *([r.limits_note] if r.limits_note else []), *([vs_normal] if vs_normal else []), "", *table, *prorated, *([""] if table else [])]
 
     if r.forecast_outlook:
         fo = r.forecast_outlook
@@ -1333,8 +1387,8 @@ def _format_agronomist(r: InsuranceReport) -> str:
             lines.append("  Forecast is bias-corrected against CHIRPS/ERA5 observations")
 
     lines.append("")
-    lines.append("STATUS: NOT RATED" if r.overall_status == "UNKNOWN" else
-                 f"STATUS: {r.overall_status} (confidence {r.confidence_score}/100)")
+    lines.append(f"STATUS: {status_shown(r.overall_status)}"
+                 + ("" if r.overall_status == "UNKNOWN" else f" (confidence {r.confidence_score}/100)"))
     lines.append(f"RECOMMENDATION: {r.recommendation}")
 
     return "\n".join(lines)
@@ -2031,9 +2085,7 @@ async def compute_insurance_intelligence(
         "spi": spi,
         "dry_spell_days": None if max_dry_spell is None else float(max_dry_spell),
         "ndvi_z_score": ndvi_z,
-        # No VH/VV source yet: the read this used to make got scenes, never the statistics it looked
-        # for, so it was always None (2026-10-07); a trigger with no value is left out, as before.
-        "sar_backscatter": None,
+        "sar_backscatter": None,  # _NEVER_MEASURED
         "et_anomaly": et_anomaly,
         "soil_moisture": soil_moisture,
     }
@@ -2043,11 +2095,14 @@ async def compute_insurance_intelligence(
         current_values,
     )
     triggers_activated = sum(1 for t in trigger_results if t.triggered)
+    not_checked = [t for t in trigger_defs if _measured(t, current_values) is None]
     confidence_score, overall_status = _compute_confidence(
         trigger_results, expected_signals=len(trigger_defs),
+        awaited=sum(1 for t in not_checked if t["signal"] not in _NEVER_MEASURED),
     )
+    limits_note = _limits_note(trigger_defs, not_checked)
     recommendation = (_nothing_checked(crop, season, limits, trigger_defs) if overall_status == "UNKNOWN"
-                      else _generate_recommendation(overall_status, growth_phase, trigger_results))
+                      else f"{_generate_recommendation(overall_status, growth_phase, trigger_results)} {limits_note}".rstrip())
 
     # Merge with existing accuracy components if available
     accuracy_components = None
@@ -2111,6 +2166,8 @@ async def compute_insurance_intelligence(
         confidence_score=confidence_score,
         overall_status=overall_status,
         recommendation=recommendation,
+        limits_not_checked=[_limit_in_words(t) for t in not_checked],
+        limits_note=limits_note,
         accuracy_components=accuracy_components,
         forecast_outlook=forecast_outlook,
         heat=heat,
