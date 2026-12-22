@@ -53,7 +53,7 @@ from src.dependencies.postgres_connection import (
     PostgresConnectionURIError,
     PostgresConfigurationError,
 )
-from src.dependencies.dag import edit_project, get_project, may_edit
+from src.dependencies.dag import edit_project, get_project, may_edit, own_deleted_project
 from src.services import industry, project_people, workos_auth
 from src.services.map_service import (
     generate_id,
@@ -127,11 +127,12 @@ class UserProjectsResponse(BaseModel):
     other_industries: List[OtherIndustry] = []
 
 
-# The projects a user may list: owned, edited or viewed by $1/$2/$3, and live unless $4 (include deleted).
-_LISTABLE = """(p.owner_uuid = $1 OR $2 = ANY(p.editor_uuids) OR $3 = ANY(p.viewer_uuids))
-    AND ($4 OR p.soft_deleted_at IS NULL)"""
-# ... and in the industry the home shows ($5; NULL: every industry).
-_SHOWN = f"{_LISTABLE}\n    AND ($5::text IS NULL OR p.industry = $5::text)"
+# The projects user $1 may list: the live ones they own, edit or view ...
+_LIVE = "p.soft_deleted_at IS NULL AND (p.owner_uuid = $1 OR $1 = ANY(p.editor_uuids) OR $1 = ANY(p.viewer_uuids))"
+# ... or, under "Recently deleted", those they deleted themselves: only an owner deletes a map, or puts it back.
+_DELETED = "p.soft_deleted_at IS NOT NULL AND p.owner_uuid = $1"
+# The industry the home shows ($2; NULL: every industry).
+_IN_INDUSTRY = "($2::text IS NULL OR p.industry = $2::text)"
 
 
 # What the app calls a map until somebody names it (frontendts/src/contexts/ProjectsContext.tsx).
@@ -153,13 +154,13 @@ async def list_user_projects(
     session: UserContext = Depends(verify_session_required),
     page: int = 1,
     limit: int = 12,
-    include_deleted: bool = False,
+    deleted: bool = False,
 ):
     """
     List the projects of the industry the user works in now (their own choice, else their company's) that they own,
     edit or view; a project shared with them is listed under its own industry. Every industry when nobody has chosen
     (and in the legacy single-user mode). Counts and pages are those of the listed industry; `other_industries` counts
-    the user's projects in the others. `include_deleted` keeps the same industry filter.
+    the user's projects in the others. `deleted`: the projects the user deleted instead, in the same industry.
     """
     started_at = time.monotonic()
     user_id = session.get_user_id()
@@ -169,18 +170,18 @@ async def list_user_projects(
 
     async with get_async_db_connection(user_id=user_id) as conn:
         shown = await industry.current_industry(conn, user_id, session.get_org_id())
-        listable = (user_id, user_id, user_id, include_deleted)
+        listable = _DELETED if deleted else _LIVE
 
         # Get total count for pagination
         total_items = await conn.fetchval(
-            f"SELECT COUNT(*) FROM user_mundiai_projects p WHERE {_SHOWN}", *listable, shown
+            f"SELECT COUNT(*) FROM user_mundiai_projects p WHERE {listable} AND {_IN_INDUSTRY}", user_id, shown
         )
         others: list = []
         # A partner company works in one industry: its people are never told about projects in the others.
         if shown is not None and not await industry.locked_industry(conn, session.get_org_id()):
             per_industry = await conn.fetch(
-                f"SELECT p.industry, COUNT(*) AS n FROM user_mundiai_projects p WHERE {_LISTABLE} GROUP BY p.industry",
-                *listable,
+                f"SELECT p.industry, COUNT(*) AS n FROM user_mundiai_projects p WHERE {listable} GROUP BY p.industry",
+                user_id,
             )
             others = industry.other_industries({r["industry"]: r["n"] for r in per_industry}, shown)
 
@@ -192,11 +193,11 @@ async def list_user_projects(
             SELECT p.id, p.title, p.maps, p.created_on, p.soft_deleted_at, p.industry,
                    p.owner_uuid = $1 AS is_owner
             FROM user_mundiai_projects p
-            WHERE {_SHOWN}
-            ORDER BY p.created_on DESC
-            LIMIT $6 OFFSET $7
+            WHERE {listable} AND {_IN_INDUSTRY}
+            ORDER BY {"p.soft_deleted_at" if deleted else "p.created_on"} DESC
+            LIMIT $3 OFFSET $4
             """,
-            *listable,
+            user_id,
             shown,
             limit,
             offset,
@@ -273,7 +274,7 @@ async def list_user_projects(
         {
             "page": page,
             "limit": limit,
-            "include_deleted": include_deleted,
+            "deleted": deleted,
             "industry": shown,
             "project_count": len(projects_response),
             "total_items": total_items,
@@ -959,6 +960,22 @@ async def delete_project(
             "message": "Project successfully deleted",
             "project_id": project.id,
         }
+
+
+@project_router.post(
+    "/{project_id}/restore",
+    operation_id="restore_project",
+    summary="Put a deleted map back",
+)
+async def restore_project(
+    project: MundiProject = Depends(own_deleted_project),
+    session: UserContext = Depends(verify_session_required),
+):
+    """Lists a deleted project again, as it was: deleting only marks it, so none of its maps, layers or chats are gone."""
+    async with get_async_db_connection(user_id=session.get_user_id()) as conn:
+        await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = NULL WHERE id = $1", project.id)
+    capture_for_session("backend_project_restored", session, {"project_id": project.id})
+    return {"project_id": project.id}
 
 
 def _require_owner(project: MundiProject, session: UserContext, action: str) -> None:

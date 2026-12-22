@@ -10,7 +10,7 @@ from src.dependencies.session import (
     verify_session_required,
 )
 from src.dag import ForkReason
-from src.services.project_people import can_work_on_project
+from src.services.project_people import can_work_on_project, owns
 from src.utils import generate_id
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,23 @@ async def edit_project(
         )
         if not project_row or not _can_edit_project(project_row, user_id):
             raise HTTPException(403, "You do not have edit access to this project")
+        return MundiProject(**dict(project_row))
+
+
+async def own_deleted_project(
+    project_id: str = Path(...),
+    session: UserContext = Depends(verify_session_required),
+) -> MundiProject:
+    """Get a project this user deleted. Only its owner deletes a project, so only its owner may put it back."""
+    if not _editing_allowed():
+        raise HTTPException(status_code=403, detail="Editing disabled in view_only mode")
+
+    async with async_read_conn("own_deleted_project") as conn:
+        project_row = await conn.fetchrow(
+            "SELECT * FROM user_mundiai_projects WHERE id = $1 AND soft_deleted_at IS NOT NULL", project_id
+        )
+        if not project_row or not owns(project_row["owner_uuid"], session.get_user_id()):
+            raise HTTPException(404, "You have no deleted map at this address")
         return MundiProject(**dict(project_row))
 
 

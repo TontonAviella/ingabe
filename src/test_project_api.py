@@ -54,9 +54,9 @@ async def test_project_deletion(auth_client):
         f"Deleted project {project_id} still appears in user projects list"
     )
 
-    # 5. Verify project appears when include_deleted=true
+    # 5. Verify project appears under the deleted ones
     list_response_with_deleted = await auth_client.get(
-        "/api/projects/?include_deleted=true"
+        "/api/projects/?deleted=true"
     )
     list_response_with_deleted.raise_for_status()
     projects_data_with_deleted = list_response_with_deleted.json()
@@ -70,7 +70,7 @@ async def test_project_deletion(auth_client):
         None,
     )
     assert deleted_project is not None, (
-        f"Deleted project {project_id} not found when include_deleted=true"
+        f"Deleted project {project_id} not found when deleted=true"
     )
     assert deleted_project["soft_deleted_at"] is not None, (
         f"Deleted project {project_id} should have soft_deleted_at set"
@@ -246,10 +246,33 @@ async def test_recently_deleted_follows_the_industry(client):
         assert (await client.put("/api/user/industry", json={"industry": "telecom"})).status_code == 200
 
         assert _ids(await _home(client)) == {live}
-        body = await _home(client, "?include_deleted=true")
-        assert _ids(body) == {live, gone} and body["total_items"] == 2
+        body = await _home(client, "?deleted=true")
+        assert _ids(body) == {gone} and body["total_items"] == 1  # the deleted ones, and only those
         assert next(p for p in body["projects"] if p["id"] == gone)["soft_deleted_at"] is not None
         assert body["other_industries"] == [{"industry": "agriculture", "label": "Agriculture", "count": 1}]
+
+
+@pytest.mark.anyio
+async def test_a_deleted_map_comes_back_as_it_was_and_only_for_its_owner(client):
+    """Until 2026-12-22 one click on the home deleted a map for good: nothing in the app could bring it back."""
+    async with _people(2) as ((me, editor), _org):
+        shared = await _project(me, "agriculture", editors=[editor])
+        _signed_in(me)
+        assert (await client.delete(f"/api/projects/{shared}")).status_code == 200
+        assert shared not in _ids(await _home(client))
+
+        _signed_in(editor)  # who may work on it, but could not delete it either
+        assert _ids(await _home(client, "?deleted=true")) == set()
+        assert (await client.post(f"/api/projects/{shared}/restore")).status_code == 404
+
+        _signed_in(me)
+        assert _ids(await _home(client, "?deleted=true")) == {shared}
+        assert (await client.post(f"/api/projects/{shared}/restore")).status_code == 200
+        assert shared in _ids(await _home(client)) and _ids(await _home(client, "?deleted=true")) == set()
+        assert (await client.post(f"/api/projects/{shared}/restore")).status_code == 404  # it is not deleted now
+
+        _signed_in(editor)  # and those it was shared with see it again
+        assert shared in _ids(await _home(client))
 
 
 @pytest.mark.anyio
