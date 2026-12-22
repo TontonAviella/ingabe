@@ -842,7 +842,7 @@ describe('outlining a field by tapping it', () => {
   it("shows what the satellite says of a field, in the server's own words, and nothing until a view is kept", async () => {
     const server = fakeServer(true);
     const seen = {
-      satellite_said: 'NDVI 0.59 on 19 Nov',
+      satellite_said: 'green plants on 19 Nov (NDVI 0.59)',
       soil_said: '67% for 1-10 Nov',
       soil_note: 'The 100 m around it, seen by satellite (FAO estimate)',
     };
@@ -876,7 +876,7 @@ describe('outlining a field by tapping it', () => {
       expect(card()).toEqual({
         name: 'Field 5',
         Size: '1.6 ha',
-        Satellite: 'NDVI 0.59 on 19 Nov',
+        Satellite: 'green plants on 19 Nov (NDVI 0.59)',
         'Soil moisture': '67% for 1-10 Nov | The 100 m around it, seen by satellite (FAO estimate)',
       }),
     );

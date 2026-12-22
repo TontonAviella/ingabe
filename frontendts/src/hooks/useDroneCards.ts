@@ -117,7 +117,7 @@ export interface DroneCardAnswer extends DroneCard, CardAnswerCore {
   downloads: AnswerDownload[];
   ask_sage: AskSage[];
   /** A document the reader can add (soil lab report, harvest records) to answer with their own numbers. */
-  upload: { label: string; href: string; accept: string } | null;
+  upload: { label: string; href: string; accept: string; takes?: string } | null;
   /** The farm's documents this card reads; `href` removes one for good (DELETE). */
   documents?: { id: string; label: string; detail: string; href: string }[];
   /** Plots the reader can say the real crop of; href has a {number} slot. */

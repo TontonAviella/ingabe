@@ -14,7 +14,7 @@ smaller ones as it is zoomed in, so a weak patch can be followed down to where i
 
 Each legend carries its dates: a reader must not have to open anything to learn how old the picture is. A legend
 is more than a list of colours (the map's key, MapLegends.tsx): the plants' is one strip of the shades with the
-photo's own middle square marked on it; soil moisture's is one figure and a gauge of where the photo's readings
+photo's own typical square marked on it; soil moisture's is one figure and a gauge of where the photo's readings
 sit in the range of the year before.
 
 A photo keeps one layer of each kind on a map. Asked again while the satellites have nothing newer, the layers
@@ -119,7 +119,7 @@ def _day(day: date) -> str:
 
 def plants_legend(plants: satellite_view.Plants, hexagons: Optional[Sequence[dict[str, Any]]] = None) -> dict[str, Any]:
     """The plants' key. "title" and "items" list every shade in words (what a screen reader and a plain list read);
-    "scale" is the same shades as one strip from bare to dense, with the photo's middle square marked on it.
+    "scale" is the same shades as one strip from bare to dense, with the photo's typical square marked on it.
 
     hexagons: the layer's features as drawn. The key names a grey only when a hexagon is drawn in it: a hexagon
     takes the day most of its squares were seen, so a few squares of another day scattered through the photo
@@ -136,7 +136,7 @@ def plants_legend(plants: satellite_view.Plants, hexagons: Optional[Sequence[dic
             "low_word": "bare", "high_word": "dense",
             # where the classes' words change (ndvi_classes.NDVI_CLASSES): cropland from 0.3, dense from 0.6
             "ticks": [{"at": cls.min_ndvi, "label": f"{cls.min_ndvi:g}"} for cls in ndvi_classes.NDVI_CLASSES[2:]],
-            "mark": {"at": middle, "label": f"{middle:.2f}", "says": f"The middle square of this photo reads {middle:.2f}."},
+            "mark": {"at": middle, "label": f"{middle:.2f}", "says": f"A typical square of this photo reads {middle:.2f}."},
         },
     })
     if hexagons is not None:
@@ -148,7 +148,7 @@ def plants_legend(plants: satellite_view.Plants, hexagons: Optional[Sequence[dic
         newer = bool(((plants.seen > 0) & (plants.seen >= main.toordinal() + apart)).any())
     if older or newer:
         # one moment is in colour (the day in the title); what is grey is said by which side of it lies
-        what = "seen on another day" if older and newer else "an older look" if older else "a newer look"
+        what = "seen on another day" if older and newer else "seen earlier" if older else "seen later"
         legend["items"].append({"label": f"Grey: {what}, darker where greener (tap it for its day)", "color": OLDER_IN_LEGEND})
         legend["notes"] = [{"label": f"Grey: {what}", "color": OLDER_IN_LEGEND}]
     return legend
@@ -175,7 +175,7 @@ def plants_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str
 
 
 def soil_legend(soil: satellite_view.Soil) -> dict[str, Any]:
-    """Soil moisture's key: one figure (the photo's middle square), the spread across the photo, and, when the year
+    """Soil moisture's key: one figure (the photo's typical square), the spread across the photo, and, when the year
     before is known, a gauge of where that spread sits in the year's range. The same numbers the sentences say
     (satellite_view.soil_facts)."""
     when = satellite_view.period_words(soil.period)
@@ -198,7 +198,7 @@ def soil_legend(soil: satellite_view.Soil) -> dict[str, Any]:
             "low": round(float(soil.year_low), 1), "high": round(float(soil.year_high), 1),
             "from": round(low, 1), "to": round(high, 1),
             "low_label": f"{soil.year_low:.0f}%", "high_label": f"{soil.year_high:.0f}%", "caption": "over the year before",
-            "says": f"{satellite_view.YEAR_PLACE_WORDS[place].capitalize()} of its own year.",
+            "says": f"{satellite_view.YEAR_PLACE_WORDS[place].capitalize()}.",
         }
     return legend
 

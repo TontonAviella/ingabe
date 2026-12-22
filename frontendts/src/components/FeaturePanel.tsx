@@ -71,16 +71,10 @@ export function FeaturePanel({
       {reading && (
         <div>
           <div className="flex items-baseline gap-1.5">
-            <span className="text-[24px] font-semibold leading-none text-fg tabular-nums">{reading.value}</span>
+            <span className="text-[20px] font-semibold leading-none text-fg tabular-nums">{reading.value}</span>
             <span className="text-fg-muted">{reading.label}</span>
           </div>
-          {(reading.means || reading.when) && (
-            <p className="m-0 mt-1.5 leading-snug">
-              {reading.means && <span className="text-fg">{reading.means}</span>}
-              {reading.means && reading.when ? ', ' : ''}
-              {reading.when}
-            </p>
-          )}
+          {reading.when && <p className="m-0 mt-1.5 leading-snug">{reading.when}</p>}
         </div>
       )}
       {rows.length > 0 && (

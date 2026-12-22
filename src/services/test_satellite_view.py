@@ -271,7 +271,7 @@ def test_a_hexagon_says_its_mean_its_class_its_day_and_on_wider_sizes_its_weakes
     wide, small = _by_size(features, 10), _by_size(features, 12)
     plain = next(f["properties"] for f in small if f["properties"]["ndvi"] == 0.62)
     # the day carries its year and there is no "days old": the layer is saved on a map and read on later days
-    assert plain == {"plants": "Dense vegetation", "ndvi": 0.62, "seen_on": "19 Nov 2026", "older": False, "newer": False,
+    assert plain == {"plants": "Thick plants", "ndvi": 0.62, "seen_on": "19 Nov 2026", "older": False, "newer": False,
                      "h3_resolution": 12}
     # from afar a 2,500 m2 patch only lowers the mean of a 1.5 ha hexagon a little, so the hexagon also names its
     # weakest square: the reason to zoom in
@@ -294,7 +294,8 @@ def test_an_older_look_and_haze_are_said_on_the_hexagon_and_a_tie_of_days_goes_t
     assert {p["seen_on"] for p in small} == {"19 Nov 2026", "23 Oct 2026"}
     assert all(p["older"] == (p["seen_on"] == "23 Oct 2026") for p in small)
     notes = {p.get("note") for p in small}
-    assert {None, "An older look than most of the photo", "An older look than most of the photo; Seen through haze: may read low"} <= notes
+    assert {None, "Seen earlier than most of the photo",
+            "Seen earlier than most of the photo; Seen through haze: may look less green than it is"} <= notes
     # a hexagon lying across the line between the two looks says so
     assert any("Parts of it were seen on other days" in (p.get("note") or "") for p in small)
     assert 0.3 < sum(p["older"] for p in small) / len(small) < 0.42  # 36% of the photo's columns
@@ -321,18 +322,20 @@ def test_the_plants_sentences_say_cover_days_classes_and_direction():
     change = sv.Change(TODAY - timedelta(days=4), date(2026, 10, 8), 0.24, 70)
     facts = sv.plants_facts(_plants(ndvi, days, change), TODAY)
     assert facts["sentences"] == [
-        "Every 10 m square of this photo has a clear satellite look (Sentinel-2).",
+        "The satellite (Sentinel-2) saw all of this photo clearly.",
         "Seen: 70% on 19 Nov and 30% on 23 Oct.",
-        "30% of the photo holds an older look, drawn in grey: clouds hid it on 19 Nov, so it must not be read against "
-        "the fresh part.",
-        "By greenness (NDVI): 70% cropland or moderate vegetation and 30% sparse vegetation. The middle square reads 0.55.",
-        "On the squares seen 19 Nov, greenness rose by 0.24 since 8 Oct.",
+        "30% of the photo was last seen earlier and is drawn in grey: clouds hid it on 19 Nov. Do not compare it with the rest.",
+        "70% of this land is green with crops or other plants. On the rest the plants are thin.",
+        "The land seen on 19 Nov is greener than on 8 Oct.",
+        "Greenness (NDVI) is 0.55 on a typical square; it rose by 0.24 since 8 Oct.",
     ]
     assert facts["direction"] == "rose" and facts["median"] == 0.55
     steady = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.02, 70)), TODAY)
     assert steady["direction"] == "steady" and "stayed about the same (-0.02)" in steady["sentences"][-1]
+    assert steady["parts"]["change"] == "The land seen on 23 Nov is about as green as on 8 Oct."
     fell = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.07, 70)), TODAY)
-    assert fell["direction"] == "fell" and "greenness fell by 0.07" in fell["sentences"][-1]
+    assert fell["direction"] == "fell" and "it fell by 0.07" in fell["sentences"][-1]
+    assert fell["parts"]["change"] == "The land seen on 23 Nov is less green than on 8 Oct."
 
 
 def test_ground_no_pass_saw_is_said_and_not_counted_in_the_shares():
@@ -343,8 +346,8 @@ def test_ground_no_pass_saw_is_said_and_not_counted_in_the_shares():
     plants = _plants(ndvi, days)
     assert plants.covered == pytest.approx(0.8)
     facts = sv.plants_facts(plants, TODAY)
-    assert facts["sentences"][0] == ("80% of this photo has a clear satellite look (Sentinel-2); no pass saw the rest in "
-                                     "the last 180 days.")
+    assert facts["sentences"][0] == ("The satellite (Sentinel-2) saw 80% of this photo clearly, and did not see the rest in the "
+                                     "last 180 days.")
     assert facts["classes"][2]["share"] == 1.0  # of the squares that were seen
     drawn = sv.plants_hexagons(plants, BOX)["geojson"]["features"]
     assert drawn and all(f["properties"]["ndvi"] == 0.5 for f in drawn)  # no hexagon is drawn from ground no pass saw
@@ -442,17 +445,18 @@ def test_soil_bands_are_number_ranges_with_no_dry_or_wet_words():
 def test_the_soil_sentences_place_the_reading_in_its_own_year_and_say_how_far_to_trust_it():
     facts = sv.soil_facts(_soil(), TODAY)
     assert facts["sentences"] == [
-        "Soil moisture for 1-10 Nov (FAO WaPOR estimate, 100 m squares): the middle square reads 68%, from 62% to 76% "
-        "across the photo.",
-        "At the photo's centre soil moisture reads 69%; over the year before it ran from 40% to 75%, so it is near the top of its "
-        "own year.",
-        "This is FAO's first estimate; FAO replaces it with a steadier one about two months later.",
-        "It follows Rwanda's wet and dry seasons but was not confirmed against rain week by week (tested 2026-11-23): "
-        "read it as the season's level, not a precise reading.",
+        "Soil moisture for 1-10 Nov is 68%, from 62% to 76% across the photo (a satellite estimate by the FAO, in squares of 100 m).",
+        "The soil is close to its wettest of the past year.",
+        "The middle of the photo reads 69%; over the year before it ran from 40% to 75%.",
+        "This is a first estimate: the FAO replaces it with a steadier one about two months later.",
+        "Read it as how wet the season is, not as an exact figure for one field: it follows Rwanda's wet and dry seasons, but "
+        "was not confirmed against the rain of each week.",
     ]
     assert facts["position"] == "high"
     assert sv.soil_facts(_soil(centre=45.0), TODAY)["position"] == "low"
     assert sv.soil_facts(_soil(centre=57.0), TODAY)["position"] == "middle"
+    assert sv.soil_facts(_soil(centre=57.0), TODAY)["parts"]["year"] == (
+        "The soil is about halfway between its driest and its wettest of the past year.")
     unplaced = sv.soil_facts(_soil(low=None, high=None, first=False), TODAY)
     assert unplaced["position"] is None and len(unplaced["sentences"]) == 2  # no year to place it in: not guessed
 
@@ -514,12 +518,12 @@ def _view(plants: Optional[sv.Plants], soil: Optional[sv.Soil], soil_missing: Op
 
 
 @pytest.mark.parametrize("moved, centre, said", [
-    (0.24, 69.0, "Plants are filling in and the soil reads near the top of its year: the rains are carrying the crop."),
-    (-0.10, 42.0, "Plants are thinning and the soil reads near the bottom of its year, as in a dry spell or the dry season. "
-                  "A harvest lowers greenness too."),
-    (-0.10, 69.0, "Plants are thinning though the soil reads near the top of its year. A harvest, pests, disease or too "
-                  "much water are worth checking on the ground."),
-    (0.01, 57.0, "Greenness has held steady and the soil reads in the middle of its year."),
+    (0.24, 69.0, "The plants are filling in and the soil is close to its wettest of the past year: the rains are carrying the crop."),
+    (-0.10, 42.0, "The plants are thinning and the soil is close to its driest of the past year, as in a dry spell or the dry "
+                  "season. A harvest makes land less green too."),
+    (-0.10, 69.0, "The plants are thinning though the soil is close to its wettest of the past year. A harvest, pests, disease "
+                  "or too much water are worth checking on the ground."),
+    (0.01, 57.0, "The plants have held steady and the soil is about halfway between its driest and its wettest of the past year."),
 ])
 def test_together_is_one_sentence_from_the_direction_of_greenness_and_the_soils_place_in_its_year(moved, centre, said):
     plants = _plants(np.full((4, 4), 0.5), np.full((4, 4), 4), sv.Change(TODAY, date(2026, 10, 8), moved, 16))
@@ -898,7 +902,7 @@ def test_a_field_takes_the_middle_of_the_whole_squares_inside_it_and_says_their_
     assert field is not None and (field.whole, field.squares) == (16, 16)
     assert field.ndvi == pytest.approx(0.60)  # the middle, so the one square reading 0.05 does not move it
     assert field.day == TODAY - timedelta(days=4) and field.older is False
-    assert sv.field_words(field, TODAY).ndvi == "satellite NDVI 0.60 on 19 Nov"
+    assert sv.field_words(field, TODAY).ndvi == "thick plants on 19 Nov (satellite NDVI 0.60)"
 
 
 def test_a_field_too_small_for_the_squares_gets_no_ndvi():
@@ -914,7 +918,7 @@ def test_a_field_under_an_older_look_says_so_and_one_across_two_looks_uses_one_d
     seen = _view(_two_looks(), _soil_over_the_photo())
     old = sv.field_seen(seen, _field(1203, 103, 60, 60))
     assert old is not None and old.ndvi == pytest.approx(0.30) and old.older is True
-    assert sv.field_words(old, TODAY).ndvi == "satellite NDVI 0.30 on 14 Oct, an older look"
+    assert sv.field_words(old, TODAY).ndvi == "green plants on 14 Oct (satellite NDVI 0.30), seen earlier than most of the photo"
     # 7 columns of fresh look and 4 of old inside it: the figure is the fresh squares alone, never a mix of two
     # crop moments
     across = sv.field_seen(seen, _field(923, 103, 120, 60))
@@ -955,9 +959,9 @@ def test_a_broken_outline_has_no_satellite_figure_and_does_not_raise():
 def test_the_named_sentences_are_the_sentences_sage_says():
     plants = sv.plants_facts(_two_looks(), TODAY)
     assert plants["sentences"] == list(plants["parts"].values())
-    assert set(plants["parts"]) == {"covered", "seen", "older", "greenness"}  # no haze, no change: neither is said
+    assert set(plants["parts"]) == {"covered", "seen", "older", "green", "number"}  # no haze, no change: neither is said
     soil = sv.soil_facts(_soil_over_the_photo(), TODAY)
-    assert soil["sentences"] == list(soil["parts"].values()) and list(soil["parts"]) == ["reading", "year", "first", "limits"]
+    assert soil["sentences"] == list(soil["parts"].values()) and list(soil["parts"]) == ["reading", "year", "range", "first", "limits"]
 
 
 def test_ready_gives_the_kept_view_and_reads_no_satellite(night, tmp_path):
@@ -970,7 +974,7 @@ def test_ready_gives_the_kept_view_and_reads_no_satellite(night, tmp_path):
     assert kept is not None and kept.plants is not None and np.array_equal(kept.plants.ndvi, made.plants.ndvi)
     assert sv.ready(BOX) is kept  # and held from then on
     said = sv.of_fields(BOX, {"a": _field(-3, -3, 46, 46), "broken": {"type": "Polygon", "coordinates": []}})
-    assert set(said) == {"a"} and said["a"][0] is not None and said["a"][0].startswith("satellite NDVI 0.50 on ")
+    assert set(said) == {"a"} and said["a"][0] is not None and said["a"][0].endswith("(satellite NDVI 0.50)")
     assert night["plants"] == 1
     sv._views.clear()
     _age(_kept_file(tmp_path), sv.FRESH_HOURS + 1)
@@ -1000,15 +1004,15 @@ def test_a_newer_look_beside_an_older_main_one_is_drawn_in_grey_and_said():
     plants = _newer_beside_older_main()
     said = sv.plants_facts(plants, TODAY)
     assert "older" not in said["parts"]
-    assert said["parts"]["newer"] == ("36% of the photo holds a newer look (up to 19 Nov), drawn in grey: the newest pass "
-                                      "saw only this part, so it must not be read against the rest, seen 23 Oct.")
-    assert list(said["parts"]) == ["covered", "seen", "newer", "greenness"] and said["care"] == [said["parts"]["newer"]]
+    assert said["parts"]["newer"] == ("36% of the photo was seen later (up to 19 Nov) and is drawn in grey: the newest pass saw "
+                                      "only this part. Do not compare it with the rest, seen 23 Oct.")
+    assert list(said["parts"]) == ["covered", "seen", "newer", "green", "number"] and said["care"] == [said["parts"]["newer"]]
     assert "newer" not in sv.plants_facts(_two_looks(), TODAY)["parts"]  # there the main look is the fresh one
     # on the map: every hexagon of the newer part says so, and none is both
     small = [f["properties"] for f in _by_size(sv.plants_hexagons(plants, BOX)["geojson"]["features"], 12)]
     assert all(p["newer"] == (p["seen_on"] == "19 Nov 2026") and not p["older"] for p in small)
     assert 0.3 < sum(p["newer"] for p in small) / len(small) < 0.42
-    assert all(p.get("note", "").startswith("A newer look than most of the photo") == p["newer"] for p in small)
+    assert all(p.get("note", "").startswith("Seen later than most of the photo") == p["newer"] for p in small)
     # a look only days after the main one is the same moment: in colour, nothing said
     days = np.full((89, 156), 17)
     days[:, 100:] = 4
@@ -1021,11 +1025,11 @@ def test_a_field_under_a_newer_look_than_the_photos_main_one_says_so():
     seen = _view(_newer_beside_older_main(), _soil_over_the_photo())
     fresh = sv.field_seen(seen, _field(1203, 103, 60, 60))
     assert fresh is not None and fresh.ndvi == pytest.approx(0.60) and fresh.newer is True and fresh.older is False
-    assert sv.field_words(fresh, TODAY).ndvi == "satellite NDVI 0.60 on 19 Nov, a newer look"
+    assert sv.field_words(fresh, TODAY).ndvi == "thick plants on 19 Nov (satellite NDVI 0.60), seen later than most of the photo"
     # a field under the main look says neither
     main = sv.field_seen(seen, _field(203, 103, 60, 60))
     assert main is not None and not main.newer and not main.older
-    assert sv.field_words(main, TODAY).ndvi == "satellite NDVI 0.35 on 23 Oct"
+    assert sv.field_words(main, TODAY).ndvi == "green plants on 23 Oct (satellite NDVI 0.35)"
 
 
 def test_whole_squares_are_found_by_exact_geometry_also_along_a_straight_edge_and_in_a_field_that_bends():
@@ -1071,7 +1075,7 @@ def test_one_outline_that_cannot_be_worked_out_loses_its_own_words_not_every_fie
     off_the_globe = {"type": "Polygon", "coordinates": [[[30.42, float("nan")], [30.43, -1.7], [30.43, -1.69], [30.42, float("nan")]]]}
     far_off = {"type": "Polygon", "coordinates": [[[1e308, 1e308], [1e308, -1e308], [-1e308, 1e308], [1e308, 1e308]]]}
     said = sv.of_fields(BOX, {"good": _field(-3, -3, 46, 46), "nan": off_the_globe, "far": far_off})
-    assert said["good"][0] is not None and said["good"][0].startswith("satellite NDVI 0.50")
+    assert said["good"][0] is not None and said["good"][0].endswith("(satellite NDVI 0.50)")
     assert said.get("nan", (None, None))[0] is None and said.get("far", (None, None))[0] is None
 
 
@@ -1094,21 +1098,20 @@ def test_the_one_line_forms_say_the_sentences_own_numbers_and_care_keeps_the_cau
     days = [[4, 4, 35], [4, 4, 35]]
     haze = [[True, False, False], [False, False, False]]
     plants = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), 0.2, 70), haze), TODAY)
-    assert plants["short"] == ("NDVI 0.50 in the middle square; it rose by 0.20 since 8 Oct. Across the photo: 17% dense "
-                               "vegetation, 67% cropland or moderate vegetation and 17% sparse vegetation.")
+    assert plants["short"] == ("83% of this land is green with crops or other plants and 17% has thin plants. "
+                               "Greenness (NDVI) is 0.50 on a typical square; it rose by 0.20 since 8 Oct.")
     # with no earlier look to compare, the figure and the shares alone
-    assert sv.plants_facts(_plants(ndvi, days, None, haze), TODAY)["short"].startswith("NDVI 0.50 in the middle square. Across the photo: ")
-    assert "The middle square reads 0.50." in plants["parts"]["greenness"]
-    assert "greenness rose by 0.20 since 8 Oct." in plants["parts"]["change"]
+    assert sv.plants_facts(_plants(ndvi, days, None, haze), TODAY)["short"].endswith("Greenness (NDVI) is 0.50 on a typical square.")
+    assert plants["parts"]["number"] in plants["short"] and "NDVI" not in plants["parts"]["green"] + plants["parts"]["change"]
     assert plants["care"] == [plants["parts"]["older"], plants["parts"]["haze"]]
     # ground no pass saw is a caution too, said first
     patchy = sv.plants_facts(_plants(ndvi, [[4, 4, -1], [4, 4, -1]]), TODAY)
-    assert patchy["care"] == [patchy["parts"]["covered"]] and patchy["care"][0].startswith("67% of this photo has a clear")
+    assert patchy["care"] == [patchy["parts"]["covered"]] and patchy["care"][0].startswith("The satellite (Sentinel-2) saw 67% of this photo")
     assert sv.plants_facts(_plants(ndvi, [[4] * 3] * 2), TODAY)["care"] == []  # all seen, one day, no haze: nothing to add
     soil = sv.soil_facts(_soil(), TODAY)
-    assert soil["short"] == "68% for 1-10 Nov, from 62% to 76% across the photo; near the top of its own year."
-    assert "reads 68%, from 62% to 76% across the photo" in soil["parts"]["reading"]
-    assert "near the top of its own year" in soil["parts"]["year"]
+    assert soil["short"] == "68% for 1-10 Nov, from 62% to 76% across the photo; close to its wettest of the past year."
+    assert "is 68%, from 62% to 76% across the photo" in soil["parts"]["reading"]
+    assert "close to its wettest of the past year" in soil["parts"]["year"]
     assert sv.soil_facts(_soil(centre=None), TODAY)["short"] == "68% for 1-10 Nov, from 62% to 76% across the photo."
-    assert sv.soil_facts(_soil(first=False), TODAY)["care"] == "Read soil moisture as the season's level, not a precise reading."
-    assert "season's level, not a precise reading" in soil["care"] and "season's level, not a precise reading" in soil["parts"]["limits"]
+    assert sv.soil_facts(_soil(first=False), TODAY)["care"] == "Read soil moisture as how wet the season is, not as an exact figure."
+    assert "how wet the season is, not as an exact figure" in soil["care"] and "how wet the season is, not as an exact figure" in soil["parts"]["limits"]

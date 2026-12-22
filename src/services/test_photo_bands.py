@@ -184,8 +184,8 @@ def test_camera_card_states_the_measured_index(tmp_path):
     assert analysis.camera == "multispectral"  # four bands, but the file names a near-infrared one
     answer = drone_cards.answer_card("learn_camera", analysis, drone_cards.Here(photos=1))
     assert "NDVI" in answer["what"] and "0.67" in answer["what"]
-    assert {"label": "NDRE across the photo", "value": "0.20"} in answer["facts"]
-    assert "not built yet" in answer["todo"]
+    assert {"label": "Leaf green (NDRE) across the photo", "value": "0.20"} in answer["facts"]
+    assert answer["todo"].endswith("In Fields, each plot shows its own.")  # it said "not built yet" long after it was
 
 
 @pytest.mark.parametrize("name", ["LWIR", "Thermal", "Thermal Infrared", "TIR", "Band 6 (11000 nm)", "11 um", "10.5 µm"])

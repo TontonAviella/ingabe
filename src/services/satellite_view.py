@@ -988,10 +988,10 @@ def plants_hexagons(plants: Plants, bbox: Sequence[float]) -> dict[str, Any]:
                 properties["weakest"] = round(float(weakest[i]), 2)
             properties.update({"seen_on": f"{day.day} {day:%b %Y}", "older": bool(older), "newer": bool(newer),
                                "h3_resolution": size})
-            notes = (["An older look than most of the photo"] if older else []) + (
-                ["A newer look than most of the photo"] if newer else []) + (
+            notes = (["Seen earlier than most of the photo"] if older else []) + (
+                ["Seen later than most of the photo"] if newer else []) + (
                 ["Parts of it were seen on other days"] if mixed[i] else []) + (
-                ["Seen through haze: may read low"] if through_haze[i] else [])
+                ["Seen through haze: may look less green than it is"] if through_haze[i] else [])
             if notes:
                 properties["note"] = "; ".join(notes)
             features.append({"type": "Feature", "properties": properties, "geometry": outline})
@@ -1143,7 +1143,7 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
 class FieldWords(NamedTuple):
     """What the satellite says of one field, each part None when it says nothing of that."""
 
-    ndvi: Optional[str]  # its own figure and the day of it: "satellite NDVI 0.52 on 19 Nov"
+    ndvi: Optional[str]  # how green it is, the day of it and its own figure: "green plants on 19 Nov (satellite NDVI 0.52)"
     soil: Optional[str]  # the moisture of the 100 m square under its middle: "74% for 1-10 Dec"
 
 
@@ -1155,9 +1155,10 @@ def field_words(field: FieldSeen, today: date) -> FieldWords:
     """A field's figures as every surface says them. A field that holds too few whole squares has no figure of its own;
     the satellite question says how many it takes."""
     ndvi = None
-    if field.ndvi is not None and field.day is not None:
-        ndvi = f"satellite NDVI {field.ndvi:.2f} on {_day_words(field.day, today)}" + (
-            ", an older look" if field.older else ", a newer look" if field.newer else "")
+    cls = ndvi_classes.ndvi_class(field.ndvi)
+    if field.ndvi is not None and cls is not None and field.day is not None:
+        ndvi = (f"{ndvi_classes.ground_label(cls).lower()} on {_day_words(field.day, today)} (satellite NDVI {field.ndvi:.2f})"
+                + (", seen earlier than most of the photo" if field.older else ", seen later than most of the photo" if field.newer else ""))
     soil = (f"{field.soil:.0f}% for {period_words(field.period, today)}"
             if field.soil is not None and field.period is not None else None)
     return FieldWords(ndvi, soil)
@@ -1212,8 +1213,8 @@ def _list(parts: Sequence[str]) -> str:
 
 
 def middle_ndvi(plants: Plants) -> float:
-    """The NDVI of the photo's middle square: the median of every square with a clear look. The sentences and the
-    map's key say this one number."""
+    """The NDVI of a typical square of the photo: the median of every square with a clear look. The sentences and the map's
+    key say this one number. It was said as "the middle square", which a reader looks for in the middle of the photo."""
     return float(np.median(plants.ndvi[plants.seen > 0]))
 
 
@@ -1221,6 +1222,10 @@ def soil_spread(soil: Soil) -> tuple[float, float, float]:
     """(middle, lowest, highest) soil moisture across the photo's squares, in percent."""
     values = soil.percent[np.isfinite(soil.percent)]
     return float(np.median(values)), float(values.min()), float(values.max())
+
+
+def soil_spread_said(low: float, high: float) -> str:
+    return f"from {low:.0f}% to {high:.0f}% across the photo" if round(low) != round(high) else "the same across the photo"
 
 
 def soil_year_place(soil: Soil) -> Optional[str]:
@@ -1232,16 +1237,33 @@ def soil_year_place(soil: Soil) -> Optional[str]:
     return "low" if place < 1 / 3 else ("high" if place > 2 / 3 else "middle")
 
 
-YEAR_PLACE_WORDS = {"low": "near the bottom", "middle": "in the middle", "high": "near the top"}
+YEAR_PLACE_WORDS = {"low": "close to its driest of the past year",
+                    "middle": "about halfway between its driest and its wettest of the past year",
+                    "high": "close to its wettest of the past year"}
+
+
+def _land_said(green: float, thin: float, bare: float) -> tuple[str, str]:
+    """The land by how green it is: (one or two sentences to read, every share in one sentence)."""
+    if green >= 0.995:
+        every = "All of this land is green with crops or other plants."
+        return every, every
+    rest = " or ".join([*(["the plants are thin"] if thin else []), *(["the soil is bare"] if bare else [])])
+    read = (f"{_percent(green)} of this land is green with crops or other plants. On the rest {rest}." if green
+            else f"None of this land is green with crops or other plants: {rest}.")
+    shares = [f"{_percent(share)} {what}" for share, what in (
+        (green, "is green with crops or other plants"), (thin, "has thin plants"), (bare, "is bare soil")) if share]
+    share, _, what = shares[0].partition(" ")
+    return read, _list([f"{share} of this land {what}", *shares[1:]]) + "."
 
 
 def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     """The plants picture in numbers and sentences: {"sentences", "parts", "care", "direction", "median", "classes",
-    "seen_said", "days"}. "seen_said" is each day's share in words, largest first ("66% on 19 Nov"), as the "seen" sentence
-    lists them. "parts" names each sentence ("covered", "seen", "older", "newer", "haze", "greenness", "change"; only those
-    said), so a surface with little room can say some of them in the same words. "care" is the sentences among them a
+    "green", "thin", "bare", "seen_said", "days"}. "seen_said" is the day it was seen ("19 Nov") or, over several days, each
+    day's share, largest first ("66% on 19 Nov"). "parts" names each sentence ("covered", "seen", "older", "newer", "haze",
+    "green", "change", "number"; only those said), so a surface with little room can say some of them in the same words. They
+    are words anyone can read; "number" is the one that holds the index (NDVI). "care" is the sentences among them a
     reader must not miss even in a short answer: ground no pass saw, a look weeks older or newer than the main one, haze.
-    "short" is "greenness" and "change" as one line, in the same numbers."""
+    "short" is every share of the land and "number" as one line, in the same numbers."""
     known = plants.seen > 0
     total = int(known.sum())
     days, counts = np.unique(plants.seen[known], return_counts=True)
@@ -1249,101 +1271,108 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
                     key=lambda pair: pair[1], reverse=True)
     parts: dict[str, str] = {}
     if plants.covered >= 0.999:
-        parts["covered"] = f"Every {SQUARE_M} m square of this photo has a clear satellite look (Sentinel-2)."
+        parts["covered"] = "The satellite (Sentinel-2) saw all of this photo clearly."
     else:
-        parts["covered"] = (f"{_percent(plants.covered)} of this photo has a clear satellite look (Sentinel-2); no pass "
-                            f"saw the rest in the last {LOOKBACKS[-1]} days.")
-    shown = [f"{_percent(share)} on {_day_words(day, today)}" for day, share in by_day[:4]]
-    parts["seen"] = f"Seen: {_list(shown)}" + ("; the rest earlier." if len(by_day) > 4 else ".")
+        parts["covered"] = (f"The satellite (Sentinel-2) saw {_percent(plants.covered)} of this photo clearly, and did not see "
+                            f"the rest in the last {LOOKBACKS[-1]} days.")
+    if len(by_day) == 1:
+        shown = [_day_words(by_day[0][0], today)]
+        parts["seen"] = f"Seen on {shown[0]}."
+    else:
+        shown = [f"{_percent(share)} on {_day_words(day, today)}" for day, share in by_day[:4]]
+        parts["seen"] = f"Seen: {_list(shown)}" + ("; the rest earlier." if len(by_day) > 4 else ".")
     main = plants.main_day
     old = float(((plants.seen > 0) & (plants.seen <= main.toordinal() - OLDER_AFTER_DAYS)).mean())
     if old >= 0.05:
-        parts["older"] = (f"{_percent(old)} of the photo holds an older look, drawn in grey: clouds hid it on "
-                          f"{_day_words(main, today)}, so it must not be read against the fresh part.")
+        parts["older"] = (f"{_percent(old)} of the photo was last seen earlier and is drawn in grey: clouds hid it on "
+                          f"{_day_words(main, today)}. Do not compare it with the rest.")
     # The main look can itself be the older one: at 5 of 11 other farming places (2026-11-23) a newer look, two weeks
     # or more after the main one, covered 6% to 40% of the box. It is drawn in grey like an older one, and the
     # words say why.
     later = plants.seen >= main.toordinal() + OLDER_AFTER_DAYS
     if float(later.mean()) >= 0.05:
         newest = date.fromordinal(int(plants.seen[later].max()))
-        parts["newer"] = (f"{_percent(float(later.mean()))} of the photo holds a newer look (up to {_day_words(newest, today)}), "
-                          f"drawn in grey: the newest pass saw only this part, so it must not be read against the "
-                          f"rest, seen {_day_words(main, today)}.")
+        parts["newer"] = (f"{_percent(float(later.mean()))} of the photo was seen later (up to {_day_words(newest, today)}) and is "
+                          f"drawn in grey: the newest pass saw only this part. Do not compare it with the rest, seen "
+                          f"{_day_words(main, today)}.")
     haze_share = float(plants.hazy.mean())
     if haze_share >= 0.01:
-        parts["haze"] = f"{_percent(haze_share)} was only seen through haze and may read low."
+        parts["haze"] = f"{_percent(haze_share)} of the photo was seen only through haze and may look less green than it is."
     values = plants.ndvi[known]
     classes = []
     for i, cls in enumerate(ndvi_classes.NDVI_CLASSES):
         upper = ndvi_classes.NDVI_CLASSES[i + 1].min_ndvi if i + 1 < len(ndvi_classes.NDVI_CLASSES) else np.inf
         share = float(((values >= cls.min_ndvi) & (values < upper)).sum() / total)
         classes.append({"key": cls.key, "label": ndvi_classes.ground_label(cls), "share": share})
-    said = [f"{_percent(c['share'])} {c['label'].lower()}" for c in reversed(classes) if c["share"] > 0]
+    share_of = {c["key"]: c["share"] for c in classes}
+    green = share_of["moderate"] + share_of["dense"]
+    parts["green"], every_share = _land_said(green, share_of["sparse"], share_of["bare"])
     median = middle_ndvi(plants)
-    parts["greenness"] = f"By greenness (NDVI): {_list(said)}. The middle square reads {median:.2f}."
+    number = f"Greenness (NDVI) is {median:.2f} on a typical square"
     direction = None
-    short = f"NDVI {median:.2f} in the middle square"
     if plants.change is not None:
         moved = plants.change.median
         direction = "steady" if abs(moved) < STEADY else ("rose" if moved > 0 else "fell")
+        now, before = _day_words(plants.change.now, today), _day_words(plants.change.before, today)
+        than = {"steady": "about as green as", "rose": "greener than", "fell": "less green than"}[direction]
+        parts["change"] = f"The land seen on {now} is {than} on {before}."
         how = {"steady": f"stayed about the same ({moved:+.2f})", "rose": f"rose by {moved:.2f}",
                "fell": f"fell by {abs(moved):.2f}"}[direction]
-        parts["change"] = (f"On the squares seen {_day_words(plants.change.now, today)}, greenness {how} since "
-                           f"{_day_words(plants.change.before, today)}.")
-        short += f"; it {how} since {_day_words(plants.change.before, today)}"
-    # the shares are the whole photo's, so they are said apart from the middle square's figure
-    short += f". Across the photo: {_list(said)}"
+        number += f"; it {how} since {before}"
+    parts["number"] = number + "."
     care = [parts[name] for name in ("older", "newer", "haze") if name in parts]
     if plants.covered < 0.999:
         care.insert(0, parts["covered"])
-    return {"sentences": list(parts.values()), "parts": parts, "short": short + ".", "care": care, "direction": direction,
-            "median": round(median, 2),
-            "classes": classes, "seen_said": shown,
+    return {"sentences": list(parts.values()), "parts": parts, "short": f"{every_share} {parts['number']}", "care": care,
+            "direction": direction, "median": round(median, 2),
+            "classes": classes, "green": green, "thin": share_of["sparse"], "bare": share_of["bare"], "seen_said": shown,
             "days": [{"day": day.isoformat(), "share": round(share, 3)} for day, share in by_day]}
 
 
 def soil_facts(soil: Soil, today: date) -> dict[str, Any]:
     """The soil moisture reading in numbers and sentences: {"sentences", "parts", "care", "position", "median", "low",
-    "high"}. "parts" names each sentence ("reading", "year", "first", "limits"; only those said). "care" is "first" and
-    "limits" in one short sentence, for an answer with little room, and "short" is "reading" and "year" as one line, in the
-    same numbers."""
+    "high"}. "parts" names each sentence ("reading", "year", "range", "first", "limits"; only those said): "year" says how
+    wet the soil is for this place in words, "range" gives the figures behind that. "care" is "first" and "limits" in one
+    short sentence, for an answer with little room, and "short" is "reading" and "year" as one line, in the same numbers."""
     median, low, high = soil_spread(soil)
     words = period_words(soil.period, today)
-    parts = {"reading": f"Soil moisture for {words} (FAO WaPOR estimate, {SOIL_SQUARE_M} m squares): the middle square "
-                        f"reads {median:.0f}%, from {low:.0f}% to {high:.0f}% across the photo."}
+    spread = soil_spread_said(low, high)
+    parts = {"reading": f"Soil moisture for {words} is {median:.0f}%, {spread} (a satellite estimate by the FAO, in squares of "
+                        f"{SOIL_SQUARE_M} m)."}
     position = soil_year_place(soil)
-    short = f"{median:.0f}% for {words}, from {low:.0f}% to {high:.0f}% across the photo"
+    short = f"{median:.0f}% for {words}, {spread}"
     if position is not None:
         where = YEAR_PLACE_WORDS[position]
-        short += f"; {where} of its own year"
-        parts["year"] = (f"At the photo's centre soil moisture reads {soil.centre:.0f}%; over the year before it ran from "
-                         f"{soil.year_low:.0f}% to {soil.year_high:.0f}%, so it is {where} of its own year.")
+        short += f"; {where}"
+        parts["year"] = f"The soil is {where}."
+        parts["range"] = (f"The middle of the photo reads {soil.centre:.0f}%; over the year before it ran from "
+                          f"{soil.year_low:.0f}% to {soil.year_high:.0f}%.")
     if soil.first_estimate:
-        parts["first"] = "This is FAO's first estimate; FAO replaces it with a steadier one about two months later."
-    parts["limits"] = ("It follows Rwanda's wet and dry seasons but was not confirmed against rain week by week "
-                       "(tested 2026-11-23): read it as the season's level, not a precise reading.")
-    care = ("Soil moisture is FAO's first estimate: read it as the season's level, not a precise reading."
-            if soil.first_estimate else "Read soil moisture as the season's level, not a precise reading.")
+        parts["first"] = "This is a first estimate: the FAO replaces it with a steadier one about two months later."
+    parts["limits"] = ("Read it as how wet the season is, not as an exact figure for one field: it follows Rwanda's wet and dry "
+                       "seasons, but was not confirmed against the rain of each week.")  # tested 2026-11-23
+    care = ("Soil moisture is a first estimate: read it as how wet the season is, not as an exact figure."
+            if soil.first_estimate else "Read soil moisture as how wet the season is, not as an exact figure.")
     return {"sentences": list(parts.values()), "parts": parts, "short": short + ".", "care": care, "position": position,
             "median": round(median, 1),
             "low": round(low, 1), "high": round(high, 1)}
 
 
 _TOGETHER = {
-    ("rose", "high"): "Plants are filling in and the soil reads near the top of its year: the rains are carrying the crop.",
-    ("rose", "middle"): "Plants are filling in and the soil reads in the middle of its year.",
-    ("rose", "low"): "Plants are still filling in while the soil reads near the bottom of its year: worth another look "
-                     "at the next clear pass.",
-    ("fell", "low"): "Plants are thinning and the soil reads near the bottom of its year, as in a dry spell or the dry "
-                     "season. A harvest lowers greenness too.",
-    ("fell", "middle"): "Plants are thinning though the soil does not read dry. A harvest, pests, disease or too much "
-                        "water are worth checking on the ground.",
-    ("fell", "high"): "Plants are thinning though the soil reads near the top of its year. A harvest, pests, disease or "
+    ("rose", "high"): f"The plants are filling in and the soil is {YEAR_PLACE_WORDS['high']}: the rains are carrying the crop.",
+    ("rose", "middle"): f"The plants are filling in and the soil is {YEAR_PLACE_WORDS['middle']}.",
+    ("rose", "low"): f"The plants are still filling in while the soil is {YEAR_PLACE_WORDS['low']}: look again after the "
+                     "satellite's next clear pass.",
+    ("fell", "low"): f"The plants are thinning and the soil is {YEAR_PLACE_WORDS['low']}, as in a dry spell or the dry "
+                     "season. A harvest makes land less green too.",
+    ("fell", "middle"): f"The plants are thinning though the soil is {YEAR_PLACE_WORDS['middle']}. A harvest, pests, disease "
+                        "or too much water are worth checking on the ground.",
+    ("fell", "high"): f"The plants are thinning though the soil is {YEAR_PLACE_WORDS['high']}. A harvest, pests, disease or "
                       "too much water are worth checking on the ground.",
-    ("steady", "high"): "Greenness has held steady and the soil reads near the top of its year.",
-    ("steady", "middle"): "Greenness has held steady and the soil reads in the middle of its year.",
-    ("steady", "low"): "Greenness has held steady while the soil reads near the bottom of its year: worth another look "
-                       "at the next clear pass.",
+    ("steady", "high"): f"The plants have held steady and the soil is {YEAR_PLACE_WORDS['high']}.",
+    ("steady", "middle"): f"The plants have held steady and the soil is {YEAR_PLACE_WORDS['middle']}.",
+    ("steady", "low"): f"The plants have held steady while the soil is {YEAR_PLACE_WORDS['low']}: look again after the "
+                       "satellite's next clear pass.",
 }
 
 

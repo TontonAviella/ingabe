@@ -425,7 +425,7 @@ describe('the plots Ingabe found, in Fields', () => {
     click(await findButton('Move its line'));
     // its own outline gives way to the line being moved; its neighbour stays to be followed
     await vi.waitFor(() => expect(m.plots()).toEqual([1]));
-    expect(m.line()).toHaveLength(5);
+    await vi.waitFor(() => expect(m.line()).toHaveLength(5));
     expect(moving.at(-1)).toBe(true);
     m.tap([30.05, -1.95]); // a tap on the neighbour is no pick while the line is moved
     expect(byButton('Keep this line')).not.toBeNull();
@@ -460,7 +460,8 @@ describe('the plots Ingabe found, in Fields', () => {
     click(await findButton('Move its line'));
     await vi.waitFor(() => expect(byText(/^Plot 2, its largest piece/)).not.toBeNull()); // its size is not the plot's: not said
     expect(byText('0.20 ha')).toBeNull();
-    expect(m.line()?.map((c) => c[0])).toEqual(closed(box(30.2)).map((c) => c[0]));
+    // the line comes onto the map just after the words: on a busy computer the test read the map in between
+    await vi.waitFor(() => expect(m.line()?.map((c) => c[0])).toEqual(closed(box(30.2)).map((c) => c[0])));
     expect(m.west(2)).toEqual([30.6]); // the other stays on the land
     m.drag([30.3, -1.95], [30.35, -1.95]);
     await vi.waitFor(() => expect(byText('0.31 ha')).not.toBeNull());

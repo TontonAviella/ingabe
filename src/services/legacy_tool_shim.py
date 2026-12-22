@@ -1032,6 +1032,9 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
             owner_uuid=owner,
         )
 
+        if not ctx.arguments.get("audience"):
+            result.pop("audience", None)  # nobody named a reader: Sage is not told to write for an agronomist
+
         # Comparison mode carries its own presentation instruction; we're done.
         if result.get("mode") == "comparison" and result.get("status") == "ok":
             result.pop("geometry", None)

@@ -409,8 +409,9 @@ def unseen(number: int) -> PlotLook:
 
 
 def no_looks(plots: drone_plots.PlotSet) -> Survey:
-    """What stands for the survey when it is switched off: no plot of those measured is looked at (unseen)."""
-    looks = {f["properties"]["number"]: unseen(f["properties"]["number"]) for f in _measured(plots)}
+    """What stands for the survey when it is switched off: no plot is looked at (unseen). Every plot is in it, those the
+    photo could not be measured on too: a person can say what grows there."""
+    looks = {plot["number"]: unseen(plot["number"]) for plot in plots.plots()}
     return Survey(looks=looks, plots=len(looks), model=None, done_at=None, cost_usd=0.0)
 
 

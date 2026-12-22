@@ -157,13 +157,13 @@ def test_soil_values_show_the_likely_range(photo, monkeypatch):
         "ph": {"value": 5.81, "uncertainty": 0.1, "likely_range": [5.71, 5.92], "unit": "", "label": "Soil pH"},
     }})
     answer = drone_cards.answer_card("soil", _analysis(photo), drone_cards.Here(photos=1))
-    assert answer["facts"] == [
-        {"label": "Total Nitrogen", "value": "1.44 g/kg (likely 1.15-1.76)"},
-        {"label": "Extractable Phosphorus", "value": "10.6 ppm (likely 9.3-12.1)"},
-        {"label": "Extractable Potassium", "value": "167 ppm (likely 138-202)"},
-        {"label": "Soil pH", "value": "5.81 (likely 5.71-5.92)"},
-    ]
-    assert answer["how_sure"]["level"] == "low"
+    assert answer["how_sure"]["because"][1:] == [
+        "Nitrogen: 1.44 g/kg (likely 1.15-1.76)", "Phosphorus: 10.6 ppm (likely 9.3-12.1)",
+        "Potassium: 167 ppm (likely 138-202)", "Acidity (pH): 5.81 (likely 5.71-5.92)",
+        "Whether that is enough depends on the crop and on the lab's own scale, so it is not judged here"]
+    # no table of figures without a word on what they mean, and no question the answer does not answer
+    assert answer["facts"] == [] and answer["how_sure"]["level"] == "low"
+    assert answer["question"] == "Is the soil here acid?" and answer["what"].startswith("The soil here is probably not acid: pH about 5.8.")
 
 
 def test_soil_value_without_a_range_is_shown_alone(photo, monkeypatch):
@@ -171,7 +171,7 @@ def test_soil_value_without_a_range_is_shown_alone(photo, monkeypatch):
         "nitrogen_total": {"value": 1.44, "unit": "g/kg", "label": "Total Nitrogen"},
     }})
     answer = drone_cards.answer_card("soil", _analysis(photo), drone_cards.Here(photos=1))
-    assert answer["facts"] == [{"label": "Total Nitrogen", "value": "1.44 g/kg"}]
+    assert "Nitrogen: 1.44 g/kg" in answer["how_sure"]["because"]
 
 
 def test_unknown_card(photo):
@@ -236,41 +236,60 @@ def test_the_answers_carry_no_setting(photo):
     """Roger, 22 Dec 2026, of "Written for" and "Plots from" under the answers: "our goal was to make information easy to be
     understood and read by everyone", and whether Ingabe or a person drew a plot does not matter. Nobody had changed either
     in 14 days, and the second one changed the answers for everyone on the map."""
-    here = drone_cards.Here(photos=1, plots=_plot_set(), look=_look())
+    here = drone_cards.Here(photos=1, plots=_plot_set(), look=_look(), readings=_readings())
     deck = drone_cards.build_deck(_analysis(photo), here)
     assert not {"choices", "audience", "audience_label"} & set(deck) and deck["audiences"] == []
     for card in drone_cards._CARD_BY_ID:
         assert "choices" not in drone_cards.answer_card(card, _analysis(photo), here), card
 
 
-# What a reader would have to look up, or could only say of a farm of their own.
-SPECIALIST = re.compile(r"\b(GRVI|NDRE|scout\w*|canopy|vigou?r|reflectance|orthophoto|raster|chlorophyll|p10|p90|low.green)\b", re.I)
+# What a reader would have to look up, or could only say of a farm of their own. An exact name may stand in brackets after
+# the plain one: "the greenness number (NDVI)".
+SPECIALIST = re.compile(
+    r"\b(GRVI|NDVI|NDRE|FAO|WaPOR|Sentinel\S*|iSDA\w*|scout\w*|canopy|vigou?r|vegetation|index|indices|reflectance|orthophoto|raster|"
+    r"chlorophyll|p10|p90|low.green|pixels?|satellite figure|median|thermal|extractable|turned off|" + re.escape(drone_plots.FIELD_MODEL_NAME)
+    + r")\b", re.I)
 SOMEONES = re.compile(r"\b(your|my|our) (crops?|farm|land|records?|reports?|lab|harvests?|agronomist|camera|photos?|flights?|plants|soil)\b",
                       re.I)
 
 
 def _read_first(answer):
-    """What a person reads of an answer before they ask for more: the exact name of a measure is under "More about this
-    answer", where the hard words are explained."""
+    """What a person reads of an answer before they ask for more: the question, the figures, what to do and the first reason.
+    The exact name of a measure is under "More about this answer", where the hard words are explained."""
     labels = [f["properties"].get("label", "") for f in ((answer["overlay"] or {}).get("geojson") or {}).get("features", [])]
-    return [answer[k] for k in ("question", "preview", "what", "why", "todo")] + [
-        i["detail"] for i in answer["items"]] + labels + [answer["overlay"]["legend"] if answer["overlay"] else ""]
+    figures = [f"{fact['label']}: {fact['value']}" for fact in answer["facts"]]
+    first = [*(answer[k] for k in ("question", "preview", "what", "why", "todo")), answer["how_sure"]["because"][0],
+             *figures, *(i["detail"] for i in answer["items"]), *labels, answer["overlay"]["legend"] if answer["overlay"] else ""]
+    return [re.sub(r"\([^()]*\)", "", said) for said in first]
 
 
-@pytest.mark.parametrize("bands, documents", [(3, False), (3, True), (5, False)])
-def test_every_answer_is_in_words_anyone_can_read_and_say(photo, monkeypatch, bands, documents):
+def _readings():
+    """The soil and the water of the place, as they were read at Murambi on 22 Dec 2026."""
+    from datetime import date
+
+    soil = {"nitrogen_total": {"value": 1.44, "likely_range": (1.15, 1.76), "unit": "g/kg", "label": "Total Nitrogen"},
+            "phosphorous_extractable": {"value": 10.6, "likely_range": (9.3, 12.1), "unit": "ppm", "label": "Extractable Phosphorus"},
+            "potassium_extractable": {"value": 167.0, "likely_range": (138.0, 202.0), "unit": "ppm", "label": "Extractable Potassium"},
+            "ph": {"value": 5.28, "likely_range": (5.11, 5.45), "unit": None, "label": "Soil pH"}}
+    return place_readings.Readings(soil, place_readings.Water(1.23, date(2026, 11, 6), date(2026, 12, 16)))
+
+
+@pytest.mark.parametrize("bands, documents, moved", [(3, False, 0.24), (3, True, -0.24), (3, False, None), (5, False, 0.0)])
+def test_every_answer_is_in_words_anyone_can_read_and_say(photo, bands, documents, moved):
     """Until 2026-12-22 the wording depended on a role. Four people in five never chose one and read the agronomist's: "Mean
-    GRVI 0.061", "Scout the north-east first", "Which of my fields are still empty?" on somebody else's land."""
-    monkeypatch.setattr(isdasoil_service, "query_soil_point", lambda *a, **k: {"status": "error", "error": "offline"})
-    monkeypatch.setattr(wapor_service, "query_et", lambda *a, **k: {"status": "error", "error": "offline"})
+    GRVI 0.061", "Scout the north-east first", "Which of my fields are still empty?" on somebody else's land. Roger: "our goal
+    was to make information easy to be understood and read by everyone"."""
     plots, analysis = _with_own_field(_plot_set()), _analysis(photo, band_count=bands)
     records = _records() if documents else ()
-    for survey in (None, _survey(plots, ["maize"] * 6 + ["unsure"] * 4)):
+    seen = _satellite_view_over(analysis, moved=moved, centre=42.0 if documents else 57.0)
+    for survey in (None, _survey(plots, ["maize"] * 6 + ["unsure"] * 4), _survey(plots, ["unsure"] * 10)):
         here = drone_cards.Here(plots=plots, survey=survey, vision_looks=survey is not None, records=records,
-                                linked=_linked(records, plots), look=_look())
+                                linked=_linked(records, plots), look=_look(), satellite=seen, readings=_readings())
         for card in drone_cards._CARD_BY_ID:
             for said in _read_first(drone_cards.answer_card(card, analysis, here)):
                 assert not SPECIALIST.search(said) and not SOMEONES.search(said), (card, said)
+        for group in drone_cards.build_deck(analysis, here)["later"]:
+            assert not SPECIALIST.search(group["why"]), group
     for card in drone_cards._CARDS:
         for question in (*card.questions, *card.with_records, *card.with_change):
             assert not SPECIALIST.search(question) and not SOMEONES.search(question), question
@@ -292,6 +311,7 @@ def test_field_outlines_count_and_measure_the_plots(photo):
     assert answer["what"].startswith("10 plots: 7.9 ha of the 9.0 ha in this photo.")
     assert answer["preview"] == "10 plots: 7.9 ha of the 9.0 ha in this photo."
     assert [row["value"] for row in answer["plot_list"]["rows"]] == ["0.79 ha"] * 10
+    assert answer["facts"] == []  # the largest and the smallest are the two ends of that list
     assert answer["overlay"]["kind"] == "plots"
     assert answer["overlay"]["geojson"]["features"][0]["properties"]["label"] == "Plot 1 · 0.79 ha"
 
@@ -314,7 +334,7 @@ def test_a_field_a_person_outlined_is_in_the_answers_under_its_own_name(photo):
     outlines = drone_cards.answer_card("field_outlines", _analysis(photo), here)
     # who drew a line is not what a reader asks: it is said once, with how sure the lines are
     assert outlines["what"].startswith("10 plots: ") and "Ingabe" not in outlines["what"]
-    assert outlines["how_sure"]["because"][0].endswith("; the lines a person drew or moved are theirs")
+    assert outlines["how_sure"]["because"][-1].endswith("; the lines a person drew or moved are theirs")
     rows = {row["name"]: row for row in outlines["plot_list"]["rows"]}
     assert rows["Field 1"]["field_id"] == "f1" and rows["Field 1"]["facts"]["area_said"] == "0.20 ha"
     assert rows["Plot 2"]["line_moved"] is True and rows["Plot 1"]["line_moved"] is False and "Plot 9" not in rows
@@ -736,7 +756,9 @@ def test_with_the_looks_off_stage_weeds_and_problems_say_they_cannot_tell(photo,
         answer = drone_cards.answer_card(card_id, _analysis(photo), here)
         assert answer["status"] == drone_cards.CANT_TELL
         assert answer["what"].startswith("Can't tell yet from this photo: ")
-        assert "turned off" in answer["what"] and "has not looked" not in answer["what"]
+        assert "Ingabe has no tested way to " in answer["what"] and "has not looked" not in answer["what"]
+        # nor is the reader sent to an answer that cannot tell either: on Murambi both were held back by the warm light
+        assert "question" not in answer["todo"]
         assert answer["how_sure"]["level"] == "low" and answer["items"] == [] and answer["progress"] is None
     if not plots_found:  # the crop card waits for the plots without promising a look
         crop = drone_cards.answer_card("crop_types", _analysis(photo), here)
@@ -768,7 +790,7 @@ def test_with_no_plot_left_every_question_about_plots_says_so_and_none_says_anyt
     right = drone_cards.answer_card("field_outlines", analysis, here)["put_right"]
     assert [plot["number"] for plot in right["taken_off"]] == list(taken_off)
     for card_id in LOOK_ONLY:  # held back by something else, which no plot would change
-        assert "turned off" in drone_cards.answer_card(card_id, analysis, here)["what"]
+        assert "no tested way" in drone_cards.answer_card(card_id, analysis, here)["what"]
     assert drone_cards.answer_card("bare_ground", analysis, here)["status"] == drone_cards.READY
 
 
@@ -796,7 +818,7 @@ def test_with_the_looks_off_while_the_fingerprints_are_made_only_checked_plots_a
     check = answer["field_check"]  # the plots to name next: unchecked ones, plots with a crop first
     assert len(check["plots"]) == drone_cards.FIELD_CHECK_PLOTS and {1, 2}.isdisjoint(p["number"] for p in check["plots"])
     assert check["plots"][0]["number"] == 10 and check["plots"][-1]["number"] == 3  # mostly soil: offered last
-    assert all(p["detail"] == "Not named yet." for p in check["plots"]) and "3 plots of a crop" in check["detail"]
+    assert all(p["detail"] == "Not named yet." for p in check["plots"]) and "3 plots of a crop" in answer["todo"]
 
 
 def test_with_the_looks_off_and_nothing_named_the_crop_card_asks_for_names(photo):
@@ -804,13 +826,27 @@ def test_with_the_looks_off_and_nothing_named_the_crop_card_asks_for_names(photo
     here = _no_looks(plots, fingerprinted=10)  # every plot fingerprinted, none checked: nothing to name them from
     answer = drone_cards.answer_card("crop_types", _analysis(photo), here)
     assert answer["status"] == drone_cards.PARTLY and answer["progress"] is None  # no crop named: not a whole answer
-    assert answer["what"] == ("No crop is named yet in the 10 plots: Ingabe names a plot's crop from the plots people "
-                              "check on the ground, and then the plots that look like them.")
-    assert answer["how_sure"]["level"] == "low" and answer["how_sure"]["because"][0] == "No plot is checked on the ground yet"
+    assert answer["what"] == "No crop is named yet in the 10 plots: Ingabe names a crop only from what people find on the ground."
+    assert answer["todo"] == ("Walk to the plots listed below and tap what you find. Once 3 plots of a crop are named, Ingabe names "
+                              "the plots that look like them.")
+    # "Not sure: 10 plots" said nothing the sentence had not, in the table and in the key to the map's one colour
+    assert answer["facts"] == [] and answer["overlay"]["legend_items"] == []
+    # nor is what comes of it promised twice, once in "What to do" and again in the box right under it
+    assert answer["field_check"]["detail"] == "Tap the crops you find in each plot, the main one first, then Save."
+    assert answer["how_sure"]["level"] == "low" and answer["how_sure"]["because"] == ["No plot is checked on the ground yet"]
     assert answer["field_check"]["plots"]
     deck = drone_cards.build_deck(_analysis(photo), here)
     preview = next(c for s in deck["services"] for c in s["cards"] if c["id"] == "crop_types")["preview"]
     assert preview == "No crop named yet: say what grows in a few plots."
+
+
+def test_a_plot_that_could_not_be_measured_is_still_one_of_the_plots_with_no_crop(photo):
+    """A field outlined while the photo could not be read has no greenness. The crop answer left it out: it spoke of fewer
+    plots than every other answer about the same land."""
+    plots = _with_own_field(_plot_set(), greenness=None)
+    here = _no_looks(plots, fingerprinted=9)
+    assert drone_cards.answer_card("field_outlines", _analysis(photo), here)["what"].startswith("10 plots: ")
+    assert drone_cards.answer_card("crop_types", _analysis(photo), here)["what"].startswith("No crop is named yet in the 10 plots: ")
 
 
 PROMISES = ("look like them", "look alike")  # the promise that plots like the named ones get named
@@ -831,7 +867,7 @@ def test_with_the_looks_off_the_crop_card_shows_the_fingerprints_being_made(phot
     assert answer["status"] == card["status"] == drone_cards.WORKING  # the deck and the answer refresh themselves
     assert card["preview"] == words and answer["what"].endswith(" " + words)
     assert answer["progress"] == {"done": 3, "parts": 10, "minutes_left": 2}
-    assert promised and answer["how_sure"]["because"][1].startswith("The other plots are named once 3 plots")
+    assert promised and answer["how_sure"]["because"] == ["Named only in the 2 plots checked on the ground"]
     assert not answer["todo"].startswith("Open this question again")
 
 
@@ -860,8 +896,8 @@ def test_with_the_looks_off_a_failed_fingerprint_job_is_said_plainly_and_nothing
 def test_with_the_looks_off_and_nothing_named_a_failed_job_is_not_hidden(photo):
     here = _no_looks(_plot_set(), job=_fingerprint_job("failed"))
     answer, _, promised = _crop_card(photo, here)
-    assert answer["what"] == ("No crop is named yet in the 10 plots: Ingabe names a plot's crop from the plots people "
-                              "check on the ground. Naming plots from their look did not work this time.")
+    assert answer["what"] == ("No crop is named yet in the 10 plots: Ingabe names a crop only from what people find on the "
+                              "ground. Naming plots from their look did not work this time.")
     assert not promised and answer["status"] == drone_cards.PARTLY
 
 
@@ -1033,7 +1069,7 @@ def test_stand_count_is_offered_only_where_a_count_can_be_given(photo):
     small = drone_cards.Here(plots=_plots(0.2, 0.9))
     assert drone_cards.statuses(coarse, small)["plant_count"] == drone_cards.CANT_TELL
     refused = drone_cards.answer_card("plant_count", coarse, small)
-    assert "50.0 cm" in refused["what"] and "about 0.3 cm and about 3 cm" in refused["what"] and refused["ask_sage"] == []
+    assert "detail of 50.0 cm" in refused["what"] and "about 0.3 cm or about 3 cm" in refused["what"] and refused["ask_sage"] == []
     assert "once a counter is tested" in refused["todo"] and "photo of this place" not in refused["todo"]
     for edge in (2.9, 3.25, 3.6):  # the finder's own range, its ends included
         fine = dataclasses.replace(coarse, look=dataclasses.replace(coarse.look, resolution_cm=edge))
@@ -1242,21 +1278,22 @@ def test_the_satellite_card_says_the_views_own_sentences_and_links_to_the_layers
     said = sv.words(seen)
     answer = drone_cards.answer_card("satellite", analysis, here)
     assert answer["status"] == drone_cards.READY and answer["progress"] is None
-    # what is happening: greenness, its direction, and what the two show together, word for word as Sage says them
-    # led by one plain sentence: "NDVI" is not the first thing a farmer should have to read
-    assert answer["what"] == " ".join(["Seen from the satellite, all of this land is green with crops or other plants.",
-                                       said["plants"]["parts"]["greenness"], said["plants"]["parts"]["change"], said["together"]])
-    assert said["together"].startswith("Plants are filling in and the soil reads near the top of its year")
+    # what is happening: how green, which way it is going, and what the two show together, word for word as Sage says them.
+    # Until 2026-12-22 it went on "By greenness (NDVI): 100% cropland or moderate vegetation. The middle square reads 0.55."
+    assert answer["what"] == (
+        "Seen from the satellite, all of this land is green with crops or other plants. The land seen on 19 Nov is greener than on "
+        "8 Oct. The plants are filling in and the soil is close to its wettest of the past year: the rains are carrying the crop.")
+    assert said["plants"]["parts"]["change"] in answer["what"] and said["together"] in answer["what"]
     assert answer["preview"] == "100% of this land is green with plants, and rising; soil moisture 69% for 1-10 Nov."
     facts = {fact["label"]: fact["value"] for fact in answer["facts"]}
-    assert facts == {"Plants, satellite (10 m squares)": "NDVI 0.55 in the middle square", "Seen": "100% on 19 Nov",
-                     "Soil moisture, FAO estimate (100 m squares)": "69% (62% to 76%)", "For": "1-10 Nov, first estimate"}
-    # how sure: what it is measured on, how far soil moisture can be trusted, and that nobody walked there
+    assert facts == {"Plants seen": "19 Nov", "Soil moisture": "69% for 1-10 Nov", "Over the past year": "40% to 75%"}
+    # how sure: what the satellite can see, the index itself, how far soil moisture can be trusted, and that nobody walked there
     assert answer["how_sure"]["level"] == "medium"
-    because = " | ".join(answer["how_sure"]["because"])
-    assert "Sentinel-2 satellite on 10 m squares" in because
-    assert "Soil moisture (FAO estimate): it follows Rwanda's wet and dry seasons but was not confirmed against rain week by week" in because
-    assert answer["how_sure"]["because"][-1] == "Not checked on the ground"
+    assert [reason.split(":")[0].split(".")[0] for reason in answer["how_sure"]["because"]] == [
+        "The satellite sees squares of 10 metres", "Greenness (NDVI) is 0", "Soil moisture is a satellite estimate by the FAO, in "
+        "squares of 100 metres", "This is a first estimate", "Not checked on the ground"]
+    assert "Greenness (NDVI) is 0.55 on a typical square; it rose by 0.24 since 8 Oct" in answer["how_sure"]["because"]
+    assert any("not confirmed against the rain of each week" in reason for reason in answer["how_sure"]["because"])
     assert [term["id"] for term in answer["terms"]] == ["ndvi", "soil_moisture"]
     assert "money" not in json.dumps(answer).lower() and "RWF" not in json.dumps(answer)
     # where: the card's first question for Sage puts the two layers on the map, and Sage answers it with no model
@@ -1283,27 +1320,62 @@ def test_the_satellite_card_says_an_older_look_and_no_direction_plainly(photo):
     answer = drone_cards.answer_card("satellite", analysis, here)
     said = sv.words(here.satellite)
     assert said["together"] is None  # no direction: nothing is said of the two together
-    assert answer["what"].endswith(" ".join(["other plants.", said["plants"]["parts"]["greenness"], said["soil"]["parts"]["year"]]))
-    assert any("holds an older look, drawn in grey" in reason for reason in answer["how_sure"]["because"])
+    assert answer["what"].endswith("other plants. The soil is close to its wettest of the past year.")
+    # what must not be missed stands where it is read without asking for more
+    assert "was last seen earlier and is drawn in grey" in answer["how_sure"]["because"][0]
     assert answer["preview"] == "100% of this land is green with plants; soil moisture 69% for 1-10 Nov."
-    assert {f["label"]: f["value"] for f in answer["facts"]}["Seen"] == "67% on 19 Nov, 33% on 23 Oct"
+    assert {f["label"]: f["value"] for f in answer["facts"]}["Plants seen"] == "67% on 19 Nov, 33% on 23 Oct"
+
+
+def test_the_satellite_card_breaks_the_land_into_shares_and_says_which_part_is_missing(photo):
+    """Murambi's read on 22 Dec 2026: "By greenness (NDVI): 10% dense vegetation, 58% cropland or moderate vegetation, 31%
+    sparse vegetation and 1% bare soil. The middle square reads 0.37."."""
+    from src.services import satellite_view as sv
+
+    analysis = _analysis(photo)
+    seen = _satellite_view_over(analysis, moved=None, centre=57.0)
+    assert seen.plants is not None
+    ndvi = np.full_like(seen.plants.ndvi, 0.37)
+    ndvi[:3], ndvi[3:12], ndvi[12, :9] = 0.65, 0.2, 0.05  # 900 squares: 90 thick, 270 thin, 9 bare
+    plants = sv.Plants(seen.plants.grid, ndvi, seen.plants.seen, seen.plants.hazy, None, 3)
+    here = drone_cards.Here(photos=1, satellite=dataclasses.replace(seen, plants=plants))
+    answer = drone_cards.answer_card("satellite", analysis, here)
+    assert answer["what"] == (
+        "Seen from the satellite, 69% of this land is green with crops or other plants. On the rest the plants are thin or the soil "
+        "is bare. The soil is about halfway between its driest and its wettest of the past year.")
+    assert [(f["label"], f["value"]) for f in answer["facts"]] == [
+        ("Green with plants", "69%"), ("Thin plants", "30%"), ("Bare soil", "1%"), ("Plants seen", "19 Nov"),
+        ("Soil moisture", "69% for 1-10 Nov"), ("Over the past year", "40% to 75%")]
+    # thin all over: no share is called green
+    dry = sv.Plants(seen.plants.grid, np.full_like(ndvi, 0.2), seen.plants.seen, seen.plants.hazy, None, 3)
+    here = drone_cards.Here(photos=1, satellite=dataclasses.replace(seen, plants=dry))
+    assert drone_cards.answer_card("satellite", analysis, here)["what"].startswith(
+        "Seen from the satellite, none of this land is green with crops or other plants: the plants are thin.")
+    # one of the two could not be read: the other is said, and so is that
+    missing = "No satellite pass saw this ground clearly in the last 180 days."
+    here = drone_cards.Here(photos=1, satellite=dataclasses.replace(seen, plants=None, plants_missing=missing))
+    answer = drone_cards.answer_card("satellite", analysis, here)
+    assert answer["what"] == f"The soil is about halfway between its driest and its wettest of the past year. {missing}"
+    assert "least green" not in answer["todo"]
 
 
 def test_the_satellite_card_counts_the_fields_with_a_figure_of_their_own_and_is_in_the_deck(photo):
     from src.services import field_facts
 
     analysis = _analysis(photo)
-    fields = (field_facts.FieldFacts(1, "Field 1", 0.4, "0.40 ha", satellite_said="satellite NDVI 0.55 on 19 Nov"),
+    fields = (field_facts.FieldFacts(1, "Field 1", 0.4, "0.40 ha", satellite_said="green plants on 19 Nov (satellite NDVI 0.55)"),
               field_facts.FieldFacts(2, "Field 2", 0.02, "200 m²"))
     here = drone_cards.Here(photos=1, satellite=_satellite_view_over(analysis), fields=fields)
     answer = drone_cards.answer_card("satellite", analysis, here)
-    assert {f["label"]: f["value"] for f in answer["facts"]}["Plots with a satellite NDVI of their own"] == "1 of 2"
     # the reason the other has none is said here, once, and not again on every small plot's card
-    why = "A plot has an NDVI of its own when 4 whole squares fit inside it; a square on its edge takes in the neighbours"
+    why = "1 of the 2 plots has a satellite figure of its own: it takes 4 whole squares inside the plot"
     assert why in answer["how_sure"]["because"]
+    none = dataclasses.replace(here, fields=fields[1:] * 18)
+    assert "None of the 18 plots has a satellite figure of its own: it takes 4 whole squares inside the plot" in (
+        drone_cards._satellite(analysis, none)["how_sure"]["because"])
     every = dataclasses.replace(here, fields=fields[:1])
     assert not any("whole squares" in b for b in drone_cards._satellite(analysis, every)["how_sure"]["because"])
-    assert field_facts.said(fields[0]) == "Field 1 · 0.40 ha · satellite NDVI 0.55 on 19 Nov"
+    assert field_facts.said(fields[0]) == "Field 1 · 0.40 ha · green plants on 19 Nov (satellite NDVI 0.55)"
     deck = drone_cards.build_deck(analysis, here)
     health = next(s for s in deck["services"] if s["service"] == 1)
     card = next(c for c in health["cards"] if c["id"] == "satellite")
@@ -1348,7 +1420,7 @@ def test_what_a_photo_cannot_tell_is_said_once_for_each_reason(photo):
     assert later == {
         "Ingabe's plant counters have not been tested on photos like this one.": {"plant_count"},
         "The photo was taken in warm, low sun, so its colours cannot be judged.": {"plots_green", "weak_spots", "bare_ground"},
-        "These need a close look at the plants in each plot, which is turned off.": {"plot_problems", "plot_stage", "weeds"},
+        "Ingabe has no tested way to tell these from a photo yet.": {"plot_problems", "plot_stage", "weeds"},
         "This is the only photo of this place, so there is nothing to compare it with.": {"growth", "history"},
         "This camera sees colour, not what is inside a leaf.": {"fertilizer", "learn_camera"},
     }
@@ -1410,13 +1482,15 @@ def test_the_list_gives_the_figures_of_the_soil_and_the_water_themselves(photo, 
     read = drone_cards.Here(readings=Readings({"ph": ph}, Water(1.23, date(2026, 11, 6), date(2026, 12, 16))))
     assert said(read) == [
         (drone_cards.PARTLY, "The soil here is probably acid: pH about 5.3. A first estimate."),
-        (drone_cards.PARTLY, "About 1.2 mm a day over the last six weeks, seen from the satellite.")]
+        (drone_cards.PARTLY, "About 1.2 litres of water a day on each square metre, over the last six weeks.")]
     # an answer that is opened gives what was read, and asks nobody again
     for service, ask in ((isdasoil_service, "query_soil_point"), (wapor_service, "query_et")):
         monkeypatch.setattr(service, ask, lambda *a, **k: pytest.fail("asked again"))
     soil, water = (drone_cards.answer_card(card, analysis, read) for card in both)
     assert soil["what"].startswith("The soil here is probably acid: pH about 5.3. This is a first estimate in the middle of this photo")
+    assert water["what"].startswith("The crops and soil here used about 1.2 litres of water a day on each square metre, over the last six weeks.")
     assert [fact["value"] for fact in water["facts"]] == ["1.2 mm a day", "6 Nov to 16 Dec 2026"]
+    assert "One millimetre is one litre on each square metre." in water["terms"][0]["why"]
 
     job = background_jobs.Job(state="running", parts_done=0, parts=1, started=0.0)
     assert said(drone_cards.Here(readings_job=job)) == [

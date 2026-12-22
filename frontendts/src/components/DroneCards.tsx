@@ -251,6 +251,7 @@ function AddDocument({ layerId, upload }: { layerId: string; upload: NonNullable
         {add.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <FileUp className="size-4" />}
         {add.isPending ? 'Reading your document…' : upload.label}
       </button>
+      {upload.takes && !result && <p className="m-0 text-center text-[13px] text-fg-muted">{upload.takes}</p>}
       {result && (
         <p className="m-0 text-[13px] leading-snug text-fg-soft">
           {result.kind === 'soil_report' && `Read ${result.soil_samples} soil samples.`}
@@ -439,7 +440,7 @@ function AnswerView({
           {answer.overlay.legend}
         </span>
       )}
-      {answer.overlay?.legend_items && (
+      {!!answer.overlay?.legend_items?.length && (
         <div className="flex flex-col gap-1.5">
           <span className="text-[13px] font-semibold text-fg-muted">{answer.overlay.legend}</span>
           <div className="flex flex-wrap gap-1.5">
