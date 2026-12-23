@@ -5,10 +5,21 @@
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-import type { Map as MLMap } from 'maplibre-gl';
+import type { Map as MLMap, StyleSpecification } from 'maplibre-gl';
 
 type ReplayFn = () => void;
 type CleanupFn = () => void;
+
+/**
+ * Changes the map's style; the only way to do so in this app. The 3D hills come off first and TerrainOverlay puts them
+ * back on 'style.load'. MapLibre (5.18) cannot take them off itself while it compares two styles: it then throws the
+ * whole map away and builds it anew, and until that is done it draws hills on a map that has no projection yet, which
+ * fails ("shaderPreludeCode").
+ */
+export function changeStyle(map: MLMap, style: StyleSpecification): void {
+  if (map.getTerrain()) map.setTerrain(null);
+  map.setStyle(style);
+}
 
 /**
  * StyleBridge protects imperatively-added map sources/layers from being
