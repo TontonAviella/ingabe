@@ -54,6 +54,7 @@ from src.utils import get_chat_client_for_model, get_openai_client
 from src.llm_defaults import supports_strict_tool_schema, usage_extra_body
 from src.models.messages import _parse_tool_args as _clean_tool_args, read_tool_args
 from src.routes.postgres_routes import get_map_description
+from src.services.claude_chat import with_prompt_cache
 from src.services.map_service import (
     generate_id,
 )
@@ -2441,7 +2442,7 @@ async def process_chat_interaction_task(
                     f"{layer_name} (type: {layer.get('type', 'unknown')}, created: {layer['created_on']})"
                 )
 
-            client = get_openai_client(request)
+            client = with_prompt_cache(get_openai_client(request))
 
             tools_payload = industry.tools_for(build_sage_tools_payload(pydantic_tool_calls, layer_enum),
                                                project_industry)

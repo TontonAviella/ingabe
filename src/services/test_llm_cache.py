@@ -93,6 +93,13 @@ def test_every_claude_model_we_can_choose_has_a_price():
     assert llm_cache.price("claude-opus-5-6", 0, 1_000_000) == 20.0
 
 
+def test_text_read_from_claudes_cache_costs_a_twentieth_and_writing_it_a_quarter_more():
+    usage = {"prompt_tokens": 1_000_000, "completion_tokens": 0,
+             "prompt_tokens_details": {"cached_tokens": 900_000, "cache_write_tokens": 100_000}}
+    assert llm_cache.record("test_cache", usage, "claude-sonnet-5-6") == pytest.approx(0.9 * 0.10 + 0.1 * 2.50)
+    assert llm_cache.price("claude-haiku-5-5", 50_000, 0, cached=50_000) == pytest.approx(0.05 * 0.01)  # a tenth on Haiku
+
+
 @pytest.mark.parametrize("model, base_url, known", [
     ("claude-opus-5-6", BASE_URL, True),
     ("claude-opus-9", BASE_URL, False),

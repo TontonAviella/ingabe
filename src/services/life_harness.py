@@ -114,10 +114,13 @@ def retrieve_life_harness_skills(user_text: str, *, top_k: int = 2) -> list[dict
     return [skill for _, skill in scored[:top_k]]
 
 
+RULES_START = "<RuntimeHarness>"  # what comes before it is the same for every question of an industry that day
+
+
 def apply_life_harness_system_prompt(system_prompt: str, user_text: str = "") -> str:
     """Append concise H2/H3/H4/H5 operating rules to the system prompt."""
 
-    if not life_harness_enabled() or "<RuntimeHarness>" in system_prompt:
+    if not life_harness_enabled() or RULES_START in system_prompt:
         return system_prompt
     # The H5 procedures are farm procedures: only agriculture projects get them.
     farm = (get_request_industry() or "agriculture") == "agriculture"
@@ -128,7 +131,7 @@ def apply_life_harness_system_prompt(system_prompt: str, user_text: str = "") ->
         skill_block = "\nH5 retrieved procedural skills:\n" + tips
     return (
         system_prompt.rstrip()
-        + "\n\n<RuntimeHarness>\n"
+        + f"\n\n{RULES_START}\n"
         + "Use the runtime harness rules:\n"
         + "H2: Before calling a tool, verify every required argument is present.\n"
         + "H3: Treat each tool description as the exact environment contract.\n"
