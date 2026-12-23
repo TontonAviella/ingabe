@@ -1,0 +1,35 @@
+{
+ "photos": 130,
+ "sick": 87,
+ "cause shown on sick": 72,
+ "right": 70,
+ "right of shown": 0.972,
+ "right 95%": [
+  0.904,
+  0.992
+ ],
+ "healthy": 43,
+ "cause shown on healthy": 1,
+ "alarms": 0.023,
+ "alarms 95%": [
+  0.004,
+  0.121
+ ],
+ "table": {
+  "angular_leaf_spot": {
+   "angular_leaf_spot": 36,
+   "nothing": 7
+  },
+  "bean_rust": {
+   "nothing": 8,
+   "bean_rust": 34,
+   "angular_leaf_spot": 1,
+   "other": 1
+  },
+  "healthy": {
+   "nothing": 42,
+   "other": 1
+  }
+ },
+ "passes": true
+}

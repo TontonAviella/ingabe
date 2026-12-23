@@ -58,8 +58,8 @@ export function GroundLook({ layerId, sha256 }: { layerId: string; sha256: strin
         </div>
       )}
       <p className="m-0 text-[12px] leading-snug text-fg-muted">
-        Said by Sage, an AI, for a person to check. Tested on bean leaves only: the disease it named was right 64 times of 66, and it was
-        not sure of 1 sick leaf in 4.
+        Said by Sage, an AI, for a person to check. Tested on bean leaves only: the disease it named was right 70 times of 72, and it was
+        not sure of 1 sick leaf in 6.
       </p>
     </section>
   );

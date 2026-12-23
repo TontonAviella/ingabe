@@ -56,7 +56,7 @@ describe("Sage's close look at a phone photo", () => {
     expect(asked()).toEqual([URL]);
   });
 
-  // Measured 2026-12-22 on 130 bean-leaf photos: the disease it named right on 64 of 66 sick leaves.
+  // Measured 2026-12-23 on 130 bean-leaf photos: the disease it named right on 70 of 72 sick leaves.
   it('shows the crop, what Sage thinks and the signs to check, and says how far it was measured', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ state: 'ready', note }), { status: 200 }));
     panel();
@@ -65,7 +65,7 @@ describe("Sage's close look at a phone photo", () => {
     expect(text).toContain('Sage thinks: Bean rust. Angular leaf spot is also possible.');
     expect(text).toContain('Signs to check');
     expect(text).toContain('Small brown spots with yellow rings (upper leaf)');
-    expect(text).toContain('64 times of 66');
+    expect(text).toContain('70 times of 72');
     expect(byButton('Take a close look')).toBeNull();
   });
 
