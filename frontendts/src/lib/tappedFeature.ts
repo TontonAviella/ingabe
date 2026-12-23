@@ -31,7 +31,8 @@ function layerThings(map: MLMap, { x, y }: Point): MapGeoJSONFeature[] {
 /** The small thing a tap was aimed at: a photo's dot, a place, a line. It comes before the land it lies on, so whoever
  * opens a card for a piece of land asks this first: one tap opens one card. */
 export function smallThingAt(map: MLMap, point: Point): MapGeoJSONFeature | null {
-  return layerThings(map, point).find((f) => !f.geometry.type.endsWith('Polygon')) ?? null;
+  // the figure written on a hexagon belongs to the hexagon: a field under it still opens
+  return layerThings(map, point).find((f) => !f.geometry.type.endsWith('Polygon') && f.properties?.h3_resolution === undefined) ?? null;
 }
 
 /** What a tap is about among the reader's layers: the small thing aimed at, else a layer's shape, unless a piece of land

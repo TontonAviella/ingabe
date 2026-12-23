@@ -7,6 +7,7 @@ is on FAO WaPOR's grid. Nothing is read from the network: the scene search and t
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from datetime import date, timedelta
 from pathlib import Path
@@ -17,7 +18,9 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 from rasterio.warp import transform_bounds
-from shapely.geometry import Point, Polygon, box
+from pyproj import Transformer
+from shapely.geometry import Point, Polygon, box, shape
+from shapely.ops import transform
 
 from src.services import satellite_view as sv
 from src.services import wapor_service
@@ -127,9 +130,9 @@ def test_change_is_measured_on_the_main_looks_squares_against_a_look_two_weeks_o
     week_ago = _look(TODAY - timedelta(days=7), np.full((10, 10), 0.50), np.ones((10, 10), bool))
     six_weeks = _look(TODAY - timedelta(days=42), np.full((10, 10), 0.31), np.ones((10, 10), bool))
     ndvi, seen, from_haze = sv.newest_clear([main, week_ago])
-    assert sv.change_since([main, week_ago], ndvi, seen, from_haze) is None  # a week is too close to compare
-    change = sv.change_since([main, week_ago, six_weeks], ndvi, seen, from_haze)
-    assert change is not None
+    assert sv.change_since([main, week_ago], ndvi, seen, from_haze) == (None, None)  # a week is too close to compare
+    change, moved = sv.change_since([main, week_ago, six_weeks], ndvi, seen, from_haze)
+    assert change is not None and moved is not None and moved.shape == (10, 10)
     assert (change.now, change.before, change.squares) == (TODAY, TODAY - timedelta(days=42), 100)
     assert change.median == pytest.approx(0.24, abs=0.005)
 
@@ -140,7 +143,7 @@ def test_no_change_is_stated_when_the_older_look_covers_under_half_of_the_main_s
     partial[:, :4] = True
     old = _look(TODAY - timedelta(days=30), np.full((10, 10), 0.3), partial)
     ndvi, seen, from_haze = sv.newest_clear([main, old])
-    assert sv.change_since([main, old], ndvi, seen, from_haze) is None
+    assert sv.change_since([main, old], ndvi, seen, from_haze) == (None, None)
 
 
 # --- Reading passes ----------------------------------------------------------------------------------------------
@@ -166,6 +169,22 @@ def test_the_whole_photo_is_covered_from_the_newest_clear_look_at_each_square(tm
     assert plants.change.median == pytest.approx(0.3, abs=0.01)
     assert plants.passes_read == 4
     assert asked == [f"{(TODAY - timedelta(days=45)).isoformat()}/{TODAY.isoformat()}"]  # one step back was enough
+
+
+def test_older_looks_come_from_the_same_tile_or_not_at_all(tmp_path, in_process):
+    in_process([
+        _pass(tmp_path, TODAY - timedelta(days=3), ndvi=0.6, cloud_east_of=0.5),
+        _pass(tmp_path, TODAY - timedelta(days=70), ndvi=0.3, tile="35MRU"),
+    ])
+    plants = sv.plants_view(BOX, TODAY)
+    assert set(np.unique(plants.seen)) == {0, (TODAY - timedelta(days=3)).toordinal()} and plants.tile != "35MRU"
+
+
+def test_the_reading_goes_on_until_there_is_an_earlier_look_to_compare_with(tmp_path, in_process):
+    # three whole looks within two weeks fill the first batch: how the plants changed needs one from before that
+    in_process([_pass(tmp_path, TODAY - timedelta(days=days), ndvi=ndvi) for days, ndvi in ((1, 0.6), (4, 0.6), (9, 0.6), (30, 0.4))])
+    change = sv.plants_view(BOX, TODAY).change
+    assert change is not None and change.before == TODAY - timedelta(days=30) and change.median == pytest.approx(0.2, abs=0.01)
 
 
 def test_ground_under_haze_takes_an_older_sharp_look(tmp_path, in_process):
@@ -227,7 +246,8 @@ def _plants(ndvi: Any, days_ago: Any, change: Optional[sv.Change] = None, haze: 
     seen = np.vectorize(lambda d: 0 if d < 0 else (TODAY - timedelta(days=int(d))).toordinal())(np.asarray(days_ago)).astype(np.int32)
     west, south, east, north = transform_bounds("EPSG:4326", "EPSG:32736", *BOX)
     grid = sv.Grid("EPSG:32736", (10.0, 0.0, west, 0.0, -10.0, north), ndvi.shape)
-    return sv.Plants(grid, ndvi, seen, np.zeros(ndvi.shape, bool) if haze is None else np.asarray(haze, bool), change, 3)
+    return sv.Plants(grid, ndvi, seen, np.zeros(ndvi.shape, bool) if haze is None else np.asarray(haze, bool), change, 3,
+                     moved=None if change is None else np.full(ndvi.shape, change.median, dtype=np.float32))
 
 
 def _by_size(features: list[dict[str, Any]], size: int, kind: str = "Polygon") -> list[dict[str, Any]]:
@@ -244,6 +264,81 @@ def test_hexagon_sizes_are_never_finer_than_the_data_and_widen_while_the_photo_h
     assert sv.hexagon_sizes(1_240_000, 20) == [9, 10, 11]  # wider squares, wider hexagons
     assert sv.hexagon_sizes(3_000, 10) == [12]  # a small plot: one size
     assert sv.hexagon_sizes(100_000_000, 100) == [8, 9, 10]
+
+
+def _exactly(feature: dict[str, Any], plants: sv.Plants, values: np.ndarray) -> float:
+    """The average of the squares under a hexagon, each by the ground they share, one square at a time."""
+    to_grid = Transformer.from_crs("EPSG:4326", plants.grid.crs, always_xy=True).transform
+    under = transform(to_grid, shape(feature["geometry"]))
+    a, _, c, _, e, f = plants.grid.transform
+    total = shared = 0.0
+    for row in range(max(0, int((f - under.bounds[3]) / -e)), min(values.shape[0], int((f - under.bounds[1]) / -e) + 1)):
+        for col in range(max(0, int((under.bounds[0] - c) / a)), min(values.shape[1], int((under.bounds[2] - c) / a) + 1)):
+            ground = under.intersection(box(c + col * a, f + (row + 1) * e, c + (col + 1) * a, f + row * e)).area
+            total, shared = total + ground * float(values[row, col]), shared + ground
+    return total / shared
+
+
+def test_a_hexagons_figure_is_the_average_of_the_land_in_it_each_square_by_its_share():
+    """Until 2026-12-23 a square counted whole for the hexagon its middle fell in: on squares this unlike each other the figures
+    were up to 0.3 off, and 0.11 at a real farm."""
+    values = np.random.default_rng(3).uniform(0.1, 0.8, (89, 156)).astype(np.float32)
+    plants = _plants(values, np.full(values.shape, 4))
+    for drawn, key in ((sv.plants_hexagons(plants, BOX), "ndvi"),
+                       (sv.value_hexagons(values, plants.grid, BOX, None, 10, lambda v: {"land_value": round(v, 2), "figure": ""}), "land_value")):
+        for size in drawn["sizes"]:
+            for feature in _by_size(drawn["geojson"]["features"], size)[5::max(1, 400 if size == 12 else 60)]:
+                assert feature["properties"][key] == pytest.approx(_exactly(feature, plants, values), abs=0.0051)
+
+
+def test_a_hexagon_mostly_over_ground_no_pass_saw_is_not_drawn():
+    values = np.full((89, 156), 0.5)
+    values[:, 78:] = np.nan
+    days = np.where(np.isfinite(values), 4, -1)
+    drawn = sv.plants_hexagons(_plants(values, days), BOX)
+    west, _, east, _ = BOX
+    for size in drawn["sizes"]:  # to half of itself past the edge of what was seen, and no farther
+        reach = max(shape(f["geometry"]).centroid.x for f in _by_size(drawn["geojson"]["features"], size))
+        assert reach == pytest.approx((west + east) / 2, abs=1e-3)
+
+
+@pytest.mark.parametrize("values", [[0.2, 0.4, 0.9], [0.2, 0.4, 0.6, 0.9], [0.5], [np.nan, 0.3, 0.7]])
+def test_the_middle_of_equal_shares_is_the_median_and_of_unequal_ones_half_the_land(values):
+    values = np.array(values)
+    assert sv.middle_of(values) == sv.middle_of(values, np.full(values.shape, 0.3)) == pytest.approx(np.nanmedian(values))
+    assert sv.middle_of(np.array([0.2, 0.4, 0.9]), np.array([0.1, 0.2, 1.0])) == 0.9
+
+
+def test_what_is_said_of_this_photo_is_counted_on_the_ground_the_photo_shows():
+    """The box around a photo holds other people's land: at the farm where this was found it was 39% of it."""
+    ndvi = np.full((80, 150), 0.65)
+    ndvi[:, 76:] = 0.15  # thin, and beside the photo
+    days = np.full(ndvi.shape, 4)
+    days[:, 76:] = 40
+    plants = dataclasses.replace(_plants(ndvi, days, sv.Change(TODAY - timedelta(days=4), date(2026, 10, 8), 0.05, 6000)),
+                                 moved=np.where(days == 4, 0.21, np.nan).astype(np.float32))
+    west, south, east, north = BOX
+    seen = _view(plants, _soil_over_the_photo())
+    photo = box(west + 0.0002, south + 0.001, west + (east - west) * 0.4, north - 0.001)
+    of_box, of_photo = sv.words(seen), sv.words(sv.on_land(seen, photo))
+    assert of_box["plants"]["parts"]["green"].startswith("51% of this land") and "older" in of_box["plants"]["parts"]
+    said = of_photo["plants"]
+    assert said["parts"]["green"] == "All of this land is green with crops or other plants."
+    assert said["parts"]["number"] == "Greenness (NDVI) is 0.65 on a typical square; it rose by 0.21 since 8 Oct."
+    assert said["parts"]["seen"] == "Seen on 19 Nov." and "older" not in said["parts"] and said["median"] == 0.65
+    assert of_box["soil"]["high"] == 76.0 and of_photo["soil"]["high"] < 70  # and the soil's range
+    # its squares stay as they were: a field at the photo's edge needs those beside it
+    kept = sv.on_land(seen, photo).plants
+    assert kept is not None and np.array_equal(kept.ndvi, plants.ndvi) and sv.on_land(seen, None) is seen
+
+
+def test_a_view_kept_without_each_squares_change_is_made_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(sv, "_KEEP_DIR", tmp_path / "kept")
+    sv._views.clear()
+    plants = _plants(np.full((4, 4), 0.5), np.full((4, 4), 4), sv.Change(TODAY, date(2026, 10, 8), 0.2, 16))
+    assert sv._keep(sv._key(BOX), _view(dataclasses.replace(plants, moved=None), _soil())) and sv.ready(BOX) is None
+    assert sv._keep(sv._key(BOX), _view(plants, _soil())) and sv.ready(BOX) is not None
+    sv._views.clear()
 
 
 def test_plants_hexagons_cover_the_whole_photo_at_every_size_and_stay_inside_its_frame():
@@ -449,7 +544,7 @@ def test_a_kept_file_that_is_not_a_view_is_made_again(tmp_path, monkeypatch):
     monkeypatch.setattr(sv, "_KEEP_DIR", tmp_path)
     sv._views.clear()
     sv._keep_path(sv._key(BOX)).write_bytes(b"not a zip file")
-    monkeypatch.setattr(sv, "plants_view", lambda bbox, today: _plants(np.full((4, 4), 0.5), np.full((4, 4), 4)))
+    monkeypatch.setattr(sv, "plants_view", lambda bbox, today, tile: _plants(np.full((4, 4), 0.5), np.full((4, 4), 4)))
     monkeypatch.setattr(sv, "soil_view", lambda bbox, today: _soil())
     assert sv.view(BOX, TODAY).plants is not None
     sv._views.clear()
@@ -568,7 +663,7 @@ def test_a_view_is_used_while_fresh_kept_on_disk_and_a_failed_part_is_asked_for_
     plants = _plants(np.full((4, 4), 0.5), np.full((4, 4), 4), sv.Change(TODAY, date(2026, 10, 8), 0.2, 16))
     calls = {"plants": 0, "soil": 0}
 
-    def make_plants(bbox, today):
+    def make_plants(bbox, today, tile):
         calls["plants"] += 1
         return plants
 
@@ -589,6 +684,7 @@ def test_a_view_is_used_while_fresh_kept_on_disk_and_a_failed_part_is_asked_for_
     sv._views.clear()  # as after a restart: the day's view comes back from the cache volume
     again = sv.view(BOX, TODAY)
     assert calls == {"plants": 2, "soil": 2}
+    assert again.plants is not None and np.array_equal(again.plants.moved, plants.moved)
     assert again.plants is not None and again.soil is not None
     assert again.plants.change == plants.change and again.plants.grid == plants.grid
     assert np.array_equal(again.plants.ndvi, plants.ndvi) and np.array_equal(again.plants.seen, plants.seen)
@@ -624,7 +720,7 @@ def test_two_askers_at_once_get_one_making_and_fresh_tells_when_asking_costs_not
     plants = _plants(np.full((4, 4), 0.5), np.full((4, 4), 4))
     made = []
 
-    def slow_plants(bbox, today):
+    def slow_plants(bbox, today, tile):
         made.append(1)
         time.sleep(0.2)
         return plants
@@ -660,7 +756,7 @@ def night(tmp_path, monkeypatch):
     state: dict[str, Any] = {"plants": 0, "soil": 0, "searched": [], "newest": KNOWN_PASS, "soil_asked": 0,
                              "soil_period": "2026-11-D1", "soil_fails": False}
 
-    def plants_view(bbox, today):
+    def plants_view(bbox, today, tile):
         state["plants"] += 1
         made = _plants(np.full((4, 4), 0.5), np.full((4, 4), 4))
         return sv.Plants(made.grid, made.ndvi, made.seen, made.hazy, None, 3, newest_pass=state["newest"])
@@ -679,7 +775,7 @@ def night(tmp_path, monkeypatch):
         return sv.Soil(state["soil_period"], soil.percent, soil.west, soil.north, soil.step, soil.first_estimate,
                        soil.centre, soil.year_low, soil.year_high)
 
-    def newest_pass_since(bbox, since, today):
+    def newest_pass_since(bbox, since, today, tile):
         state["searched"].append((since, today))
         return state["newest"]
 
@@ -873,22 +969,28 @@ def test_the_view_remembers_the_newest_pass_the_search_held_even_an_all_cloud_on
     assert plants.main_day == TODAY - timedelta(days=6)
     # the night's question: anything since? One search over those days only.
     del asked[:]
-    assert sv._newest_pass_since(BOX, plants.newest_pass, TODAY) == TODAY - timedelta(days=1)
+    assert sv._newest_pass_since(BOX, plants.newest_pass, TODAY, plants.tile) == TODAY - timedelta(days=1)
     assert asked == [f"{(TODAY - timedelta(days=1)).isoformat()}/{TODAY.isoformat()}"]
-    assert sv._newest_pass_since(BOX, TODAY - timedelta(days=30), TODAY) == TODAY - timedelta(days=1)
+    assert sv._newest_pass_since(BOX, TODAY - timedelta(days=30), TODAY, plants.tile) == TODAY - timedelta(days=1)
     in_process([], error="HTTPSConnectionPool: timed out")
-    assert sv._newest_pass_since(BOX, plants.newest_pass, TODAY) is None
+    assert sv._newest_pass_since(BOX, plants.newest_pass, TODAY, plants.tile) is None
 
 
-def test_a_pass_on_the_photos_other_grid_counts_as_a_new_pass(tmp_path, in_process):
-    # a photo on the seam of two grids: the view is made from one grid, and the newest pass shows up on the other
+def test_a_photo_two_tiles_cover_keeps_its_own_and_a_pass_only_the_other_has_is_no_news(tmp_path, in_process):
+    # both tiles get every pass, not in the same minute; chosen anew each night, the squares and their figures could change
+    # with no pass of the land's own (two tiles were about 0.01 apart at Huye, 2026-12-23)
     in_process([
         _pass(tmp_path, TODAY - timedelta(days=6), ndvi=0.5),
         _pass(tmp_path, TODAY - timedelta(days=11), ndvi=0.5),
         _pass(tmp_path, TODAY - timedelta(days=1), ndvi=0.5, tile="35MRU"),
     ])
-    assert sv.plants_view(BOX, TODAY).newest_pass == TODAY - timedelta(days=1)
-    assert sv._newest_pass_since(BOX, TODAY - timedelta(days=6), TODAY) == TODAY - timedelta(days=1)
+    plants = sv.plants_view(BOX, TODAY)
+    assert plants.newest_pass == TODAY - timedelta(days=6) and plants.tile not in (None, "35MRU")
+    assert sv._newest_pass_since(BOX, TODAY - timedelta(days=6), TODAY, plants.tile) == TODAY - timedelta(days=6)
+    # a photo whose squares are of the tile with fewer passes stays on it
+    assert sv.passes_of([{"id": f"S2A_{tile}_x", "datetime": day, "assets": {name: {"href": "a"} for name in ("red", "nir", "blue", "scl")}}
+                         for tile, day in (("35MQT", "2026-12-17"), ("35MQT", "2026-12-22"), ("35MRT", "2026-12-22"))],
+                        frozenset(), "35MRT")[0][1] == "35MRT"
 
 
 # --- One field of the photo, and the view a card or a field panel may read without a satellite -------------------
@@ -928,13 +1030,42 @@ def test_a_field_takes_the_middle_of_the_whole_squares_inside_it_and_says_their_
     assert sv.field_words(field, TODAY).ndvi == "thick plants on 19 Nov (satellite NDVI 0.60)"
 
 
-def test_a_field_too_small_for_the_squares_gets_no_ndvi():
+def _north_and_south() -> sv.Plants:
+    """The photo seen on one day: the north 10 rows at 0.60, the rest at 0.20."""
+    ndvi = np.full((89, 156), 0.20, dtype=np.float32)
+    ndvi[:10] = 0.60
+    return _plants(ndvi, np.full((89, 156), 4))
+
+
+def test_a_small_field_has_a_figure_mixed_with_its_neighbours_and_says_so():
+    """Roger, 2026-12-23: the satellite sees the whole map, so why does a small field get nothing, with no reason?"""
+    seen = _view(_north_and_south(), _soil_over_the_photo())
+    # 24 x 24 m of which 9 m lie on the green side: every square counts by the part of the field in it
+    field = sv.field_seen(seen, _field(103, 91, 24, 24))
+    assert field is not None and field.whole < sv.FIELD_SQUARES
+    assert field.ndvi == pytest.approx((9 * 0.60 + 15 * 0.20) / 24, abs=0.005)
+    assert field.neighbours == pytest.approx(0.3, abs=0.12) and field.too_small is False
+    words = sv.field_words(field, TODAY)
+    assert words.mixed and words.ndvi == "green plants on 19 Nov (satellite NDVI 0.35, mixed with its neighbours)"
+    assert (words.value, words.note) == ("NDVI 0.35, green plants", "19 Nov, mixed with its neighbours")
+    # a field with its own figure is not called mixed
+    own = sv.field_words(sv.field_seen(seen, _field(203, 3, 54, 54)), TODAY)
+    assert not own.mixed and (own.value, own.note) == ("NDVI 0.60, thick plants", "19 Nov")
+
+
+def test_a_field_the_satellite_cannot_read_says_why():
     seen = _view(_two_looks(), _soil_over_the_photo())
-    field = sv.field_seen(seen, _field(103, 103, 25, 25))  # one square lies wholly inside
-    assert field is not None and field.whole == 1 and field.ndvi is None
-    assert sv.field_words(field, TODAY).ndvi is None
-    nothing = sv.field_seen(seen, _field(303, 303, 12, 12))
-    assert nothing is not None and nothing.whole == 0 and sv.field_words(nothing, TODAY).ndvi is None
+    for wide, tall in ((9, 9), (4, 60)):  # under 100 square metres, and so narrow that most of each square is other land
+        field = sv.field_seen(seen, _field(303, 303, wide, tall))
+        assert field is not None and field.ndvi is None and field.day is None
+        words = sv.field_words(field, TODAY)
+        assert (words.ndvi, words.value, words.note, words.mixed) == (None, None, sv.TOO_SMALL, False)
+    # half of it seen on another day: no one day saw the field, and two crop moments are never mixed
+    across = sv.field_seen(seen, _field(991, 303, 18, 18))
+    assert across is not None and across.ndvi is None and sv.field_words(across, TODAY).note == sv.NOT_ALL_SEEN
+    # a view with no picture of the plants says nothing of them, and still says the soil
+    dry = sv.field_seen(dataclasses.replace(seen, plants=None), _field(303, 303, 24, 24))
+    assert dry is not None and sv.field_words(dry, TODAY).note is None and sv.field_words(dry, TODAY).soil is not None
 
 
 def test_a_field_under_an_older_look_says_so_and_one_across_two_looks_uses_one_day_only():
@@ -942,11 +1073,28 @@ def test_a_field_under_an_older_look_says_so_and_one_across_two_looks_uses_one_d
     old = sv.field_seen(seen, _field(1203, 103, 60, 60))
     assert old is not None and old.ndvi == pytest.approx(0.30) and old.older is True
     assert sv.field_words(old, TODAY).ndvi == "green plants on 14 Oct (satellite NDVI 0.30), seen earlier than most of the photo"
-    # 7 columns of fresh look and 4 of old inside it: the figure is the fresh squares alone, never a mix of two
+    # 8 columns of fresh look and 3 of old inside it: the figure is the fresh squares alone, never a mix of two
     # crop moments
-    across = sv.field_seen(seen, _field(923, 103, 120, 60))
+    across = sv.field_seen(seen, _field(913, 103, 120, 60))
     assert across is not None and across.ndvi == pytest.approx(0.60) and across.day == TODAY - timedelta(days=4)
-    assert (across.squares, across.whole) == (35, 55)
+    assert (across.squares, across.whole) == (40, 55)
+    # with 7 of 11 columns fresh, under sv.FIELD_MOST, that day saw too little of the field to speak for it
+    less = sv.field_seen(seen, _field(923, 103, 120, 60))
+    assert less is not None and (less.squares, less.whole, less.ndvi) == (35, 55, None)
+    assert sv.field_words(less, TODAY).note == sv.NOT_ALL_SEEN
+
+
+def test_the_newest_figure_of_a_fields_year_stands_unless_the_view_has_a_newer_one():
+    """The view keeps each square's newest look only, so a day that saw all of a field can be left with a part of it there."""
+    seen, field = _view(_two_looks(), _soil_over_the_photo()), _field(923, 103, 120, 60)
+    eight_days_ago = TODAY - timedelta(days=8)
+    whole = sv.field_seen(seen, field, newest=(TODAY - timedelta(days=4), 0.57))
+    assert whole is not None and (whole.ndvi, whole.day, whole.neighbours) == (0.57, TODAY - timedelta(days=4), None)
+    fresh = sv.field_seen(seen, _field(103, 103, 60, 60), newest=(eight_days_ago, 0.41))
+    assert fresh is not None and fresh.ndvi == pytest.approx(0.60) and fresh.day == TODAY - timedelta(days=4)
+    # a small field's figure still says that it holds some of the neighbours' land
+    small = sv.field_seen(seen, _field(103, 103, 18, 18), newest=(TODAY, 0.52))
+    assert small is not None and small.ndvi == 0.52 and 0 < (small.neighbours or 0) < sv.MIXED_MOST_NEIGHBOURS
 
 
 def test_squares_seen_only_through_haze_are_left_out_of_a_fields_figure():
@@ -956,7 +1104,7 @@ def test_squares_seen_only_through_haze_are_left_out_of_a_fields_figure():
     hazy = sv.Plants(plants.grid, plants.ndvi, plants.seen, haze, None, 3)
     field = sv.field_seen(_view(hazy, _soil_over_the_photo()), _field(3, 3, 64, 64))
     assert field is not None and field.whole == 25 and field.squares == 0 and field.ndvi is None
-    assert sv.field_words(field, TODAY).ndvi is None
+    assert sv.field_words(field, TODAY).ndvi is None and sv.field_words(field, TODAY).note == sv.NOT_ALL_SEEN
 
 
 def test_a_field_reads_the_soil_square_under_its_middle_as_the_seasons_level_not_its_own():

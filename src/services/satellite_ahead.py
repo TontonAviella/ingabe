@@ -6,8 +6,9 @@ nobody should be the first: each night the pipelines' nightly_satellite_views go
 satellite_view.refresh keep a fresh view of each. On most nights that is one search a photo (about 4 s), because
 a new pass comes every five days and FAO's soil moisture every ten.
 
-Nothing is drawn here and no map is touched: the layers go on a map when its reader asks
-(src/tools/satellite_view.py). The night only spares them the wait.
+After it comes the photo's year and its slope (land_maps.make_ahead): the first night about two minutes a photo, then the
+passes since. No map gets a layer it does not have: a map goes on when its reader asks for it. One that is on a map is drawn
+again when the satellite has seen the land since (draw_again).
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from collections import Counter
 from datetime import date
 from typing import Any, Callable, Iterable, Sequence
 
-from src.services import industry, photo_context, satellite_view
+from src.services import industry, land_maps, photo_context, satellite_layers, satellite_view
+from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,44 @@ PHOTOS_SQL = """
     ORDER BY l.layer_id
 """
 FARM_INDUSTRIES = sorted(industry.AGRICULTURE)
+
+
+# The maps, among those, that have a satellite layer of a photo that is still on them.
+DRAWN_SQL = """
+    SELECT DISTINCT ON (m.id, photo.layer_id)
+           m.id, m.project_id, l.owner_uuid::text, photo.layer_id, photo.name, photo.bounds, photo.metadata
+    FROM map_layers l
+    JOIN user_mundiai_maps m ON l.layer_id = ANY(m.layers)
+    JOIN user_mundiai_projects p ON p.id = m.project_id
+    JOIN map_layers photo ON photo.layer_id = l.metadata->>'source_layer_id' AND photo.layer_id = ANY(m.layers)
+    WHERE l.metadata->>'analysis_kind' = ANY(%s)
+      AND photo.bounds IS NOT NULL
+      AND m.soft_deleted_at IS NULL
+      AND p.soft_deleted_at IS NULL
+      AND m.id = p.maps[array_upper(p.maps, 1)]
+    ORDER BY m.id, photo.layer_id
+"""
+DRAWN_KINDS = list(satellite_layers.KINDS)
+
+
+async def draw_again(rows: Iterable[Sequence[Any]], today: date) -> dict[str, Any]:
+    """Each row's (DRAWN_SQL) satellite layers, drawn again from what the night has just made fresh, when that holds
+    something newer than what is on the map. Until 2026-12-23 a layer kept the day it was first asked for: a map said 29
+    November beside field cards that said 22 December. Returns {"maps", "drawn": layers drawn again, "failed": [map ids]}."""
+    drawn, failed, maps = 0, [], 0
+    s3 = await get_async_s3_client()
+    for map_id, project_id, owner, photo_id, photo_name, bounds, metadata in rows:
+        maps += 1
+        try:
+            photo_key, photo_url = await photo_context.stored_photo(s3, get_bucket_name(), metadata)
+            layers = await land_maps.put([one.key for one in land_maps.MAPS], land_maps.ready(bounds, today, photo_key),
+                                         photo_layer_id=photo_id, photo_name=photo_name, photo_key=photo_key, photo_url=photo_url,
+                                         user_uuid=owner, map_id=map_id, project_id=project_id, only_there=True)
+            drawn += sum(1 for layer in layers if not layer.reused)
+        except Exception:  # noqa: BLE001 - one map must not end the night for the others
+            logger.exception("satellite views ahead: the layers of map %s could not be drawn again", map_id)
+            failed.append(map_id)
+    return {"maps": maps, "drawn": drawn, "failed": failed}
 
 
 def photo_boxes(rows: Iterable[Sequence[Any]]) -> list[tuple[str, list[float]]]:

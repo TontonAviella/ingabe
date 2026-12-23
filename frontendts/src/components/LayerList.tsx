@@ -8,6 +8,7 @@ import { ReadyState } from 'react-use-websocket';
 import { toast } from 'sonner';
 import { BackgroundPicker } from '@/components/BackgroundPicker';
 import EditableTitle from '@/components/EditableTitle';
+import { LandMaps } from '@/components/LandMaps';
 import { LayerListItem } from '@/components/LayerListItem';
 import { PhotoDay } from '@/components/PhotoDay';
 import { ShareProject } from '@/components/ShareProject';
@@ -15,7 +16,9 @@ import { hasCamera, TakePhoto } from '@/components/TakePhoto';
 import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { sendJson } from '@/lib/apiJson';
+import { ordinaryLayers } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import { serverError } from '@/lib/serverError';
 import { MOST_ZOOM } from '@/lib/showOutline';
@@ -56,6 +59,8 @@ interface LayerListProps {
   uploadingFiles?: UploadingFile[];
   hiddenLayerIDs: string[];
   toggleLayerVisibility: (layerId: string) => void;
+  /** Which map of a drone photo's land shows; none in a project that is no farm. */
+  land?: LandChoice;
   errors: ErrorEntry[];
   loadingLayerIDs?: string[];
   paintOverrides?: PaintOverrides;
@@ -80,6 +85,7 @@ const LayerList: React.FC<LayerListProps> = ({
   uploadingFiles,
   hiddenLayerIDs,
   toggleLayerVisibility,
+  land,
   errors,
   loadingLayerIDs,
   paintOverrides,
@@ -88,6 +94,8 @@ const LayerList: React.FC<LayerListProps> = ({
   ground,
 }) => {
   const navigate = useNavigate();
+  // the maps of a photo's land have a list of their own, where one takes the other's place
+  const listed = land ? ordinaryLayers(currentMapData.layers ?? []) : (currentMapData.layers ?? []);
 
   // Helper function to get errors for a specific source/layer ID
   const getLayerErrors = (layerId: string): ErrorEntry[] => {
@@ -209,9 +217,9 @@ const LayerList: React.FC<LayerListProps> = ({
         </CardHeader>
       )}
       <CardContent className="flex flex-col gap-2 px-0">
-        {(currentMapData.layers?.length ?? 0) > 0 ? (
+        {listed.length > 0 ? (
           <ul className="text-sm">
-            {(currentMapData.layers ?? []).map((layerDetails: MapLayer) => {
+            {listed.map((layerDetails: MapLayer) => {
               // Check if this layer has an active action
               const hasActiveAction = activeActions.some((action) => action.layer_id === layerDetails.id);
               const num_highlighted = 0;
@@ -447,6 +455,8 @@ const LayerList: React.FC<LayerListProps> = ({
 
         <TakePhoto isOpen={takingPhoto} onClose={() => setTakingPhoto(false)} onAdd={addTakenPhotos} />
         <UploadDocument isOpen={showUploadDocDialog} onClose={() => setShowUploadDocDialog(false)} projectId={project?.id} />
+
+        {land && <LandMaps map={currentMapData} land={land} onAdded={updateMapData} />}
 
         <div className="flex flex-col border-t border-line pt-2">
           <LayerListItem

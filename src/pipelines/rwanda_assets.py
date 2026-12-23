@@ -1822,9 +1822,10 @@ def nightly_satellite_views(
 
     Runs nightly at midnight UTC (02:00 in Kigali), before the 02:00 UTC jobs. What is read again, and why it is
     one search a photo on most nights, is in src/services/satellite_ahead.py and satellite_view.refresh. The views
-    are files on the cache volume the app reads; no table is written and no map is touched.
+    are files on the cache volume the app reads. A map that already has a satellite layer gets it drawn again when the
+    satellite has seen the land since.
     """
-    from src.services import satellite_ahead
+    from src.services import land_maps, satellite_ahead
 
     rows = postgres.execute_query(satellite_ahead.PHOTOS_SQL, (satellite_ahead.FARM_INDUSTRIES,))
     photos = satellite_ahead.photo_boxes(rows)
@@ -1835,7 +1836,16 @@ def nightly_satellite_views(
         # not one photo was left with a fresh view: the cache volume, the search or the code, not one photo's files.
         # Fail the run so the alarm says so.
         raise RuntimeError(f"No photo's satellite view could be refreshed: {night['done']}, {len(night['failed'])} failed")
-    return {"status": "ok", **night}
+    years = satellite_ahead.make_ahead(photos, date.today(), refresh=land_maps.make_ahead)
+    context.log.info("Satellite views ahead, each photo's year and slope: %s", years)
+    again = asyncio.run(satellite_ahead.draw_again(
+        postgres.execute_query(satellite_ahead.DRAWN_SQL, (satellite_ahead.DRAWN_KINDS,)), date.today()))
+    context.log.info("Satellite views ahead, layers drawn again: %s", again)
+    if again["failed"]:
+        raise RuntimeError(f"The satellite layers of {len(again['failed'])} maps could not be drawn again: {', '.join(again['failed'])}")
+    if photos and len(years["failed"]) == len(photos):
+        raise RuntimeError(f"No photo's year could be read from the satellite ({len(photos)} photos)")
+    return {"status": "ok", **night, "drawn_again": again["drawn"]}
 
 
 @asset(

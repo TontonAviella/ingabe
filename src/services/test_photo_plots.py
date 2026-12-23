@@ -98,3 +98,67 @@ def test_checks_stay_with_outlined_fields_but_not_with_plots_found_again():
         field_checks.checks_set_id("photo.tif", fields)
     # everything measured from pixels (bare spots, fingerprints) still follows the exact version of the plots
     assert field_checks.plot_set_id("photo.tif", fields) != field_checks.plot_set_id("photo.tif", fields_later)
+
+
+def _set(*rows: tuple[int, str | None], source: str = "found", taken_off: tuple[int, ...] = ()):
+    from src.services import drone_plots
+
+    return drone_plots.PlotSet(
+        geojson={"type": "FeatureCollection", "features": [
+            {"type": "Feature", "geometry": _square(30.42 + n / 100, -1.70),
+             "properties": {"number": n, "area_ha": 0.1, **({"field_name": name} if name else {})}} for n, name in rows]},
+        found_at="t", seconds=1.0, source=source, read_m_per_px=0.1, taken_off=taken_off)
+
+
+@pytest.fixture
+def land(monkeypatch):
+    """Plots 1 to 3 of a photo, one of them named, and two fields a person outlined."""
+    from src.services import drone_plots
+
+    state = {"plots": _set((1, None), (2, "Terrace"), (3, None), taken_off=(4,)),
+             "own": _set((1, None), (2, "Nursery"), source=drone_plots.OUTLINED_FIELDS_NAME)}
+
+    async def plots(*_, **__):
+        return state["plots"]
+
+    async def own(*_, **__):
+        return state["own"]
+
+    monkeypatch.setattr(photo_plots, "current_plots", plots)
+    monkeypatch.setattr(photo_plots, "outlined_plots", own)
+    return state
+
+
+@pytest.mark.anyio
+async def test_a_number_is_a_plot_or_a_persons_field_as_asked_and_a_wrong_one_says_which_there_are(land):
+    ask = lambda number, mine: photo_plots.asked_for("s3", "b", "L1", {}, "cog", number, mine)  # noqa: E731
+    plot, field = await ask(2, False), await ask(2, True)
+    assert plot.feature is land["plots"].geojson["features"][1] and field.feature is land["own"].geojson["features"][1]
+    assert "Terrace" in plot.name and "Nursery" in field.name
+    assert (await ask(9, True)).why_not == "The person outlined no Field 9 on this photo (their fields: 1, 2)."
+    assert (await ask(4, False)).why_not.startswith("Plot 4 is taken off") and "(plots 1-3)" in (await ask(9, False)).why_not
+    land["own"] = None
+    assert "outlined no field" in (await ask(1, True)).why_not
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("text, found", [
+    ("is the soil wet in Nursery on this photo?", (2, True)), ("is the soil wet in the terrace?", (2, False)),
+    ("is the soil wet here?", None), ("are the nurserymen happy?", None)])
+async def test_the_farms_own_name_for_a_field_says_which_one_a_question_is_about(land, text, found):
+    assert await photo_plots.named_in(text, "s3", "b", "L1", {}, "cog") == found
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("text, found", [
+    ("How healthy is the maize on this photo?", None), ("how healthy is the maize field?", (1, True)),
+    ("is field Maize wet?", (1, True)), ("which plants near the house are weak?", None)])
+async def test_a_field_named_after_its_crop_is_not_meant_by_every_question_about_that_crop(land, text, found):
+    land["own"] = _set((1, "Maize"), (2, "House"))
+    assert await photo_plots.named_in(text, "s3", "b", "L1", {}, "cog") == found
+
+
+@pytest.mark.anyio
+async def test_a_name_two_fields_share_names_neither(land):
+    land["own"] = _set((1, "Nursery"), (2, "Nursery"))
+    assert await photo_plots.named_in("how is Nursery?", "s3", "b", "L1", {}, "cog") is None

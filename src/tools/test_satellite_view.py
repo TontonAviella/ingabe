@@ -9,7 +9,7 @@ from typing import Any, Optional
 import numpy as np
 import pytest
 
-from src.services import satellite_layers, satellite_view as sv
+from src.services import land_maps, satellite_layers, satellite_season, satellite_view as sv
 from src.tools import satellite_view as tool
 from src.tools.pyd import IngabeToolCallMetaArgs
 
@@ -33,11 +33,9 @@ def _view(plants: bool = True, soil: bool = True, soil_missing: Optional[str] = 
 def world(monkeypatch):
     """The photo's row, the view the satellites give, the layers put on the map and what the map was told."""
     state: dict[str, Any] = {
-        "row": {"layer_id": "Lphoto", "name": "Cyampirita_Orthophoto", "type": "raster", "bounds": BOX, "owner_uuid": "user-1"},
-        "view": _view(), "asked": [], "told": [],
-        "layers": [satellite_layers.OnMap("Lplants", "Plants (NDVI) - Cyampirita_Orthophoto",
-                                          satellite_layers.PLANTS_KIND, False, BOX),
-                   satellite_layers.OnMap("Lsoil", "Soil moisture - Cyampirita_Orthophoto", satellite_layers.SOIL_KIND, False, BOX)],
+        "row": {"layer_id": "Lphoto", "name": "Cyampirita_Orthophoto", "type": "raster", "bounds": BOX, "owner_uuid": "user-1",
+                "metadata": '{"cog_status": "ready", "cog_key": "photo.tif"}'},
+        "view": _view(), "asked": [], "told": [], "reused": False, "drawn": True, "season": None, "slope": None,
     }
 
     class Conn:
@@ -54,37 +52,57 @@ def world(monkeypatch):
             raise state["view"]
         return state["view"]
 
-    async def put_on_map(seen, **kwargs):
-        state["put"] = kwargs
-        return state["layers"]
+    async def put(keys, land, **kwargs):
+        state["put"] = (list(keys), kwargs)
+        shown = [land_maps.BY_KEY[key] for key in keys if land_maps.BY_KEY[key].told(land)]
+        return [satellite_layers.OnMap(f"L{one.key}", f"{one.name} - Cyampirita_Orthophoto", one.kind, state["reused"], BOX)
+                for one in shown] if state["drawn"] else []
+
+    async def s3():
+        return "s3"
+
+    async def stored(_s3, _bucket, metadata):
+        return "photo.tif", "link to the photo"
 
     @asynccontextmanager
-    async def action(conversation_id, description, layer_id=None, update_style_json=False, bounds=None):
-        state["told"].append((description, layer_id, update_style_json))
+    async def action(conversation_id, description, layer_id=None, update_style_json=False, bounds=None, show_land_map=None):
+        state["told"].append((description, layer_id, update_style_json, bounds, show_land_map))
         yield None
 
     monkeypatch.setattr(tool, "get_async_read_connection", read_connection)
-    monkeypatch.setattr(tool.satellite_view, "view", view)
-    monkeypatch.setattr(tool.satellite_layers, "put_on_map", put_on_map)
+    monkeypatch.setattr(land_maps.satellite_view, "view", view)
+    monkeypatch.setattr(land_maps.satellite_view, "ready", lambda bounds: None)
+    monkeypatch.setattr(land_maps.satellite_season, "ready", lambda bounds: state["season"])
+    monkeypatch.setattr(land_maps.land_slope, "ready", lambda bounds: state["slope"])
+    monkeypatch.setattr(land_maps.photo_shape, "kept", lambda key: None)
+    monkeypatch.setattr(land_maps, "put", put)
+    monkeypatch.setattr(tool, "get_async_s3_client", s3)
+    monkeypatch.setattr(tool, "get_bucket_name", lambda: "bucket")
+    monkeypatch.setattr(tool.photo_context, "stored_photo", stored)
     monkeypatch.setattr(tool, "kue_ephemeral_action", action)
     return state
 
 
-async def _ask() -> dict[str, Any]:
-    return await tool.show_plants_and_soil_from_satellite(tool.ShowPlantsAndSoilFromSatelliteArgs(layer_id="Lphoto"), META)
+async def _ask(**asked: Any) -> dict[str, Any]:
+    return await tool.show_plants_and_soil_from_satellite(tool.ShowPlantsAndSoilFromSatelliteArgs(layer_id="Lphoto", **asked), META)
+
+
+PLANTS_SHOWN = {"photo": "Lphoto", "kind": satellite_layers.PLANTS_KIND}
+ONE_TAP_AWAY = "Growth, leaf water, soil moisture and slope are one tap away in Layers."
 
 
 @pytest.mark.anyio
-async def test_both_layers_go_on_the_map_and_the_answer_says_plants_soil_and_the_two_together(world):
+async def test_one_map_goes_on_the_photo_and_the_answer_says_plants_soil_and_the_two_together(world):
+    """Roger, 2026-12-23: "how those four are going to appear on map at the same time when we ask NDVI": one at a time."""
     result = await _ask()
-    assert result["status"] == "success" and world["asked"] == [BOX]
-    assert world["put"] == {"photo_layer_id": "Lphoto", "photo_name": "Cyampirita_Orthophoto", "user_uuid": "user-1",
-                            "map_id": "M1", "project_id": "P1"}
-    assert world["told"] == [("Adding Plants (NDVI) - Cyampirita_Orthophoto", "Lplants", True),
-                             ("Adding Soil moisture - Cyampirita_Orthophoto", "Lsoil", True)]
+    assert result["status"] == "success" and world["asked"] == [tuple(BOX)]
+    keys, where = world["put"]
+    assert keys == ["plants"] and where == {
+        "photo_layer_id": "Lphoto", "photo_name": "Cyampirita_Orthophoto", "photo_key": "photo.tif", "photo_url": "link to the photo",
+        "user_uuid": "user-1", "map_id": "M1", "project_id": "P1"}
+    assert world["told"] == [("Showing Plants", "Lplants", True, BOX, PLANTS_SHOWN)]
     assert result["together"] == ("The plants are filling in and the soil is close to its wettest of the past year: the rains are "
                                   "carrying the crop.")
-    assert [layer["kind"] for layer in result["layers"]] == [satellite_layers.PLANTS_KIND, satellite_layers.SOIL_KIND]
     # the answer: what the two say together first, three short points, the sources; in the view's own numbers
     assert tool.reply(result) == (
         "**The plants are filling in and the soil is close to its wettest of the past year: the rains are carrying the crop.**\n\n"
@@ -92,9 +110,81 @@ async def test_both_layers_go_on_the_map_and_the_answer_says_plants_soil_and_the
         "rose by 0.24 since 8 Oct.\n"
         "- **Soil moisture:** 65% for 1-10 Nov, from 62% to 68% across the photo; close to its wettest of the past year.\n"
         "- **Read with care:** Soil moisture is a first estimate: read it as how wet the season is, not as an exact figure.\n\n"
-        "Both are on the map, each with its own switch: tap a hexagon to read how green it is and when it was seen and tap a "
-        "soil moisture figure for its reading.\n\n"
+        f"The map shows plants: tap a hexagon to read it. {ONE_TAP_AWAY}\n\n"
         "Sources: Sentinel-2, 10 m squares · FAO WaPOR, 100 m squares")
+
+
+@pytest.mark.anyio
+async def test_a_question_about_the_soil_shows_the_soil_and_not_the_plants(world):
+    result = await _ask(show="soil_moisture")
+    assert world["put"][0] == ["soil_moisture"] and world["told"][0][4]["kind"] == satellite_layers.SOIL_KIND
+    assert "The map shows soil moisture: tap a hexagon to read it. Plants, growth, leaf water and slope" in tool.reply(result)
+
+
+def _season(water: bool = True) -> satellite_season.Season:
+    grid = sv.Grid("EPSG:32736", (10.0, 0.0, 212650.0, 0.0, -10.0, 9812700.0), (4, 4))
+    days = (date(2026, 5, 21), date(2026, 10, 23), date(2026, 11, 19))
+    ndvi = np.stack([np.full((4, 4), value, dtype=np.float32) for value in (0.6, 0.2, 0.55)])
+    return satellite_season.Season(grid, days, ndvi, days[-1], satellite_season.Water(days[-1], np.full((4, 4), 0.25)) if water else None)
+
+
+@pytest.mark.anyio
+async def test_growth_is_told_in_its_own_words_with_no_view_read(world):
+    world["season"] = _season()
+    result = await _ask(show="growth")
+    assert world["asked"] == [] and world["put"][0] == ["growth"] and result["plants"] is None
+    assert result["sources"] == ["Growth: Sentinel-2 satellite, 10 m squares, two clear days compared."]
+    said = tool.reply(result)
+    assert said.startswith("**At a typical place NDVI went up by 0.35 from 23 October to 19 November.**\n\n- It went up by 0.10 or more on 100%")
+    assert "The map shows growth" in said and said.endswith("Sources: Sentinel-2 satellite, 10 m squares, two clear days compared")
+
+
+@pytest.mark.anyio
+async def test_growth_with_one_clear_day_shows_how_green_the_plants_are_and_says_why(world):
+    one_day = _season()
+    world["season"] = satellite_season.Season(one_day.grid, one_day.days[-1:], one_day.ndvi[-1:], one_day.newest_pass, None)
+    result = await _ask(show="growth")
+    assert result["status"] == "success" and world["put"][0] == ["plants"] and world["told"][0][4] == PLANTS_SHOWN
+    said = tool.reply(result)
+    assert land_maps.BY_KEY["growth"].missing in said and "The map shows plants" in said
+
+
+@pytest.mark.anyio
+async def test_one_field_is_answered_with_its_own_figures_and_the_map_goes_there(world, monkeypatch):
+    """Roger, 2026-12-23: "and what if user only want to ask about one specific field ?"."""
+    outline = {"type": "Polygon", "coordinates": [[[30.42, -1.70], [30.421, -1.70], [30.421, -1.699], [30.42, -1.70]]]}
+    asked = {}
+
+    async def asked_for(s3, bucket, layer_id, metadata, url, number, outlined_field):
+        asked.update(number=number, outlined_field=outlined_field, metadata=metadata)
+        if number == 9:
+            return tool.photo_plots.Asked(None, why_not="The person outlined no Field 9 on this photo (their fields: 1, 2).")
+        return tool.photo_plots.Asked({"geometry": outline, "properties": {"number": number, "field_name": "Nursery"}}, None, None)
+
+    monkeypatch.setattr(tool.photo_plots, "asked_for", asked_for)
+    monkeypatch.setattr(tool.photo_plots.field_facts, "outlined", lambda plots: True)
+    monkeypatch.setattr(land_maps, "field_told", lambda bounds, geometry, today: {
+        "now": "thick plants on 19 Nov (satellite NDVI 0.73, mixed with its neighbours)", "soil": "74% for 1-10 Nov", "why_not": None,
+        "sentences": ["Its greenness (NDVI) went up by 0.37 from 23 October (0.36) to 19 November (0.73)."], "slope": "17%"})
+    result = await _ask(plot_number=2, outlined_field=True)
+    assert asked == {"number": 2, "outlined_field": True, "metadata": {"cog_status": "ready", "cog_key": "photo.tif"}}
+    assert world["told"][0][3] == [30.42, -1.70, 30.421, -1.699]  # the field, not the farm
+    assert "plants" not in result and "together" not in result  # the whole photo's figures are not this field's
+    said = tool.reply(result)
+    assert "Nursery" in said.split("\n")[0] and "0.73, mixed with its neighbours" in said.split("\n")[0]
+    assert "- Its greenness (NDVI) went up by 0.37" in said and "- **Slope:** 17%" in said and "- **Soil moisture around it:** 74%" in said
+    # already on the map: it still goes to the field
+    world["reused"] = True
+    await _ask(plot_number=2, outlined_field=True)
+    assert world["told"][-1][2:4] == (False, [30.42, -1.70, 30.421, -1.699])
+    assert (await _ask(plot_number=9, outlined_field=True))["error"].startswith("The person outlined no Field 9")
+
+
+@pytest.mark.anyio
+async def test_a_field_with_no_figure_says_why(world):
+    said = tool.reply({"status": "success", "photo": "x", "missing": [], "layers": [], "sources": [], "field": {
+        "name": "Plot 3", "now": None, "soil": None, "sentences": [], "slope": None, "why_not": "Too small or narrow for the satellite"}})
+    assert said == "**Plot 3 has no satellite figure of its own. Too small or narrow for the satellite.**"
 
 
 def test_the_short_answer_is_a_fraction_of_every_sentence_and_keeps_what_must_not_be_missed():
@@ -117,37 +207,32 @@ def test_the_short_answer_is_a_fraction_of_every_sentence_and_keeps_what_must_no
     result["plants"] = None
     assert tool.reply(result).startswith("**Soil moisture under Cyampirita_Orthophoto reads 65%.**\n\n- **Soil moisture:**")
     assert tool.reply(result).endswith("Sources: FAO WaPOR, 100 m squares")
-    # a layer of a kind with nothing to tap is still named, in a whole sentence
-    result["layers"] = [{"layer_id": "L9", "name": "Another layer", "kind": "something_new"}]
-    assert 'The layer "Another layer" is on the map.\n\nSources:' in tool.reply(result)
 
 
 @pytest.mark.anyio
-async def test_layers_already_on_the_map_are_not_announced_again(world):
-    world["layers"] = [satellite_layers.OnMap(layer.layer_id, layer.name, layer.kind, True, layer.bounds) for layer in world["layers"]]
+async def test_a_map_that_is_there_already_is_shown_again_without_moving_the_reader(world):
+    world["reused"] = True
     result = await _ask()
-    assert world["told"] == [] and all(layer["already_on_map"] for layer in result["layers"])
+    assert world["told"] == [("Showing Plants", "Lplants", False, None, PLANTS_SHOWN)] and result["layers"][0]["already_on_map"]
 
 
 @pytest.mark.anyio
 async def test_one_missing_part_is_said_in_plain_words_and_the_other_still_comes(world):
     world["view"] = _view(soil=False, soil_missing="FAO's soil moisture file could not be read just now.")
-    world["layers"] = world["layers"][:1]
     result = await _ask()
     assert result["status"] == "success" and result["soil"] is None and result["together"] is None
     said = tool.reply(result)
     assert "- **Read with care:** FAO's soil moisture file could not be read just now." in said
     assert "**Soil moisture:**" not in said
-    assert said.endswith('The layer "Plants (NDVI) - Cyampirita_Orthophoto" is on the map: tap a hexagon to read how '
-                         'green it is and when it was seen.\n\nSources: Sentinel-2, 10 m squares')
+    assert said.endswith(f"The map shows plants: tap a hexagon to read it. {ONE_TAP_AWAY}\n\nSources: Sentinel-2, 10 m squares")
 
 
 @pytest.mark.anyio
 async def test_a_layer_that_could_not_be_drawn_is_owned_up_to_and_the_numbers_still_told(world):
-    world["layers"] = world["layers"][:1]  # the soil layer could not be saved
+    world["drawn"] = False
     result = await _ask()
-    assert result["not_drawn"] == ["the soil moisture layer"]
-    assert "I could not draw the soil moisture layer on the map just now; the numbers above still hold." in tool.reply(result)
+    assert result["not_drawn"] == ["the plants map"] and result["showing"] is None and world["told"] == []
+    assert "I could not draw the plants map just now; the numbers above still hold." in tool.reply(result)
 
 
 @pytest.mark.anyio

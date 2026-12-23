@@ -1,16 +1,16 @@
-"""The satellite view of a drone photo as two layers of the map, each with its own switch.
+"""What the satellites say of the land on a drone photo, as layers of the map: plants, growth, leaf water, soil moisture, slope.
 
-satellite_view measures; this module draws what it measured, as hexagons like the app's other findings. Each
+One of a photo shows at a time (land_maps, and useHiddenLayers.ts in the app). satellite_view, satellite_season and land_slope
+measure; this module draws what they measured, as hexagons like the app's other findings. Each
 layer holds its picture in up to three hexagon sizes, and the map shows one size at a time: wide ones from afar,
 smaller ones as it is zoomed in, so a weak patch can be followed down to where it sits.
 
-- Plants: filled hexagons in ndvi_classes' shades, nearly solid so a colour on the map is the colour in the
+- Plants: filled hexagons in ndvi_classes' shades, strong so a colour on the map is the colour in the
   legend. One moment is in colour: a hexagon whose look is two weeks or more from the photo's main one, older or
   newer, is drawn in grey, darker where it was
   greener: in colour it read as a sick patch beside the fresh part.
-- Soil moisture: a fine outline in one ink and the reading in small figures at the middle, with no fill. It is always drawn wider than the plants under it, so both can be read at once and either can be
-  hidden. The map shows the facts of the topmost thing tapped: with nothing filled, a tap inside a soil hexagon
-  reaches the plants hexagon under it, and a tap on the number or the outline gives the soil's facts.
+- Soil moisture: calm blues, darker where wetter, with the reading in small figures at the middle.
+- Growth, leaf water and slope: one row of colours each (Shades), lightest where there is least.
 
 Each legend carries its dates: a reader must not have to open anything to learn how old the picture is. A legend
 is more than a list of colours (the map's key, MapLegends.tsx): the plants' is one strip of the shades with the
@@ -26,18 +26,20 @@ not hold, and 135 outlined squares hid the plants.
 
 Roger, the same evening, on the hexagons: the legend (two lists of thirteen swatches) and soil moisture (rims 4.5
 pixels wide in five blues, bold black figures on white) looked immature; everything must be professional and
-minimal, with few things asking for the eye, and say what it has to say in a creative way. Soil moisture across
-one photo spans a point or two of its bands, so the five blues told the reader nothing the figure did not: it
-is now one ink, and the legend says where the figure sits in its year.
+minimal, with few things asking for the eye, and say what it has to say in a creative way. Across one photo soil moisture
+spans a point or two of its bands, so its legend says where the figure sits in its year.
+
+Roger, 2026-12-23, on the calmer colours and the other maps: "we loved this so much, it tell the story".
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 import h3
 
@@ -50,8 +52,10 @@ logger = logging.getLogger(__name__)
 
 PLANTS_KIND = "satellite_plants"
 SOIL_KIND = "satellite_soil_moisture"
+GROWTH_KIND, WATER_KIND, SLOPE_KIND = "satellite_growth", "satellite_leaf_water", "land_slope"
+KINDS = (PLANTS_KIND, GROWTH_KIND, WATER_KIND, SOIL_KIND, SLOPE_KIND)  # the maps of a photo's land: one shows at a time
 # Part of each layer's stamp: a layer drawn another way, or whose key or hexagons say something else, is made again, not reused
-DRAWING = "hexagons-4"
+DRAWING = "hexagons-5"
 # Tiles are cut to this zoom and stretched beyond it. A tile's grid is 4,096 steps wide: 0.3 m at zoom 15, against
 # a smallest plants hexagon 9 m on a side; 1.2 m at zoom 13, against a smallest soil hexagon 66 m on a side.
 PLANTS_MAXZOOM = 15
@@ -63,8 +67,12 @@ SOIL_MAXZOOM = 13
 PLANTS_PIXELS_ACROSS = 20
 SOIL_PIXELS_ACROSS = 160
 ZOOM_0_METRES_A_PIXEL = 78271.517  # at the equator, on the 512-pixel tiles the map counts its zoom in
+# A hexagon this wide on the screen has room for its figure, small; twice as wide, at full size. The first is a farm of 3 ha
+# held whole on a phone.
+FIGURE_PIXELS_ACROSS = 26
 OLDER_LIGHT, OLDER_DARK = "#f3f4f6", "#4b5563"  # an older look: grey, from NDVI 0 to 0.8
 OLDER_IN_LEGEND = "#9ca3af"
+FIGURE_EDGE = "rgba(11,9,8,0.75)"  # around the figures on the ground, soft
 SOIL_INK = "#0b1f3a"  # the outline, and around the figures
 SOIL_LINE = "#a9d6ff"  # soil moisture's pale blue: the glow under the outline, and its band in the legend
 LABEL_FONT = ["Open Sans Semibold"]  # the font the app's own map labels use
@@ -90,15 +98,19 @@ def soil_stamp(soil: satellite_view.Soil) -> str:
     return f"{DRAWING}:{soil.period}:{'first' if soil.first_estimate else 'final'}"
 
 
+def _zoom_where(size: int, latitude: float, pixels_across: float) -> float:
+    """The zoom at which hexagons of this size are pixels_across wide on the screen."""
+    across_m = 2 * float(h3.average_hexagon_edge_length(size, unit="m"))
+    return math.log2(ZOOM_0_METRES_A_PIXEL * math.cos(math.radians(latitude)) * pixels_across / across_m)
+
+
 def zoom_bands(sizes: Sequence[int], latitude: float, pixels_across: float) -> list[dict[str, Any]]:
     """Which hexagon size the map draws at which zoom, widest size first: [{"h3_resolution", "minzoom",
     "maxzoom"}], the shape the app's other hexagon layers record. The widest size is drawn from zoom 0; each
     smaller one takes over at the half zoom where its hexagons become pixels_across wide."""
     starts = [0.0]
     for size in sizes[1:]:
-        across_m = 2 * float(h3.average_hexagon_edge_length(size, unit="m"))
-        zoom = math.log2(ZOOM_0_METRES_A_PIXEL * math.cos(math.radians(latitude)) * pixels_across / across_m)
-        starts.append(max(starts[-1] + 0.5, round(zoom * 2) / 2))
+        starts.append(max(starts[-1] + 0.5, round(_zoom_where(size, latitude, pixels_across) * 2) / 2))
     ends = starts[1:] + [24.0]
     return [{"h3_resolution": size, "minzoom": start, "maxzoom": end} for size, start, end in zip(sizes, starts, ends)]
 
@@ -137,8 +149,10 @@ def plants_legend(plants: satellite_view.Plants, hexagons: Optional[Sequence[dic
             "low_word": "bare", "high_word": "dense",
             # where the classes' words change (ndvi_classes.NDVI_CLASSES): cropland from 0.3, dense from 0.6
             "ticks": [{"at": cls.min_ndvi, "label": f"{cls.min_ndvi:g}"} for cls in ndvi_classes.NDVI_CLASSES[2:]],
-            "mark": {"at": middle, "label": f"{middle:.2f}", "says": f"A typical square of this photo reads {middle:.2f}."},
+            "mark": {"at": middle, "says": f"A typical square of this photo reads {middle:.2f}."},
         },
+        "value": f"{middle:.2f}", "value_note": ndvi_classes.ground_label(cls).lower() if (cls := ndvi_classes.ndvi_class(middle)) else "",
+        "use": "Pale places are the least green: look there first.",
     })
     if hexagons is not None:
         older = any(feature["properties"].get("older") for feature in hexagons)
@@ -160,19 +174,9 @@ def plants_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str
     for low, shade in ndvi_classes.NDVI_SHADES[1:]:
         fresh += [low, shade]
     older = ["interpolate", ["linear"], ["coalesce", ["get", "ndvi"], 0], 0, OLDER_LIGHT, 0.8, OLDER_DARK]
-    layers: list[dict[str, Any]] = []
-    for band in bands:
-        size = band["h3_resolution"]
-        layers += [
-            {**_in_band(layer_id, band), "id": f"satellite-plants-{layer_id}-r{size}", "type": "fill",
-             "metadata": {"mundi:legend": legend},
-             # nearly solid from afar; closer in, the photo's own ground shows through the hexagon it explains
-             "paint": {"fill-color": ["case", ["any", ["==", ["get", "older"], True], ["==", ["get", "newer"], True]], older, fresh],
-                       "fill-opacity": ["interpolate", ["linear"], ["zoom"], 15, 0.88, 18, 0.62]}},
-            {**_in_band(layer_id, band), "id": f"satellite-plants-edge-{layer_id}-r{size}", "type": "line",
-             "paint": {"line-color": "#ffffff", "line-width": 0.7, "line-opacity": 0.75}},
-        ]
-    return layers
+    colour = ["case", ["any", ["==", ["get", "older"], True], ["==", ["get", "newer"], True]], older, fresh]
+    return [layer for band in bands for layer in _filled(layer_id, band, "satellite-plants", colour, legend, NOT_A_FIGURE)] + _figures(
+        layer_id, "satellite-plants", bands)
 
 
 def soil_legend(soil: satellite_view.Soil) -> dict[str, Any]:
@@ -201,33 +205,141 @@ def soil_legend(soil: satellite_view.Soil) -> dict[str, Any]:
             "low_label": f"{soil.year_low:.0f}%", "high_label": f"{soil.year_high:.0f}%", "caption": "over the year before",
             "says": f"{satellite_view.YEAR_PLACE_WORDS[place].capitalize()}.",
         }
+        legend["use"] = f"The soil is {satellite_view.YEAR_PLACE_WORDS[place]}."
     return legend
 
 
 def soil_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    # The map gives any layer that has lines and no fill an unseen fill of its own, so that an outline can be tapped
-    # anywhere inside it (MapLibreMap.tsx). Here that would put soil moisture in the way of every tap on the plants.
-    # A fill that matches no hexagon keeps the map from adding one.
-    layers: list[dict[str, Any]] = [{
-        "id": f"satellite-soil-taps-pass-{layer_id}", "type": "fill", "source": layer_id, "source-layer": MVT_LAYER_NAME,
-        "filter": ["==", ["get", "h3_resolution"], -1], "paint": {"fill-opacity": 0}}]
+    """Calm blues, darker where wetter, with each hexagon's figure on it. Until 2026-12-23 an outline over the plants; one map
+    of the land shows at a time now, so soil moisture has the ground to itself."""
+    colour: list[Any] = ["step", ["coalesce", ["get", "moisture"], 0], satellite_view.SOIL_BANDS[0][1]]
+    for low, shade in satellite_view.SOIL_BANDS[1:]:
+        colour += [low, shade]
+    layers: list[dict[str, Any]] = []
     for band in bands:
         size = band["h3_resolution"]
         layers += [
-            # the outline: one dark hairline with a pale glow under it, so it reads on bright ground and on dark
-            # without boxing the plants in. Solid and see-through: neighbours share an edge that is drawn twice, a
-            # pixel apart at most, and a dashed or a doubled line made that show (tried 2026-11-23)
-            {**_in_band(layer_id, band), "id": f"satellite-soil-rim-under-{layer_id}-r{size}", "type": "line",
-             "layout": {"line-join": "round"}, "paint": {"line-color": SOIL_LINE, "line-width": 2.6, "line-opacity": 0.3}},
-            {**_in_band(layer_id, band), "id": f"satellite-soil-rim-{layer_id}-r{size}", "type": "line",
-             "metadata": {"mundi:legend": legend},
-             "layout": {"line-join": "round"}, "paint": {"line-color": SOIL_INK, "line-width": 1, "line-opacity": 0.7}},
+            *_filled(layer_id, band, "satellite-soil", colour, legend, NOT_A_FIGURE),
             {**_in_band(layer_id, band, ["has", "reading"]), "id": f"satellite-soil-reading-{layer_id}-r{size}", "type": "symbol",
              "layout": {"text-field": ["get", "reading"], "text-font": LABEL_FONT, "text-size": 12,
                         "text-letter-spacing": 0.02, "text-allow-overlap": True, "text-ignore-placement": True},
              "paint": {"text-color": "#ffffff", "text-halo-color": SOIL_INK, "text-halo-width": 1.4}},
         ]
     return layers
+
+
+NOT_A_FIGURE = ["!", ["has", "reading"]]
+
+
+def _figures(layer_id: str, name: str, bands: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each hexagon's figure, written on it from the zoom where it has room: until then the key says the farm's own. A figure
+    gives way to a field's name (Roger, 2026-12-23, on the colours alone: "you can't see numbers and know what's the purpose
+    in few seconds")."""
+    band = bands[-1]  # the smallest hexagons: the ones a person looks at up close
+    start = max(band["minzoom"], round(_zoom_where(band["h3_resolution"], 0, FIGURE_PIXELS_ACROSS), 1))
+    return [{**_in_band(layer_id, {**band, "minzoom": start}, ["has", "reading"]), "id": f"{name}-reading-{layer_id}", "type": "symbol",
+             "layout": {"text-field": ["get", "reading"], "text-font": LABEL_FONT, "text-padding": 0,
+                        "text-size": ["interpolate", ["linear"], ["zoom"], start, 9.5, start + 1, 11.5, start + 2.5, 14]},
+             "paint": {"text-color": "#ffffff", "text-halo-color": FIGURE_EDGE, "text-halo-width": 1.1, "text-opacity": 0.92}}]
+
+
+def _filled(layer_id: str, band: dict[str, Any], name: str, colour: Any, legend: dict[str, Any],
+            also: Optional[list[Any]] = None) -> list[dict[str, Any]]:
+    """One size of hexagons, as strong as in the picture Roger liked (2026-12-23) while a whole farm is on the screen, so a colour
+    on the map is the colour in the key; inside one field the photo's own ground shows through. Around each a hairline that is
+    barely there: brighter, it drew the eye before the colours did."""
+    size = band["h3_resolution"]
+    return [
+        {**_in_band(layer_id, band, also), "id": f"{name}-{layer_id}-r{size}", "type": "fill", "metadata": {"mundi:legend": legend},
+         "paint": {"fill-color": colour, "fill-opacity": ["interpolate", ["linear"], ["zoom"], 18.5, 0.76, 20.5, 0.5]}},
+        {**_in_band(layer_id, band, also), "id": f"{name}-edge-{layer_id}-r{size}", "type": "line",
+         "paint": {"line-color": "#ffffff", "line-width": 0.5, "line-opacity": 0.1}},
+    ]
+
+
+# --- The other maps of the land (land_maps says what each is) ----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Shades:
+    """One measure's colours, lightest first: colours[i] from cuts[i - 1] up. The words stand at the strip's two ends."""
+
+    cuts: tuple[float, ...]
+    colours: tuple[str, ...]
+    low_word: str
+    high_word: str
+    unit: str = ""
+
+
+GROWTH_SHADES = Shades((-0.1, 0.1, 0.2, 0.3, 0.4), ("#b98a5e", "#e8dfc8", "#c5c78c", "#8ca86a", "#5a8952", "#2c6540"), "less", "more")
+WATER_SHADES = Shades((0.1, 0.2, 0.3, 0.4), ("#e0d8c2", "#b7c9cf", "#86aebf", "#4f8aa6", "#265f80"), "less", "more")
+SLOPE_SHADES = Shades((8, 16, 24, 32), ("#e4dccb", "#cdb99a", "#b18f68", "#8a6443", "#5f3f29"), "flat", "steep", "%")
+
+
+def _along(shades: Shades, value: float) -> float:
+    """How far along the strip a value lies, in colours: the strip gives every colour the same room, and a measure's steps need
+    not be equal (growth's "about the same" is twice as wide as its others)."""
+    cuts = shades.cuts
+    if value < cuts[0]:
+        return max(0.0, 1 - (cuts[0] - value) / (cuts[1] - cuts[0]))
+    for i, (low, high) in enumerate(zip(cuts, cuts[1:])):
+        if value < high:
+            return i + 1 + (value - low) / (high - low)
+    return min(float(len(shades.colours)), len(cuts) + (value - cuts[-1]) / (cuts[-1] - cuts[-2]))
+
+
+def shades_legend(name: str, when: Optional[str], shades: Shades, notes: Sequence[str] = (), middle: Optional[float] = None,
+                  figure: str = "", meaning: str = "", use: str = "", index: str = "") -> dict[str, Any]:
+    """The key of one measure: its figure for this land (`middle`, written as `figure`) with what it means, the colours with the
+    numbers where they change, and what a person does with it. `index`: the measure's own name, for who knows it (NDVI)."""
+    cuts, unit = shades.cuts, shades.unit
+    said = [f"Below {cuts[0]:g}{unit}", *(f"{low:g} to {high:g}{unit}" for low, high in zip(cuts, cuts[1:])), f"{cuts[-1]:g}{unit} and above"]
+    return {"title": f"{name}, {when}" if when else name, "name": f"{name} · {index}" if index else name, **({"when": when} if when else {}),
+            "items": [{"label": label, "color": colour} for label, colour in zip(said, shades.colours)],
+            "scale": {"colors": list(shades.colours), "low": 0, "high": len(shades.colours), "low_word": shades.low_word,
+                      "high_word": shades.high_word, # the outer two would touch the words at the ends
+                      "ticks": [{"at": i + 1, "label": f"{cut:g}{unit}"} for i, cut in enumerate(cuts) if 0 < i < len(cuts) - 1],
+                      **({"mark": {"at": round(_along(shades, middle), 2), "says": f"A typical place here reads {figure}."}}
+                         if middle is not None else {})},
+            **({"value": figure, "value_note": meaning} if figure else {}), **({"use": use} if use else {}),
+            **({"notes": [{"label": note} for note in notes]} if notes else {})}
+
+
+def shades_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str, Any]], shades: Shades) -> list[dict[str, Any]]:
+    colour: list[Any] = ["step", ["coalesce", ["get", "land_value"], shades.cuts[0] - 1], shades.colours[0]]
+    for low, shade in zip(shades.cuts, shades.colours[1:]):
+        colour += [low, shade]
+    return [layer for band in bands for layer in _filled(layer_id, band, "satellite-land", colour, legend, NOT_A_FIGURE)] + _figures(
+        layer_id, "satellite-land", bands)
+
+
+# --- On the map ------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One layer to have on a map: what it is, what its data is known by, and how it is drawn when that is not there yet."""
+
+    kind: str
+    name: str
+    stamp: str
+    draw: Callable[[], dict[str, Any]]  # its hexagons: {"geojson", "sizes", "latitude", "square_m"}
+    legend: Callable[[Sequence[dict[str, Any]]], dict[str, Any]]  # its key, given the hexagons drawn
+    style: Callable[[str, dict[str, Any], Sequence[dict[str, Any]]], list[dict[str, Any]]]
+    maxzoom: int = PLANTS_MAXZOOM
+    pixels_across: int = PLANTS_PIXELS_ACROSS
+    more: dict[str, Any] = field(default_factory=dict)  # kept with the layer
+
+
+def plants_plan(plants: satellite_view.Plants, bbox: Sequence[float], photo_name: str, ground: Any = None) -> Plan:
+    return Plan(PLANTS_KIND, f"Plants (NDVI) - {photo_name}", plants_stamp(plants),
+                lambda: satellite_view.plants_hexagons(plants, bbox, ground), lambda drawn: plants_legend(plants, drawn), plants_style)
+
+
+def soil_plan(soil: satellite_view.Soil, bbox: Sequence[float], photo_name: str, ground: Any = None) -> Plan:
+    return Plan(SOIL_KIND, f"Soil moisture - {photo_name}", soil_stamp(soil),
+                lambda: {**satellite_view.soil_hexagons(soil, bbox, ground), "square_m": satellite_view.SOIL_SQUARE_M},
+                lambda _: soil_legend(soil), soil_style, SOIL_MAXZOOM, SOIL_PIXELS_ACROSS, {"period": soil.period})
 
 
 async def _already_on_map(map_id: str, photo_layer_id: str) -> dict[str, tuple[str, str, str, Optional[list[float]]]]:
@@ -243,53 +355,42 @@ async def _already_on_map(map_id: str, photo_layer_id: str) -> dict[str, tuple[s
               AND l.metadata->>'source_layer_id' = $3
             ORDER BY l.created_on
             """,
-            map_id, [PLANTS_KIND, SOIL_KIND], photo_layer_id,
+            map_id, list(KINDS), photo_layer_id,
         )
     return {row["kind"]: (row["layer_id"], row["name"], row["stamp"] or "", list(row["bounds"]) if row["bounds"] else None)
             for row in rows}
 
 
-async def put_on_map(seen: satellite_view.View, *, photo_layer_id: str, photo_name: str, user_uuid: str, map_id: str,
-                     project_id: str) -> list[OnMap]:
-    """The view's layers on the map: plants first, soil moisture after, so that soil moisture's outlines and figures
-    are drawn over the plants. A part the view does not hold gets no layer. A layer that cannot be saved is logged
-    and left out: the facts are still told."""
+async def put_on_map(plans: Sequence[Plan], *, photo_layer_id: str, user_uuid: str, map_id: str, project_id: str,
+                     only_there: bool = False) -> list[OnMap]:
+    """These layers on the map: one that is there with the same data stays, one with older data gives its place. A layer that
+    cannot be saved is logged and left out: the facts are still told. only_there: draw again what the map has, and add
+    nothing it does not have (the night's run: a layer a person took off stays off)."""
     there = await _already_on_map(map_id, photo_layer_id)
     made: list[OnMap] = []
-    plans: list[tuple[str, str, str, Any]] = []
-    if seen.plants is not None:
-        plans.append((PLANTS_KIND, f"Plants (NDVI) - {photo_name}", plants_stamp(seen.plants), seen.plants))
-    if seen.soil is not None:
-        plans.append((SOIL_KIND, f"Soil moisture - {photo_name}", soil_stamp(seen.soil), seen.soil))
-    for kind, name, stamp, part in plans:
-        old = there.get(kind)
-        if old and old[2] == stamp:
-            made.append(OnMap(old[0], old[1], kind, True, old[3]))
+    for plan in plans:
+        old = there.get(plan.kind)
+        if old is None and only_there:
             continue
-        if kind == PLANTS_KIND:
-            drawn = satellite_view.plants_hexagons(part, seen.bbox)
-            bands = zoom_bands(drawn["sizes"], drawn["latitude"], PLANTS_PIXELS_ACROSS)
-            legend = plants_legend(part, drawn["geojson"]["features"])
-            maxzoom, extra = PLANTS_MAXZOOM, {"square_m": drawn["square_m"]}
-
-            def style(layer_id: str, legend: dict[str, Any] = legend, bands: list[dict[str, Any]] = bands) -> list[dict[str, Any]]:
-                return plants_style(layer_id, legend, bands)
-        else:
-            drawn = satellite_view.soil_hexagons(part, seen.bbox)
-            bands = zoom_bands(drawn["sizes"], drawn["latitude"], SOIL_PIXELS_ACROSS)
-            legend, maxzoom, extra = soil_legend(part), SOIL_MAXZOOM, {"square_m": satellite_view.SOIL_SQUARE_M, "period": part.period}
-
-            def style(layer_id: str, legend: dict[str, Any] = legend, bands: list[dict[str, Any]] = bands) -> list[dict[str, Any]]:
-                return soil_style(layer_id, legend, bands)
+        if old and old[2] == plan.stamp:
+            made.append(OnMap(old[0], old[1], plan.kind, True, old[3]))
+            continue
         try:
+            drawn = await asyncio.to_thread(plan.draw)
+            bands = zoom_bands(drawn["sizes"], drawn["latitude"], plan.pixels_across)
+            legend = plan.legend(drawn["geojson"]["features"])
             saved = await save_analysis_layer(
                 feature_collection=drawn["geojson"], user_uuid=user_uuid, map_id=map_id, project_id=project_id,
-                layer_name=name, maxzoom=maxzoom, style_for=style, replaces=(old[0],) if old else (),
-                metadata={"source": "satellite_view", "analysis_kind": kind, "source_layer_id": photo_layer_id,
-                          "data_stamp": stamp, "h3_resolutions": drawn["sizes"], "zoom_resolution_map": bands, **extra},
+                layer_name=plan.name, maxzoom=plan.maxzoom, replaces=(old[0],) if old else (),
+                style_for=lambda layer_id, plan=plan, legend=legend, bands=bands: plan.style(layer_id, legend, bands),  # type: ignore[misc]
+                metadata={"source": "satellite_view", "analysis_kind": plan.kind, "source_layer_id": photo_layer_id,
+                          "data_stamp": plan.stamp, "h3_resolutions": drawn["sizes"], "zoom_resolution_map": bands,
+                          "square_m": drawn["square_m"], **plan.more},
             )
         except Exception:  # noqa: BLE001 - the facts are still told; the reader is told the layer is missing
-            logger.exception("satellite layers: %s for photo %s could not be saved", kind, photo_layer_id)
+            if only_there:
+                raise  # nobody is waiting for facts: the night says which map it was
+            logger.exception("satellite layers: %s for photo %s could not be saved", plan.kind, photo_layer_id)
             continue
-        made.append(OnMap(saved.layer_id, name, kind, False, saved.bounds))
+        made.append(OnMap(saved.layer_id, plan.name, plan.kind, False, saved.bounds))
     return made

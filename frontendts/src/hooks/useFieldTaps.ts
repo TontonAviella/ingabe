@@ -49,6 +49,8 @@ export interface LandFacts {
   more?: string;
   area_said: string;
   plants_said: string | null;
+  /** How close they stand: "About 7 in each square metre". */
+  plants_note?: string | null;
   /** Why there is no number; `plants_said` then says it in words. */
   no_number?: string | null;
   /** What a person said grows there ("beans and Irish potato"), and the same as crop ids, main crop first. */
@@ -59,11 +61,14 @@ export interface LandFacts {
   health_note?: string | null;
   temperature_said?: string | null;
   temperature_note?: string | null;
-  /** What the photo's kept satellite view says of this land: its own NDVI where it holds enough whole 10 m squares, and
-   * the soil moisture of the 100 m square it sits in. Missing until a view is kept. */
+  /** What the photo's kept satellite view says of this land: its NDVI, with its day and what else is in it or why there is
+   * none, and the soil moisture of the 100 m square it sits in. Missing until a view is kept. */
   satellite_said?: string | null;
+  satellite_note?: string | null;
   soil_said?: string | null;
   soil_note?: string | null;
+  /** Its own figure on each map of the land, by the map's kind (lib/landMaps.ts): "0.61", "+0.37". */
+  on_map?: Record<string, string>;
   records_said?: string[];
   /** The same outline on the other flights of its place, oldest first, this photo's line among them. */
   flights?: FieldFlight[];

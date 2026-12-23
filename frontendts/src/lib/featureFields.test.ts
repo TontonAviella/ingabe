@@ -83,3 +83,12 @@ describe('featureFieldRows', () => {
     expect(featureReading({ moisture: 40, period: 'Season A' })).toBeNull();
   });
 });
+
+describe('a hexagon of a map of the land', () => {
+  it('leads with its figure, what it is and the days it is for', () => {
+    expect(
+      featureReading({ h3_resolution: 12, land_value: 0.31, land_said: 'up 0.31', land_label: 'NDVI', land_when: '29 Nov to 22 Dec' }),
+    ).toEqual({ value: 'up 0.31', label: 'NDVI', when: '29 Nov to 22 Dec', said: ['land_value', 'land_said', 'land_label', 'land_when'] });
+    expect(featureReading({ h3_resolution: 12, land_value: 18, land_said: '18%', land_label: 'Slope' })?.when).toBeUndefined();
+  });
+});

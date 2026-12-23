@@ -45,16 +45,16 @@ async function getDeckModules(): Promise<DeckGLModules> {
 }
 
 /**
- * NDVI-based color ramp: Red (#d73027) → Orange (#fc8d59) → Yellow (#fee08b) → Green (#1a9850)
+ * NDVI from sand to deep green, the calm scale of the satellite map (src/services/ndvi_classes.py, NDVI_SHADES).
  * Returns [r, g, b, alpha] for a given NDVI value (0..1 range).
  */
 function ndviColor(ndvi: number): [number, number, number, number] {
   const stops: [number, [number, number, number]][] = [
-    [0.0, [215, 48, 39]], // #d73027
-    [0.25, [252, 141, 89]], // #fc8d59
-    [0.5, [254, 224, 139]], // #fee08b
-    [0.75, [26, 152, 80]], // #1a9850
-    [1.0, [0, 104, 55]], // #006837
+    [0.0, [232, 223, 200]], // #e8dfc8
+    [0.25, [197, 199, 140]], // #c5c78c
+    [0.5, [140, 168, 106]], // #8ca86a
+    [0.75, [74, 127, 77]], // #4a7f4d
+    [1.0, [44, 101, 64]], // #2c6540
   ];
   const clamped = Math.max(0, Math.min(1, ndvi));
   for (let i = 0; i < stops.length - 1; i++) {
@@ -70,12 +70,12 @@ function ndviColor(ndvi: number): [number, number, number, number] {
       ];
     }
   }
-  return [215, 48, 39, 220];
+  return [232, 223, 200, 220];
 }
 
 /**
  * Create a deck.gl GeoJsonLayer with 3D extruded polygons for agri indices.
- * NDVI drives both fill colour (red→green) and extrusion height.
+ * NDVI drives both fill colour (sand to green) and extrusion height.
  */
 async function createAgriIndicesLayer(layerId: string, geojsonUrl: string) {
   const { GeoJsonLayer } = await getDeckModules();
@@ -172,9 +172,11 @@ import { Input } from '@/components/ui/input';
 import VersionVisualization from '@/components/VersionVisualization';
 import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
+import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
 import { useOffline } from '@/hooks/useOffline';
 import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
+import { useSpotFigures } from '@/hooks/useSpotFigures';
 import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhoto, inspectionPhotoUrl } from '@/lib/inspectionPhoto';
@@ -244,6 +246,7 @@ interface MapLibreMapProps {
   /** The hidden layers a person switched off, without those that are off only to keep the photo clear. */
   layersSwitchedOff: string[];
   toggleLayerVisibility: (layerId: string) => void;
+  land: LandChoice;
   mapRef: React.RefObject<MLMap | null>;
   replayEphemeralLayers?: () => void;
   activeActions: EphemeralAction[];
@@ -316,6 +319,7 @@ export default function MapLibreMap({
   hiddenLayerIDs,
   layersSwitchedOff,
   toggleLayerVisibility,
+  land,
   mapRef,
   replayEphemeralLayers,
   activeActions,
@@ -679,6 +683,7 @@ export default function MapLibreMap({
   const [tappedPhotos, setTappedPhotos] = useState<MapGeoJSONFeature[]>([]); // the photos under that tap, it among them
   useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature ? 'card' : null), selectedFeature ? tappedAt : (picked?.at ?? null));
   usePickedDot(mapRef.current, selectedFeature);
+  useSpotFigures(mapRef.current, drawer.active !== 'fields' && !tappingField);
   useCardPlace('fields', picked?.name ?? null, drawer);
 
   const selectFeature = useCallback(
@@ -1890,7 +1895,7 @@ export default function MapLibreMap({
         )}
         {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
         <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
-          <MapLegends key={mapInstanceId} map={mapRef.current} />
+          <MapLegends key={mapInstanceId} map={mapRef.current} sheet={Boolean(oneDrawer && drawer.active)} land={picked !== null} />
           <ToolSlot tool="questions">
             <DroneCards
               key={`cards-${mapInstanceId}`}
@@ -2025,6 +2030,7 @@ export default function MapLibreMap({
                   uploadingFiles={uploadingFiles}
                   hiddenLayerIDs={hiddenLayerIDs}
                   toggleLayerVisibility={toggleLayerVisibility}
+                  land={farmProject ? land : undefined}
                   errors={errors}
                   loadingLayerIDs={loadingLayerIDs}
                   paintOverrides={paintOverrides}

@@ -112,6 +112,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     # --- Automatic jobs on a drone photo ---
     "drone_first_look": AGRICULTURE,  # Sage's first message about green cover and plots
     "drone_cards": AGRICULTURE,  # the question cards: plots, crops, bare ground, the crop survey
+    "land_maps": AGRICULTURE,  # the satellite's maps of a drone photo's land, and a field's year
     "field_taps": AGRICULTURE,  # tap a field on a drone photo for its outline and area (switch FIELD_TAPS)
     "district_ndvi_map": AGRICULTURE,  # district vegetation colours and NDVI in the admin outlines tooltip
     # --- Telecom towers: the work on a photo inspection's photos (switch TOWERS) ---

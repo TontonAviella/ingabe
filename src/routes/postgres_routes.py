@@ -152,6 +152,9 @@ class LayerMetadata(BaseModel):
     pointcloud_anchor: Optional[dict] = None  # {lon: float, lat: float}
     pointcloud_z_range: Optional[List[float]] = None  # [min_z, max_z]
     photo_inspection: Optional[PhotoSetSaid] = None
+    # a map of a drone photo's land (land_maps): which one it is, and the photo's layer. One of a photo shows at a time.
+    analysis_kind: Optional[str] = None
+    source_layer_id: Optional[str] = None
 
 
 def _filter_layer_metadata(md: Optional[dict]) -> Optional[dict]:
@@ -169,6 +172,8 @@ def _filter_layer_metadata(md: Optional[dict]) -> Optional[dict]:
         "pointcloud_anchor",
         "pointcloud_z_range",
         "photo_inspection",
+        "analysis_kind",
+        "source_layer_id",
     }
 
     out: dict = {}

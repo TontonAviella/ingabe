@@ -1396,6 +1396,16 @@ def test_in_a_farm_project_a_crop_question_about_a_drone_photo_goes_to_the_satel
     assert masts is not None and masts.tool_name == "create_raster_h3_context_layer"
     wet = build_project_fast_tool_call("Is the soil wet enough under this orthophoto?", "agriculture")
     assert wet is not None and wet.tool_name == SATELLITE_VIEW_TOOL  # filed under water by the screening; still ours
+    # one map shows at a time: the one the words ask for
+    assert wet.arguments == {"show": "soil_moisture"}
+    grew = build_project_fast_tool_call("how much did my crops grow on this drone photo", "agriculture")
+    assert grew is not None and grew.arguments == {"show": "growth"}
+    since = build_project_fast_tool_call("where did the crops on this drone photo grow most since November?", "agriculture")
+    assert since is not None and since.arguments == {"show": "growth"}
+    # growing at all is not growth over time: how the plants are is what these ask
+    for how in ("Which crops grow badly on this drone photo?", "analyze the crop growth stage in this uploaded raster"):
+        asked = build_project_fast_tool_call(how, "agriculture")
+        assert asked is None or asked.arguments.get("show") != "growth", how
     # a question that is not about crops keeps the surface screening, in a farm project too
     mixed = build_project_fast_tool_call("what is happening on this orthophoto?", "agriculture")
     assert mixed is not None and mixed.tool_name == "create_raster_h3_context_layer"

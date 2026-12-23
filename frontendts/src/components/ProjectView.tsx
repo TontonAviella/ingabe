@@ -13,7 +13,7 @@ import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut } from '@mundi/ee'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
-import { useHiddenLayers } from '@/hooks/useHiddenLayers';
+import { type LandChoice, useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { MayEdit } from '@/lib/mayEdit';
@@ -177,6 +177,7 @@ export default function ProjectView() {
   // Sage-created tile/geojson layers. Held in a ref so StyleBridge can replay
   // them after setStyle() wipes the map (basemap switch, style.json refetch).
   // No UI consumer reads this list, so a ref avoids needless re-renders.
+  const showLandRef = useRef<LandChoice['show'] | null>(null); // for the socket's handler, which is set up before the layers are known
   const ephemeralLayersRef = useRef<Array<TileLayerUpdate | GeoJsonLayerUpdate>>([]);
 
   const replayEphemeralLayers = useCallback(() => {
@@ -519,6 +520,9 @@ export default function ProjectView() {
               { animate: true, padding: drawerPadding() ?? 50, maxZoom: MOST_ZOOM }, // one photo is one place: closer is a blur
             );
           }
+
+          if (action.updates?.show_land_map && action.status === 'active')
+            showLandRef.current?.(action.updates.show_land_map.photo, action.updates.show_land_map.kind);
 
           if (action.updates?.add_tile_layer && mapRef.current) {
             const tl = action.updates.add_tile_layer;
@@ -1209,7 +1213,13 @@ export default function ProjectView() {
   });
 
   const farm = (project?.industry ?? 'agriculture') === 'agriculture';
-  const { hidden: hiddenLayerIDs, byPerson: layersSwitchedOff, toggle: toggleLayerVisibility } = useHiddenLayers(mapData?.layers, farm);
+  const {
+    hidden: hiddenLayerIDs,
+    byPerson: layersSwitchedOff,
+    toggle: toggleLayerVisibility,
+    land,
+  } = useHiddenLayers(mapData?.layers, farm);
+  showLandRef.current = land.show;
 
   // If the session is known and the user is definitively not signed in (session
   // expired or never signed in), show a sign-in prompt instead of an infinite spinner.
@@ -1279,6 +1289,7 @@ export default function ProjectView() {
           hiddenLayerIDs={hiddenLayerIDs}
           layersSwitchedOff={layersSwitchedOff}
           toggleLayerVisibility={toggleLayerVisibility}
+          land={land}
           mapRef={mapRef}
           replayEphemeralLayers={replayEphemeralLayers}
           activeActions={activeActions}

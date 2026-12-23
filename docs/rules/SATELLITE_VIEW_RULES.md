@@ -1,20 +1,52 @@
-# Satellite view of a drone photo: rules
+# Satellite maps of a drone photo's land: rules
 
-Owner: `src/services/satellite_view.py`; layers in `src/services/satellite_layers.py`, the nightly run in `src/services/satellite_ahead.py`. The `reports/` files named below are not in this repository; they are in the parent folder's `reports/`.
+Owners: the measuring in `src/services/satellite_view.py` (plants, soil moisture), `satellite_season.py` (growth, leaf water, a field's year) and `land_slope.py` (slope); which maps there are and what each says in `land_maps.py`; the drawing in `satellite_layers.py`; the night's run in `satellite_ahead.py`. The `reports/` files named below are not in this repository; they are in the parent folder's `reports/`.
 
-**Satellite view of a drone photo** (`show_plants_and_soil_from_satellite`, `src/services/satellite_view.py`, layers in `satellite_layers.py`): in farm projects a question about the crops on a drone photo is answered from the satellite, not from the photo's colours (Roger, 2026-11-22/23; the fast path swaps away from `create_raster_h3_context_layer`, which stays for other screening).
+In farm projects a question about the crops on a drone photo is answered from the satellite, not from the photo's colours (`show_plants_and_soil_from_satellite`; Roger, 2026-11-22/23; the fast path swaps away from `create_raster_h3_context_layer`, which stays for other screening).
 
-## The two layers
+## The five maps, one at a time
 
-Two saved layers, each with its own switch: NDVI on every 10 m square (each square's newest clear Sentinel-2 look, read back up to 180 days until the photo is covered; haze the scene's cloud map misses is screened by the blue band) and FAO WaPOR soil moisture in 100 m squares for the newest published ten days, placed in the photo centre's own last year.
+| Map | What it is | Source |
+|---|---|---|
+| Plants · NDVI | each 10 m square's newest clear look, read back up to 180 days until the photo is covered; haze the scene's cloud map misses is screened by the blue band | Sentinel-2 |
+| Growth · NDVI | how much greener between the newest whole look and one two weeks to two months before it | Sentinel-2 |
+| Leaf water · NDMI | water in the leaves, in 20 m squares, on the newest whole look | Sentinel-2 |
+| Soil moisture | 100 m squares, the newest published ten days, placed in the photo centre's own last year | FAO WaPOR |
+| Slope | the hillside's, from heights 30 m apart; not one terrace's | Copernicus GLO-30 |
+
+One map shows at a time and the others are one tap away (Roger, 2026-12-23: "how those four are going to appear on map at the same time"). A question puts the map it asks for on the photo (`photo_plots.asked_for`); a question about one field shows that field, with its own figures on its card and its year as a line (`FieldYear.tsx`), because a year is not a map. Roger on the picture of the four maps: "we loved this so much, it tell the story".
 
 ## How they are drawn
 
-Both are drawn as H3 hexagons in up to three sizes that take over from one another as the map is zoomed in (Roger, 2026-11-23: the first drawing, 10 m squares under outlined 100 m squares, could not be read); none is finer than the data, hexagons are cut to the photo's frame, an older look is drawn in grey (in colour a month-old look read as a sick crop beside the fresh part), and soil moisture is a fine outline in one ink with a small figure and nothing filled, so the plants show through and a tap inside reaches the plants hexagon (Roger, 2026-11-23, on rims 4.5 pixels wide in five blues with bold black figures, and a legend of two lists of thirteen swatches: immature; everything must be professional and minimal, and say what it has to say in a creative way. Across one photo soil moisture spans a point or two of its bands, so the blues said nothing the figure did not).
+H3 hexagons in up to three sizes that take over from one another as the map is zoomed in (Roger, 2026-11-23: 10 m squares under outlined 100 m squares could not be read). None is finer than the data, and all are cut to the photo's own shape, not to its frame. An older look is grey: in colour a month-old look read as a sick crop beside the fresh part.
+
+The colours are calm and go one way, from sand to deep green for plants (Roger, 2026-12-23, on the ones before: "too much bright stupid colors"). Each class of `ndvi_classes` holds whole shades, so a colour never contradicts a word. Growth's middle colour, "about the same", is twice as wide a step as its others.
+
+## The figure and the purpose must be read in a few seconds
+
+Roger, 2026-12-23, on the colours alone on a phone: "you can't see numbers and know what's the purpose in few seconds", and then "you need check that again in computers". So:
+
+- Each of the smallest hexagons has its figure written on it from the zoom at which a hexagon is 26 pixels wide (`FIGURE_PIXELS_ACROSS`): a farm of 3 ha held whole on a phone.
+- The map's key leads with the map's name, one large figure for the whole farm, what that figure means ("greener since 29 Nov") and what the map is for ("Pale and brown places grew least: look there first."). It is never behind a button, on a phone or a computer. On a phone it is one line while a tool's sheet is open, and gone while one field is open.
+- While Fields is open each field carries its own figure and the hexagons' figures step aside (`useSpotFigures.ts`). While one field is open the rest of the map is dark, and the key says that its figure is the whole farm's.
+- Every figure is the same number everywhere: the map, the key, the card and Sage read one reading.
+
+## How a figure is counted
+
+Roger, 2026-12-23: "make sure numbers are very accurate in all accounts". Every figure was then worked out again by code that shares nothing with the app's. Every square matched the original files and so did every small field; the hexagons, the farm's large figure and large fields under broken cloud did not. Since then:
+
+- **By its exact share.** A satellite square counts for a hexagon, a field or the farm by the ground they share (`_placed`, `field_shares`). Before, a square counted whole for the hexagon its middle fell in, and figures on the map were up to 0.11 NDVI and 7 points of slope off.
+- **On the ground the photo shows.** What is said of "this photo" or the farm is counted over the photo's own shape, not the box around it (`on_land`, `Shown`). The box held 39% other land at one farm. The shape is read before the first figure is said, so none changes afterwards.
+- **A picture that could not be downloaded is not one that was seen** (`looked_until`): the next night tries it again.
+- **Nothing is said of a hexagon mostly over ground no pass saw** (`HEX_MEASURED`), and a day gives a field a figure only when it saw at least 70% of it (`FIELD_MOST`, below).
+- **Rounded once, from the exact value.** Soil moisture kept to a tenth was 87% on the map and 86% on a question card; the year kept in thousandths put one field's growth 0.01 off. What is kept is finer than what is said (`satellite_season.STEPS`), and what is said is kept as it is said.
+- **The words say what was measured.** Pale is "least green", not "fewest plants": NDVI did not follow the number of plants (below).
+
+The tests hold each of these against figures worked out one square at a time. Change how a figure is counted only together with such a check.
 
 ## The map key
 
-The map's key (`MapLegends.tsx`) is one quiet card with a block for each layer, and a block can be more than a list of colours (`plants_legend`, `soil_legend`): the plants' is one strip of the shades with the photo's own middle square marked on it, soil moisture's is one figure with a gauge of where the photo's readings sit in the range of the year before; both say the sentences' own numbers (`middle_ndvi`, `soil_spread`, `soil_year_place`). A layer that only lists colours keeps a short list. On a phone the key waits behind a "Legend" button. Layers drawn the old way stay as they were until the photo is asked about again (`DRAWING` is part of each layer's stamp).
+The key (`MapLegends.tsx`) is one quiet card, and more than a list of colours: a strip of the shades with the photo's own typical place marked on it; soil moisture's is one figure and a gauge of where the photo sits in the range of the year before (Roger, 2026-11-23, on two lists of thirteen swatches: everything must be professional and minimal, and say what it has to say in a creative way). The strip gives each colour the same room, so a mark is placed by its colour and not by its value (`_along`). A layer that only lists colours keeps a short list. `DRAWING` is part of each layer's stamp: change the drawing, a key's words or the hexagons' and give it its next name.
 
 ## What opens when the map is tapped, and Sage's answer
 
@@ -26,15 +58,17 @@ The sentences (`satellite_view.words`) are measured facts; "together" is said on
 
 ## Speed and the nightly run
 
-A first view took 30 s to 2 minutes in the local containers (2026-11-23: the search for passes 8 s, their cloud maps 5 to 10 s, their bands 17 s, soil moisture 22 s the first time, our own maths under 0.3 s; not yet timed on the server) and a repeat ask under half a second. So views are made ahead: each night at midnight UTC the pipelines' `nightly_satellite_views` goes through the drone photos on maps of farm projects (`src/services/satellite_ahead.py`) and `satellite_view.refresh` keeps a fresh view of each, reading the satellites again only when one search shows a pass newer than the kept view knew of, and soil moisture only when FAO can hold something newer. A view is used for 26 hours (memory and `SATELLITE_VIEW_CACHE_DIR`), to the next night's run and a little over; the app drops its copy in memory when the night has written a newer file. A photo the night has not reached is still started in the background when its question cards are opened (`_warm_satellite_view`; a view with a part missing fails that job, and the deck leaves a failed making alone for 15 minutes so that its 15-second refresh cannot read the satellites over and over). The night draws nothing and touches no map.
+A first view took 30 s to 2 minutes in the local containers (2026-11-23: the search for passes 8 s, their cloud maps 5 to 10 s, their bands 17 s, soil moisture 22 s the first time, our own maths under 0.3 s; not yet timed on the server) and a repeat ask under half a second. So views are made ahead: each night at midnight UTC the pipelines' `nightly_satellite_views` goes through the drone photos on maps of farm projects (`src/services/satellite_ahead.py`) and `satellite_view.refresh` keeps a fresh view of each, reading the satellites again only when one search shows a pass newer than the kept view knew of, and soil moisture only when FAO can hold something newer. A view is used for 26 hours (memory and `SATELLITE_VIEW_CACHE_DIR`), to the next night's run and a little over; the app drops its copy in memory when the night has written a newer file. A photo the night has not reached is still started in the background when its question cards are opened (`_warm_satellite_view`; a view with a part missing fails that job, and the deck leaves a failed making alone for 15 minutes so that its 15-second refresh cannot read the satellites over and over). The night also reads the photo's year and slope, and draws the photo's satellite layers again on the maps that have them when the satellite has seen the land since (`draw_again`, 2026-12-23); a map nobody asked for is not put on a photo. A first reading of a year took 121 s (4.6 ha, 2026-12-23), later ones 1 to 6 s; a farm's year takes about 40 KB.
 
 ## The same view in the card, the field panel and Sage
 
-**One body (2026-11-23):** the same kept view is read by three more surfaces, none of which reads a satellite (`satellite_view.ready`): the question card `satellite` ("How are my plants and the soil doing, seen from the satellite?", `drone_cards._satellite`) says `satellite_view.words`' own sentences, and its first question for Sage, "Show it on the map", is worded so the fast path puts the two layers on the map with no model (naming NDVI in it would send it to the model; a test holds the wording); each field's facts (`field_facts.FieldFacts.satellite_said`, `satellite_note`) carry the field's own NDVI, the middle of the 10 m squares lying wholly inside its outline on the one day most of them were seen, said only when there are at least 4 (`FIELD_SQUARES`; a square on the edge takes in the neighbours), with the soil moisture of the 100 m square under the field's middle said as the season's level; the field panel shows those sentences and Sage's `get_drone_photo_findings` gives `from_satellite` per field.
+**One body (2026-11-23):** the same kept view is read by three more surfaces, none of which reads a satellite (`satellite_view.ready`): the question card `satellite` ("How are my plants and the soil doing, seen from the satellite?", `drone_cards._satellite`) says `satellite_view.words`' own sentences, and its first question for Sage, "Show it on the map", is worded so the fast path puts the map on the photo with no model (naming NDVI in it would send it to the model; a test holds the wording); each field's facts (`field_facts.FieldFacts.satellite_said`, `satellite_note`) carry the field's own NDVI, the middle of the 10 m squares lying wholly inside its outline on the newest day that saw at least 70% of them, or for a smaller field a mixed figure (below), with the soil moisture of the 100 m square under the field's middle said as the season's level; the field panel shows those sentences and Sage's `get_drone_photo_findings` gives `from_satellite` per field.
 
 ## How passes are searched
 
 The pass search is one plain HTTP request (`STACService(use_pystac=False)`): about 1 s against about 4.5 s through the catalogue client, with the same passes, days and addresses (measured three times on the Cyampirita box, 2026-11-23).
+
+Where two of the satellite's tiles cover a photo, it keeps the one it started with (`Plants.tile`, `Season.tile`, 2026-12-23). Both tiles get every pass, but their values were about 0.01 apart at Huye, and at the seam of two map zones their squares do not line up: chosen anew from one night's passes, a photo's figures could change with no change on the land, and its year stop growing with no error. A year is searched in parts of 80 days, because one search gives at most 250 passes.
 
 ## What was tested
 
@@ -46,7 +80,19 @@ How to draw it was decided the same evening (Roger: work on it): one moment is i
 
 ## Which fields get an NDVI of their own
 
+A field with at least 4 whole squares inside its line (`FIELD_SQUARES`) has a figure of its own, on a day that saw at least 70% of those squares sharply (`FIELD_MOST`). A smaller one, from 100 m², has a mixed figure: every square it touches, counted by the part of the field in it, said as "mixed with its neighbours", and none where more than 60% of it is other land (`MIXED_MOST_NEIGHBOURS`). Tested with bars written first (`reports/satellite_accuracy_2026-12-23`): 379 real plot shapes laid 12,953 times at 14 places against the sharp figure of the same ground, bar 0.03 typical and 0.06 for 90%. Fields of 100 to 150 m² are typically 0.018 off (90% within 0.054), of 300 to 500 m² 0.009 (0.026); up to 60% other land passes, 60 to 70% fails. Growth uses the same rule on both days.
+
+The 70% (2026-12-23): until then any 4 squares gave a day a figure, whatever the field's size, so under broken cloud one field read 0.08 on its card and 0.53 in its own year line, each from another corner. Tested with the same bar (`PREREG_3_partly_clouded_fields.md` there) with real cloud edges over 27,957 fields at 5 places: with 60 to 70% of the squares seen 90% were within 0.080 (fails), with 70 to 80% within 0.057, with 90% or more within 0.013. The figure a field gives is the newest of its year (`land_maps.words_of_fields`, the one way to a field's words), or the view's when that is newer, so the card, the map and the year line say the same.
+
 On the Cyampirita photo 87 of 445 plots hold 4 whole squares and get an NDVI of their own, 46% of the plots' land (196 hold none): the first rule tried, a square's middle 7 m inside the line, failed its own test by dropping squares that lie wholly inside along a straight edge, and was replaced by exact geometry (`_whole_squares`).
+
+## What the figures do and do not say (2026-12-23, bars written first)
+
+- An outline drawn 5 m off moves a field's NDVI by 0.022 to 0.035: passes.
+- Landsat 8/9 puts places in the same order (0.95 and 0.96) but reads bare soil 0.07 higher; one place failed the bar of 0.05 by 0.006. Never set a Landsat figure beside a Sentinel-2 one.
+- NDVI does not say how many plants there are (0.15 against the plant counter, not related). Only the counter counts.
+- Leaf water puts the squares in nearly the order NDVI does (0.84). Where it differs has not been checked against leaves.
+- Nothing here was checked on the ground.
 
 ## Routing tests
 

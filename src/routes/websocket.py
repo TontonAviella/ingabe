@@ -574,6 +574,7 @@ async def kue_ephemeral_action(
     layer_id: str | None = None,
     update_style_json: bool = False,
     bounds: list[float] | None = None,
+    show_land_map: dict[str, str] | None = None,
 ):
     """
     Async context manager for ephemeral actions.
@@ -594,6 +595,8 @@ async def kue_ephemeral_action(
         bounds=bounds,
         updates={
             "style_json": update_style_json,
+            # {"photo", "kind"}: the one map of that photo's land to show now, in place of another (land_maps)
+            **({"show_land_map": show_land_map} if show_land_map else {}),
         },
     )
 

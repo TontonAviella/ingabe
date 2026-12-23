@@ -129,9 +129,50 @@ describe("the map's key", () => {
   it('can be put away and brought back, and every control has a name', async () => {
     mount(<MapLegends map={mapWith([PLANTS, SOIL])} />);
     click(await findButton('Hide the legend'));
-    click(await findButton('Legend'));
+    click(await findButton(/^Legend/));
     await findText('Plants · NDVI');
     expect(unnamedControls()).toEqual([]);
+  });
+
+  // Roger, 2026-12-23, on a phone: "you can't see numbers and know what's the purpose in few seconds"
+  describe('of a map with a figure', () => {
+    const GROWTH: LayerLegend = {
+      ...PLANTS,
+      title: 'Growth, 29 Nov to 22 Dec',
+      name: 'Growth · NDVI',
+      when: '29 Nov to 22 Dec',
+      value: '+0.25',
+      value_note: 'greener since 29 Nov',
+      use: 'Pale and brown places grew least: look there first.',
+      scale: { ...PLANTS.scale!, mark: { at: 0.46, says: 'A typical place here reads +0.25.' } },
+    };
+    const text = () => document.body.textContent ?? '';
+
+    it('says on a phone, with nothing pressed, what it is, its figure, what that means and what it is for', async () => {
+      window.innerWidth = 390;
+      mount(<MapLegends map={mapWith([GROWTH])} />);
+      await findText('+0.25');
+      for (const said of ['Growth · NDVI', '29 Nov to 22 Dec', 'greener since 29 Nov', GROWTH.use]) expect(text()).toContain(said);
+      click(await findButton(/^Legend: Growth/));
+      await findText('0.3'); // the rest: where the colours change
+    });
+
+    it('is one line while a sheet covers half the phone, and leaves an open field the room', async () => {
+      window.innerWidth = 390;
+      mount(<MapLegends map={mapWith([GROWTH])} sheet />);
+      await findText('+0.25');
+      expect(text()).toContain('greener since 29 Nov');
+      expect(text()).not.toContain('look there first');
+      unmountAll();
+      const host = mount(<MapLegends map={mapWith([GROWTH])} sheet land />);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(host.textContent).toBe('');
+    });
+
+    it('says on a computer that the figure is the whole farm’s while one field is open', async () => {
+      mount(<MapLegends map={mapWith([GROWTH])} land />);
+      await findText('greener since 29 Nov, whole farm');
+    });
   });
 
   it('keeps the keyboard on the button that takes the place of the one pressed', async () => {

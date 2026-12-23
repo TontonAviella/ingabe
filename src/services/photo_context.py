@@ -31,9 +31,11 @@ from src.services import (
     field_prepare,
     field_taps,
     industry,
+    land_maps,
     photo_plots,
     place_readings,
     plant_finder,
+    photo_shape,
     satellite_view,
 )
 from src.services.remote_cog_layer import validate_remote_cog_bounds
@@ -210,6 +212,14 @@ def readings_job_key(layer_id: str) -> str:
     return f"place-readings:{layer_id}"
 
 
+def _satellite_of(bounds: list[float], photo_key: Optional[str], photo_url: Optional[str]) -> Optional[satellite_view.View]:
+    """The kept view, said of the photo's own ground (its shape is read once, the first time, and kept)."""
+    if not satellite_view.fresh(bounds):
+        return None
+    ground = photo_shape.of_photo(photo_key, photo_url) if photo_key and photo_url else None
+    return land_maps.view_of(bounds, ground)
+
+
 async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> dict[str, satellite_view.FieldWords]:
     """What the photo's kept satellite view says of each field outline, by field_health.key_of; {} when no view is
     kept yet or it cannot be read (the fields are then said without it). Reads no satellite and starts no work."""
@@ -217,7 +227,7 @@ async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> di
         return {}
     try:
         outlines = {field_health.key_of(f["geometry"]): f["geometry"] for f in features}
-        return await asyncio.to_thread(satellite_view.of_fields, [float(v) for v in bounds], outlines)
+        return await asyncio.to_thread(land_maps.words_of_fields, [float(v) for v in bounds], outlines)
     except Exception:
         logger.exception("photo context: the satellite figures of the fields could not be read")
         return {}
@@ -226,6 +236,17 @@ async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> di
 async def long_cog_url(s3: Any, bucket: str, metadata: dict[str, Any]) -> str:
     """A link to a photo that lasts as long as a measurement beside the request may run."""
     return await cog_url(s3, bucket, metadata, LONG_URL_SECONDS)
+
+
+def known_metadata(metadata: Any) -> dict[str, Any]:
+    """A layer row's metadata, which the database gives as text or as an object."""
+    return json.loads(metadata) if isinstance(metadata, str) else dict(metadata or {})
+
+
+async def stored_photo(s3: Any, bucket: str, metadata: Any) -> tuple[Optional[str], Optional[str]]:
+    """The name a photo's picture is kept under and a link to read it, or (None, None) while it is not ready."""
+    known = known_metadata(metadata)
+    return (photo_plots.photo_key(known), await cog_url(s3, bucket, known)) if is_photo_ready(known) else (None, None)
 
 
 async def project_of(conn: Any, layer_id: str) -> Optional[str]:
@@ -478,7 +499,8 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
     satellite = None
     if bounds:
         try:  # the view already kept for this photo: a small file read, no satellite
-            satellite = await asyncio.to_thread(satellite_view.ready, [float(v) for v in bounds])
+            photo_key, photo_url = await stored_photo(s3, bucket, metadata)
+            satellite = await asyncio.to_thread(_satellite_of, [float(v) for v in bounds], photo_key, photo_url)
         except Exception:  # the other cards still answer; this one says it is not ready
             logger.exception("photo context: the kept satellite view of layer %s could not be read", layer_id)
     look = None
