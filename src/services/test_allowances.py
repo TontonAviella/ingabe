@@ -105,9 +105,12 @@ async def test_the_owners_word_for_a_person_comes_first(people):
         "owner": (None, 0, None, True)}
     await decided("partner", None)  # no limit
     await allowances.check_question(people["partner"])
+    await allowances.check_switched_on(people["partner"])
     await decided("partner", 0)
-    with pytest.raises(allowances.Used, match="switched off for you. Ask Ingabe to switch it on"):
+    with pytest.raises(allowances.Used, match="Sage is switched off for you. Ask Ingabe to switch it on"):
         await allowances.check_question(people["partner"])
+    with pytest.raises(allowances.Used, match="switched off"):
+        await allowances.check_switched_on(people["partner"])
     await decided("colleague", 2)  # one of Ingabe's own people too
     await _asked(people, "colleague", 2)
     with pytest.raises(allowances.Used, match="2 questions a day"):

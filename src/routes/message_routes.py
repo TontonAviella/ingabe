@@ -26,6 +26,7 @@ from src.dependencies.dag import get_map
 from src.services.project_people import MAP_WORK_COLUMNS, can_work_on_map
 from typing import Callable
 from src.dependencies.rate_limiter import expensive_limit
+from src.dependencies.sage_allowed import question_left
 from src.dependencies.redis_client import get_redis_client
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.chat.chat_completion_tool_message_param import (
@@ -66,7 +67,7 @@ from src.services.posthog_analytics import capture_for_session, elapsed_ms
 from src.dependencies import health_metrics
 from src.services.admin_boundaries import resolve_admin_boundary
 from src.services.sage_flight_recorder import sage_turn_trace
-from src.services import allowances, data_coverage, industry, llm_cache, project_partner
+from src.services import data_coverage, industry, llm_cache, project_partner
 from src.database.pool import get_request_industry, set_request_industry
 from src.database.rwanda_reader import READER_ROLES, RWANDA_INTERNAL_CONNECTION_NAME, reader_uri, tables_for
 from src.services.sage_result_checks import apply_result_checks
@@ -3293,6 +3294,7 @@ class MessageSendResponse(BaseModel):
     "/conversations/{conversation_id}/maps/{map_id}/send",
     response_model=MessageSendResponse,
     operation_id="send_map_message",
+    dependencies=[Depends(question_left)],  # before a conversation is made or locked for it
 )
 @expensive_limit
 async def send_map_message(
@@ -3330,11 +3332,6 @@ async def send_map_message(
             "has_viewport_bounds": body.viewport_bounds is not None,
         },
     )
-
-    try:  # before the lock: a refused question leaves the conversation free
-        await allowances.check_question(user_id)
-    except allowances.Used as e:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e)) from e
 
     # Check if map is already being processed
     lock_key = chat_lock_key(conversation.id)

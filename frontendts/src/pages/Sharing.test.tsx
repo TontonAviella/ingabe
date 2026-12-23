@@ -76,7 +76,7 @@ describe('Sharing: every map that was shared', () => {
     open();
     const choice = () => document.querySelector<HTMLSelectElement>('select[aria-label="Questions to Sage for new@example.com"]');
     await findText('No company · 3 asked today');
-    expect([...(choice()?.options ?? [])].map((o) => o.text)).toEqual(['No limit', '30 a day', 'No questions']);
+    expect([...(choice()?.options ?? [])].map((o) => o.text)).toEqual(['No limit', '30 a day', 'Sage off']);
     expect(choice()?.value).toBe('30');
     expect(document.querySelectorAll('select')).toHaveLength(1); // the owner's own questions have no limit to choose
     for (const [value, sent] of [

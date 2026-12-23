@@ -16,6 +16,7 @@ from fastapi import (
 )
 from fastapi.responses import Response, HTMLResponse
 from pydantic import BaseModel
+from src.dependencies.sage_allowed import sage_on
 from src.dependencies.session import (
     WorkOSUserContext,
     external_auth_enabled,
@@ -550,9 +551,10 @@ async def add_postgis_connection(
 
         # Start background task to generate database documentation
         try:
+            await sage_on(session)
             documentation_openai_client = get_openai_client(request)
         except HTTPException as e:
-            if e.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            if e.status_code not in (status.HTTP_503_SERVICE_UNAVAILABLE, status.HTTP_403_FORBIDDEN):  # none, or not for them
                 raise
             logger.info(
                 "Skipping database documentation LLM client for postgis connection %s: %s",
@@ -703,6 +705,7 @@ async def get_database_documentation(
     "/{project_id}/postgis-connections/{connection_id}/regenerate-documentation",
     response_model=PostgresConnectionResponse,
     operation_id="regenerate_database_documentation",
+    dependencies=[Depends(sage_on)],
 )
 async def regenerate_database_documentation(
     connection_id: str,

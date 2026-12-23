@@ -7,7 +7,8 @@ UPLOAD_ALLOWANCE_GB (10).
 
 The owner of Ingabe decides about the questions person by person ("I would have a say to who get 30 questions only per day"),
 on the Sharing page: what they chose for somebody (table sage_allowances) comes before all of the above. The owner's own
-questions have no limit.
+questions have no limit. For somebody whose Sage is off (0) nothing runs that asks an AI model: no close look, no reading of
+a farm document (src/dependencies/sage_allowed.py is what the routes depend on).
 
 Both are counted from what is stored, just before it is used: two requests in the same second can go one over.
 """
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 QUESTIONS_A_DAY = 30
 UPLOAD_GB = 10.0
+_OFF = "Sage is switched off for you. Ask Ingabe to switch it on."
 
 
 class Used(Exception):
@@ -105,6 +107,13 @@ async def decide(conn: asyncpg.Connection, user_id: str, a_day: Optional[int], b
         user_id, a_day, by)
 
 
+async def check_switched_on(user_id: str) -> None:
+    """Used when the owner switched Sage off for this person."""
+    async with async_conn("allowances.switch") as conn:
+        if await _questions_a_day(conn, user_id) == 0:
+            raise Used(_OFF)
+
+
 async def check_question(user_id: str) -> None:
     """Used when this person asked Sage as much as they may in a day (it starts at midnight in Kigali)."""
     async with async_conn("allowances.question") as conn:  # no user: questions on maps they no longer see count too
@@ -113,9 +122,9 @@ async def check_question(user_id: str) -> None:
             return
         asked = (await _asked_today(conn, [user_id])).get(user_id, 0)
     if most == 0:
-        raise Used("Asking Sage is switched off for you. Ask Ingabe to switch it on.")
+        raise Used(_OFF)
     if asked >= most:
-        raise Used(f"You can ask Sage {most} questions a day, and you have asked {asked} today. "
+        raise Used(f"You can ask Sage {most} question{'' if most == 1 else 's'} a day, and you have asked {asked} today. "
                    "You can ask again tomorrow.")
 
 

@@ -65,7 +65,7 @@ const NO_LIMIT = 'no-limit';
 
 function aDay(n: number | null): string {
   if (n === null) return 'No limit';
-  return n === 0 ? 'No questions' : `${n} a day`;
+  return n === 0 ? 'Sage off' : `${n} a day`;
 }
 
 function QuestionsToSage() {
@@ -96,7 +96,8 @@ function QuestionsToSage() {
       {data && (
         <>
           <p className="m-0 text-sm text-gray-400">
-            Someone from outside your company starts with {data.usual} a day. A change counts from their next question.
+            Someone from outside your company starts with {data.usual} a day. Sage off also stops close looks at photos and reading farm
+            documents. A change counts at once.
           </p>
           <ul className="m-0 list-none divide-y divide-gray-800 rounded-md border border-gray-700 p-0">
             {data.people.map((p) => {
