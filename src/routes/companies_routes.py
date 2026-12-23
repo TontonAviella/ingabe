@@ -8,7 +8,7 @@ company (tier 'internal') sees every industry. Staff are listed in
 PLATFORM_ADMIN_EMAILS. People who asked to join (src/services/access_requests.py) are approved here, with an
 invitation into a company, or declined. Staff also take people out of a company or block them from Ingabe
 (src/services/access_removal.py), effective at the person's next request. Deeper troubleshooting (sign-in logs, branding, sign-in
-methods, paid SSO) stays in the WorkOS dashboard.
+methods, paid SSO) stays in the WorkOS dashboard. The owner of Ingabe also sees every map that was shared (the Sharing page).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from src.database.pool import async_conn, get_async_db_connection
 from src.dependencies.session import UserContext, provision_organization, verify_session_required
-from src.services import access_removal, access_requests, industry, workos_auth
+from src.services import access_removal, access_requests, industry, sharing_record, workos_auth
 
 router = APIRouter()
 
@@ -137,6 +137,16 @@ async def resend(invitation_id: str, request: Request, session: UserContext = De
         return await asyncio.to_thread(workos_auth.resend_invitation, invitation_id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/sharing")
+async def list_sharing(request: Request, session: UserContext = Depends(verify_session_required)):
+    """Every map that was shared: who, to whom, when, which map, where, and what came of it. For the owner of Ingabe only:
+    it names everybody's maps and addresses."""
+    if not workos_auth.is_platform_owner(_require_staff(request).email):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the owner of Ingabe can see this")
+    async with async_conn("sharing_record.everything") as conn:  # no user: it is everybody's
+        return {"shared": await sharing_record.everything(conn)}
 
 
 @router.get("/access-requests")

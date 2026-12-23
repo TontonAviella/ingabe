@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from src.database.pool import get_async_db_connection
-from src.services import project_people
+from src.services import project_people, sharing_record
 
 RUN_TAG = uuid.uuid4().hex[:8]
 
@@ -170,6 +170,45 @@ async def test_the_owner_can_also_just_stop_sharing_the_same_map(team):
         await project_people.unshare(conn, project, ids["owner"], ids["owner"])
         assert (await project_people.people(conn, project))["owner"]["user_id"] == ids["owner"]
     assert not await _visible_to(ids["colleague"], project) and await _visible_to(ids["owner"], project)
+
+
+@pytest.mark.anyio
+async def test_the_record_says_everything_that_was_shared_and_keeps_what_came_before(team):
+    """Roger, 2026-12-23: "I want to see everything at once ... who's sharing what to who, when, what, where"."""
+    ids, email, project = team["ids"], team["email"], team["project"]
+
+    async def record() -> list[dict]:
+        async with get_async_db_connection() as conn:
+            return [r for r in await sharing_record.everything(conn) if r["from"] == email["owner"] or r["to"] in email.values()]
+
+    await _works_on_the_same_project(team)
+    [old] = await record()
+    assert (old["to"], old["now"], old["at"]) == (email["colleague"], "same_map", None)
+    await _share(team, email["colleague"])
+    await _share(team, email["colleague"], again=True)  # one more: both stay on record
+    await _share(team, email["outsider"])
+    rows = await record()
+    assert [(r["to"], r["now"]) for r in rows] == [(email["outsider"], "waiting"), (email["colleague"], "has"),
+                                                   (email["colleague"], "has"), (email["colleague"], "same_map")]
+    assert rows[0]["until"] and rows[0]["gave"] == [] and len(rows[1]["gave"]) == 1 and rows[1]["map"] == rows[3]["map"]
+    assert len(await _theirs(ids["colleague"])) == 2 and len((await _listed(team))["given"]) == 1
+
+    invited_at = rows[0]["at"]
+    async with get_async_db_connection() as conn:  # somebody who came to Ingabe for this map
+        await conn.execute("UPDATE users SET created_at = now() + interval '1 second' WHERE internal_uuid = $1", ids["outsider"])
+    [own] = await _sign_in(team, "outsider")
+    [got] = [r for r in await record() if r["to"] == email["outsider"]]
+    assert (got["now"], got["new_person"], got["at"]) == ("has", True, invited_at) and got["got_at"] > invited_at
+    async with get_async_db_connection() as conn:
+        await project_people.share(conn, own, ids["outsider"], email["colleague"])  # passed on
+        await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = now() WHERE id = $1", own)
+    rows = await record()
+    assert [(r["now"], r["passed_on"]) for r in rows if r["from"] == email["outsider"]] == [("waiting", True)]
+    assert [r["now"] for r in rows if r["to"] == email["outsider"]] == ["deleted"]
+    async with get_async_db_connection(user_id=ids["owner"]) as conn:
+        [waiting] = await conn.fetch("SELECT id FROM given_maps WHERE project_id = $1 AND email = $2", own, email["colleague"])
+        await conn.execute("UPDATE given_maps SET expires_at = now() WHERE id = $1", waiting["id"])
+    assert [r["now"] for r in await record() if r["from"] == email["outsider"]] == ["lapsed"]
 
 
 # --- Anybody else: invited by email, and given the map when that address signs in -------------------------------------

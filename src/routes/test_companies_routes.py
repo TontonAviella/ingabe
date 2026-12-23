@@ -46,6 +46,16 @@ async def as_user(monkeypatch, client):
 
 
 @pytest.mark.anyio
+async def test_only_the_owner_of_ingabe_sees_every_map_that_was_shared(client, as_user):
+    login, _, _ = as_user  # the first of PLATFORM_ADMIN_EMAILS is the owner
+    for email, status in (("someone@example.rw", 403), ("other@ingabe.rw", 403), ("staff@ingabe.rw", 200)):
+        login(email)
+        res = await client.get("/api/admin/companies/sharing")
+        assert res.status_code == status, email
+    assert isinstance(res.json()["shared"], list)
+
+
+@pytest.mark.anyio
 async def test_staff_list_and_add_companies(client, as_user):
     login, calls, new_org = as_user
     login("Staff@Ingabe.rw")

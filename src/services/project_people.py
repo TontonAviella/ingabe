@@ -123,12 +123,12 @@ async def people(conn: asyncpg.Connection, project_id: str) -> dict[str, Any]:
               for user_id, role in roles.items() if user_id != row["owner"]]
     shared.sort(key=lambda p: (p["email"] or "").lower())
     given = await conn.fetch(
-        "SELECT id, email, given_by, given_at, expires_at FROM given_maps WHERE project_id = $1 AND ended_at IS NULL "
+        "SELECT id, email, given_by, accepted_at, expires_at FROM given_maps WHERE project_id = $1 AND ended_at IS NULL "
         "AND (expires_at IS NULL OR expires_at > now()) ORDER BY email", project_id)
     return {
         "owner": {"user_id": row["owner"], "email": emails.get(row["owner"])},
         "people": shared,
-        "given": [{"email": g["email"], "since": g["given_at"].isoformat()} for g in given if g["expires_at"] is None],
+        "given": [{"email": g["email"], "since": g["accepted_at"].isoformat()} for g in given if g["expires_at"] is None],
         "invited": [{"id": g["id"], "email": g["email"], "given_by": g["given_by"], "until": g["expires_at"].isoformat()}
                     for g in given if g["expires_at"] is not None],
     }
@@ -152,7 +152,7 @@ async def share(conn: asyncpg.Connection, project_id: str, giver_id: str, email:
                                       address, [giver_id, owner])
         if already:
             raise NotShareable("That is your own address." if already == giver_id else "This map is theirs already.")
-        had = await conn.fetchrow("SELECT user_id, copy_id FROM given_maps WHERE project_id = $1 AND email = $2 AND ended_at IS NULL",
+        had = await conn.fetchrow("SELECT id, user_id, copy_id FROM given_maps WHERE project_id = $1 AND email = $2 AND ended_at IS NULL",
                                   project_id, address)
         person = next((c["user_id"] for c in await colleagues(conn, giver_id) if c["email"].lower() == address),
                       had["user_id"] if had else None)
@@ -164,12 +164,22 @@ async def share(conn: asyncpg.Connection, project_id: str, giver_id: str, email:
                 "given_by = CASE WHEN given_maps.given_by = $5 THEN $5 ELSE EXCLUDED.given_by END RETURNING id",  # the owner's stays
                 project_id, address, giver_id, datetime.now(timezone.utc) + timedelta(days=INVITATION_DAYS), owner)
         if had is None or had["copy_id"] is None or again:
-            await conn.execute(
-                "INSERT INTO given_maps (project_id, email, given_by, user_id, accepted_at, copy_id) VALUES ($1, $2, $3, $4, now(), $5) "
-                "ON CONFLICT (project_id, email) WHERE ended_at IS NULL DO UPDATE SET user_id = EXCLUDED.user_id, "
-                "copy_id = EXCLUDED.copy_id, accepted_at = now(), given_at = now(), expires_at = NULL",
-                project_id, address, giver_id, person, await map_copies.make_own(conn, project_id, person))
+            own = await map_copies.make_own(conn, project_id, person)
+            if had is None or had["copy_id"] is not None:
+                if had is not None:  # the one they have stays theirs, and on record
+                    await conn.execute("UPDATE given_maps SET ended_at = now(), ended_why = 'again' WHERE id = $1", had["id"])
+                [had] = await conn.fetch("INSERT INTO given_maps (project_id, email, given_by) VALUES ($1, $2, $3) RETURNING id",
+                                         project_id, address, giver_id)
+            await _has_theirs(conn, had["id"], person, own)  # or they were invited, and have become a colleague since
         return None
+
+
+async def _has_theirs(conn: asyncpg.Connection, given_id: int, user_id: str, own: str) -> None:
+    """Writes down that somebody got their own map `own`, and the names of what is on it (it was made just now)."""
+    await conn.execute(
+        "UPDATE given_maps SET user_id = $2, copy_id = $3::text, accepted_at = now(), expires_at = NULL, gave = ARRAY("
+        "SELECT l.name FROM user_mundiai_projects p JOIN map_layers l ON l.source_map_id = p.maps[1] WHERE p.id = $3::text "
+        "ORDER BY (l.type = 'raster') DESC, l.name) WHERE id = $1", given_id, user_id, own)
 
 
 async def note_invitation(conn: asyncpg.Connection, given_id: int, invitation_id: Optional[str]) -> None:
@@ -209,8 +219,7 @@ async def claim_invitations(conn: asyncpg.Connection, user_id: str, email: Optio
                     continue
                 await _require_giver(conn, sent["project_id"], sent["given_by"])
                 own = await map_copies.make_own(conn, sent["project_id"], user_id)
-                await conn.execute("UPDATE given_maps SET user_id = $2, accepted_at = now(), given_at = now(), copy_id = $3, "
-                                   "expires_at = NULL WHERE id = $1", invitation["id"], user_id, own)
+                await _has_theirs(conn, invitation["id"], user_id, own)
         except (LookupError, NotOwner, map_copies.NothingToGive, map_copies.NotReadyYet) as why:
             logger.warning("Invitation %s could not be given yet: %s", invitation["id"], type(why).__name__)
             continue

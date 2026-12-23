@@ -38,25 +38,32 @@ def upgrade() -> None:
     op.execute("ALTER SEQUENCE project_guests_id_seq RENAME TO given_maps_id_seq")
     op.execute("ALTER INDEX uq_project_guests_open RENAME TO uq_given_maps_open")
     op.execute("DROP INDEX ix_project_guests_due")  # nothing looks for guests whose time ran out any more
-    op.execute("ALTER TABLE given_maps RENAME CONSTRAINT ck_project_guests_ended_why TO ck_given_maps_ended_why")
+    # 'again': they were given one more, and keep the one this row says (src/services/sharing_record.py shows both)
+    op.execute("ALTER TABLE given_maps DROP CONSTRAINT ck_project_guests_ended_why")
+    op.execute("ALTER TABLE given_maps ADD CONSTRAINT ck_given_maps_ended_why "
+               "CHECK (ended_why IS NULL OR ended_why IN ('expired', 'removed', 'colleague', 'again'))")
     op.execute("ALTER TABLE given_maps RENAME COLUMN invited_by TO given_by")
     op.execute("ALTER TABLE given_maps RENAME COLUMN invited_at TO given_at")
     op.execute("ALTER TABLE given_maps ALTER COLUMN expires_at DROP NOT NULL")
     op.execute("ALTER TABLE given_maps DROP COLUMN role")  # and its check, ck_project_guests_role
     op.execute("ALTER TABLE given_maps ADD COLUMN copy_id VARCHAR(12) "
                "REFERENCES user_mundiai_projects(id) ON DELETE SET NULL")
+    op.execute("ALTER TABLE given_maps ADD COLUMN gave TEXT[]")  # the names of what went along
 
 
 def downgrade() -> None:
     op.execute("DELETE FROM given_maps WHERE expires_at IS NULL")  # who has a map of their own is no guest of the project
     op.execute("ALTER TABLE given_maps DROP COLUMN copy_id")
+    op.execute("ALTER TABLE given_maps DROP COLUMN gave")
     op.execute("ALTER TABLE given_maps ADD COLUMN role VARCHAR(10) NOT NULL DEFAULT 'viewer' "
                "CONSTRAINT ck_project_guests_role CHECK (role IN ('editor', 'viewer'))")
     op.execute("ALTER TABLE given_maps ALTER COLUMN role DROP DEFAULT")
     op.execute("ALTER TABLE given_maps ALTER COLUMN expires_at SET NOT NULL")
     op.execute("ALTER TABLE given_maps RENAME COLUMN given_at TO invited_at")
     op.execute("ALTER TABLE given_maps RENAME COLUMN given_by TO invited_by")
-    op.execute("ALTER TABLE given_maps RENAME CONSTRAINT ck_given_maps_ended_why TO ck_project_guests_ended_why")
+    op.execute("ALTER TABLE given_maps DROP CONSTRAINT ck_given_maps_ended_why")
+    op.execute("ALTER TABLE given_maps ADD CONSTRAINT ck_project_guests_ended_why "
+               "CHECK (ended_why IS NULL OR ended_why IN ('expired', 'removed', 'colleague'))")
     op.execute("ALTER INDEX uq_given_maps_open RENAME TO uq_project_guests_open")
     op.execute("ALTER SEQUENCE given_maps_id_seq RENAME TO project_guests_id_seq")
     op.execute("ALTER TABLE given_maps RENAME TO project_guests")
