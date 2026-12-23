@@ -413,13 +413,16 @@ partd==1.4.2
     # via dask
 pathlib-abc==0.5.2
     # via universal-pathlib
-pillow==12.2.0
+pillow==13.0.0
     # via
     #   matplotlib
     #   mundi-ai
+    #   pillow-heif
     #   python-pptx
     #   torchvision
     #   ultralytics
+pillow-heif==1.9.0
+    # via mundi-ai
 planetary-computer==1.0.0
     # via mundi-ai
 pluggy==1.6.0

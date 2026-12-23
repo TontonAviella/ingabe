@@ -11,6 +11,8 @@ from typing import List, Optional
 
 import asyncpg
 
+from src.services.photo_inspections import PhonePlace
+
 
 @dataclass
 class UploadContext:
@@ -29,6 +31,7 @@ class UploadContext:
     metadata_dict: dict
     conn: asyncpg.Connection
     bucket_name: str
+    phone_places: tuple[PhonePlace, ...] = ()  # of photos taken in Ingabe: where the phone said each was taken
 
 
 @dataclass

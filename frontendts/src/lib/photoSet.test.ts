@@ -36,6 +36,10 @@ describe('splitPhotoSet', () => {
     expect(others.map((f) => f.name)).toEqual(['field.tif']);
   });
 
+  it('takes the HEIC photos of an iPhone with the JPEGs', () => {
+    expect(splitPhotoSet([photo('IMG_1.HEIC'), photo('b.jpeg'), photo('c.heif')]).photos).toHaveLength(3);
+  });
+
   it('leaves a photo on its own as it is', () => {
     expect(splitPhotoSet([photo('a.jpg'), photo('b.tif')])).toMatchObject({ photos: [], others: [{ name: 'a.jpg' }, { name: 'b.tif' }] });
   });

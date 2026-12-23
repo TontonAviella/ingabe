@@ -7,6 +7,7 @@ import useWebSocket from 'react-use-websocket';
 import { usePageTitle } from '@/hooks/usePageTitle';
 import { drawerPadding } from './MapDrawer';
 import MapLibreMap from './MapLibreMap';
+import type { TakenHere } from './TakePhoto';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut } from '@mundi/ee';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -46,6 +47,8 @@ const DROPZONE_ACCEPT: Accept = {
   'image/tiff': ['.tif', '.tiff'],
   'image/jpeg': ['.jpg', '.jpeg'],
   'image/png': ['.png'],
+  'image/heic': ['.heic'],
+  'image/heif': ['.heif'],
   'application/geopackage+sqlite3': ['.gpkg'],
   'application/octet-stream': ['.fgb', '.dem'],
   'application/zip': ['.zip'],
@@ -53,6 +56,13 @@ const DROPZONE_ACCEPT: Accept = {
   'application/las+zip': ['.laz'],
   'text/csv': ['.csv'],
 };
+
+interface FileToAdd {
+  file: File;
+  fileId: string;
+  photos?: File[];
+  takenHere?: TakenHere[];
+}
 
 export default function ProjectView() {
   const navigate = useNavigate();
@@ -700,7 +710,7 @@ export default function ProjectView() {
 
   // One file to one layer. The backend passes 10 MB pieces to storage, so the browser never reaches MinIO itself.
   // `next` lets the following file start, once this one's layer is on the map.
-  const sendFile = async (file: File, fileId: string, next: () => void): Promise<UploadResponse> => {
+  const sendFile = async (file: File, fileId: string, next: () => void, takenHere: TakenHere[] = []): Promise<UploadResponse> => {
     const fromVersion = newestVersionRef.current;
     if (!fromVersion) throw new Error('No version ID available');
     const uploadStartedAt = uploadStartedAtRef.current.get(fileId) ?? Date.now();
@@ -980,6 +990,7 @@ export default function ProjectView() {
         filename: uploadFilename,
         add_layer_to_map: true,
         conversation_id: conversationId,
+        taken_here: takenHere,
       }),
     }).catch(() => null);
     let completePayload: UploadResponse;
@@ -1038,16 +1049,16 @@ export default function ProjectView() {
   const uploadFile = useMutation({
     retry: false,
     // Wait for the files before this one; `photos` are packed into one set first.
-    mutationFn: async ({ file, fileId, photos }: { file: File; fileId: string; photos?: File[] }): Promise<UploadResponse> => {
+    mutationFn: async ({ file, fileId, photos, takenHere }: FileToAdd): Promise<UploadResponse> => {
       const leave = await uploadTurnsRef.current.take();
       try {
-        if (!photos) return await sendFile(file, fileId, leave);
+        if (!photos) return await sendFile(file, fileId, leave, takenHere);
         const set = await photoSetZip(photos, (share) =>
           updateUploadFile(fileId, { phase: `Reading photos, ${Math.round(share * 100)}%` }),
         ).catch(() => {
           throw new Error("A photo couldn't be read. Check that the card or drive is still connected, then add them again.");
         });
-        return await sendFile(set, fileId, leave);
+        return await sendFile(set, fileId, leave, takenHere);
       } finally {
         leave();
       }
@@ -1117,9 +1128,9 @@ export default function ProjectView() {
     },
   });
 
-  // Modified dropzone implementation to handle multiple files
-  const onDrop = useCallback(
-    (acceptedFiles: File[]) => {
+  // `takenHere`: of photos taken in Ingabe just now, where the phone said each was taken
+  const addFiles = useCallback(
+    (acceptedFiles: File[], takenHere?: TakenHere[]) => {
       if (!versionId || acceptedFiles.length === 0) return;
 
       const maxFileSize = 5 * 1024 * 1024 * 1024; // 5GB in bytes
@@ -1144,9 +1155,11 @@ export default function ProjectView() {
 
       const photoSet = photos.length > 0 && !photoProblem ? new File([], photoSetName(photos)) : null;
       if (photoSet) {
-        toast.info(
-          `${photos.length} photos will be added as one set, each shown where it was taken. For a field map, add the joined image (GeoTIFF).`,
-        );
+        if (!takenHere) {
+          toast.info(
+            `${photos.length} photos will be added as one set, each shown where it was taken. For a field map, add the joined image (GeoTIFF).`,
+          );
+        }
         validFiles.push(photoSet);
       }
       if (validFiles.length === 0) return;
@@ -1174,7 +1187,7 @@ export default function ProjectView() {
 
       // Each waits for its turn
       newUploadingFiles.forEach(({ file, id }) => {
-        uploadFile.mutate({ file, fileId: id, photos: file === photoSet ? photos : undefined });
+        uploadFile.mutate({ file, fileId: id, photos: file === photoSet ? photos : undefined, takenHere });
       });
     },
     [projectId, versionId, uploadFile],
@@ -1183,7 +1196,7 @@ export default function ProjectView() {
   const mayEdit = project?.can_edit !== false;
   usePageTitle(isSignedOut ? "You're signed out" : project?.title);
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
-    onDrop,
+    onDrop: (files) => addFiles(files),
     onDropRejected: (fileRejections) => {
       for (const rejection of fileRejections) {
         addError(`Cannot upload "${rejection.file.name}": Allowed extensions: ${allowedExtensions.join(', ')}`);
@@ -1261,6 +1274,7 @@ export default function ProjectView() {
           setConversationId={setConversationId}
           readyState={readyState}
           openDropzone={open}
+          addTakenPhotos={addFiles}
           uploadingFiles={uploadingFiles}
           hiddenLayerIDs={hiddenLayerIDs}
           layersSwitchedOff={layersSwitchedOff}

@@ -68,6 +68,24 @@ def phone_jpg(lat: float, lon: float, *, error_m: Optional[float], second: int =
                      gps_extra=None if error_m is None else {31: error_m}, fmt="MPO")
 
 
+def placeless_phone_jpg(*, second: int = 0, taken: bool = True) -> bytes:
+    """A photo as a phone's browser hands it over when a person takes one in a page: its place is left out."""
+    return drone_jpg(make="Apple", model="iPhone 14", taken=f"2026:10:09 09:30:{second:02d}" if taken else None,
+                     offset="+02:00" if taken else None)
+
+
+def heic(jpeg: bytes) -> bytes:
+    """The same photo saved as a HEIC, as an iPhone does by itself: turned on its side in the file, which says so."""
+    import pillow_heif
+
+    with Image.open(io.BytesIO(jpeg)) as photo:
+        out = io.BytesIO()
+        exif = photo.getexif()
+        exif[274] = 6  # a quarter turn
+        pillow_heif.from_pillow(photo.convert("RGB")).save(out, exif=exif.tobytes(), quality=90)
+    return out.getvalue()
+
+
 def photo_zip(entries: list[tuple[str, bytes]]) -> bytes:
     """A ZIP holding (name, bytes) entries, as a phone or a computer would make it."""
     out = io.BytesIO()

@@ -33,6 +33,7 @@ function show(layers: MapLayer[], mayEdit = true) {
           currentMapData={{ map_id: 'M1', project_id: 'P1', layers, changelog: [] } as MapData}
           mapRef={createRef()}
           openDropzone={nothing}
+          addTakenPhotos={nothing}
           activeActions={[]}
           readyState={1}
           isInConversation={false}

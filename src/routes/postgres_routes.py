@@ -14,7 +14,7 @@ from fastapi import (
     Depends,
 )
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from src.dependencies.dag import (
     edit_layer, edit_map, forked_map_by_user, get_layer, get_map,
 )
@@ -844,6 +844,16 @@ class PresignUploadResponse(DAGEditOperationResponse):
     layer_id: str = Field(description="Pre-allocated layer ID")
 
 
+class TakenHere(BaseModel):
+    """Where a phone was when a person took one of the uploaded photos in Ingabe (its browser leaves it out of the photo).
+    A photo can have several: the phone is surer from one moment to the next."""
+    filename: str = Field(max_length=255, description="The photo's")
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    error_m: float = Field(gt=0, allow_inf_nan=False, description="How far off that may be, in metres")
+    at: AwareDatetime = Field(description="When the phone was there")
+
+
 class CompleteUploadRequest(BaseModel):
     """Request body for the upload-complete endpoint."""
     s3_key: str = Field(description="S3 key where the file was uploaded")
@@ -854,6 +864,7 @@ class CompleteUploadRequest(BaseModel):
     conversation_id: Optional[int] = Field(
         default=None, description="Chat open in the browser; the drone first look is posted there"
     )
+    taken_here: List[TakenHere] = Field(default_factory=list, max_length=20 * photo_inspections.MAX_PHOTOS)
 
 
 @router.post(
@@ -1906,6 +1917,8 @@ async def _finish_upload(
                 },
                 conn=conn,
                 bucket_name=bucket_name,
+                phone_places=tuple(photo_inspections.PhonePlace(**{**place.model_dump(), "at": place.at.isoformat()})
+                                   for place in body.taken_here),
             )
 
             handler = await handler_for(file_ext, tmp_path)

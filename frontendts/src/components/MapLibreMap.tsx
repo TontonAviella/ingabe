@@ -244,6 +244,7 @@ interface MapLibreMapProps {
   setConversationId: (conversationId: number | null) => void;
   readyState: number;
   openDropzone?: () => void;
+  addTakenPhotos: React.ComponentProps<typeof LayerList>['addTakenPhotos'];
   invalidateProjectData: () => void;
   uploadingFiles?: UploadingFile[];
   hiddenLayerIDs: string[];
@@ -329,6 +330,7 @@ export default function MapLibreMap({
   setConversationId,
   readyState,
   openDropzone,
+  addTakenPhotos,
   uploadingFiles,
   hiddenLayerIDs,
   layersSwitchedOff,
@@ -2081,6 +2083,7 @@ export default function MapLibreMap({
                   currentMapData={mapData}
                   mapRef={mapRef}
                   openDropzone={openDropzone}
+                  addTakenPhotos={addTakenPhotos}
                   isInConversation={conversationId !== null}
                   readyState={readyState}
                   activeActions={activeActions}

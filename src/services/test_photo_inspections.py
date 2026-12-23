@@ -11,7 +11,7 @@ from PIL import Image, PngImagePlugin
 
 from src.services import stored_files
 from src.services import photo_inspections as pi
-from test_fixtures.drone_photos import DJI_XMP, drone_jpg, phone_jpg
+from test_fixtures.drone_photos import DJI_XMP, drone_jpg, phone_jpg, placeless_phone_jpg
 from test_fixtures.wording import COLLECTION_INSTRUCTIONS
 
 
@@ -171,13 +171,65 @@ FARM = (-1.9441, 30.0619)
 OFF = (-1.9101, 30.0619)  # 3.8 km north of it
 
 
-def _walk(tmp_path, *photos: bytes) -> list:
+def _walk(tmp_path, *photos: bytes, places=()) -> list:
     paths = []
     for i, data in enumerate(photos):
         path = tmp_path / f"IMG_{i}.jpeg"
         path.write_bytes(data)
         paths.append((str(path), path.name))
-    return pi.read_photos(paths)
+    return pi.read_photos(paths, places)
+
+
+def _phone_was(name="IMG_0.jpeg", place=FARM, error_m=6.0, second=0):
+    return pi.PhonePlace(name, *place, error_m, f"2026-10-09T07:30:{second:02d}+00:00")  # 09:30 in Kigali
+
+
+def test_a_photo_taken_in_ingabe_stands_where_the_phone_was(tmp_path):
+    [photo] = _walk(tmp_path, placeless_phone_jpg(second=10), places=[_phone_was(second=15)])
+    assert (photo.lat, photo.lon) == FARM and photo.phone_placed
+    assert photo.position_error_m == pytest.approx(6.0 + 1.4 * 5)  # it was asked 5 seconds after the photo was taken
+    assert photo.taken_at == "2026-10-09T09:30:10+02:00"  # the photo's own time
+    assert pi.on_ground(photo)
+
+
+def test_of_all_the_phone_said_the_surest_counts(tmp_path):
+    [photo] = _walk(tmp_path, placeless_phone_jpg(second=10), places=[
+        _phone_was(place=OFF, error_m=1500.0, second=9), _phone_was(error_m=8.0, second=14),
+        _phone_was(place=OFF, error_m=5.0, second=40)])  # no better: 30 seconds on foot are 42 m
+    assert (photo.lat, photo.lon) == FARM and photo.position_error_m == pytest.approx(8.0 + 1.4 * 4)
+
+
+def test_a_photo_with_no_time_takes_the_phones(tmp_path):
+    [photo] = _walk(tmp_path, placeless_phone_jpg(taken=False), places=[_phone_was(second=15)])
+    assert photo.taken_at == "2026-10-09T07:30:15+00:00" and photo.position_error_m == pytest.approx(6.0)
+
+
+def test_only_the_photo_that_was_named_takes_the_place(tmp_path):
+    first, second = _walk(tmp_path, placeless_phone_jpg(), placeless_phone_jpg(second=9), places=[_phone_was("IMG_1.jpeg", second=9)])
+    assert not first.has_position and second.has_position
+
+
+@pytest.mark.parametrize("own,said_m,stays", [
+    ({"error_m": 5.8}, 3.0, True),  # sure enough: what is written in the photo stands
+    ({"error_m": None}, 3.0, True),
+    ({"error_m": 3781.5}, 6.0, False),  # an old place, or a phone mast's
+    ({"error_m": 3781.5}, 5000.0, True),
+], ids=["sure", "says nothing", "unsure", "the phone is no surer"])
+def test_a_photos_own_place_stands_unless_the_phone_is_surer(tmp_path, own, said_m, stays):
+    [photo] = _walk(tmp_path, phone_jpg(*OFF, **own), places=[_phone_was(error_m=said_m)])
+    assert (photo.lat == pytest.approx(OFF[0], abs=1e-4)) is stays and photo.phone_placed is not stays
+
+
+def test_a_drones_photo_never_takes_the_place_of_the_person(tmp_path):
+    [photo] = _walk(tmp_path, drone_jpg(xmp=DJI_XMP), places=[_phone_was()])
+    assert not photo.has_position
+
+
+def test_an_unsure_photo_taken_in_ingabe_stands_where_the_next_one_does(tmp_path):
+    first, second = _walk(tmp_path, placeless_phone_jpg(), placeless_phone_jpg(second=20), places=[
+        _phone_was(place=OFF, error_m=3000.0), _phone_was("IMG_1.jpeg", second=20)])
+    assert (first.lat, first.lon) == (second.lat, second.lon) == FARM
+    assert first.placed_by == "IMG_1.jpeg" and first.phone_placed
 
 
 def test_a_photo_taken_before_the_phone_was_sure_stands_where_the_next_one_does(tmp_path):
