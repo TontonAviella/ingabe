@@ -51,7 +51,7 @@ from src.structures import (
 )
 from src.utils import get_chat_client_for_model, get_openai_client
 from src.llm_defaults import supports_strict_tool_schema, usage_extra_body
-from src.models.messages import _parse_tool_args as _clean_tool_args
+from src.models.messages import _parse_tool_args as _clean_tool_args, read_tool_args
 from src.routes.postgres_routes import get_map_description
 from src.services.map_service import (
     generate_id,
@@ -1644,6 +1644,31 @@ def _pair_tool_results(messages: list[Any]) -> list[Any]:
     return out
 
 
+# Added to a reply that ended early, so that part of an answer is never passed off as all of it.
+CUT_REPLY_NOTE = "My answer was cut off here because it grew too long. Ask me to go on, or ask about a smaller area."
+NO_REPLY_NOTE = "I could not answer that. Please ask it another way."
+
+
+def _ending_note(finish_reason: Optional[str]) -> Optional[str]:
+    """What the person reads after a reply the model did not finish: cut at the token limit, or ended for another
+    reason (a refusal, say). None for a finished one. The question is not sent again: a refused one would be refused
+    again."""
+    if not llm_cache.ended_early(finish_reason):
+        return None
+    return CUT_REPLY_NOTE if finish_reason == "length" else NO_REPLY_NOTE
+
+
+def _call_not_run(function_name: str, cut: bool, unreadable: bool) -> Optional[dict[str, Any]]:
+    """The result of a tool call whose arguments are not all there, None when they are. Most of Sage's tools need no
+    argument, so such a call, run with what is left, would answer for all of Rwanda instead of the place asked about."""
+    if not (cut or unreadable):
+        return None
+    why = "your reply ended before the call was complete" if cut else "its arguments were not one JSON object"
+    # harness_layer: counted with the other argument checks (src/services/sage_turn_log.py rule_of_tool_result).
+    return {"status": "error", "harness_layer": "H2",
+            "error": f"{function_name} was not run: {why}. Send the call again with all its arguments."}
+
+
 async def _within_tool_limit(function_name: str, call: Any) -> Any:
     """Runs one tool call. A tool that never returns (a stalled download, say) must not hold the
     person's turn for ever: it is stopped and the model told, so it answers with what it has."""
@@ -2572,6 +2597,9 @@ async def process_chat_interaction_task(
 
                     content_parts: list[str] = []
                     tool_calls_acc: dict[int, dict] = {}
+                    # Why the model stopped, and the calls whose arguments could not be read.
+                    _finish_reason: Optional[str] = None
+                    _unreadable_calls: set[Any] = set()
                     # Abdication guard: on the first model call of a turn, hold
                     # streamed prose back until we know the model called no
                     # tool; a guarded retry may replace it with a tool call.
@@ -2586,6 +2614,7 @@ async def process_chat_interaction_task(
                         # Reset accumulators for each attempt
                         content_parts = []
                         tool_calls_acc = {}
+                        _finish_reason = None
                         _attempted_models.append(_model_name)
                         _attempt_tools = copy.deepcopy(tools_payload) if tools_payload else None
                         if _attempt_tools and not supports_strict_tool_schema(_model_name):
@@ -2644,6 +2673,7 @@ async def process_chat_interaction_task(
                                 if not chunk.choices:
                                     continue
                                 _generation.first_token()
+                                _finish_reason = llm_cache.stream_end(chunk) or _finish_reason
                                 delta = chunk.choices[0].delta
                                 if delta.content:
                                     _safe = _xml_scrub.feed(delta.content)
@@ -2784,9 +2814,16 @@ async def process_chat_interaction_task(
                                     turn_trace.flag("guard_recovered")
                                     tool_calls_acc = _guard_calls
                                     content_parts = []
+                                    _finish_reason = "tool_calls"  # llm_cache.finished_calls has checked them
                             if content_parts:
                                 # Release the held-back prose in one piece.
                                 await kue_stream_token(conversation.id, "".join(content_parts), turn_id=turn_id)
+                        _note = None if tool_calls_acc else _ending_note(_finish_reason)
+                        if _note:
+                            turn_trace.flag("reply_cut" if _finish_reason == "length" else "no_reply")
+                            _note = f"\n\n{_note}" if content_parts else _note
+                            content_parts.append(_note)
+                            await kue_stream_token(conversation.id, _note, turn_id=turn_id)
                         if content_parts:
                             await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
                         full_content = "".join(content_parts) or None
@@ -2821,9 +2858,10 @@ async def process_chat_interaction_task(
                                         _wt_fn["name"] = _wt_match
                                 _wt_raw_args = _wt_fn.get("arguments", "")
                                 if _wt_raw_args:
-                                    _wt_fn["arguments"] = json.dumps(
-                                        _clean_tool_args(_wt_raw_args)
-                                    )
+                                    _wt_args = read_tool_args(_wt_raw_args)
+                                    if _wt_args is None:
+                                        _unreadable_calls.add(tool_calls_acc[_wt_idx].get("id"))
+                                    _wt_fn["arguments"] = json.dumps(_wt_args or {})
                         full_tool_calls = (
                             [ChatCompletionMessageToolCall(**tool_calls_acc[i])
                              for i in sorted(tool_calls_acc)]
@@ -2905,6 +2943,12 @@ async def process_chat_interaction_task(
             except Exception:
                 logger.debug("Redis unavailable for cancellation check")
 
+            # An empty reply is not stored: it says nothing, and it would be sent again with every later question.
+            # close_unfinished_turn then tells the person that this one was not finished.
+            if not assistant_message.tool_calls and not (assistant_message.content or "").strip():
+                turn_trace.flag("no_reply")
+                break
+
             # Store the assistant message in the database
             await add_chat_completion_message(assistant_message)
 
@@ -2934,10 +2978,16 @@ async def process_chat_interaction_task(
                     _tool_calls_by_id[tool_call.id] = (function_name, tool_args)
                     tool_result = {}
 
-                    _recent_tool_signatures.append(
-                        life_harness_tool_signature(function_name, tool_args)
+                    _not_run = _call_not_run(
+                        function_name,
+                        cut=llm_cache.ended_early(_finish_reason),
+                        unreadable=tool_call.id in _unreadable_calls,
                     )
-                    tool_result = industry.tool_refusal(
+                    if not _not_run:  # sent again, as asked, it is no repeat
+                        _recent_tool_signatures.append(
+                            life_harness_tool_signature(function_name, tool_args)
+                        )
+                    tool_result = _not_run or industry.tool_refusal(
                         function_name, project_industry
                     ) or repeated_life_harness_tool_error(
                         _recent_tool_signatures

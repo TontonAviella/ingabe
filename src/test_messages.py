@@ -3,7 +3,7 @@ import uuid
 from unittest.mock import patch, AsyncMock
 
 from src._test_streaming_mock import MockResponse, recv_non_streaming
-from src.models.messages import _parse_tool_args
+from src.models.messages import _parse_tool_args, read_tool_args
 
 
 class TestParseToolArgs:
@@ -34,6 +34,11 @@ class TestParseToolArgs:
     def test_top_level_array_returns_empty_dict(self):
         # raw_decode would parse [1, 2] but it is not a dict; fall through to {}.
         assert _parse_tool_args("[1, 2]") == {}
+
+    def test_a_call_about_to_run_tells_unreadable_from_empty(self):
+        assert read_tool_args('{"district": "Huy') is None
+        assert read_tool_args("{}") == {}
+        assert read_tool_args("null") == {}  # some models write "no arguments" this way
 
 
 @pytest.fixture

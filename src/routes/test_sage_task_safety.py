@@ -162,3 +162,20 @@ def test_old_tool_results_are_shortened_and_this_turns_are_kept_whole():
     replayed = message_routes._shorten_old_tool_results(history)
     assert len(replayed[2]["content"]) < 1_700 and "shortened" in replayed[2]["content"]
     assert replayed[6]["content"] == big
+
+
+@pytest.mark.parametrize("finish_reason, note", [
+    ("stop", None),
+    (None, None),  # a provider that does not say why it stopped
+    ("length", message_routes.CUT_REPLY_NOTE),
+    ("content_filter", message_routes.NO_REPLY_NOTE),
+])
+def test_a_reply_that_ended_early_says_so(finish_reason, note):
+    assert message_routes._ending_note(finish_reason) == note
+
+
+def test_a_half_written_tool_call_is_sent_back_and_not_run():
+    assert message_routes._call_not_run("get_ndvi_stats", cut=False, unreadable=False) is None
+    for broken in ({"cut": True, "unreadable": False}, {"cut": False, "unreadable": True}):
+        result = message_routes._call_not_run("get_ndvi_stats", **broken)
+        assert result and result["status"] == "error" and "was not run" in result["error"]

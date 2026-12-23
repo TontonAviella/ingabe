@@ -20,16 +20,19 @@ from src.geoprocessing.dispatch import get_tools
 logger = logging.getLogger(__name__)
 
 
-def _parse_tool_args(raw: str) -> dict:
+def read_tool_args(raw: str) -> Optional[dict]:
+    """The arguments of a tool call; None when they cannot be read as a JSON object (a call cut off half-written)."""
     # gemma4:31b occasionally emits arguments with trailing tokens or two
     # concatenated JSON objects. Strict json.loads crashes the WS handler
     # ("Error connecting to LLM"). Fall back to raw_decode to extract the
-    # first valid object; on total failure, return {} so the chat survives.
+    # first valid object.
     # Also enforce dict output: downstream args.get(...) breaks on lists/scalars.
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, dict):
             return parsed
+        if parsed is None:
+            return {}  # "null" is how some models write "no arguments": nothing is missing
     except json.JSONDecodeError:
         pass
     try:
@@ -44,8 +47,14 @@ def _parse_tool_args(raw: str) -> dict:
             return obj
     except json.JSONDecodeError:
         pass
-    logger.error("tool_call arguments unparseable, using empty dict: %r", raw[:200])
-    return {}
+    logger.error("tool_call arguments unparseable: %r", raw[:200])
+    return None
+
+
+def _parse_tool_args(raw: str) -> dict:
+    """`read_tool_args`, with {} for arguments that cannot be read: for showing or replaying a past call. A call about
+    to run asks `read_tool_args`, so that a broken one is sent back and not run on nothing."""
+    return read_tool_args(raw) or {}
 
 
 # ---------------------------------------------------------------------------

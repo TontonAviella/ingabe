@@ -111,6 +111,9 @@ def record(kind: str, usage: Any, model: Optional[str] = None) -> float:
     return cost
 
 
+_FINISHED = ("stop", "tool_calls")
+
+
 class Unfinished(RuntimeError):
     """The model did not finish its answer. The call is paid for; its answer is not used and not kept."""
 
@@ -142,9 +145,20 @@ def finished_calls(response: Any) -> list[Any]:
     """The tool calls of a chat answer the model finished, none when it answered in words. One cut at max_tokens raises
     `Unfinished`: its last call is half-written."""
     choice = response.choices[0]
-    if choice.finish_reason not in ("tool_calls", "stop"):
+    if choice.finish_reason not in _FINISHED:
         raise Unfinished(f"{response.model} did not finish its tool calls ({choice.finish_reason})")
     return list(choice.message.tool_calls or [])
+
+
+def stream_end(chunk: Any) -> Optional[str]:
+    """Why a streamed answer ended: its last chunk says so, the ones before it say None."""
+    return chunk.choices[0].finish_reason
+
+
+def ended_early(finish_reason: Optional[str]) -> bool:
+    """Whether a streamed answer ended before the model finished it: "length" when cut at max_tokens, another word for
+    a refusal. A stream that never said why it ended (None) counts as finished: not every provider says."""
+    return finish_reason is not None and finish_reason not in _FINISHED
 
 
 def spent() -> dict[str, dict[str, Any]]:

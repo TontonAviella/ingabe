@@ -3,7 +3,8 @@
 Production at ``src/routes/message_routes.py`` calls
 ``client.chat.completions.create(..., stream=True)`` and then iterates with
 ``async for chunk in stream``. Each chunk must expose
-``chunk.choices[0].delta.content`` and ``chunk.choices[0].delta.tool_calls``.
+``chunk.choices[0].delta.content``, ``chunk.choices[0].delta.tool_calls`` and
+``chunk.choices[0].finish_reason`` (why the reply ended; None until the last chunk).
 
 The old non-streaming ``MockResponse`` (with ``.choices[0].message``) raised
 ``TypeError: 'async for' requires an object with __aiter__``. This helper is
@@ -30,7 +31,7 @@ class MockStream:
         return chunk
 
 
-def _make_stream(content, tool_calls=None):
+def _make_stream(content, tool_calls=None, finish_reason=None):
     chunks = []
     if tool_calls:
         for i, tc in enumerate(tool_calls):
@@ -47,6 +48,7 @@ def _make_stream(content, tool_calls=None):
                     choices=[
                         SimpleNamespace(
                             delta=SimpleNamespace(content=None, tool_calls=[tc_delta]),
+                            finish_reason=None,
                         )
                     ],
                 )
@@ -57,6 +59,7 @@ def _make_stream(content, tool_calls=None):
                 choices=[
                     SimpleNamespace(
                         delta=SimpleNamespace(content=content, tool_calls=None),
+                        finish_reason=None,
                     )
                 ],
             )
@@ -66,6 +69,7 @@ def _make_stream(content, tool_calls=None):
             choices=[
                 SimpleNamespace(
                     delta=SimpleNamespace(content=None, tool_calls=None),
+                    finish_reason=finish_reason or ("tool_calls" if tool_calls else "stop"),
                 )
             ],
         )
@@ -76,12 +80,14 @@ def _make_stream(content, tool_calls=None):
 class MockResponse:
     model = "mock"
 
-    def __init__(self, content, tool_calls=None):
+    def __init__(self, content, tool_calls=None, finish_reason=None):
+        """`finish_reason`: "length" for a reply cut at max_tokens; without it the reply is a finished one."""
         self._content = content
         self._tool_calls = tool_calls
+        self._finish_reason = finish_reason or ("tool_calls" if tool_calls else "stop")
 
     def __aiter__(self):
-        return _make_stream(self._content, self._tool_calls).__aiter__()
+        return _make_stream(self._content, self._tool_calls, self._finish_reason).__aiter__()
 
     @property
     def choices(self):
@@ -95,7 +101,7 @@ class MockResponse:
                     content=self._content,
                     tool_calls=self._tool_calls,
                 ),
-                finish_reason="tool_calls" if self._tool_calls else "stop",
+                finish_reason=self._finish_reason,
             )
         ]
 
