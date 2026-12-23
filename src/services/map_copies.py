@@ -67,12 +67,12 @@ def still_prepared(layer_type: str, facts: dict[str, Any], added: datetime) -> b
 
 def facts_of_copy(layer_id: str, facts: dict[str, Any]) -> dict[str, Any]:
     """What the copy of layer `layer_id` is told of its file: the same, without what points at other layers of the giver's
-    map (`…_layer_id`) or at a job that runs on theirs."""
+    map (`…_layer_id`) or at a job that runs on theirs. `given`: its file takes no room of who gets it (allowances)."""
     kept = {key: value for key, value in facts.items() if key not in _RUNNING and not key.endswith("_layer_id")}
     inspection = kept.get("photo_inspection")
     if isinstance(inspection, dict):
         kept["photo_inspection"] = photo_inspections.for_copy(inspection, layer_id)
-    return kept
+    return {**kept, "given": True}
 
 
 async def what_goes(conn: asyncpg.Connection, project_id: str) -> tuple[asyncpg.Record, dict[str, dict[str, Any]]]:

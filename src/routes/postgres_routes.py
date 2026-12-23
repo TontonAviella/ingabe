@@ -75,6 +75,7 @@ from src.services.posthog_analytics import (
 )
 from src.services.raster_zoom import default_raster_maxzoom, raster_source_minzoom
 from src.services import (
+    allowances,
     drone_first_look,
     industry,
     layer_service,
@@ -801,6 +802,7 @@ async def upload_layer(
         import time
         start_time = time.time()
         logger.info(f"Upload started: file={file.filename}, user={session.get_user_id()}")
+        await _must_fit(session, file.size or 0)
 
         layer_result = await internal_upload_layer(
             map_id=forked_map.id,
@@ -888,6 +890,7 @@ async def presign_layer_upload(
     proxy timeout. After the browser finishes uploading, call
     ``POST /{map_id}/upload-complete`` to finalise processing.
     """
+    await _must_fit(session, 0)  # its size is not known before it is there: upload-complete looks again
     user_id = session.get_user_id()
     file_ext = os.path.splitext(filename)[1].lower() or ".bin"
     layer_id = generate_id(prefix="L")
@@ -998,6 +1001,20 @@ async def _r2_delete_object(s3_key: str):
         )
 
 
+async def _must_fit(session: UserContext, size: int, *, s3_key: Optional[str] = None) -> None:
+    """413 when a file of `size` bytes does not fit in what this person may upload. A file that is there already
+    (`s3_key`) is deleted then: no map would ever show it."""
+    try:
+        await allowances.check_upload(session.get_user_id(), size, s3_key=s3_key)
+    except allowances.Used as e:
+        if s3_key:
+            async with async_conn("upload.refused") as conn:
+                kept = await stored_files.layers_using(conn, s3_key)
+            if not kept:
+                await (await get_async_s3_client()).delete_object(Bucket=get_bucket_name(), Key=s3_key)
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e)) from e
+
+
 def _own_upload(s3_key: str, session: UserContext, *, project_id: Optional[str] = None,
                 layer_id: Optional[str] = None) -> None:
     """403 unless `s3_key` is the caller's own upload (of this project and layer when given)."""
@@ -1023,6 +1040,7 @@ async def init_multipart_upload(
     import time
 
     started_at = time.monotonic()
+    await _must_fit(session, file_size)
     user_id = session.get_user_id()
     file_ext = os.path.splitext(filename)[1].lower() or ".bin"
     layer_id = generate_id(prefix="L")
@@ -1842,6 +1860,7 @@ async def _finish_upload(
             "head_object", f"layer {body.layer_id}",
         )
         file_size = int(head.get("ContentLength") or 0)
+        await _must_fit(session, file_size, s3_key=body.s3_key)
         upload_etag = str(head.get("ETag") or "").strip('"')
         capture_for_session(
             "backend_upload_processing_started",
@@ -1896,6 +1915,7 @@ async def _finish_upload(
                 shutil.copyfileobj(src, dst, length=8 * 1024 * 1024)
             os.remove(download_path)
             file_size = os.path.getsize(tmp_path)
+            await _must_fit(session, file_size, s3_key=body.s3_key)  # it is kept unpacked
         elif not (remote_raster_metadata and not landed_in_r2):
             tmp_path = download_path
             file_size = os.path.getsize(tmp_path)

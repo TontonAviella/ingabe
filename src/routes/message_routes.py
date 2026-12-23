@@ -66,7 +66,7 @@ from src.services.posthog_analytics import capture_for_session, elapsed_ms
 from src.dependencies import health_metrics
 from src.services.admin_boundaries import resolve_admin_boundary
 from src.services.sage_flight_recorder import sage_turn_trace
-from src.services import data_coverage, industry, llm_cache, project_partner
+from src.services import allowances, data_coverage, industry, llm_cache, project_partner
 from src.database.pool import get_request_industry, set_request_industry
 from src.database.rwanda_reader import READER_ROLES, RWANDA_INTERNAL_CONNECTION_NAME, reader_uri, tables_for
 from src.services.sage_result_checks import apply_result_checks
@@ -3330,6 +3330,11 @@ async def send_map_message(
             "has_viewport_bounds": body.viewport_bounds is not None,
         },
     )
+
+    try:  # before the lock: a refused question leaves the conversation free
+        await allowances.check_question(user_id)
+    except allowances.Used as e:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e)) from e
 
     # Check if map is already being processed
     lock_key = chat_lock_key(conversation.id)

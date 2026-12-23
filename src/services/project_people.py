@@ -19,6 +19,7 @@ stops sharing with them.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -27,9 +28,11 @@ from typing import Any, Optional
 import asyncpg
 
 from src.database.pool import async_conn
-from src.services import map_copies
+from src.services import map_copies, phone_push
 
 logger = logging.getLogger(__name__)
+
+_messages: set[asyncio.Task] = set()  # on their way to a phone: a task nobody holds can be dropped
 
 INVITATION_DAYS = 30  # how long an invitation waits for its address to sign in
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -193,9 +196,33 @@ async def claim_waiting(user_id: str, email: Optional[str], verified: bool) -> N
         return
     try:
         async with async_conn("given_maps.claim") as conn:  # no user: it copies projects that are not theirs
-            await claim_invitations(conn, user_id, email, verified)
+            got = await claim_invitations(conn, user_id, email, verified)
+            if got:
+                await _say_who_came(conn, user_id, got)
     except Exception:  # noqa: BLE001 - signing in and Home still work; logged here
         logger.warning("Claiming invitations to maps for %s failed", user_id, exc_info=True)
+
+
+async def _say_who_came(conn: asyncpg.Connection, user_id: str, got: list[str]) -> None:
+    """A message to staff's phones when somebody came to Ingabe for a map they were given: once a person, with their first
+    maps (`got`: the projects just made theirs)."""
+    came = await conn.fetchrow(
+        """
+        SELECT g.email, giver.email AS giver
+          FROM given_maps g JOIN users person ON person.internal_uuid = g.user_id
+          LEFT JOIN users giver ON giver.internal_uuid = g.given_by
+         WHERE g.user_id = $1 AND g.copy_id = ANY($2::text[]) AND person.created_at >= g.given_at
+           AND NOT EXISTS (SELECT 1 FROM given_maps e WHERE e.user_id = $1 AND e.accepted_at IS NOT NULL
+                              AND (e.copy_id IS NULL OR e.copy_id <> ALL($2::text[])))
+         ORDER BY g.given_at LIMIT 1
+        """, user_id, got)
+    if came is None:
+        return
+    task = asyncio.create_task(phone_push.send(  # signing in does not wait for it
+        "Someone new joined Ingabe", f"{came['email']} opened a map that {came['giver'] or 'someone'} shared with them.",
+        click_path="/admin/sharing", tags=["wave"]))
+    _messages.add(task)
+    task.add_done_callback(_messages.discard)
 
 
 async def claim_invitations(conn: asyncpg.Connection, user_id: str, email: Optional[str], verified: bool) -> list[str]:

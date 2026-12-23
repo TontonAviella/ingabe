@@ -211,6 +211,39 @@ async def test_the_record_says_everything_that_was_shared_and_keeps_what_came_be
     assert [r["now"] for r in await record() if r["from"] == email["outsider"]] == ["lapsed"]
 
 
+@pytest.mark.anyio
+async def test_a_phone_message_says_once_who_came_to_ingabe_for_a_map(team, monkeypatch):
+    ids, email, sent = team["ids"], team["email"], []
+
+    async def send(title, message, **where):
+        sent.append((title, message, where["click_path"]))
+        return True
+
+    monkeypatch.setattr(project_people.phone_push, "send", send)
+
+    async def opens_home() -> None:
+        await project_people.claim_waiting(ids["outsider"], email["outsider"], True)
+        await asyncio.sleep(0)
+
+    async with get_async_db_connection() as conn:
+        await conn.execute("UPDATE users SET created_at = now() - interval '1 day' WHERE internal_uuid = $1", ids["outsider"])
+    await _share(team, email["outsider"])
+    await opens_home()
+    assert len(await _theirs(ids["outsider"])) == 1 and sent == []  # they were here before the map was shared
+    async with get_async_db_connection() as conn:
+        await conn.execute("DELETE FROM given_maps WHERE project_id = $1", team["project"])
+        await conn.execute("UPDATE users SET created_at = now() + interval '1 day' WHERE internal_uuid = $1", ids["outsider"])
+    await _share(team, email["outsider"])
+    await opens_home()
+    assert sent == [("Someone new joined Ingabe", f"{email['outsider']} opened a map that {email['owner']} shared with them.",
+                     "/admin/sharing")]
+    async with get_async_db_connection() as conn:  # a second map, later
+        await conn.execute("UPDATE given_maps SET ended_at = now(), ended_why = 'again' WHERE project_id = $1", team["project"])
+    await _share(team, email["outsider"])
+    await opens_home()
+    assert len(await _theirs(ids["outsider"])) == 3 and len(sent) == 1
+
+
 # --- Anybody else: invited by email, and given the map when that address signs in -------------------------------------
 
 @pytest.fixture

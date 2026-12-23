@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { useWorkOSSession } from '@/components/auth/WorkOSSession';
 import { TroubleBox } from '@/components/Trouble';
 import { usePageTitle } from '@/hooks/usePageTitle';
@@ -6,7 +7,8 @@ import { dayAndTime, dayMonth } from '@/lib/dates';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 
 // The owner of Ingabe sees every map that was shared, at once: who, to whom, when, which map, where it is and what went
-// along, and what came of it (Roger, 2026-12-23). It only shows the record (src/services/sharing_record.py).
+// along, and what came of it (Roger, 2026-12-23): the record of src/services/sharing_record.py. Above it the owner decides,
+// person by person, how many questions a day each may ask Sage (src/services/allowances.py).
 
 interface Shared {
   at: string | null; // null: shared before anybody wrote down when
@@ -42,17 +44,107 @@ function says(s: Shared): string {
   return 'Works on the same map';
 }
 
-async function read(): Promise<Shared[]> {
-  const res = await fetch('/api/admin/companies/sharing', { credentials: 'same-origin' });
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api/admin/companies/${path}`, { credentials: 'same-origin', ...init });
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.detail ?? refusedWithoutWords(res.status));
-  return body.shared;
+  if (!res.ok) throw new Error(typeof body?.detail === 'string' ? body.detail : refusedWithoutWords(res.status));
+  return body;
+}
+
+interface Person {
+  id: string;
+  email: string;
+  company: string | null;
+  asked_today: number;
+  a_day: number | null; // null: no limit; 0: none at all
+  owner: boolean;
+}
+
+const QUESTIONS_KEY = ['sage-questions'];
+const NO_LIMIT = 'no-limit';
+
+function aDay(n: number | null): string {
+  if (n === null) return 'No limit';
+  return n === 0 ? 'No questions' : `${n} a day`;
+}
+
+function QuestionsToSage() {
+  const queryClient = useQueryClient();
+  const { data, error } = useQuery({
+    queryKey: QUESTIONS_KEY,
+    queryFn: () => call<{ people: Person[]; usual: number }>('questions'),
+    retry: false,
+  });
+  const decide = useMutation({
+    mutationFn: ({ person, a_day }: { person: Person; a_day: number | null }) =>
+      call(`questions/${person.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ a_day }),
+      }),
+    onSuccess: (_, { person, a_day }) => toast.success(`${person.email}: ${aDay(a_day).toLowerCase()}`),
+    onError: (err: Error) => toast.error(err.message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: QUESTIONS_KEY }),
+  });
+
+  return (
+    <section aria-labelledby="questions-to-sage" className="flex flex-col gap-2">
+      <h2 id="questions-to-sage" className="m-0 text-base font-semibold">
+        Questions to Sage
+      </h2>
+      {error && <TroubleBox>{(error as Error).message}</TroubleBox>}
+      {data && (
+        <>
+          <p className="m-0 text-sm text-gray-400">
+            Someone from outside your company starts with {data.usual} a day. A change counts from their next question.
+          </p>
+          <ul className="m-0 list-none divide-y divide-gray-800 rounded-md border border-gray-700 p-0">
+            {data.people.map((p) => {
+              const choices = [...new Set([null, data.usual, 0, p.a_day])];
+              return (
+                <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 text-sm">
+                  <div className="min-w-0 flex-1 basis-52">
+                    <div className="break-words">{p.email}</div>
+                    <div className="text-xs text-gray-400">
+                      {p.company ?? 'No company'} · {p.asked_today} asked today
+                    </div>
+                  </div>
+                  {p.owner ? (
+                    <span className="text-gray-400">You: no limit</span>
+                  ) : (
+                    <select
+                      className="h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel sm:h-9"
+                      aria-label={`Questions to Sage for ${p.email}`}
+                      value={String(p.a_day ?? NO_LIMIT)}
+                      disabled={decide.isPending}
+                      onChange={(e) => decide.mutate({ person: p, a_day: e.target.value === NO_LIMIT ? null : Number(e.target.value) })}
+                    >
+                      {choices.map((n) => (
+                        <option key={String(n)} value={String(n ?? NO_LIMIT)}>
+                          {aDay(n)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </section>
+  );
 }
 
 export default function Sharing() {
   const { me } = useWorkOSSession();
   usePageTitle('Sharing');
-  const { data, error, isLoading } = useQuery({ queryKey: ['sharing-record'], queryFn: read, enabled: !!me?.is_owner, retry: false });
+  const { data, error, isLoading } = useQuery({
+    queryKey: ['sharing-record'],
+    queryFn: async () => (await call<{ shared: Shared[] }>('sharing')).shared,
+    enabled: !!me?.is_owner,
+    retry: false,
+  });
 
   if (me && !me.is_owner) {
     return (
@@ -74,6 +166,8 @@ export default function Sharing() {
   return (
     <div className="flex w-full max-w-5xl flex-col gap-6 p-6 text-gray-100">
       <h1 className="text-xl font-semibold">Sharing</h1>
+      {me && <QuestionsToSage />}
+      <h2 className="m-0 -mb-3 text-base font-semibold">Maps that were shared</h2>
       {error && <TroubleBox>{(error as Error).message}</TroubleBox>}
       {isLoading && <p className="text-sm text-gray-400">Loading…</p>}
       {data && data.length === 0 && <p className="text-sm text-gray-400">Nobody has shared a map yet.</p>}

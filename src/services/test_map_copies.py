@@ -63,7 +63,7 @@ def test_the_copy_knows_its_file_but_nothing_of_the_givers_other_layers_or_runni
     facts = {"cog_key": "cog/a", "flown_on": "2026-12-01", "plot_map_layer_id": "Lplots", "reused_cog_from_layer_id": "Lold",
              "bands_naming": {"at": "now", "by": "giver"}, "photo_inspection": {"photos": 3, "storage_prefix": "inspections/P1/L1/"}}
     copied = map_copies.facts_of_copy("L1", facts)
-    assert copied == {"cog_key": "cog/a", "flown_on": "2026-12-01",
+    assert copied == {"cog_key": "cog/a", "flown_on": "2026-12-01", "given": True,
                       "photo_inspection": {"photos": 3, "storage_prefix": "inspections/P1/L1/", "photos_of": "L1"}}
     assert photo_inspections.stored_prefix(copied, "L2") == "inspections/P1/L1/"  # the photos are read where they are
     again = map_copies.facts_of_copy("L2", copied)  # given on: still the first layer's photos
