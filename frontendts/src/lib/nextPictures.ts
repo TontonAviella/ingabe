@@ -14,7 +14,12 @@ type Raster = Pick<RasterSourceSpecification, 'tiles' | 'tileSize' | 'minzoom' |
 const AT_ONCE = 4; // the map's own pictures come first: MapLibre asks for up to 16 at a time
 const MOST = 80; // pictures for one rest of the map (about 25 kB each)
 const REST_MS = 250;
-const VERSIONED = /^\/api\/layer\/.*[?&]v=\d+/;
+
+/** Is it one of our own pictures, with its version in its address? The map's style holds full addresses (MapLibreMap.tsx). */
+function versioned(address = ''): boolean {
+  const { origin, pathname, searchParams } = new URL(address, window.location.origin);
+  return origin === window.location.origin && pathname.startsWith('/api/layer/') && /^\d+$/.test(searchParams.get('v') ?? '');
+}
 
 const across = (lng: number, z: number) => ((lng + 180) / 360) * 2 ** z;
 const down = (lat: number, z: number) => ((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z;
@@ -52,10 +57,12 @@ function boxAfter(map: MLMap, at: { x: number; y: number }, steps: number): Box 
   return [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)];
 }
 
-/** Someone who saves data, or whose connection is slow, gets only the pictures they look at. */
+/** Someone who saves data, or whose connection is slow, gets only the pictures they look at. Not on "3g": the browser says
+ * that of any connection with long trips, and from Rwanda to the server they all are (0.35 to 0.6 s on 2026-12-23), which
+ * is what this is for. */
 function sparing(): boolean {
   const link = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-  return !!link?.saveData || /2g|3g/.test(link?.effectiveType ?? '');
+  return !!link?.saveData || /2g/.test(link?.effectiveType ?? '');
 }
 
 export function fetchNextPictures(map: MLMap): void {
@@ -70,7 +77,7 @@ export function fetchNextPictures(map: MLMap): void {
     const { sources, layers } = map.getStyle();
     const shown = new Set(layers.flatMap((l) => (l.type === 'raster' && l.layout?.visibility !== 'none' ? [l.source] : [])));
     const rasters = Object.entries(sources).flatMap(([id, source]) =>
-      source.type === 'raster' && shown.has(id) && VERSIONED.test(source.tiles?.[0] ?? '') ? [source] : [],
+      source.type === 'raster' && shown.has(id) && versioned(source.tiles?.[0]) ? [source] : [],
     );
     return [1, -1]
       .flatMap((steps) =>

@@ -195,6 +195,9 @@ One entry per real mistake: date, what went wrong, the rule that prevents
 it, and the gate if there is one. Newest first. Keep each entry to three
 lines; promote a lesson that recurs into the sections above.
 
+- **2026-12-23** The next pictures of a map were never fetched ahead on the live site, though every test passed: the test and the measuring
+  page wrote short addresses where the app writes full ones, and the code spared "3g", which is what the browser calls any long trip. Rule: a
+  test uses the values the app really passes and the connection its people have. Gate: `frontendts/src/lib/nextPictures.test.ts`.
 - **2026-12-22** A phone's photo lay 3.8 km from its farm though the phone had written "within 3,781 m" beside the position, and the
   map's own tiles moved a lone point by 158 m. Rule: a position is read with the error its device states, and what the map draws is
   measured against what was put in. Gate: `tests/test_pmtiles_commands.py`, `frontendts/e2e/phone-photos.spec.ts`.

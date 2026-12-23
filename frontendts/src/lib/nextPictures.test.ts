@@ -2,9 +2,10 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchNextPictures, picturesIn, pictureZoom } from './nextPictures';
 
+const HERE = window.location.origin; // the app writes full addresses into the map's style
 const FARM = {
   type: 'raster' as const,
-  tiles: ['/api/layer/Lfarm/{z}/{x}/{y}.webp?v=17'],
+  tiles: [`${HERE}/api/layer/Lfarm/{z}/{x}/{y}.webp?v=17`],
   tileSize: 256,
   minzoom: 14,
   maxzoom: 22,
@@ -20,7 +21,7 @@ describe('which pictures a view needs', () => {
 
   it('names every picture in the box, and none outside the map or its zooms', () => {
     const all = picturesIn(FARM, 16, [0, -80, 60, 80]); // far wider than the farm
-    expect(all).toContain('/api/layer/Lfarm/16/38229/33132.webp?v=17');
+    expect(all).toContain(`${HERE}/api/layer/Lfarm/16/38229/33132.webp?v=17`);
     expect(all.length).toBeLessThan(40); // the farm's own, not the world's
     expect(picturesIn(FARM, 23, [0, -80, 60, 80])).toEqual([]);
     expect(picturesIn(FARM, 13, [0, -80, 60, 80])).toEqual([]);
@@ -50,7 +51,7 @@ describe('fetching them while the map rests', () => {
     } as unknown as MLMap);
     does.idle();
   }
-  const zooms = () => [...new Set(asked.map((address) => address.split('/')[4]))].sort();
+  const zooms = () => [...new Set(asked.map((address) => new URL(address).pathname.split('/')[4]))].sort();
 
   beforeEach(() => {
     asked.length = 0;
@@ -70,7 +71,7 @@ describe('fetching them while the map rests', () => {
   it('takes the next step in, then the next step out, each once', async () => {
     rest();
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(asked[0].split('/')[4]).toBe('19'); // the sharper ones first
+    expect(new URL(asked[0]).pathname.split('/')[4]).toBe('19'); // the sharper ones first
     expect(zooms()).toEqual(['17', '19']);
     const first = asked.length;
     expect(new Set(asked).size).toBe(first);
@@ -86,7 +87,7 @@ describe('fetching them while the map rests', () => {
     does.mousemove({ point: { x: 1024, y: 768 } });
     does.idle();
     await vi.advanceTimersByTimeAsync(10_000);
-    const corner = asked.filter((address) => address.includes('/19/')).map((address) => Number(address.split('/')[5]));
+    const corner = asked.filter((address) => address.includes('/19/')).map((address) => Number(new URL(address).pathname.split('/')[5]));
     expect(Math.min(...corner)).toBeGreaterThanOrEqual(Math.floor(((30 + 180) / 360) * 2 ** 19));
   });
 
@@ -115,20 +116,27 @@ describe('fetching them while the map rests', () => {
   it('leaves alone a hidden map and pictures that the browser would not keep', async () => {
     rest({ visibility: 'none' });
     await vi.advanceTimersByTimeAsync(10_000);
-    rest({ sources: { farm: { ...FARM, tiles: ['/api/layer/Lfarm/{z}/{x}/{y}.webp'] } } });
+    rest({ sources: { farm: { ...FARM, tiles: [`${HERE}/api/layer/Lfarm/{z}/{x}/{y}.webp`] } } });
     await vi.advanceTimersByTimeAsync(10_000);
-    rest({ sources: { farm: { ...FARM, tiles: ['https://tiles.example/{z}/{x}/{y}.png?v=1'] } } });
+    rest({ sources: { farm: { ...FARM, tiles: ['https://tiles.example/api/layer/{z}/{x}/{y}.png?v=1'] } } });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(asked).toEqual([]);
   });
 
   it('spares someone who saves data or has a slow connection', async () => {
-    for (const connection of [{ saveData: true }, { effectiveType: '3g' }]) {
+    for (const connection of [{ saveData: true }, { effectiveType: '2g' }, { effectiveType: 'slow-2g' }]) {
       vi.stubGlobal('navigator', { connection });
       rest();
       await vi.advanceTimersByTimeAsync(10_000);
     }
     expect(asked).toEqual([]);
+  });
+
+  it('works on the connection it is for: long trips, which the browser calls 3g', async () => {
+    vi.stubGlobal('navigator', { connection: { effectiveType: '3g', saveData: false } });
+    rest();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked.length).toBeGreaterThan(0);
   });
 
   it('gives up quietly when a picture does not come', async () => {
