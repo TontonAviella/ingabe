@@ -1,5 +1,5 @@
 """Stored files: the sha256 of a file on disk, model weights kept in object storage that are fetched once into a
-local cache and refused when they do not match, and a JSON record kept in object storage.
+local cache and refused when they do not match, a JSON record kept in object storage, and how many layers use a file.
 
 One home for these, so every model the app runs is checked the same way (crop fingerprints, the example finder),
 an uploaded file is identified by the same hash everywhere, and a kept record is read the same way.
@@ -52,3 +52,14 @@ async def load_json(s3: Any, bucket: str, key: str) -> Optional[Any]:
         return None
     async with response["Body"] as body:
         return json.loads(await body.read())
+
+
+async def layers_using(conn: Any, key: str) -> int:
+    """How many layers point at the stored file `key`, in any of the places a layer names one. Identical uploads and maps
+    given to somebody share files, so a file goes only when this is 0. Ask on a connection without a user: row security
+    would hide other people's layers and undercount."""
+    return int(await conn.fetchval(
+        "SELECT count(*) FROM map_layers WHERE s3_key = $1 OR $1 IN (metadata->>'cog_key', "
+        "metadata->>'cog_key_before_names', metadata->>'pmtiles_key', metadata->>'geoparquet_key', metadata->>'s3_key')",
+        key,
+    ))

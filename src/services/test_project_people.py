@@ -1,7 +1,9 @@
-"""Sharing a project: only with a colleague of the owner (someone in one of their organizations), as editor or viewer,
-and a colleague can see it once shared (row-level security reads the same lists)."""
+"""Sharing a project gives a map of one's own, for good: to a colleague (someone in one of the giver's organizations) at
+once, to anybody else when they sign in with the invited address. From then on neither can touch the other's."""
 
+import asyncio
 import uuid
+from typing import Any
 
 import pytest
 
@@ -13,7 +15,7 @@ RUN_TAG = uuid.uuid4().hex[:8]
 
 @pytest.fixture
 async def team():
-    """Owner and colleague in one organization, an outsider in none, and one project of the owner's."""
+    """Owner and colleague in one organization, an outsider in none, and one project of the owner's with a drone map."""
     ids = {k: str(uuid.uuid4()) for k in ("owner", "colleague", "outsider", "org")}
     email = {k: f"{k}-{RUN_TAG}@example.test" for k in ("owner", "colleague", "outsider")}
     project = f"P{RUN_TAG}"[:12]
@@ -25,11 +27,19 @@ async def team():
         for k, role in (("owner", "admin"), ("colleague", "member")):
             await conn.execute("INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, $3)",
                                ids[k], ids["org"], role)
-        await conn.execute("INSERT INTO user_mundiai_projects (id, owner_uuid, maps) VALUES ($1, $2::uuid, '{}')",
-                           project, ids["owner"])
+        await conn.execute("INSERT INTO user_mundiai_projects (id, owner_uuid, maps, partner_id) "
+                           "VALUES ($1, $2::uuid, ARRAY[$3], $4::uuid)", project, ids["owner"], f"M{RUN_TAG}", ids["org"])
+        await conn.execute("INSERT INTO user_mundiai_maps (id, project_id, owner_uuid, title, layers) "
+                           "VALUES ($1, $2, $3::uuid, 'team map', ARRAY[$4])", f"M{RUN_TAG}", project, ids["owner"], f"L{RUN_TAG}")
+        await conn.execute("INSERT INTO map_layers (layer_id, owner_uuid, name, type, s3_key, metadata) "
+                           "VALUES ($1, $2::uuid, 'drone map', 'raster', 'originals/team.tif', '{\"cog_key\": \"cog/team.tif\"}')",
+                           f"L{RUN_TAG}", ids["owner"])
     yield {"ids": ids, "email": email, "project": project}
+    people = [ids["owner"], ids["colleague"], ids["outsider"]]
     async with get_async_db_connection() as conn:
-        await conn.execute("DELETE FROM user_mundiai_projects WHERE id = $1", project)
+        await conn.execute("DELETE FROM conversations WHERE owner_uuid::text = ANY($1::text[])", people)
+        for table in ("map_layers", "user_mundiai_maps", "user_mundiai_projects"):
+            await conn.execute(f"DELETE FROM {table} WHERE owner_uuid::text = ANY($1::text[])", people)
         await conn.execute("DELETE FROM organizations WHERE id = $1::uuid", ids["org"])
         await conn.execute("DELETE FROM users WHERE internal_uuid = ANY($1::text[])",
                            [ids["owner"], ids["colleague"], ids["outsider"]])
@@ -40,63 +50,107 @@ async def _visible_to(user_id: str, project: str) -> bool:
         return await conn.fetchval("SELECT count(*) FROM user_mundiai_projects WHERE id = $1", project) == 1
 
 
+async def _theirs(user_id: str) -> list[str]:
+    """The live projects this person owns, oldest first."""
+    async with get_async_db_connection() as conn:
+        return [r["id"] for r in await conn.fetch("SELECT id FROM user_mundiai_projects WHERE owner_uuid = $1::uuid "
+                                                  "AND soft_deleted_at IS NULL ORDER BY created_on, id", user_id)]
+
+
+async def _share(team, email: str, by: str = "owner", again: bool = False) -> Any:
+    async with get_async_db_connection() as conn:  # no user, as the route runs it
+        return await project_people.share(conn, team["project"], team["ids"][by], email, again)
+
+
+async def _listed(team) -> dict:
+    async with get_async_db_connection(user_id=team["ids"]["owner"]) as conn:
+        return await project_people.people(conn, team["project"])
+
+
+async def _sign_in(team, who: str, verified: bool = True) -> list[str]:
+    async with get_async_db_connection() as conn:  # no user, as at sign-in
+        return await project_people.claim_invitations(conn, team["ids"][who], team["email"][who], verified)
+
+
+async def _works_on_the_same_project(team, role: str = "editor") -> None:
+    """As projects were shared before 2026-12-23."""
+    async with get_async_db_connection() as conn:
+        await conn.execute(f"UPDATE user_mundiai_projects SET {role}_uuids = ARRAY[$2::uuid] WHERE id = $1",
+                           team["project"], team["ids"]["colleague"])
+
+
 @pytest.mark.anyio
-async def test_the_owner_shares_with_a_colleague_who_then_sees_the_project(team):
+async def test_a_colleague_gets_a_map_of_their_own_and_the_owners_stays_theirs_alone(team):
     ids, email, project = team["ids"], team["email"], team["project"]
-    assert not await _visible_to(ids["colleague"], project)
     async with get_async_db_connection(user_id=ids["owner"]) as conn:
         assert [c["email"] for c in await project_people.colleagues(conn, ids["owner"])] == [email["colleague"]]
-        listed = await project_people.share(conn, project, ids["owner"], email["colleague"].upper(), "editor")
-    assert listed["owner"]["email"] == email["owner"]
-    assert listed["people"] == [{"user_id": ids["colleague"], "email": email["colleague"], "role": "editor"}]
-    assert await _visible_to(ids["colleague"], project)
+    assert await _share(team, email["colleague"].upper()) is None  # at once: nothing to send
+    listed = await _listed(team)
+    assert [g["email"] for g in listed["given"]] == [email["colleague"]] and listed["people"] == listed["invited"] == []
+    [own] = await _theirs(ids["colleague"])
+    assert await _visible_to(ids["colleague"], own) and not await _visible_to(ids["colleague"], project)
+    assert await _visible_to(ids["owner"], project) and not await _visible_to(ids["owner"], own)
+    async with get_async_db_connection() as conn:  # it acts for the organization both are in
+        assert str(await conn.fetchval("SELECT partner_id FROM user_mundiai_projects WHERE id = $1", own)) == ids["org"]
+        # the owner deletes theirs: the colleague's stays
+        await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = now() WHERE id = $1", project)
+    assert await _theirs(ids["colleague"]) == [own]
 
 
 @pytest.mark.anyio
-async def test_an_outsider_cannot_be_shared_with_and_learns_nothing(team):
-    ids, email, project = team["ids"], team["email"], team["project"]
-    async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        for who in (email["outsider"], f"nobody-{RUN_TAG}@example.test", email["owner"]):
-            with pytest.raises(project_people.NotShareable):
-                await project_people.share(conn, project, ids["owner"], who, "viewer")
-        assert (await project_people.people(conn, project))["people"] == []
-    assert not await _visible_to(ids["outsider"], project)
+async def test_a_button_pressed_twice_gives_one_map_and_another_only_when_asked(team):
+    ids, email = team["ids"], team["email"]
+    await asyncio.gather(_share(team, email["colleague"]), _share(team, email["colleague"]))
+    assert len(await _theirs(ids["colleague"])) == 1
+    await _share(team, email["colleague"], again=True)
+    assert len(await _theirs(ids["colleague"])) == 2
+    await _share(team, email["colleague"])
+    assert len((await _listed(team))["given"]) == 1 and len(await _theirs(ids["colleague"])) == 2
 
 
 @pytest.mark.anyio
-async def test_changing_a_role_replaces_it_and_unsharing_takes_the_project_away(team):
+async def test_who_works_on_the_owners_map_gives_it_too_but_only_the_owner_changes_who_works_on_it(team):
+    """Roger, 2026-12-23: an editor of somebody's map could not share it with anybody."""
     ids, email, project = team["ids"], team["email"], team["project"]
-    async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        await project_people.share(conn, project, ids["owner"], email["colleague"], "editor")
-        listed = await project_people.share(conn, project, ids["owner"], email["colleague"], "viewer")
-        assert [p["role"] for p in listed["people"]] == ["viewer"]  # one role, never both lists
-        lists = await conn.fetchrow("SELECT editor_uuids, viewer_uuids FROM user_mundiai_projects WHERE id = $1", project)
-        assert [str(u) for u in lists["editor_uuids"]] == [] and [str(u) for u in lists["viewer_uuids"]] == [
-            ids["colleague"]]
-        assert (await project_people.unshare(conn, project, ids["owner"], ids["colleague"]))["people"] == []
-        assert (await project_people.unshare(conn, project, ids["owner"], ids["owner"]))["owner"]["user_id"] == ids["owner"]
-    assert not await _visible_to(ids["colleague"], project)
-    assert await _visible_to(ids["owner"], project)
-
-
-@pytest.mark.anyio
-async def test_only_the_owner_can_share_or_unshare_even_when_called_directly(team):
-    ids, email, project = team["ids"], team["email"], team["project"]
-    async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        await project_people.share(conn, project, ids["owner"], email["colleague"], "editor")
-    async with get_async_db_connection(user_id=ids["colleague"]) as conn:  # an editor: RLS lets them update the row
-        with pytest.raises(project_people.NotOwner):
-            await project_people.share(conn, project, ids["colleague"], email["owner"], "viewer")
+    await _works_on_the_same_project(team, "viewer")
+    with pytest.raises(project_people.NotOwner):  # who only looks gives nothing
+        await _share(team, email["outsider"], by="colleague")
+    await _works_on_the_same_project(team)
+    with pytest.raises(project_people.NotShareable, match="theirs already"):
+        await _share(team, email["owner"], by="colleague")
+    await _share(team, email["outsider"], by="colleague")
+    [own] = await _sign_in(team, "outsider")
+    assert await _theirs(ids["outsider"]) == [own] and not await _visible_to(ids["outsider"], project)
+    async with get_async_db_connection(user_id=ids["colleague"]) as conn:  # RLS lets an editor update the row
         with pytest.raises(project_people.NotOwner):
             await project_people.unshare(conn, project, ids["colleague"], ids["colleague"])
-        assert [p["role"] for p in (await project_people.people(conn, project))["people"]] == ["editor"]
 
 
-# --- Guests: one project, anyone by email, for a limited time -------------------------------------------------------
+@pytest.mark.anyio
+async def test_who_works_on_the_same_map_can_have_their_own_too_and_loses_nothing(team):
+    ids, email, project = team["ids"], team["email"], team["project"]
+    await _works_on_the_same_project(team)
+    await _share(team, email["colleague"])
+    listed = await _listed(team)
+    assert [p["email"] for p in listed["people"]] == [g["email"] for g in listed["given"]] == [email["colleague"]]
+    assert await _visible_to(ids["colleague"], project) and len(await _theirs(ids["colleague"])) == 1
+
+
+@pytest.mark.anyio
+async def test_the_owner_can_also_just_stop_sharing_the_same_map(team):
+    ids, project = team["ids"], team["project"]
+    await _works_on_the_same_project(team, "viewer")
+    async with get_async_db_connection(user_id=ids["owner"]) as conn:
+        assert (await project_people.unshare(conn, project, ids["owner"], ids["colleague"]))["people"] == []
+        assert (await project_people.unshare(conn, project, ids["owner"], ids["owner"]))["owner"]["user_id"] == ids["owner"]
+    assert not await _visible_to(ids["colleague"], project) and await _visible_to(ids["owner"], project)
+
+
+# --- Anybody else: invited by email, and given the map when that address signs in -------------------------------------
 
 @pytest.fixture
 async def second_project(team):
-    """Another project of the owner's: a guest of the first must never see it."""
+    """Another project of the owner's: who is given the first must never see it."""
     other = f"Q{RUN_TAG}"[:12]
     async with get_async_db_connection() as conn:
         await conn.execute("INSERT INTO user_mundiai_projects (id, owner_uuid, maps) VALUES ($1, $2::uuid, '{}')",
@@ -106,98 +160,75 @@ async def second_project(team):
         await conn.execute("DELETE FROM user_mundiai_projects WHERE id = $1", other)
 
 
-async def _invite(team, who: str, role: str = "viewer", days: int = 7) -> dict:
-    async with get_async_db_connection(user_id=team["ids"]["owner"]) as conn:
-        return await project_people.invite_guest(conn, team["project"], team["ids"]["owner"], who, role, days)
-
-
-async def _claim(user_id: str, email: str, verified: bool = True) -> list:
-    async with get_async_db_connection() as conn:  # no user, as at sign-in
-        return await project_people.claim_guest_invitations(conn, user_id, email, verified)
+@pytest.mark.anyio
+async def test_somebody_invited_gets_this_map_only_once_their_verified_address_signs_in(team, second_project):
+    ids, email, project = team["ids"], team["email"], team["project"]
+    assert await _share(team, email["outsider"].upper()) is not None  # an invitation to send
+    assert [(i["email"], i["given_by"]) for i in (await _listed(team))["invited"]] == [(email["outsider"], ids["owner"])]
+    assert await _sign_in(team, "outsider", verified=False) == []  # an unverified address gets nothing
+    assert await _sign_in(team, "colleague") == []  # another address: a forwarded link does nothing
+    [own] = await _sign_in(team, "outsider")
+    assert await _theirs(ids["outsider"]) == [own]
+    assert not await _visible_to(ids["outsider"], project) and not await _visible_to(ids["outsider"], second_project)
+    listed = await _listed(team)
+    assert listed["people"] == listed["invited"] == [] and [g["email"] for g in listed["given"]] == [email["outsider"]]
+    assert await _sign_in(team, "outsider") == []  # the invitation works once
+    async with get_async_db_connection() as conn:  # it acts for no organization of the owner's
+        assert await conn.fetchval("SELECT partner_id FROM user_mundiai_projects WHERE id = $1", own) is None
+    assert await _share(team, email["outsider"], again=True) is None and len(await _theirs(ids["outsider"])) == 2
 
 
 @pytest.mark.anyio
-async def test_a_guest_sees_this_project_only_once_their_verified_address_signs_in(team, second_project):
+async def test_an_invitation_can_be_withdrawn_by_who_sent_it_or_the_owner_until_it_is_used(team):
     ids, email, project = team["ids"], team["email"], team["project"]
-    invited = await _invite(team, email["outsider"].upper())
-    assert invited["signed_in"] is False and invited["email"] == email["outsider"]
-    assert not await _visible_to(ids["outsider"], project)
-    assert await _claim(ids["outsider"], email["outsider"], verified=False) == []  # an unverified address gets nothing
-    assert await _claim(ids["colleague"], email["colleague"]) == []  # another address: a forwarded link does nothing
-    assert await _claim(ids["outsider"], email["outsider"]) == [project]
-    assert await _visible_to(ids["outsider"], project)
-    assert not await _visible_to(ids["outsider"], second_project)  # this project only
-    async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        listed = await project_people.people(conn, project)
-    assert listed["people"] == []  # a guest is listed as a guest, not as a colleague
-    assert [(g["email"], g["role"], g["status"]) for g in listed["guests"]] == [(email["outsider"], "viewer", "active")]
-    assert await _claim(ids["outsider"], email["outsider"]) == []  # the invitation works once
-
-
-@pytest.mark.anyio
-async def test_a_guest_loses_the_project_when_their_time_runs_out(team):
-    ids, email, project = team["ids"], team["email"], team["project"]
-    await _invite(team, email["outsider"], "editor", 1)
-    await _claim(ids["outsider"], email["outsider"])
-    assert await _visible_to(ids["outsider"], project)
+    await _works_on_the_same_project(team)
+    from_owner = await _share(team, f"someone-{RUN_TAG}@example.test")
+    from_colleague = await _share(team, email["outsider"], by="colleague")
     async with get_async_db_connection() as conn:
-        await conn.execute("UPDATE project_guests SET expires_at = now() - interval '1 second' WHERE project_id = $1",
-                           project)
-        assert await project_people.end_expired_guests(conn) == 1
-        assert await project_people.end_expired_guests(conn) == 0  # once
-        assert await project_people.open_guests(conn, project) == []
-    assert not await _visible_to(ids["outsider"], project)
+        with pytest.raises(project_people.NotOwner):
+            await project_people.withdraw(conn, project, ids["colleague"], from_owner)
+        await project_people.withdraw(conn, project, ids["owner"], from_colleague)
+        assert await _sign_in(team, "outsider") == []
+        again = await _share(team, email["outsider"], by="colleague")
+        await _sign_in(team, "outsider")
+        with pytest.raises(LookupError):  # it is theirs now
+            await project_people.withdraw(conn, project, ids["owner"], again)
+    assert len(await _theirs(ids["outsider"])) == 1
 
 
 @pytest.mark.anyio
-async def test_removing_a_guest_ends_their_access_at_once_and_inviting_again_renews(team):
-    ids, email, project = team["ids"], team["email"], team["project"]
-    first = await _invite(team, email["outsider"], "viewer", 1)
-    again = await _invite(team, email["outsider"], "editor", 30)  # renews the time and changes the role
-    assert again["id"] == first["id"] and again["expires_at"] > first["expires_at"]
-    await _claim(ids["outsider"], email["outsider"])
-    async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        lists = await conn.fetchrow("SELECT editor_uuids FROM user_mundiai_projects WHERE id = $1", project)
-        assert [str(u) for u in lists["editor_uuids"]] == [ids["outsider"]]
-        await project_people.remove_guest(conn, project, ids["owner"], first["id"])
-        with pytest.raises(LookupError):
-            await project_people.remove_guest(conn, project, ids["owner"], first["id"])
-    assert not await _visible_to(ids["outsider"], project)
+async def test_an_invitation_that_waited_too_long_gives_nothing_until_it_is_sent_again(team):
+    email, project = team["email"], team["project"]
+    first = await _share(team, email["outsider"])
+    async with get_async_db_connection() as conn:
+        await conn.execute("UPDATE given_maps SET expires_at = now() - interval '1 second' WHERE project_id = $1", project)
+    assert await _sign_in(team, "outsider") == [] == (await _listed(team))["invited"]
+    assert await _share(team, email["outsider"]) == first
+    assert len(await _sign_in(team, "outsider")) == 1
 
 
 @pytest.mark.anyio
-async def test_who_can_be_a_guest_and_for_how_long(team):
-    ids, email, project = team["ids"], team["email"], team["project"]
-    for who in (email["colleague"], email["owner"], "not-an-email"):
-        with pytest.raises(project_people.NotGuest):
-            await _invite(team, who)
-    with pytest.raises(ValueError):
-        await _invite(team, email["outsider"], days=3)
-    with pytest.raises(project_people.NotOwner):
-        async with get_async_db_connection() as conn:
-            await project_people.invite_guest(conn, project, ids["colleague"], email["outsider"], "viewer", 7)
+async def test_an_invitation_to_a_deleted_map_waits_and_gives_nothing(team):
+    email, project = team["email"], team["project"]
+    await _share(team, email["outsider"])
+    async with get_async_db_connection() as conn:
+        await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = now() WHERE id = $1", project)
+    assert await _sign_in(team, "outsider") == []
+    async with get_async_db_connection() as conn:
+        await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = NULL WHERE id = $1", project)
+    assert len(await _sign_in(team, "outsider")) == 1  # put back: their next sign-in gives it
+
+
+@pytest.mark.anyio
+async def test_who_can_be_shared_with(team):
+    email = team["email"]
+    for who, why in ((email["owner"], "your own address"), ("not-an-email", "not an email address")):
+        with pytest.raises(project_people.NotShareable, match=why):
+            await _share(team, who)
     # The same answer whether or not the address has an account: sharing reveals nobody.
-    known = await _invite(team, email["outsider"])
-    unknown = await _invite(team, f"nobody-{RUN_TAG}@example.test")
-    assert set(known) == set(unknown) and known["signed_in"] == unknown["signed_in"] is False
-
-
-@pytest.mark.anyio
-async def test_sharing_with_a_guest_the_usual_way_ends_their_time_limit(team):
-    ids, email, project = team["ids"], team["email"], team["project"]
-    await _invite(team, email["outsider"], "viewer", 1)
-    await _claim(ids["outsider"], email["outsider"])
-    async with get_async_db_connection() as conn:  # the guest joins the organization later
-        await conn.execute("INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, 'member')",
-                           ids["outsider"], ids["org"])
-    async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        listed = await project_people.share(conn, project, ids["owner"], email["outsider"], "editor")
-    assert listed["guests"] == [] and [p["email"] for p in listed["people"]] == [email["outsider"]]
-    async with get_async_db_connection() as conn:
-        await conn.execute("UPDATE project_guests SET expires_at = now() - interval '1 second' WHERE project_id = $1",
-                           project)
-        assert await project_people.end_expired_guests(conn) == 0  # nothing left to expire
-    assert await _visible_to(ids["outsider"], project)
+    known, unknown = await _share(team, email["outsider"]), await _share(team, f"nobody-{RUN_TAG}@example.test")
+    assert isinstance(known, int) and isinstance(unknown, int)
+    assert len((await _listed(team))["invited"]) == 2
 
 
 class _Session:
@@ -209,7 +240,7 @@ class _Session:
 
 
 @pytest.mark.anyio
-async def test_a_guest_never_sees_other_peoples_sage_chats(team):
+async def test_nobody_sees_other_peoples_sage_chats(team):
     """Roger (2026-10-26): guests must not see the Sage chats. Every chat read is the asker's own: the chat list,
     opening one (and the map's history and live replies, which use the same owner check)."""
     from fastapi import HTTPException
@@ -222,11 +253,10 @@ async def test_a_guest_never_sees_other_peoples_sage_chats(team):
         chat = await conn.fetchval("INSERT INTO conversations (project_id, owner_uuid, title) "
                                    "VALUES ($1, $2::uuid, 'Owner chat') RETURNING id", project, ids["owner"])
     try:
-        await _invite(team, email["outsider"], "editor")
-        await _claim(ids["outsider"], email["outsider"])
-        assert await _visible_to(ids["outsider"], project)  # the guest has the project...
+        await _share(team, email["outsider"])
+        [own] = await _sign_in(team, "outsider")
         guest = _Session(ids["outsider"])
-        assert await list_conversations(project, guest) == []  # ...but not the owner's chats
+        assert await list_conversations(own, guest) == [] == await list_conversations(project, guest)
         with pytest.raises(HTTPException) as no:
             await get_conversation(chat, guest)
         assert no.value.status_code == 404

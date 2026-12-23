@@ -2,8 +2,8 @@
 
 On 2026-11-19 the routing eval showed Sage searching instead of saving ("note that the Rulindo coop reported pests
 today"): add_observation needed the slug of a page that already existed, so a note about anything new had nowhere
-to go. A note now goes on the page with that title, else on a page of the person's own made for it. These tests
-run the real SQL under row-level security.
+to go. A note now goes on the person's own page with that title, else on one made for it, and never on a page that others
+read too (2026-12-23). These tests run the real SQL under row-level security.
 """
 
 import uuid
@@ -53,8 +53,8 @@ async def test_a_note_goes_on_the_page_with_that_title_or_on_a_new_page_of_the_p
 
     # the title, in any case: the page that is there
     assert await brain.note_page(conn, COOP.upper(), USER) == (existing, "found")
-    # a slug the person can read wins, whatever `about` says
-    assert await brain.note_page(conn, "something else", USER, slug=existing) == (existing, "given")
+    # the slug of the person's own page wins, whatever `about` says
+    assert await brain.note_page(conn, "something else", USER, slug=existing) == (existing, "found")
 
     # nothing with that title: a page of the person's own is made, and found again for the next note
     slug, how = await brain.note_page(conn, HAIL, USER)

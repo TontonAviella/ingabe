@@ -656,7 +656,8 @@ export default function MapLibreMap({
             headers: {
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({}),
+            // this chat only: someone else may be asking on this map at the same moment
+            body: JSON.stringify({ conversation_id: conversationId }),
           });
           const body = res.ok ? ((await res.json().catch(() => ({}))) as { closed?: boolean }) : {};
           // A turn that was no longer running is closed by the server: read the conversation again so the
@@ -670,7 +671,7 @@ export default function MapLibreMap({
 
       cancelActions();
     }
-  }, [isCancelling, mapId, queryClient]);
+  }, [isCancelling, mapId, conversationId, queryClient]);
 
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
   const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped

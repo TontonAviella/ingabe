@@ -25,7 +25,7 @@ from typing import Any, Optional
 from botocore.exceptions import ClientError
 
 from src.database.pool import async_conn
-from src.services import drone_plots, field_flights
+from src.services import drone_plots, field_flights, stored_files
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +96,10 @@ async def keep_one_original(s3: Any, bucket: str, uploaded_key: str, sha256: str
             if await _stored_size(s3, bucket, kept) != size:
                 raise OSError("the stored copy is not as long as the upload")
         async with async_conn("photo_content.keep_one_original") as conn:  # no user: every partner's layers are seen
-            await conn.execute("UPDATE map_layers SET s3_key = $1 WHERE s3_key = $2", kept, uploaded_key)
+            # Twice: the first waits for a map that is being given to somebody (map_copies locks its layers), and the
+            # second then finds the copy. A map given after the first already takes the new key along.
+            for _ in range(2):
+                await conn.execute("UPDATE map_layers SET s3_key = $1 WHERE s3_key = $2", kept, uploaded_key)
         await s3.delete_object(Bucket=bucket, Key=uploaded_key)
     except Exception:  # noqa: BLE001 - the layer works with either key
         logger.warning("the original of photo %s is stored more than once", sha256[:12], exc_info=True)
@@ -117,7 +120,7 @@ async def forget_if_unused(conn: Any, s3: Any, bucket: str, metadata: dict[str, 
     cog_key = metadata.get("cog_key") if isinstance(metadata, dict) else None
     if not cog_key:
         return []
-    if await conn.fetchval("SELECT count(*) FROM map_layers WHERE metadata->>'cog_key' = $1", cog_key):
+    if await stored_files.layers_using(conn, cog_key):
         return []
     keys = [cog_key, drone_plots.stored_plots_key(cog_key), field_flights.file_day_key(cog_key)]
     sha = metadata.get("content_sha256")

@@ -100,3 +100,32 @@ async def test_an_editor_asks_sage_and_gets_an_answer(client, shared, monkeypatc
         assert await conn.fetchval("SELECT count(*) FROM chat_completion_messages WHERE conversation_id = $1", chat) > 0
     finally:
         await conn.close()
+
+
+@pytest.mark.anyio
+async def test_stop_stops_ones_own_chat_only(client, shared):
+    """Two people ask on one map at the same moment: until 2026-12-23 one person's Stop also stopped the other's answer."""
+    from src.dependencies.conversation import get_or_create_conversation
+    from src.routes import message_routes
+
+    chats = {who: (await get_or_create_conversation("NEW", shared["map"], ServiceUserContext(shared[who]))).id
+             for who in ("owner", "editor")}
+    conn = await asyncpg.connect(_build_postgres_url())
+    try:
+        await conn.execute("SELECT set_config('app.user_id', '', false)")
+        for who in ("editor", "owner"):  # both wait for Sage; the owner asked last
+            await conn.execute("INSERT INTO chat_completion_messages (map_id, sender_id, message_json, conversation_id) "
+                               "VALUES ($1, $2::uuid, '{\"role\": \"user\", \"content\": \"how many?\"}', $3)",
+                               shared["map"], shared[who], chats[who])
+    finally:
+        await conn.close()
+    app.dependency_overrides[verify_session_required] = lambda: ServiceUserContext(shared["editor"])
+    stop = f"/api/maps/{shared['map']}/messages/cancel"
+
+    assert (await client.post(stop, json={"conversation_id": chats["editor"]})).status_code == 200
+    assert message_routes._stop_asked(chats["editor"]) and not message_routes._stop_asked(chats["owner"])
+    assert not message_routes._stop_asked(chats["editor"])  # read once: the next answer is not stopped
+    assert (await client.post(stop, json={})).status_code == 200  # an older page names no chat: the person's own latest
+    assert message_routes._stop_asked(chats["editor"]) and not message_routes._stop_asked(chats["owner"])
+    assert (await client.post(stop, json={"conversation_id": chats["owner"]})).status_code == 404
+    assert not message_routes._stop_asked(chats["owner"])

@@ -396,7 +396,7 @@ class _Rows:
         self.count = count
 
     async def fetchval(self, query, *args):
-        assert "map_layers" in query and args == ("Llayer",)
+        assert "map_layers" in query and args == ("Llayer", "inspections/Pproj/Llayer/")  # the layer, or a copy of it
         return self.count
 
 

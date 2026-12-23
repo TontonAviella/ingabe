@@ -78,6 +78,7 @@ from src.services import (
     drone_first_look,
     industry,
     layer_service,
+    map_copies,
     map_packing,
     photo_content,
     photo_context,
@@ -2491,8 +2492,7 @@ async def remove_layer_from_map(
             detail="Layer not found or not associated with this map",
         )
 
-    photo_to_check = None
-    inspection_prefix = None
+    forgotten: Optional[dict] = None  # what a layer deleted for good says of its files
     async with get_async_db_connection() as conn:
         async with conn.transaction():
             # Get layer name and metadata for response and S3 cleanup
@@ -2543,25 +2543,9 @@ async def remove_layer_from_map(
                     layer_id,
                 )
                 logger.info("Deleted orphaned map_layers row for layer %s", layer_id)
-                # Files go with the row: earlier versions of this map still show the layer while the row exists.
-                # The optimised photo (cog_key) is shared by copies and identical uploads: it goes only once no
-                # layer uses it, checked after this transaction commits (photo_content.forget_if_unused).
-                photo_to_check = layer_metadata if isinstance(layer_metadata, dict) else None
-                # A photo inspection's original photos go with the row too (photo_inspections.forget_if_unused).
-                inspection_prefix = photo_inspections.stored_prefix(layer_metadata, layer_id)
-                s3_keys_to_delete = [
-                    layer_metadata[key_name]
-                    for key_name in ("pmtiles_key", "s3_key")
-                    if isinstance(layer_metadata, dict) and layer_metadata.get(key_name)
-                ]
-                try:
-                    s3 = await get_async_s3_client()
-                    bucket = get_bucket_name()
-                    for s3_key in s3_keys_to_delete:
-                        await s3.delete_object(Bucket=bucket, Key=s3_key)
-                        logger.info("Cleaned up S3 object: %s", s3_key)
-                except Exception as e:
-                    logger.warning("Failed to clean up S3 objects for layer %s: %s", layer_id, e)
+                # Its files go with the row, once that is certain (map_copies.forget_files): earlier versions of this
+                # map still show the layer while the row exists, and a map given to somebody points at the same files.
+                forgotten = layer_metadata if isinstance(layer_metadata, dict) else None
 
             # Remove the layer from the child map's layers array
             updated_layers = [lid for lid in forked_map.layers if lid != layer_id]
@@ -2575,18 +2559,8 @@ async def remove_layer_from_map(
                 updated_layers,
                 forked_map.id,
             )
-        if photo_to_check:
-            try:
-                await photo_content.forget_if_unused(conn, await get_async_s3_client(), get_bucket_name(),
-                                                     photo_to_check)
-            except Exception:  # noqa: BLE001 - the layer is removed; a leftover photo is only storage
-                logger.warning("Unused optimised photo cleanup failed for layer %s", layer_id, exc_info=True)
-        if inspection_prefix:
-            try:
-                await photo_inspections.forget_if_unused(conn, await get_async_s3_client(), get_bucket_name(),
-                                                         inspection_prefix, layer_id)
-            except Exception:  # noqa: BLE001 - the layer is removed; leftover photos are only storage
-                logger.warning("Photo inspection cleanup failed for layer %s", layer_id, exc_info=True)
+        if forgotten:
+            await map_copies.forget_files(conn, layer_id, forgotten)
 
     return LayerRemovalResponse(
         dag_child_map_id=forked_map.id,

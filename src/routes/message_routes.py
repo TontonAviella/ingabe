@@ -2176,6 +2176,21 @@ def chat_lock_key(conversation_id: int) -> str:
     return f"chat_lock:{os.environ.get('POSTGRES_DB', 'mundidb')}:{conversation_id}"
 
 
+def _stop_key(conversation_id: int) -> str:
+    """The mark that stops Sage in one conversation. Never one for the map (until 2026-12-23): two people may ask on one
+    map at the same moment, and each stops only their own answer."""
+    return f"chat_stop:{os.environ.get('POSTGRES_DB', 'mundidb')}:{conversation_id}"
+
+
+def _stop_asked(conversation_id: int) -> bool:
+    """Whether the person pressed Stop in this conversation; takes the mark away."""
+    try:
+        return bool(redis.delete(_stop_key(conversation_id)))
+    except Exception:  # noqa: BLE001 - Sage then answers to the end
+        logger.warning("Redis unavailable: Stop could not be read for conversation %s", conversation_id)
+        return False
+
+
 async def _act_for_project(map_id: str, session: UserContext) -> UserContext:
     """The session acting for the map's project's organization (see src.services.project_partner)."""
     async with async_conn("request.project_partner") as conn:
@@ -2282,22 +2297,18 @@ async def process_chat_interaction_task(
             if i == 24:
                 turn_trace.flag("step_limit")
             # Check if the message processing has been cancelled
-            try:
-                if redis.get(f"messages:{map_id}:cancelled"):
-                    redis.delete(f"messages:{map_id}:cancelled")
-                    turn_trace.flag("cancelled")
-                    # Emit a WS done=True so the frontend clears the loading
-                    # state and finalises whatever partial message it has.
-                    # Without this, the cancel button "succeeds" on the server
-                    # but the UI sits on a zombie spinner until the user
-                    # refreshes. See feedback memory on cancel WS-emit.
-                    try:
-                        await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
-                    except Exception:
-                        logger.debug("kue_stream_token done=True (pre-LLM cancel) failed", exc_info=True)
-                    break
-            except Exception:
-                logger.debug("Redis unavailable for cancellation check")
+            if _stop_asked(conversation.id):
+                turn_trace.flag("cancelled")
+                # Emit a WS done=True so the frontend clears the loading
+                # state and finalises whatever partial message it has.
+                # Without this, the cancel button "succeeds" on the server
+                # but the UI sits on a zombie spinner until the user
+                # refreshes. See feedback memory on cancel WS-emit.
+                try:
+                    await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
+                except Exception:
+                    logger.debug("kue_stream_token done=True (pre-LLM cancel) failed", exc_info=True)
+                break
 
             # Refresh messages to include any new system messages we just added
             with tracer.start_as_current_span("kue.fetch_messages"):
@@ -2929,19 +2940,15 @@ async def process_chat_interaction_task(
                         break
 
             # after chat completions is a pretty common spot to get a cancelled message
-            try:
-                if redis.get(f"messages:{map_id}:cancelled"):
-                    redis.delete(f"messages:{map_id}:cancelled")
-                    turn_trace.flag("cancelled")
-                    # Same WS done=True signal as the pre-LLM cancel branch,
-                    # so the frontend clears its spinner.
-                    try:
-                        await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
-                    except Exception:
-                        logger.debug("kue_stream_token done=True (post-LLM cancel) failed", exc_info=True)
-                    break
-            except Exception:
-                logger.debug("Redis unavailable for cancellation check")
+            if _stop_asked(conversation.id):
+                turn_trace.flag("cancelled")
+                # Same WS done=True signal as the pre-LLM cancel branch,
+                # so the frontend clears its spinner.
+                try:
+                    await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
+                except Exception:
+                    logger.debug("kue_stream_token done=True (post-LLM cancel) failed", exc_info=True)
+                break
 
             # An empty reply is not stored: it says nothing, and it would be sent again with every later question.
             # close_unfinished_turn then tells the person that this one was not finished.
@@ -3334,6 +3341,7 @@ async def send_map_message(
             )
         # Lock the conversation for processing
         redis.set(lock_key, "locked", ex=30)  # 30 second expiry
+        redis.delete(_stop_key(conversation.id))  # a Stop pressed after the last answer does not stop this one
     except HTTPException:
         raise  # Re-raise the 409 conflict
     except Exception:
@@ -3502,6 +3510,10 @@ async def send_map_message(
     )
 
 
+class StopRequest(BaseModel):
+    conversation_id: Optional[int] = None  # absent (an older page): the person's latest conversation on this map
+
+
 @router.post(
     "/{map_id}/messages/cancel",
     operation_id="cancel_map_message",
@@ -3510,13 +3522,16 @@ async def send_map_message(
 async def cancel_map_message(
     request: Request,
     map_id: str,
+    body: Optional[StopRequest] = None,
     session: UserContext = Depends(verify_session_required),
 ):
+    """Stop Sage in one of the person's own conversations on this map; nobody else's answer is touched."""
+    asked = body.conversation_id if body else None
     async with async_conn("cancel_map_message") as conn:
         # Authenticate and check map
         map_result = await conn.fetchrow(
-            f"SELECT {MAP_WORK_COLUMNS} FROM user_mundiai_maps m JOIN user_mundiai_projects p ON p.id = m.project_id "
-            "WHERE m.id = $1 AND m.soft_deleted_at IS NULL",
+            f"SELECT m.project_id, {MAP_WORK_COLUMNS} FROM user_mundiai_maps m "
+            "JOIN user_mundiai_projects p ON p.id = m.project_id WHERE m.id = $1 AND m.soft_deleted_at IS NULL",
             map_id,
         )
 
@@ -3532,15 +3547,26 @@ async def cancel_map_message(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+        # A turn that changes the map goes on in a newer version of it, so a named conversation is looked up by project.
+        conversation_id = await conn.fetchval(
+            """
+            SELECT v.id FROM conversations v
+            WHERE v.project_id = $1 AND v.owner_uuid = $2::uuid AND v.soft_deleted_at IS NULL
+              AND CASE WHEN $3::int IS NOT NULL THEN v.id = $3::int
+                  ELSE EXISTS (SELECT 1 FROM chat_completion_messages c WHERE c.conversation_id = v.id AND c.map_id = $4) END
+            ORDER BY (SELECT max(c.id) FROM chat_completion_messages c WHERE c.conversation_id = v.id) DESC NULLS LAST
+            LIMIT 1
+            """,
+            map_result["project_id"], session.get_user_id(), asked, map_id,
+        )
+        if asked is not None and conversation_id is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="You have no such chat on this map")
+
+    if conversation_id is not None:
         try:
-            redis.set(f"messages:{map_id}:cancelled", "true", ex=300)  # 5 minute expiry
+            redis.set(_stop_key(conversation_id), "true", ex=300)  # 5 minute expiry
         except Exception:
             logger.debug("Redis unavailable for message cancellation")
-
-        conversation_id = await conn.fetchval(
-            "SELECT conversation_id FROM chat_completion_messages WHERE map_id = $1 ORDER BY id DESC LIMIT 1",
-            map_id,
-        )
 
     # A running turn sees the flag and stops itself. One that is no longer running (it died with the server, or
     # ended without an answer) is closed here, or the screen would say "Sage working…" for ever.
@@ -3554,7 +3580,7 @@ async def cancel_map_message(
         if closed:
             await health_metrics.count("sage_turns_closed_unfinished_total", {"source": "stop"})
             try:
-                redis.delete(f"messages:{map_id}:cancelled")
+                redis.delete(_stop_key(conversation_id))
                 await kue_stream_token(conversation_id, "", done=True, turn_id=None)
             except Exception:
                 logger.debug("Clearing the stopped turn's stream failed", exc_info=True)

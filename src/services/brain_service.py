@@ -68,6 +68,10 @@ PAGE_SCOPE_FILTER = f"""
     END
 """
 
+# A page that {owner} alone reads.
+_OWNER_ONLY = ("access_scope = 'private' AND owner_uuid::text = {owner} "
+               "AND cardinality(coalesce(viewer_uuids, '{{}}')) = 0 AND cardinality(coalesce(editor_uuids, '{{}}')) = 0")
+
 # Which notes a just-written note (s) may link to (t): only notes its own author could read, of its own industry
 # or general. Hooks and ingestion write with no user or industry set, so without this a feature attribute or a
 # [[slug]] in fetched partner text linked to other partners' private notes and other industries' notes (audit
@@ -1181,43 +1185,49 @@ class BrainService:
 
     async def note_page(self, conn: asyncpg.Connection, about: str, owner_uuid: str,
                         slug: Optional[str] = None) -> tuple[str, str]:
-        """The page a person's note goes on, and how it was chosen: (slug, 'given' | 'found' | 'made').
+        """The page a person's note goes on, and how it was chosen: (slug, 'found' | 'made'). Always a page that only
+        this person reads.
 
-        'given': `slug` names a page this session can read. 'found': exactly one readable page has `about` as its
-        title (any case). 'made': neither, so a private page of the person's own is made for notes about `about`
-        (found again for their next note about it). A note is never put on a page picked by likeness: two pages
-        with the title, or none, make the person's own page.
+        'found': their own private page that `slug` names, or the only one with `about` as its title (any case).
+        'made': a new one for notes about `about`, found again for their next note about it. When `slug` names a page
+        that others read too, the note goes on the person's own page about the same thing: until 2026-12-23 it went on
+        the shared page, for all its readers to see. Two pages with the title, or none, make a new page: a note is never
+        put on a page picked by likeness.
 
         The made page's slug ends in a mark of its owner: slugs are one namespace for every partner, and a plain
         "rulindo-coop" could be another partner's page this session cannot see."""
         if slug:
             page = await self.get_page(conn, _validate_slug(slug))
             if page is not None:
-                return page.slug, "given"
+                if await self._read_by_owner_only(conn, page.slug, owner_uuid):
+                    return page.slug, "found"
+                about = about or page.title
         name = " ".join((about or slug or "").split())[:120]
         if not name:
             raise ValueError("a note needs to say what it is about")
         rows = await conn.fetch(
-            f"""
-            SELECT slug FROM brain_pages WHERE lower(title) = lower($1)
-            {PAGE_SCOPE_FILTER.format(a="")}
-            LIMIT 2
-            """,
-            name,
+            f"SELECT slug FROM brain_pages WHERE lower(title) = lower($1) AND {_OWNER_ONLY.format(owner='$2')} LIMIT 2",
+            name, str(owner_uuid),
         )
         if len(rows) == 1:
             return rows[0]["slug"], "found"
         mark = hashlib.sha256(str(owner_uuid).encode()).hexdigest()[:8]
         own = _validate_slug(f"note-{_validate_slug(name)[:60]}-{mark}")
         if await self.get_page(conn, own) is not None:
+            if not await self._read_by_owner_only(conn, own, owner_uuid):
+                raise ValueError(f"other people read the note page {own}")
             return own, "found"
         await self.put_page(
             conn, own,
             PageInput(type="concept", title=name, compiled_truth=f"Notes about {name}, as people reported them.",
                       frontmatter={"type": "note", "made_by": "add_observation"}),
-            owner_uuid=owner_uuid,
+            owner_uuid=owner_uuid, access_scope="private",
         )
         return own, "made"
+
+    async def _read_by_owner_only(self, conn: asyncpg.Connection, slug: str, owner_uuid: str) -> bool:
+        return bool(await conn.fetchval(
+            f"SELECT true FROM brain_pages WHERE slug = $1 AND {_OWNER_ONLY.format(owner='$2')}", slug, str(owner_uuid)))
 
     async def get_timeline(
         self,

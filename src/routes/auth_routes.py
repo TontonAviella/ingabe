@@ -126,11 +126,10 @@ async def auth_callback(request: Request, code: Optional[str] = None, state: Opt
         return RedirectResponse("/?sign_in_error=1", status_code=status.HTTP_302_FOUND)
     internal_id = await provision_workos_user(user["id"], user.get("email"))  # links an existing account by email
     try:
-        async with async_conn("project_guests.claim") as conn:  # no user: it changes projects not yet theirs
-            await project_people.claim_guest_invitations(conn, internal_id, user.get("email"),
-                                                         bool(user.get("email_verified")))
-    except Exception:  # noqa: BLE001 - signing in still works; the guest invitation stays open, logged here
-        logger.warning("Claiming guest invitations for %s failed", user["id"], exc_info=True)
+        async with async_conn("given_maps.claim") as conn:  # no user: it copies projects that are not theirs
+            await project_people.claim_invitations(conn, internal_id, user.get("email"), bool(user.get("email_verified")))
+    except Exception:  # noqa: BLE001 - signing in still works; the invitation to a map stays open, logged here
+        logger.warning("Claiming invitations to maps for %s failed", user["id"], exc_info=True)
     try:
         joined = await asyncio.to_thread(workos_auth.accept_pending_invitations, user)
     except Exception:  # noqa: BLE001 - signing in still works; the invitation stays pending, logged here

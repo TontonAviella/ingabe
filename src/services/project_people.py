@@ -1,53 +1,50 @@
-"""Who can open a project, and sharing it with a colleague.
+"""Who can open a project, and sharing it: whoever a map is shared with gets a map of their own.
 
-A project is opened by its owner, its editors and its viewers (user_mundiai_projects.owner_uuid, editor_uuids,
-viewer_uuids; row-level security enforces the same three). Only the owner shares, and only with people who share an
-organization with them (user_organizations): a colleague from the People page. So nobody can use sharing to learn
-whether an email address has an Ingabe account, and someone from outside is invited to the organization first.
-Until 2026-10-22 there was no way to share from the app: Roger's projects were shared with Arnold by hand in the
-database.
+A project is opened by its owner (user_mundiai_projects.owner_uuid; row-level security enforces it). To share is to give
+(Roger, 2026-12-23: "once it is shared then it's your own to deal with"): the other person gets a project of their own
+with the same drone maps, photos and files (src/services/map_copies.py), may do everything with it, and deletes only
+theirs. It is not taken back. Only that one project is given, never another of the giver's. Who was given what is kept in
+`given_maps`.
 
-Roles: an editor opens the maps, asks Sage and adds layers; a viewer only looks. Neither can delete the project or
-share it on.
+Whoever works on a project may give it: a copy changes nothing on it. A colleague, someone who shares an organization with
+the giver (user_organizations), gets theirs at once. Anyone else is invited by email, and gets it when that very address
+signs in (verified); the invitation waits INVITATION_DAYS and can be withdrawn until then. The answer to an invitation is
+the same whether or not the address has an account, so nobody can use sharing to learn whether an email address has one.
 
-Guests (Roger, 2026-10-26): the owner can also share one project with anyone by email, for 1, 7 or 30 days. The
-invitation is good only for that address: when it signs in (verified), the guest is added to this project's editors
-or viewers, and row-level security then shows them this project and nothing else of the organization (Sage acts for
-no organization in it, src/services/project_partner.py). When the time runs out (end_expired_guests, every
-GUEST_SWEEP_SECONDS) or the owner removes them, they are taken off again. A colleague is shared with the usual way,
-never as a guest, so their access never runs out by surprise; sharing with someone the usual way ends their guest
-invitation. The answer to an invitation is the same whether or not the address has an account.
+Until 2026-12-23 sharing opened the owner's own project to the other person, as editor (their changes changed it for
+both) or viewer (they only looked), and to a guest for 1, 7 or 30 days. The projects shared that way keep their
+editor_uuids and viewer_uuids, and the checks below still honour them, with what those people did there, until the owner
+stops sharing with them.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 import asyncpg
 
-Role = Literal["editor", "viewer"]
-GUEST_DAYS = (1, 7, 30)  # how long the owner can share with a guest
-GUEST_SWEEP_SECONDS = 30  # how often expired guests are taken off (the longest a guest outlives their time)
+from src.services import map_copies
+
+logger = logging.getLogger(__name__)
+
+INVITATION_DAYS = 30  # how long an invitation waits for its address to sign in
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def looks_like_email(address: str) -> bool:
-    """The one email-shape check for addresses people type (guests here, access requests in access_requests.py)."""
+    """The one email-shape check for addresses people type (sharing here, access requests in access_requests.py)."""
     return bool(_EMAIL.match(address))
 
 
 class NotShareable(ValueError):
-    """The email is not a colleague of the owner (not in any of their organizations), or is the owner."""
-
-
-class NotGuest(ValueError):
-    """The address cannot be a guest: not an email, the owner's own, or a colleague (shared with the usual way)."""
+    """The address is no email address, or belongs to somebody whose map this is already; says which, in plain words."""
 
 
 class NotOwner(PermissionError):
-    """Someone other than the project's owner tried to change who has it."""
+    """Someone other than the project's owner tried to change who works on it, or someone who only looks at it to give it."""
 
 
 def owns(owner_uuid: Any, user_id: str) -> bool:
@@ -80,8 +77,18 @@ async def _require_owner(conn: asyncpg.Connection, project_id: str, user_id: str
         raise NotOwner(project_id)
 
 
-async def colleagues(conn: asyncpg.Connection, owner_id: str) -> list[dict[str, str]]:
-    """The people the owner may share with: everyone in one of the owner's organizations, by email."""
+async def _require_giver(conn: asyncpg.Connection, project_id: str, user_id: str) -> str:
+    """The project's owner, once it is certain that `user_id` may give people a map from it."""
+    row = await conn.fetchrow("SELECT owner_uuid::text AS owner, editor_uuids FROM user_mundiai_projects WHERE id = $1", project_id)
+    if row is None:
+        raise LookupError(project_id)
+    if not can_work_on_project(row["owner"], row["editor_uuids"], user_id):
+        raise NotOwner(project_id)
+    return row["owner"]
+
+
+async def colleagues(conn: asyncpg.Connection, giver_id: str) -> list[dict[str, str]]:
+    """The people who get a map at once: everyone else in one of the giver's organizations, by email."""
     rows = await conn.fetch(
         """
         SELECT DISTINCT u.internal_uuid AS user_id, u.email
@@ -91,13 +98,14 @@ async def colleagues(conn: asyncpg.Connection, owner_id: str) -> list[dict[str, 
          WHERE mine.user_id = $1 AND theirs.user_id <> $1 AND u.email IS NOT NULL
          ORDER BY u.email
         """,
-        owner_id,
+        giver_id,
     )
     return [{"user_id": r["user_id"], "email": r["email"]} for r in rows]
 
 
 async def people(conn: asyncpg.Connection, project_id: str) -> dict[str, Any]:
-    """The project's owner and the people it is shared with, each with their email and role."""
+    """The project's owner, who still works on this very project with them (shared before 2026-12-23), who was given a
+    map of their own from it, and which invitations to one still wait."""
     row = await conn.fetchrow(
         "SELECT owner_uuid::text AS owner, coalesce(editor_uuids, '{}')::text[] AS editors, "
         "coalesce(viewer_uuids, '{}')::text[] AS viewers FROM user_mundiai_projects WHERE id = $1",
@@ -110,49 +118,116 @@ async def people(conn: asyncpg.Connection, project_id: str) -> dict[str, Any]:
         "SELECT internal_uuid, email FROM users WHERE internal_uuid = ANY($1::text[])",
         [row["owner"], *roles],
     ))
-    guests = await open_guests(conn, project_id)
-    guest_users = {g["user_id"] for g in guests if g["user_id"]}
-    shared = [
-        {"user_id": user_id, "email": emails.get(user_id), "role": role}
-        for user_id, role in roles.items() if user_id != row["owner"] and user_id not in guest_users
-    ]
+    shared = [{"user_id": user_id, "email": emails.get(user_id), "role": role}
+              for user_id, role in roles.items() if user_id != row["owner"]]
     shared.sort(key=lambda p: (p["email"] or "").lower())
-    return {"owner": {"user_id": row["owner"], "email": emails.get(row["owner"])}, "people": shared,
-            "guests": [{k: g[k] for k in ("id", "email", "role", "status", "expires_at")} for g in guests]}
+    given = await conn.fetch(
+        "SELECT id, email, given_by, given_at, expires_at FROM given_maps WHERE project_id = $1 AND ended_at IS NULL "
+        "AND (expires_at IS NULL OR expires_at > now()) ORDER BY email", project_id)
+    return {
+        "owner": {"user_id": row["owner"], "email": emails.get(row["owner"])},
+        "people": shared,
+        "given": [{"email": g["email"], "since": g["given_at"].isoformat()} for g in given if g["expires_at"] is None],
+        "invited": [{"id": g["id"], "email": g["email"], "given_by": g["given_by"], "until": g["expires_at"].isoformat()}
+                    for g in given if g["expires_at"] is not None],
+    }
 
 
-async def share(conn: asyncpg.Connection, project_id: str, owner_id: str, email: str, role: Role) -> dict[str, Any]:
-    """Gives a colleague of the owner `role` on the project (replacing any role they had); returns people().
-    NotOwner unless `owner_id` owns the project; NotShareable unless the email is one of their colleagues."""
-    await _require_owner(conn, project_id, owner_id)
-    wanted = email.strip().lower()
-    match: Optional[dict[str, str]] = next(
-        (c for c in await colleagues(conn, owner_id) if c["email"].lower() == wanted), None
-    )
-    if match is None:
-        raise NotShareable(email)
-    await conn.execute(
-        """
-        UPDATE user_mundiai_projects
-           SET editor_uuids = array_remove(coalesce(editor_uuids, '{}'), $2::uuid)
-                              || CASE WHEN $3 = 'editor' THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END,
-               viewer_uuids = array_remove(coalesce(viewer_uuids, '{}'), $2::uuid)
-                              || CASE WHEN $3 = 'viewer' THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END
-         WHERE id = $1
-        """,
-        project_id, match["user_id"], role,
-    )
-    await conn.execute(
-        "UPDATE project_guests SET ended_at = now(), ended_why = 'colleague' "
-        "WHERE project_id = $1 AND email = $2 AND ended_at IS NULL",
-        project_id, wanted,
-    )
-    return await people(conn, project_id)
+async def share(conn: asyncpg.Connection, project_id: str, giver_id: str, email: str, again: bool = False) -> Optional[int]:
+    """Gives the person with this address a map of their own from this project, or, when they are no colleague of the
+    giver, an invitation to one: its id, to be sent. None: they have their map.
+
+    Someone who has one already keeps it: `again` gives them another, from the map as it is now. Someone who works on this
+    very project (shared before 2026-12-23) goes on doing so. Run it on a connection without a user: it makes rows that
+    are somebody else's. NotOwner; NotShareable; map_copies.NothingToGive, NotReadyYet."""
+    address = email.strip().lower()
+    if not looks_like_email(address):
+        raise NotShareable(f"{email} is not an email address.")
+    async with conn.transaction():
+        # one at a time for a project: a button pressed twice gives one map
+        await conn.execute("SELECT 1 FROM user_mundiai_projects WHERE id = $1 FOR UPDATE", project_id)
+        owner = await _require_giver(conn, project_id, giver_id)
+        already = await conn.fetchval("SELECT internal_uuid FROM users WHERE lower(email) = $1 AND internal_uuid = ANY($2::text[])",
+                                      address, [giver_id, owner])
+        if already:
+            raise NotShareable("That is your own address." if already == giver_id else "This map is theirs already.")
+        had = await conn.fetchrow("SELECT user_id, copy_id FROM given_maps WHERE project_id = $1 AND email = $2 AND ended_at IS NULL",
+                                  project_id, address)
+        person = next((c["user_id"] for c in await colleagues(conn, giver_id) if c["email"].lower() == address),
+                      had["user_id"] if had else None)
+        if person is None:
+            await map_copies.what_goes(conn, project_id)  # an invitation to nothing is not sent
+            return await conn.fetchval(
+                "INSERT INTO given_maps (project_id, email, given_by, expires_at) VALUES ($1, $2, $3, $4) "
+                "ON CONFLICT (project_id, email) WHERE ended_at IS NULL DO UPDATE SET expires_at = EXCLUDED.expires_at RETURNING id",
+                project_id, address, giver_id, datetime.now(timezone.utc) + timedelta(days=INVITATION_DAYS))
+        if had is None or had["copy_id"] is None or again:
+            await conn.execute(
+                "INSERT INTO given_maps (project_id, email, given_by, user_id, accepted_at, copy_id) VALUES ($1, $2, $3, $4, now(), $5) "
+                "ON CONFLICT (project_id, email) WHERE ended_at IS NULL DO UPDATE SET user_id = EXCLUDED.user_id, "
+                "copy_id = EXCLUDED.copy_id, accepted_at = now(), given_at = now(), expires_at = NULL",
+                project_id, address, giver_id, person, await map_copies.make_own(conn, project_id, person))
+        return None
+
+
+async def note_invitation(conn: asyncpg.Connection, given_id: int, invitation_id: Optional[str]) -> None:
+    await conn.execute("UPDATE given_maps SET invitation_id = $2 WHERE id = $1", given_id, invitation_id)
+
+
+async def claim_invitations(conn: asyncpg.Connection, user_id: str, email: Optional[str], verified: bool) -> list[str]:
+    """Gives a person who signed in with a verified, invited address a map of their own from each project they were
+    invited to, as it is now (the invitation works only for that address); the ids of their new projects. An invitation
+    whose map cannot be given now (its owner deleted it, or a drone map on it is being prepared) waits for their next
+    sign-in. Run on a connection without a user."""
+    if not email or not verified:
+        return []
+    invited = await conn.fetch(
+        "SELECT id FROM given_maps WHERE email = $1 AND copy_id IS NULL AND ended_at IS NULL AND expires_at > now() "
+        "ORDER BY id", email.strip().lower())
+    got: list[str] = []
+    for invitation in invited:
+        try:
+            async with conn.transaction():
+                project_id = await conn.fetchval(  # locked: two sign-ins at once give one map
+                    "SELECT project_id FROM given_maps WHERE id = $1 AND copy_id IS NULL AND ended_at IS NULL FOR UPDATE",
+                    invitation["id"])
+                if project_id is None:
+                    continue
+                own = await map_copies.make_own(conn, project_id, user_id)
+                await conn.execute("UPDATE given_maps SET user_id = $2, accepted_at = now(), given_at = now(), copy_id = $3, "
+                                   "expires_at = NULL WHERE id = $1", invitation["id"], user_id, own)
+        except (LookupError, map_copies.NothingToGive, map_copies.NotReadyYet) as why:
+            logger.warning("Invitation %s could not be given yet: %s", invitation["id"], type(why).__name__)
+            continue
+        got.append(own)
+    return got
+
+
+def may_withdraw(invitation: dict[str, Any], owner_uuid: Any, user_id: str) -> bool:
+    """Whether a user may withdraw an invitation (one of people()): the project's owner, or who sent it."""
+    return owns(owner_uuid, user_id) or invitation["given_by"] == user_id
+
+
+async def withdraw(conn: asyncpg.Connection, project_id: str, user_id: str, given_id: int) -> Optional[str]:
+    """Withdraws an invitation that still waits; the sign-in provider's invitation to revoke (None if none).
+    LookupError when there is none (a map somebody has is theirs); NotOwner unless may_withdraw."""
+    listed = await people(conn, project_id)
+    invitation = next((i for i in listed["invited"] if i["id"] == given_id), None)
+    if invitation is None:
+        raise LookupError(given_id)
+    if not may_withdraw(invitation, listed["owner"]["user_id"], user_id):
+        raise NotOwner(project_id)
+    row = await conn.fetchrow(
+        "UPDATE given_maps SET ended_at = now(), ended_why = 'removed' "
+        "WHERE id = $1 AND copy_id IS NULL AND ended_at IS NULL RETURNING invitation_id", given_id)
+    if row is None:  # they signed in this very moment
+        raise LookupError(given_id)
+    return row["invitation_id"]
 
 
 async def unshare(conn: asyncpg.Connection, project_id: str, owner_id: str, user_id: str) -> dict[str, Any]:
-    """Takes the project away from someone it was shared with (the owner keeps it); returns people().
-    NotOwner unless `owner_id` owns the project."""
+    """Takes this very project away from someone it was shared with before 2026-12-23 (the owner keeps it); returns
+    people(). A map given to somebody is theirs and stays. NotOwner unless `owner_id` owns the project."""
     await _require_owner(conn, project_id, owner_id)
     await conn.execute(
         "UPDATE user_mundiai_projects SET editor_uuids = array_remove(coalesce(editor_uuids, '{}'), $2::uuid), "
@@ -160,114 +235,3 @@ async def unshare(conn: asyncpg.Connection, project_id: str, owner_id: str, user
         project_id, user_id,
     )
     return await people(conn, project_id)
-
-
-# --- Guests: one project, anyone by email, for a limited time -------------------------------------------------------
-
-_SET_ROLE = """
-UPDATE user_mundiai_projects
-   SET editor_uuids = array_remove(coalesce(editor_uuids, '{}'), $2::uuid)
-                      || CASE WHEN $3 = 'editor' THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END,
-       viewer_uuids = array_remove(coalesce(viewer_uuids, '{}'), $2::uuid)
-                      || CASE WHEN $3 = 'viewer' THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END
- WHERE id = $1
-"""
-_TAKE_OFF = ("UPDATE user_mundiai_projects SET editor_uuids = array_remove(coalesce(editor_uuids, '{}'), $2::uuid), "
-             "viewer_uuids = array_remove(coalesce(viewer_uuids, '{}'), $2::uuid) WHERE id = $1")
-
-
-async def open_guests(conn: asyncpg.Connection, project_id: str) -> list[dict[str, Any]]:
-    """The project's guests whose time has not run out: invited (not signed in yet) or active."""
-    rows = await conn.fetch(
-        "SELECT id, email, role, expires_at, user_id FROM project_guests "
-        "WHERE project_id = $1 AND ended_at IS NULL AND expires_at > now() ORDER BY email",
-        project_id,
-    )
-    return [{"id": r["id"], "email": r["email"], "role": r["role"], "user_id": r["user_id"],
-             "expires_at": r["expires_at"].isoformat(), "status": "active" if r["user_id"] else "invited"}
-            for r in rows]
-
-
-async def invite_guest(conn: asyncpg.Connection, project_id: str, owner_id: str, email: str, role: Role,
-                       days: int) -> dict[str, Any]:
-    """Invites `email` to this one project as `role` for `days` (or renews and changes an open invitation):
-    {"id", "email", "expires_at", "signed_in"}. A guest already signed in gets the new role at once.
-    NotOwner unless `owner_id` owns the project; NotGuest for a bad address, the owner's own or a colleague's;
-    ValueError for days outside GUEST_DAYS."""
-    await _require_owner(conn, project_id, owner_id)
-    if days not in GUEST_DAYS:
-        raise ValueError(f"days must be one of {', '.join(map(str, GUEST_DAYS))}")
-    address = email.strip().lower()
-    if not looks_like_email(address):
-        raise NotGuest(f"{email} is not an email address")
-    owner_email = await conn.fetchval("SELECT lower(email) FROM users WHERE internal_uuid = $1", owner_id)
-    if address == owner_email:
-        raise NotGuest("That is your own address")
-    if any(c["email"].lower() == address for c in await colleagues(conn, owner_id)):
-        raise NotGuest(f"{email} is in your organization: choose them from your colleagues instead")
-    expires = datetime.now(timezone.utc) + timedelta(days=days)
-    row = await conn.fetchrow(
-        """
-        INSERT INTO project_guests (project_id, email, role, invited_by, expires_at)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (project_id, email) WHERE ended_at IS NULL
-        DO UPDATE SET role = EXCLUDED.role, expires_at = EXCLUDED.expires_at, invited_by = EXCLUDED.invited_by
-        RETURNING id, user_id, expires_at
-        """,
-        project_id, address, role, owner_id, expires,
-    )
-    if row["user_id"]:
-        await conn.execute(_SET_ROLE, project_id, row["user_id"], role)
-    return {"id": row["id"], "email": address, "expires_at": row["expires_at"].isoformat(),
-            "signed_in": bool(row["user_id"])}
-
-
-async def note_invitation(conn: asyncpg.Connection, guest_id: int, invitation_id: Optional[str]) -> None:
-    await conn.execute("UPDATE project_guests SET invitation_id = $2 WHERE id = $1", guest_id, invitation_id)
-
-
-async def claim_guest_invitations(conn: asyncpg.Connection, user_id: str, email: Optional[str],
-                                  verified: bool) -> list[str]:
-    """Gives a person who signed in with a verified, invited address the projects they were invited to (the
-    invitation works only for that address); the project ids. Run on a connection without a user (it changes
-    projects the person cannot see yet)."""
-    if not email or not verified:
-        return []
-    rows = await conn.fetch(
-        "UPDATE project_guests SET user_id = $1, accepted_at = now() "
-        "WHERE email = $2 AND user_id IS NULL AND ended_at IS NULL AND expires_at > now() "
-        "RETURNING project_id, role",
-        user_id, email.strip().lower(),
-    )
-    for r in rows:
-        await conn.execute(_SET_ROLE, r["project_id"], user_id, r["role"])
-    return [r["project_id"] for r in rows]
-
-
-async def end_expired_guests(conn: asyncpg.Connection) -> int:
-    """Takes guests whose time ran out off their project; how many. Run every GUEST_SWEEP_SECONDS on a connection
-    without a user."""
-    rows = await conn.fetch(
-        "UPDATE project_guests SET ended_at = now(), ended_why = 'expired' "
-        "WHERE ended_at IS NULL AND expires_at <= now() RETURNING project_id, user_id",
-    )
-    for r in rows:
-        if r["user_id"]:
-            await conn.execute(_TAKE_OFF, r["project_id"], r["user_id"])
-    return len(rows)
-
-
-async def remove_guest(conn: asyncpg.Connection, project_id: str, owner_id: str, guest_id: int) -> Optional[str]:
-    """Ends a guest's access to the project now; the sign-in provider's invitation to revoke (None if none).
-    NotOwner unless `owner_id` owns the project; LookupError for no such open guest."""
-    await _require_owner(conn, project_id, owner_id)
-    row = await conn.fetchrow(
-        "UPDATE project_guests SET ended_at = now(), ended_why = 'removed' "
-        "WHERE id = $1 AND project_id = $2 AND ended_at IS NULL RETURNING user_id, invitation_id",
-        guest_id, project_id,
-    )
-    if row is None:
-        raise LookupError(guest_id)
-    if row["user_id"]:
-        await conn.execute(_TAKE_OFF, project_id, row["user_id"])
-    return row["invitation_id"]
