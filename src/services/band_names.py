@@ -18,7 +18,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from typing import Any, Optional
 
-from src.services import photo_bands
+from src.services import map_packing, photo_bands
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +89,7 @@ def rewrite(source: str, target: str, order: list[str], thermal_unit: Optional[s
             meta = ET.SubElement(root, "Metadata")
         ET.SubElement(meta, "MDI", {"key": SAID_BY_TAG}).text = "reader"
         tree.write(vrt)
-        subprocess.run(["gdal_translate", "-q", "-of", "COG", "-co", "BIGTIFF=YES", "-co", "BLOCKSIZE=512",
-                        "-co", "COMPRESS=DEFLATE", "-co", "OVERVIEWS=AUTO", "-co", "OVERVIEW_RESAMPLING=NEAREST",
-                        vrt, target], check=True, capture_output=True, timeout=3600)
+        subprocess.run(["gdal_translate", "-q", *map_packing.NEW_MAP, vrt, target], check=True, capture_output=True, timeout=3600)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         # the cause for the server's log, without the command: it can hold a link to the photo
         logger.error("band names: the photo could not be rewritten: %s",
