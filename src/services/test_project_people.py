@@ -136,8 +136,10 @@ async def test_who_is_taken_off_a_map_leaves_no_invitation_behind(team):
     assert await _sign_in(team, "outsider") == [] and len((await _listed(team))["invited"]) == 1
     await _works_on_the_same_project(team)
     async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        assert (await project_people.unshare(conn, project, ids["owner"], ids["colleague"]))["invited"] == []
-    assert await _sign_in(team, "outsider") == []
+        [waiting] = (await project_people.people(conn, project))["invited"]
+        await project_people.note_invitation(conn, waiting["id"], "inv_1")
+        assert await project_people.unshare(conn, project, ids["owner"], ids["colleague"]) == ["inv_1"]  # to revoke
+    assert await _sign_in(team, "outsider") == [] == (await _listed(team))["invited"]
     # one the owner sends again is the owner's, whoever sent it first
     await _works_on_the_same_project(team)
     await _share(team, email["outsider"], by="colleague")
@@ -163,8 +165,10 @@ async def test_the_owner_can_also_just_stop_sharing_the_same_map(team):
     ids, project = team["ids"], team["project"]
     await _works_on_the_same_project(team, "viewer")
     async with get_async_db_connection(user_id=ids["owner"]) as conn:
-        assert (await project_people.unshare(conn, project, ids["owner"], ids["colleague"]))["people"] == []
-        assert (await project_people.unshare(conn, project, ids["owner"], ids["owner"]))["owner"]["user_id"] == ids["owner"]
+        assert await project_people.unshare(conn, project, ids["owner"], ids["colleague"]) == []
+        assert (await project_people.people(conn, project))["people"] == []
+        await project_people.unshare(conn, project, ids["owner"], ids["owner"])
+        assert (await project_people.people(conn, project))["owner"]["user_id"] == ids["owner"]
     assert not await _visible_to(ids["colleague"], project) and await _visible_to(ids["owner"], project)
 
 

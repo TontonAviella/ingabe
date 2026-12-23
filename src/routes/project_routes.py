@@ -966,7 +966,9 @@ async def unshare_project(
     """Takes this very project away from someone it was shared with before 2026-12-23. Owner only."""
     _require_owner(project, session, "change who has")
     async with get_async_db_connection(user_id=session.get_user_id()) as conn:
-        listed = await project_people.unshare(conn, project.id, session.get_user_id(), str(user_id))
+        for sent in await project_people.unshare(conn, str(project.id), session.get_user_id(), str(user_id)):
+            await asyncio.to_thread(workos_auth.revoke_map_invitation, sent)
+        listed = await project_people.people(conn, str(project.id))
         capture_for_session("backend_project_unshared", session, {"project_id": project.id})
         return await _people_response(conn, project, session, listed)
 

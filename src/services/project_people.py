@@ -240,17 +240,18 @@ async def withdraw(conn: asyncpg.Connection, project_id: str, user_id: str, give
     return row["invitation_id"]
 
 
-async def unshare(conn: asyncpg.Connection, project_id: str, owner_id: str, user_id: str) -> dict[str, Any]:
+async def unshare(conn: asyncpg.Connection, project_id: str, owner_id: str, user_id: str) -> list[str]:
     """Takes this very project away from someone it was shared with before 2026-12-23 (the owner keeps it), and with it
-    the invitations they sent that still wait; returns people(). A map given to somebody is theirs and stays. NotOwner
-    unless `owner_id` owns the project."""
+    the invitations they sent that still wait; the sign-in provider's invitations to revoke. A map given to somebody is
+    theirs and stays. NotOwner unless `owner_id` owns the project."""
     await _require_owner(conn, project_id, owner_id)
-    await conn.execute(
+    ended = await conn.fetch(
         "UPDATE given_maps SET ended_at = now(), ended_why = 'removed' "
-        "WHERE project_id = $1 AND given_by = $2 AND copy_id IS NULL AND ended_at IS NULL", project_id, user_id)
+        "WHERE project_id = $1 AND given_by = $2 AND copy_id IS NULL AND ended_at IS NULL RETURNING invitation_id",
+        project_id, user_id)
     await conn.execute(
         "UPDATE user_mundiai_projects SET editor_uuids = array_remove(coalesce(editor_uuids, '{}'), $2::uuid), "
         "viewer_uuids = array_remove(coalesce(viewer_uuids, '{}'), $2::uuid) WHERE id = $1",
         project_id, user_id,
     )
-    return await people(conn, project_id)
+    return [e["invitation_id"] for e in ended if e["invitation_id"]]
