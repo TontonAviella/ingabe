@@ -317,8 +317,10 @@ async def internal_upload_layer(
     add_layer_to_map: bool,
     user_id: str,
     project_id: str,
+    analysis_kind: Optional[str] = None,
 ) -> InternalLayerUploadResponse:
-    """Internal function to upload a layer without auth checks.
+    """Internal function to upload a layer without auth checks. `analysis_kind`: what Sage drew, for a layer that is no
+    file of a person's (such a layer stays behind when the map is shared, src/services/map_copies.py).
 
     Uses the Strategy Pattern to dispatch to format-specific handlers.
     See ``src/upload/handlers/`` for handler implementations.
@@ -341,6 +343,8 @@ async def internal_upload_layer(
             file_ext = ".tif" if layer_type == LAYER_TYPE_RASTER else ".geojson"
 
         metadata_dict = {"original_filename": filename}
+        if analysis_kind:
+            metadata_dict["analysis_kind"] = analysis_kind
         layer_id = generate_id(prefix="L")
         s3_key = upload_key(user_id, project_id, layer_id, file_ext)
         s3_client = await get_async_s3_client()

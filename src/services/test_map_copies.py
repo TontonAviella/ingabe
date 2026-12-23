@@ -1,14 +1,18 @@
 """A map given to somebody is theirs: the drone maps, photos and files on this one map go along, the giver's chats, words
 and drawings do not, no file is stored twice, and what one of the two deletes never touches the other's."""
 
+import contextlib
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from src.database.pool import get_async_db_connection
 from src.services import map_copies, photo_inspections
 from src.services.test_farm_records import _FakeS3
+from src.tools import create_point
 
 RUN_TAG = uuid.uuid4().hex[:7]
 
@@ -18,11 +22,41 @@ def test_uploads_go_along_and_what_was_drawn_from_them_does_not():
     assert goes("raster", "originals/a.tif", {"cog_key": "cog/a"})  # a drone map
     assert goes("vector", "uploads/u/P/L.zip", {"source": "upload", "photo_inspection": {}})  # phone or drone photos
     assert goes("point_cloud", "uploads/u/P/L.laz", {})
-    assert goes("vector", None, {"source": "remote"})  # a file somebody linked
     assert not goes("vector", "layers/x.geojson", {"source": "sage_raster_h3_context", "analysis_kind": "raster_h3_context"})
     assert not goes("vector", "layers/x.geojson", {"source": "satellite_view", "analysis_kind": "ndvi"})
+    assert not goes("vector", "uploads/u/P/L.geojson", {"original_filename": "point.geojson", "analysis_kind": "point"})
     assert not goes("raster", None, {"remote_cog": True})  # a public picture Sage put on the map
+    assert not goes("vector", None, {"source": "remote"})  # read from the giver's own link, which can hold a password
     assert not goes("postgis", None, {})  # read through the giver's own connection
+
+
+@pytest.mark.anyio
+async def test_a_point_sage_puts_on_a_map_is_marked_as_drawn(farm, monkeypatch):
+    kept = {}
+
+    async def upload(**given):
+        kept.update(given)
+        return SimpleNamespace(id="Lpoint")
+
+    monkeypatch.setattr(create_point, "internal_upload_layer", upload)
+    who = SimpleNamespace(get_user_id=lambda: farm["who"]["giver"])
+    meta = SimpleNamespace(session=who, map_id=farm["at"]["map_new"], conversation_id=0)
+    args = create_point.CreatePointLayerArgs(longitude=30.0, latitude=-2.0, label="Well")
+    monkeypatch.setattr(create_point, "kue_ephemeral_action", lambda *_: contextlib.nullcontext())
+    assert (await create_point.create_point_layer(args, meta))["status"] == "success"
+    assert not map_copies.goes_along("vector", "uploads/u/P/Lpoint.geojson", {"analysis_kind": kept["analysis_kind"]})
+
+
+def test_a_map_waits_only_while_a_drone_map_on_it_is_really_being_made_ready():
+    now = datetime.now(timezone.utc)
+    ago = lambda **t: now - timedelta(**t)  # noqa: E731
+    waits = map_copies.still_prepared
+    assert waits("raster", {}, ago(minutes=1)) and not waits("raster", {}, ago(hours=1))  # nobody set to work on it
+    working = {"cog_status": "generating", "cog_status_updated_at": ago(hours=1).isoformat()}
+    assert waits("raster", working, ago(hours=2))
+    assert not waits("raster", {**working, "cog_status_updated_at": ago(hours=7).isoformat()}, ago(hours=8))  # it died
+    assert not waits("raster", {"cog_status": "failed"}, now) and not waits("raster", {"cog_key": "cog/a"}, now)
+    assert not waits("vector", {}, now)
 
 
 def test_the_copy_knows_its_file_but_nothing_of_the_givers_other_layers_or_running_work():

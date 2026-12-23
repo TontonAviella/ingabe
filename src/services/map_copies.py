@@ -4,11 +4,11 @@ The other person gets a project of their own, with a map that holds the same dro
 the two are separate: what one changes, asks or deletes never touches the other's. Until then an editor worked on the
 owner's own map, and changed it for both.
 
-What goes along is the map as it stands: each uploaded file and drone map, with its look, its day and its band names.
+What goes along is the map as it stands: each file somebody uploaded, with its look, its day and its band names.
 What stays with the giver is what they did with it: chats and notes, field names, outlines and corrections, counts they
 checked, farm records, and every layer Ingabe or Sage drew for them (`analysis_kind`). All of those are kept by project
-or by layer, and the copy has ids of its own. A layer read from a connected database stays too: opening it takes the
-giver's own connection.
+or by layer, and the copy has ids of its own. A layer read from a connected database or from a link stays too: opening it
+takes the giver's own connection or link, and either can hold a password.
 
 No file is stored twice. The new layers point at the files the first ones point at, and a file is deleted only once no
 layer points at it (`forget_files`), so either person can delete theirs in any order.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import asyncpg
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 # A job still running on the giver's layer. It writes its result there only.
 _RUNNING = ("bands_naming", "bands_naming_failed")
+_WORK_TAKES = timedelta(hours=6)  # making a drone map of 12 GB ready takes over an hour
+_WORK_STARTS = timedelta(minutes=10)  # from the upload until that work says it runs
 
 
 class NothingToGive(ValueError):
@@ -48,14 +51,18 @@ def _facts(metadata: Any) -> dict[str, Any]:
 
 
 def goes_along(layer_type: str, s3_key: Optional[str], facts: dict[str, Any]) -> bool:
-    """Whether a layer is part of the map itself: a file somebody uploaded or linked, not something drawn from it."""
-    if layer_type == "postgis" or "analysis_kind" in facts:
+    """Whether a layer is part of the map itself: a file somebody uploaded, not something drawn or read from elsewhere."""
+    return layer_type != "postgis" and bool(s3_key) and "analysis_kind" not in facts
+
+
+def still_prepared(layer_type: str, facts: dict[str, Any], added: datetime) -> bool:
+    """Whether a drone map is still being made ready to look at. Not for ever: one whose work died, or that nobody set to
+    work on, is shown from its original, for the giver and for a copy."""
+    if layer_type != "raster" or facts.get("cog_key") or facts.get("cog_status") == "failed":
         return False
-    return bool(s3_key) or facts.get("source") == "remote"
-
-
-def _still_prepared(layer_type: str, s3_key: Optional[str], facts: dict[str, Any]) -> bool:
-    return layer_type == "raster" and bool(s3_key) and not facts.get("cog_key") and facts.get("cog_status") != "failed"
+    working = facts.get("cog_status") == "generating"
+    since = datetime.fromisoformat(facts["cog_status_updated_at"]) if working and facts.get("cog_status_updated_at") else added
+    return datetime.now(timezone.utc) - since < (_WORK_TAKES if working else _WORK_STARTS)
 
 
 def facts_of_copy(layer_id: str, facts: dict[str, Any]) -> dict[str, Any]:
@@ -85,14 +92,14 @@ async def what_goes(conn: asyncpg.Connection, project_id: str) -> tuple[asyncpg.
     on_map = list(source["layers"] or [])
     # locked until the copy is there: whoever deletes a layer or moves its file then finds the copy too
     rows = {r["layer_id"]: r for r in await conn.fetch(
-        "SELECT layer_id, type, s3_key, metadata FROM map_layers WHERE layer_id = ANY($1::text[]) FOR SHARE", on_map)}
+        "SELECT layer_id, type, s3_key, metadata, created_on FROM map_layers WHERE layer_id = ANY($1::text[]) FOR SHARE", on_map)}
     given: dict[str, dict[str, Any]] = {}
     for layer_id in on_map:
         row = rows.get(layer_id)
         facts = _facts(row["metadata"]) if row is not None else {}
         if row is None or not goes_along(row["type"], row["s3_key"], facts):
             continue
-        if _still_prepared(row["type"], row["s3_key"], facts):
+        if still_prepared(row["type"], facts, row["created_on"]):
             raise NotReadyYet(layer_id)
         given[layer_id] = facts
     if not given:
@@ -126,9 +133,9 @@ async def make_own(conn: asyncpg.Connection, project_id: str, user_id: str) -> s
         await conn.execute(
             """
             INSERT INTO map_layers (layer_id, owner_uuid, name, s3_key, type, metadata, bounds, geometry_type,
-                                    feature_count, size_bytes, source_map_id, remote_url, created_on)
+                                    feature_count, size_bytes, source_map_id, created_on)
             SELECT $2, $3::uuid, name, s3_key, type, $4::jsonb, bounds, geometry_type,
-                   feature_count, size_bytes, $5, remote_url, created_on
+                   feature_count, size_bytes, $5, created_on
               FROM map_layers WHERE layer_id = $1
             """,
             layer_id, new_ids[layer_id], user_id, json.dumps(facts_of_copy(layer_id, facts)), own_map,

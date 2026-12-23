@@ -61,12 +61,13 @@ class WorkOSUserContext(UserContext):
     """User signed in with WorkOS (sealed session cookie, see src.services.workos_auth)."""
 
     def __init__(self, internal_uuid: str, workos_user_id: str, email: str | None = None,
-                 org_id: str | None = None, org_role: str | None = None):
+                 org_id: str | None = None, org_role: str | None = None, email_verified: bool = False):
         self._uuid = internal_uuid
         self._workos_user_id = workos_user_id
         self._email = email
         self._org_id = org_id
         self._org_role = org_role
+        self.email_verified = email_verified
 
     def get_user_id(self) -> str:
         return self._uuid
@@ -221,7 +222,8 @@ async def workos_context(ws_session) -> WorkOSUserContext:
     org_id = None
     if ws_session.organization_id:
         org_id = await resolve_workos_org(ws_session.organization_id, user_uuid, ws_session.role)
-    return WorkOSUserContext(user_uuid, ws_session.user_id, ws_session.email, org_id, ws_session.role)
+    return WorkOSUserContext(user_uuid, ws_session.user_id, ws_session.email, org_id, ws_session.role,
+                             ws_session.email_verified)
 
 
 def verify_session(session_required: bool = True):

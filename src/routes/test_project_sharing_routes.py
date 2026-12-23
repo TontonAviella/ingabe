@@ -19,8 +19,9 @@ from src.wsgi import app
 def signed_in_as(monkeypatch, team):  # noqa: F811
     monkeypatch.setattr(project_routes, "external_auth_enabled", lambda: True)
 
-    def sign_in(who: str):
-        context = WorkOSUserContext(team["ids"][who], f"user_{who}", team["email"][who], team["ids"]["org"], "member")
+    def sign_in(who: str, email_verified: bool = False):
+        context = WorkOSUserContext(team["ids"][who], f"user_{who}", team["email"][who], team["ids"]["org"], "member",
+                                    email_verified)
         app.dependency_overrides[verify_session_required] = lambda: context
 
     yield sign_in
@@ -84,6 +85,25 @@ async def test_somebody_outside_is_invited_and_the_invitation_withdrawn(client, 
     assert (await client.delete(f"/api/projects/{project}/invitations/{invited['id']}")).status_code == 404
     r = await client.put(f"/api/projects/{project}/people", json={"email": "not-an-email"})
     assert r.status_code == 400 and "not an email address" in r.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_somebody_signed_in_already_finds_the_map_on_home_once_their_address_is_verified(client, team, signed_in_as,  # noqa: F811
+                                                                                             monkeypatch):
+    monkeypatch.setattr(project_routes.workos_auth, "invite_to_map", lambda *_: None)  # no email: they have an account
+    signed_in_as("owner")
+    r = await client.put(f"/api/projects/{team['project']}/people", json={"email": team["email"]["outsider"]})
+    assert r.status_code == 200, r.text
+
+    async def on_home() -> int:
+        listed = await client.get("/api/projects/")
+        assert listed.status_code == 200, listed.text
+        return len(listed.json()["projects"])
+
+    signed_in_as("outsider")
+    assert await on_home() == 0
+    signed_in_as("outsider", email_verified=True)
+    assert await on_home() == 1 == await on_home()
 
 
 @pytest.mark.anyio

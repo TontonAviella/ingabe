@@ -127,6 +127,28 @@ async def test_who_works_on_the_owners_map_gives_it_too_but_only_the_owner_chang
 
 
 @pytest.mark.anyio
+async def test_who_is_taken_off_a_map_leaves_no_invitation_behind(team):
+    ids, email, project = team["ids"], team["email"], team["project"]
+    await _works_on_the_same_project(team)
+    await _share(team, email["outsider"], by="colleague")
+    async with get_async_db_connection() as conn:  # taken off some other way: the invitation is still there, and gives nothing
+        await conn.execute("UPDATE user_mundiai_projects SET editor_uuids = NULL WHERE id = $1", project)
+    assert await _sign_in(team, "outsider") == [] and len((await _listed(team))["invited"]) == 1
+    await _works_on_the_same_project(team)
+    async with get_async_db_connection(user_id=ids["owner"]) as conn:
+        assert (await project_people.unshare(conn, project, ids["owner"], ids["colleague"]))["invited"] == []
+    assert await _sign_in(team, "outsider") == []
+    # one the owner sends again is the owner's, whoever sent it first
+    await _works_on_the_same_project(team)
+    await _share(team, email["outsider"], by="colleague")
+    await _share(team, email["outsider"])
+    await _share(team, email["outsider"], by="colleague")
+    async with get_async_db_connection(user_id=ids["owner"]) as conn:
+        await project_people.unshare(conn, project, ids["owner"], ids["colleague"])
+    assert len(await _sign_in(team, "outsider")) == 1
+
+
+@pytest.mark.anyio
 async def test_who_works_on_the_same_map_can_have_their_own_too_and_loses_nothing(team):
     ids, email, project = team["ids"], team["email"], team["project"]
     await _works_on_the_same_project(team)

@@ -10,7 +10,7 @@ import { dayMonth } from '@/lib/dates';
 
 // "Share": who works on a map gives anyone a map of their own from it, by email. From then on the two maps are separate:
 // each person changes, asks on and deletes only theirs, for good (Roger, 2026-12-23: "once it is shared then it's your
-// own to deal with"). A colleague has it at once, anybody else when they sign in with that address. The server decides who
+// own to deal with"). A colleague has it at once, anybody else when they open Ingabe with that address. The server decides who
 // may share and what goes along (src/services/project_people.py, map_copies.py); this only shows its answer.
 
 interface Person {
@@ -47,7 +47,7 @@ function send(projectId: string, action: Change): Promise<Response> {
 function said(email: string, again: boolean, before: ProjectPeople | undefined, after: ProjectPeople): string {
   const theirs = (p: { email: string }) => p.email === email.toLowerCase();
   if (again) return `${email} has one more map, as this one is now.`;
-  if (after.invited?.some(theirs)) return `${email} is invited, and gets their own map when they sign in.`;
+  if (after.invited?.some(theirs)) return `${email} is invited, and gets their own map when they open Ingabe.`;
   if (before?.given?.some(theirs)) return `${email} has their own map already. “Give again” makes them one more.`;
   return `${email} has their own map now.`;
 }
@@ -181,7 +181,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
               </Row>
             ))}
             {(data.invited ?? []).map((i) => (
-              <Row key={`invited-${i.id}`} email={i.email} says={`Invited, not signed in yet · waits until ${day(i.until)}`}>
+              <Row key={`invited-${i.id}`} email={i.email} says={`Invited, not opened yet · waits until ${day(i.until)}`}>
                 {i.can_withdraw && (
                   <button
                     type="button"

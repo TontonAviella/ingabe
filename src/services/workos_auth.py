@@ -180,6 +180,7 @@ class WorkOSSession:
     role: Optional[str]
     permissions: list[str] = field(default_factory=list)
     refreshed_cookie: Optional[str] = None  # set when the cookie had to be refreshed
+    email_verified: bool = False  # WorkOS checked that the address is theirs
 
 
 def _from_response(resp: Any, refreshed_cookie: Optional[str] = None) -> WorkOSSession:
@@ -195,6 +196,7 @@ def _from_response(resp: Any, refreshed_cookie: Optional[str] = None) -> WorkOSS
         role=resp.role,
         permissions=list(resp.permissions or []),
         refreshed_cookie=refreshed_cookie,
+        email_verified=user.get("email_verified") is True,
     )
 
 

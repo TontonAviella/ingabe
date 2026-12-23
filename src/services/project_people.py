@@ -8,7 +8,7 @@ theirs. It is not taken back. Only that one project is given, never another of t
 
 Whoever works on a project may give it: a copy changes nothing on it. A colleague, someone who shares an organization with
 the giver (user_organizations), gets theirs at once. Anyone else is invited by email, and gets it when that very address
-signs in (verified); the invitation waits INVITATION_DAYS and can be withdrawn until then. The answer to an invitation is
+(verified) signs in or opens Home; the invitation waits INVITATION_DAYS and can be withdrawn until then. The answer to an invitation is
 the same whether or not the address has an account, so nobody can use sharing to learn whether an email address has one.
 
 Until 2026-12-23 sharing opened the owner's own project to the other person, as editor (their changes changed it for
@@ -26,6 +26,7 @@ from typing import Any, Optional
 
 import asyncpg
 
+from src.database.pool import async_conn
 from src.services import map_copies
 
 logger = logging.getLogger(__name__)
@@ -159,8 +160,9 @@ async def share(conn: asyncpg.Connection, project_id: str, giver_id: str, email:
             await map_copies.what_goes(conn, project_id)  # an invitation to nothing is not sent
             return await conn.fetchval(
                 "INSERT INTO given_maps (project_id, email, given_by, expires_at) VALUES ($1, $2, $3, $4) "
-                "ON CONFLICT (project_id, email) WHERE ended_at IS NULL DO UPDATE SET expires_at = EXCLUDED.expires_at RETURNING id",
-                project_id, address, giver_id, datetime.now(timezone.utc) + timedelta(days=INVITATION_DAYS))
+                "ON CONFLICT (project_id, email) WHERE ended_at IS NULL DO UPDATE SET expires_at = EXCLUDED.expires_at, "
+                "given_by = CASE WHEN given_maps.given_by = $5 THEN $5 ELSE EXCLUDED.given_by END RETURNING id",  # the owner's stays
+                project_id, address, giver_id, datetime.now(timezone.utc) + timedelta(days=INVITATION_DAYS), owner)
         if had is None or had["copy_id"] is None or again:
             await conn.execute(
                 "INSERT INTO given_maps (project_id, email, given_by, user_id, accepted_at, copy_id) VALUES ($1, $2, $3, $4, now(), $5) "
@@ -174,11 +176,23 @@ async def note_invitation(conn: asyncpg.Connection, given_id: int, invitation_id
     await conn.execute("UPDATE given_maps SET invitation_id = $2 WHERE id = $1", given_id, invitation_id)
 
 
+async def claim_waiting(user_id: str, email: Optional[str], verified: bool) -> None:
+    """claim_invitations for somebody who signs in or opens Home (someone who is signed in already gets no email, and
+    need not sign in again). Never in their way: what goes wrong is logged, and the invitation waits."""
+    if not email or not verified:
+        return
+    try:
+        async with async_conn("given_maps.claim") as conn:  # no user: it copies projects that are not theirs
+            await claim_invitations(conn, user_id, email, verified)
+    except Exception:  # noqa: BLE001 - signing in and Home still work; logged here
+        logger.warning("Claiming invitations to maps for %s failed", user_id, exc_info=True)
+
+
 async def claim_invitations(conn: asyncpg.Connection, user_id: str, email: Optional[str], verified: bool) -> list[str]:
-    """Gives a person who signed in with a verified, invited address a map of their own from each project they were
-    invited to, as it is now (the invitation works only for that address); the ids of their new projects. An invitation
-    whose map cannot be given now (its owner deleted it, or a drone map on it is being prepared) waits for their next
-    sign-in. Run on a connection without a user."""
+    """Gives a person with a verified, invited address a map of their own from each project they were invited to, as it is
+    now (the invitation works only for that address); the ids of their new projects. An invitation whose map cannot be
+    given now (its owner deleted it, a drone map on it is being prepared, or who sent it works on it no more) waits. Run
+    on a connection without a user."""
     if not email or not verified:
         return []
     invited = await conn.fetch(
@@ -188,15 +202,16 @@ async def claim_invitations(conn: asyncpg.Connection, user_id: str, email: Optio
     for invitation in invited:
         try:
             async with conn.transaction():
-                project_id = await conn.fetchval(  # locked: two sign-ins at once give one map
-                    "SELECT project_id FROM given_maps WHERE id = $1 AND copy_id IS NULL AND ended_at IS NULL FOR UPDATE",
-                    invitation["id"])
-                if project_id is None:
+                sent = await conn.fetchrow(  # locked: two sign-ins at once give one map
+                    "SELECT project_id, given_by FROM given_maps WHERE id = $1 AND copy_id IS NULL AND ended_at IS NULL "
+                    "FOR UPDATE", invitation["id"])
+                if sent is None:
                     continue
-                own = await map_copies.make_own(conn, project_id, user_id)
+                await _require_giver(conn, sent["project_id"], sent["given_by"])
+                own = await map_copies.make_own(conn, sent["project_id"], user_id)
                 await conn.execute("UPDATE given_maps SET user_id = $2, accepted_at = now(), given_at = now(), copy_id = $3, "
                                    "expires_at = NULL WHERE id = $1", invitation["id"], user_id, own)
-        except (LookupError, map_copies.NothingToGive, map_copies.NotReadyYet) as why:
+        except (LookupError, NotOwner, map_copies.NothingToGive, map_copies.NotReadyYet) as why:
             logger.warning("Invitation %s could not be given yet: %s", invitation["id"], type(why).__name__)
             continue
         got.append(own)
@@ -226,9 +241,13 @@ async def withdraw(conn: asyncpg.Connection, project_id: str, user_id: str, give
 
 
 async def unshare(conn: asyncpg.Connection, project_id: str, owner_id: str, user_id: str) -> dict[str, Any]:
-    """Takes this very project away from someone it was shared with before 2026-12-23 (the owner keeps it); returns
-    people(). A map given to somebody is theirs and stays. NotOwner unless `owner_id` owns the project."""
+    """Takes this very project away from someone it was shared with before 2026-12-23 (the owner keeps it), and with it
+    the invitations they sent that still wait; returns people(). A map given to somebody is theirs and stays. NotOwner
+    unless `owner_id` owns the project."""
     await _require_owner(conn, project_id, owner_id)
+    await conn.execute(
+        "UPDATE given_maps SET ended_at = now(), ended_why = 'removed' "
+        "WHERE project_id = $1 AND given_by = $2 AND copy_id IS NULL AND ended_at IS NULL", project_id, user_id)
     await conn.execute(
         "UPDATE user_mundiai_projects SET editor_uuids = array_remove(coalesce(editor_uuids, '{}'), $2::uuid), "
         "viewer_uuids = array_remove(coalesce(viewer_uuids, '{}'), $2::uuid) WHERE id = $1",

@@ -17,6 +17,7 @@ from fastapi import (
 from fastapi.responses import Response, HTMLResponse
 from pydantic import BaseModel
 from src.dependencies.session import (
+    WorkOSUserContext,
     external_auth_enabled,
     verify_session_required,
     UserContext,
@@ -157,6 +158,8 @@ async def list_user_projects(
     """
     started_at = time.monotonic()
     user_id = session.get_user_id()
+    if isinstance(session, WorkOSUserContext) and not deleted:
+        await project_people.claim_waiting(user_id, session.get_email(), session.email_verified)
 
     # Calculate offset for pagination
     offset = (page - 1) * limit

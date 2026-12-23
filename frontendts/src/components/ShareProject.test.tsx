@@ -98,7 +98,7 @@ describe('sharing a map', () => {
     ]);
   });
 
-  it('invites anybody else, and the invitation can be withdrawn until they sign in', async () => {
+  it('invites anybody else, and the invitation can be withdrawn until they open Ingabe', async () => {
     const sent = serve(MINE, (method) => ({
       invited: method === 'PUT' ? [{ id: 9, email: 'client@example.com', until: '2027-01-22T08:00:00Z', can_withdraw: true }] : [],
     }));
@@ -106,10 +106,10 @@ describe('sharing a map', () => {
     await findText('owner@example.rw');
     type('client@example.com');
     click(submit());
-    await findText(/Invited, not signed in yet · waits until 22 Jan/);
-    expect(vi.mocked(toast).mock.calls[0][0]).toBe('client@example.com is invited, and gets their own map when they sign in.');
+    await findText(/Invited, not opened yet · waits until 22 Jan/);
+    expect(vi.mocked(toast).mock.calls[0][0]).toBe('client@example.com is invited, and gets their own map when they open Ingabe.');
     click(await findButton('Withdraw the invitation of client@example.com'));
-    await vi.waitFor(() => expect(byText(/Invited, not signed in yet/)).toBeNull());
+    await vi.waitFor(() => expect(byText(/Invited, not opened yet/)).toBeNull());
     expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual(['PUT /api/projects/P1/people', 'DELETE /api/projects/P1/invitations/9']);
   });
 

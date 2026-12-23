@@ -105,6 +105,7 @@ async def create_point_layer(
             add_layer_to_map=False,
             user_id=user_id,
             project_id=project_id,
+            analysis_kind="point",
         )
 
     layer_id = layer_response.id
