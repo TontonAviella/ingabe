@@ -5,7 +5,7 @@ import { TroubleBox } from '@/components/Trouble';
 import { useMayEdit } from '@/lib/mayEdit';
 import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
 import { chosenBackground, keepBackground } from '../lib/background';
-import { StyleBridge } from '../lib/StyleBridge';
+import { changeStyle, StyleBridge } from '../lib/StyleBridge';
 
 function renderTree(tree: RenderElement | null): JSX.Element | null {
   if (!tree) return null;
@@ -658,7 +658,7 @@ export default function MapLibreMap({
       const currentProjection = map.getProjection();
 
       // 4. Apply with setStyle — MapLibre diffs and updates atomically
-      map.setStyle(mergedStyle);
+      changeStyle(map, mergedStyle);
 
       // Re-apply non-mercator projection
       if (currentProjection?.type && currentProjection.type !== 'mercator') {
@@ -1550,7 +1550,7 @@ export default function MapLibreMap({
       }
 
       // Update the style using setStyle
-      map.setStyle(style);
+      changeStyle(map, style);
       map.once('idle', () => {
         try {
           trackH3RenderVerification(map, project.id, mapId);

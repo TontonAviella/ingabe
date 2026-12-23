@@ -1,7 +1,7 @@
 import { cogProtocol } from '@geomatico/maplibre-cog-protocol';
 import maplibregl from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
-import { lazy, Suspense, useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { IndustryGate, YourIndustry } from '@/components/IndustryGate';
@@ -11,20 +11,21 @@ import { TroubleBox } from '@/components/Trouble';
 import { Toaster } from '@/components/ui/sonner';
 import { ProjectsProvider } from './contexts/ProjectsContext';
 import { useOffline } from './hooks/useOffline';
+import { lazyPage } from './lib/lazyPage';
 import './App.css';
 import { AccountMenu, OptionalAuth, OrgSwitcher, Provider, RequireAuth, useIsSignedOut } from '@mundi/ee';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Lazy-loaded route components — each gets its own chunk
-const MapsList = lazy(() => import('./components/MapsList'));
-const ProjectView = lazy(() => import('./components/ProjectView'));
-const OrganizationMembers = lazy(() => import('./pages/OrganizationMembers'));
-const Companies = lazy(() => import('./pages/Companies'));
-const NotFound = lazy(() => import('./pages/NotFound'));
-const RequestAccess = lazy(() => import('./pages/RequestAccess'));
-const SignIn = lazy(() => import('./pages/SignIn'));
-const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
-const TermsOfService = lazy(() => import('./pages/TermsOfService'));
+const MapsList = lazyPage(() => import('./components/MapsList'));
+const ProjectView = lazyPage(() => import('./components/ProjectView'));
+const OrganizationMembers = lazyPage(() => import('./pages/OrganizationMembers'));
+const Companies = lazyPage(() => import('./pages/Companies'));
+const NotFound = lazyPage(() => import('./pages/NotFound'));
+const RequestAccess = lazyPage(() => import('./pages/RequestAccess'));
+const SignIn = lazyPage(() => import('./pages/SignIn'));
+const PrivacyPolicy = lazyPage(() => import('./pages/PrivacyPolicy'));
+const TermsOfService = lazyPage(() => import('./pages/TermsOfService'));
 
 function RouteLoader() {
   return (

@@ -5,23 +5,11 @@ import { init } from '@mundi/ee';
 import App from './App';
 import { initAnalytics, trackError } from './lib/analytics';
 import { reportBrowserError, watchBrowserErrors } from './lib/browserErrors';
+import { watchMissingFiles } from './lib/lazyPage';
 
 // Errors in this browser go to the Ingabe Health page (see browserErrors.ts).
 watchBrowserErrors();
-
-// After a deploy, the old JS chunk filenames no longer exist on the server.
-// If a user has the tab open during a deploy, lazy imports will fail with
-// "Failed to fetch dynamically imported module". Auto-reload once to pick up
-// the new assets. The sessionStorage guard prevents an infinite reload loop.
-window.addEventListener('vite:preloadError', (e) => {
-  e.preventDefault();
-  if (!sessionStorage.getItem('chunk-reload')) {
-    sessionStorage.setItem('chunk-reload', '1');
-    window.location.reload();
-  }
-});
-// Clear the guard on successful page load so future deploys can retry
-sessionStorage.removeItem('chunk-reload');
+watchMissingFiles();
 
 try {
   initAnalytics();

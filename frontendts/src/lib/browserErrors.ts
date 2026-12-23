@@ -1,8 +1,8 @@
 // Errors in people's browsers, sent to the server (/api/client-error) so they show on the Ingabe Health page and
 // in Grafana: script errors, promise rejections nobody caught, a screen that crashed (the error boundary), and the
 // app failing to start. Each different message is sent once per page and at most 10 per page, so a loop cannot
-// flood the server. Noise the browser makes on its own (extensions, ResizeObserver, aborted requests, a deploy's
-// old chunks, which main.tsx already handles by reloading) is not sent.
+// flood the server. Noise the browser makes on its own (extensions, ResizeObserver, aborted requests, a release's
+// old files, for which lazyPage.ts loads the page again) is not sent, unless a screen crashed on it.
 
 export type BrowserErrorKind = 'js_error' | 'promise_error' | 'react_crash' | 'app_init_failed';
 
@@ -37,7 +37,7 @@ export function reportBrowserError(kind: BrowserErrorKind, error: unknown, sourc
     const message = (error instanceof Error ? error.message : typeof error === 'string' ? error : String(error ?? '')).slice(0, 500);
     // A cancelled request (a timeout, leaving the page) is not a fault; browsers word it differently, the name is the same.
     if ((error as { name?: string } | null)?.name === 'AbortError') return;
-    if (IGNORED.some((re) => re.test(message))) return;
+    if (kind !== 'react_crash' && IGNORED.some((re) => re.test(message))) return;
     if (/^(chrome|moz|safari)-extension:/.test(source)) return;
     const key = `${kind}|${message}`;
     if (sent.has(key) || sent.size >= MAX_PER_PAGE) return;

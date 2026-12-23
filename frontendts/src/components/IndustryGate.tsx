@@ -1,9 +1,10 @@
 import { apiFetch } from '@mundi/ee';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mountain } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import { lazyPage } from '@/lib/lazyPage';
 
 // Ingabe serves two industries (Power Grid was removed on 2026-10-27). The first time someone signs in, before
 // anything else, they pick theirs from two miniature worlds (the same dioramas as nozalabs.rw), so "farms" or
@@ -30,7 +31,7 @@ export interface IndustryState {
 export const INDUSTRY_KEY = ['user', 'industry'];
 const OPEN_INDUSTRY_PICKER = 'ingabe:choose-industry';
 
-const IndustryPicker = lazy(() => import('@/components/IndustryPicker'));
+const IndustryPicker = lazyPage(() => import('@/components/IndustryPicker'));
 
 /** The signed-in user's industry; null data when nobody is signed in. */
 export function useIndustry() {
