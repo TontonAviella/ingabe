@@ -1,4 +1,5 @@
 import os
+import functools
 import json
 from datetime import datetime, timezone
 from io import BytesIO
@@ -1468,6 +1469,7 @@ async def _background_generate_cog(
     # here; it could attach another partner's different photo (audit 2026-10-09, R1-6).
 
     tmp_dir = cleanup_dir or tempfile.mkdtemp()
+    keep_original = None  # set once the uploaded file was read
     try:
         await _set_layer_cog_status(
             layer_id,
@@ -1495,6 +1497,8 @@ async def _background_generate_cog(
 
         # Same bytes uploaded before (any name, any partner): share that optimised photo and all its analyses.
         content_sha = await asyncio.to_thread(stored_files.file_sha256, local_input)
+        keep_original = functools.partial(photo_content.keep_one_original, s3, bucket_name, s3_key, content_sha,
+                                          os.path.getsize(local_input))
         same = await photo_content.find(s3, bucket_name, content_sha, target_srs)
         if same:
             async with get_async_db_connection() as conn:
@@ -1666,6 +1670,8 @@ async def _background_generate_cog(
             logger.warning("Failed to persist COG failure state for %s", layer_id, exc_info=True)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        if keep_original:  # last: nobody waits for it, and the tiles above were made from the upload
+            await keep_original()
 
 
 @router.post(
