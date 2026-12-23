@@ -93,8 +93,11 @@ async def ingabe(client, monkeypatch):
     client.cookies.clear()
     async with get_async_db_connection() as conn:
         people = [r["internal_uuid"] for r in await conn.fetch("SELECT internal_uuid FROM users WHERE email = ANY($1::text[])", [OWNER, NEW])]
-        await conn.execute("DELETE FROM project_postgres_connections WHERE project_id IN (SELECT id FROM user_mundiai_projects "
-                           "WHERE owner_uuid::text = ANY($1::text[]))", people)
+        connected = [r["id"] for r in await conn.fetch(  # the first question links a map to the Rwanda data
+            "SELECT c.id FROM project_postgres_connections c JOIN user_mundiai_projects p ON p.id = c.project_id "
+            "WHERE p.owner_uuid::text = ANY($1::text[])", people)]
+        await conn.execute("DELETE FROM project_postgres_summary WHERE connection_id = ANY($1::text[])", connected)
+        await conn.execute("DELETE FROM project_postgres_connections WHERE id = ANY($1::text[])", connected)
         for table, column in (("chat_completion_messages", "sender_id"), ("conversations", "owner_uuid"), ("map_layers", "owner_uuid"),
                               ("user_mundiai_maps", "owner_uuid"), ("user_mundiai_projects", "owner_uuid")):
             await conn.execute(f"DELETE FROM {table} WHERE {column}::text = ANY($1::text[])", people)
