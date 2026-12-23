@@ -36,16 +36,16 @@ async def main(go: bool) -> int:
                     digest.update(piece)
                     size += len(piece)
         except Exception as exc:  # noqa: BLE001 - one missing file must not stop the others; it is counted
-            print(f"NOT READ  {key}: {type(exc).__name__}")
+            print(f"NOT READ  {key}: {type(exc).__name__}", flush=True)
             left += 1
             continue
         kept = photo_content.original_key(digest.hexdigest(), os.path.splitext(key)[1])
         if go:
             done = await photo_content.keep_one_original(s3, bucket, key, digest.hexdigest(), size)
             left += done != kept
-            print(f"{'STORED ONCE' if done == kept else 'LEFT AS IT WAS'}  {size / 1e9:.2f} GB, {row['layers']} layer(s): {key} -> {done}")
+            print(f"{'STORED ONCE' if done == kept else 'LEFT AS IT WAS'}  {size / 1e9:.2f} GB, {row['layers']} layer(s): {key} -> {done}", flush=True)
         else:
-            print(f"would move  {size / 1e9:.2f} GB, {row['layers']} layer(s): {key} -> {kept}")
+            print(f"would move  {size / 1e9:.2f} GB, {row['layers']} layer(s): {key} -> {kept}", flush=True)
     print(f"{len(rows)} originals, {left} left as they were" if go else f"{len(rows)} originals. Nothing changed: add --go to do it.")
     return 1 if left else 0
 
