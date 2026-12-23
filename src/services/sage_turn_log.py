@@ -54,6 +54,8 @@ RULES: dict[str, tuple[str, str]] = {
     "shortlist_bm25_fallback": ("Tool list by keywords only", "Choosing which tools to offer could not use "
                                 "meaning (embeddings), only keywords, so a needed tool may not have been offered."),
     "small_talk": ("Small talk", "A greeting or chat; no tools offered."),
+    "reply_cut": ("Reply cut short", "The AI model reached its length limit before it finished; the person was told."),
+    "no_reply": ("No answer", "The AI model ended without an answer, or declined to give one; the person was told."),
     "shortlist:": ("Tool list method", "How the tools offered to Sage were chosen (the part after the colon)."),
     "steps_truncated": ("Long turn", f"The turn had more than {MAX_STEPS} steps; only the first were recorded."),
 }

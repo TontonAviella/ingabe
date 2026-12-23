@@ -57,18 +57,21 @@ def _make_stream(content: str, tool_calls=None):
             chunks.append(SimpleNamespace(
                 choices=[SimpleNamespace(
                     delta=SimpleNamespace(content=None, tool_calls=[tc_delta]),
+                    finish_reason=None,
                 )],
             ))
     if content:
         chunks.append(SimpleNamespace(
             choices=[SimpleNamespace(
                 delta=SimpleNamespace(content=content, tool_calls=None),
+                finish_reason=None,
             )],
         ))
     # Final empty-delta chunk to flush, mirroring real OpenAI streams
     chunks.append(SimpleNamespace(
         choices=[SimpleNamespace(
             delta=SimpleNamespace(content=None, tool_calls=None),
+            finish_reason="tool_calls" if tool_calls else "stop",
         )],
     ))
     return MockStream(chunks)
