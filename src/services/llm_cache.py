@@ -36,6 +36,7 @@ _LONG_PROMPT_TOKENS = 100_000
 _PRICES_PER_MILLION: dict[str, tuple[tuple[float, float], Optional[tuple[float, float]]]] = {
     "claude-haiku-5-5": ((0.10, 0.50), (0.50, 2.50)),
     "claude-sonnet-5-5": ((2.0, 10.0), None),
+    "claude-sonnet-5-6": ((2.0, 10.0), None),
     "claude-opus-5-5": ((4.0, 20.0), None),
     "claude-opus-5-6": ((4.0, 20.0), None),
 }
