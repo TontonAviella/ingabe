@@ -9,7 +9,8 @@ Two savings, both measured on GPT-6 Luna through OpenRouter (2026-10-07):
 - The provider's prompt cache: a prompt whose start repeats an earlier one is served from OpenRouter's cache
   at about a tenth of the input price (3,232 cached tokens cost $0.000036 against $0.00041). Writing the
   cache costs 25% more than plain input, once. Callers put the fixed text first and the changing parts
-  (pictures, the question) last; `record` logs how much of each prompt came from the cache.
+  (pictures, the question) last; `record` logs how much of each prompt came from the cache. Claude does the same for
+  Sage, at a twentieth of the price (claude_chat.py); its OpenAI-compatible endpoint, which the rest use, does not.
 
 What a call cost comes from the provider when it says (OpenRouter's usage `cost`); Anthropic's OpenAI-compatible
 endpoint says nothing, so its calls are priced here from their tokens and the published per-model prices.
@@ -30,16 +31,18 @@ logger = logging.getLogger(__name__)
 
 _STORE_PREFIX = "llm_cache/v1"
 
-# USD per million tokens (input, output), from Anthropic's price list (2026-12). Haiku 5.5 charges more once a
-# prompt passes 100k tokens. Used only when the provider sends no cost of its own.
+# USD per million tokens (input, output), and what a token read from the prompt cache costs as a share of the input
+# price, from Anthropic's price list (2026-12). Haiku 5.5 charges more once a prompt passes 100k tokens. Used only when
+# the provider sends no cost of its own.
 _LONG_PROMPT_TOKENS = 100_000
-_PRICES_PER_MILLION: dict[str, tuple[tuple[float, float], Optional[tuple[float, float]]]] = {
-    "claude-haiku-5-5": ((0.10, 0.50), (0.50, 2.50)),
-    "claude-sonnet-5-5": ((2.0, 10.0), None),
-    "claude-sonnet-5-6": ((2.0, 10.0), None),
-    "claude-opus-5-5": ((4.0, 20.0), None),
-    "claude-opus-5-6": ((4.0, 20.0), None),
+_PRICES_PER_MILLION: dict[str, tuple[tuple[float, float], Optional[tuple[float, float]], float]] = {
+    "claude-haiku-5-5": ((0.10, 0.50), (0.50, 2.50), 0.1),
+    "claude-sonnet-5-5": ((2.0, 10.0), None, 0.05),
+    "claude-sonnet-5-6": ((2.0, 10.0), None, 0.05),
+    "claude-opus-5-5": ((4.0, 20.0), None, 0.05),
+    "claude-opus-5-6": ((4.0, 20.0), None, 0.05),
 }
+_CACHE_WRITE = 1.25  # what a token written to the prompt cache for five minutes costs, as a share of the input price
 
 
 @dataclass
@@ -69,15 +72,17 @@ def _field(obj: Any, name: str) -> Any:
     return value
 
 
-def price(model: Optional[str], prompt_tokens: int, output_tokens: int) -> Optional[float]:
+def price(model: Optional[str], prompt_tokens: int, output_tokens: int, cached: int = 0, written: int = 0) -> Optional[float]:
     """What a call cost in USD from its tokens and the model's published prices; None for a model with no known price.
+    `cached` and `written` are the parts of the prompt read from the provider's cache and written to it.
     A model id with a date suffix ("claude-haiku-5-5-20261001") is priced as its base model."""
     base = model_base(model, _PRICES_PER_MILLION)
     if base is None:
         return None
-    short, long = _PRICES_PER_MILLION[base]
+    short, long, cache_read = _PRICES_PER_MILLION[base]
     per_input, per_output = long if long is not None and prompt_tokens > _LONG_PROMPT_TOKENS else short
-    return (prompt_tokens * per_input + output_tokens * per_output) / 1_000_000
+    full_price_tokens = prompt_tokens - cached - written + cached * cache_read + written * _CACHE_WRITE
+    return (full_price_tokens * per_input + output_tokens * per_output) / 1_000_000
 
 
 def cost_known(endpoint: ChatEndpoint) -> bool:
@@ -93,9 +98,10 @@ def record(kind: str, usage: Any, model: Optional[str] = None) -> float:
     prompt = int(_field(usage, "prompt_tokens") or 0)
     details = _field(usage, "prompt_tokens_details")
     cached = int(_field(details, "cached_tokens") or 0)
+    written = int(_field(details, "cache_write_tokens") or 0)
     output = int(_field(usage, "completion_tokens") or 0)
     reported = _field(usage, "cost")
-    cost = float(reported) if reported is not None else price(model, prompt, output)
+    cost = float(reported) if reported is not None else price(model, prompt, output, cached, written)
     spend = _spent.setdefault(kind, Spend())
     spend.calls += 1
     spend.prompt_tokens += prompt
@@ -103,12 +109,12 @@ def record(kind: str, usage: Any, model: Optional[str] = None) -> float:
     spend.output_tokens += output
     if cost is None:
         spend.unpriced += 1
-        logger.info("llm %s: cost unknown (no price for %s), prompt %d tokens (%d from the provider's cache), output %d",
-                    kind, model, prompt, cached, output)
+        logger.info("llm %s: cost unknown (no price for %s), prompt %d tokens (%d from the provider's cache), output %d, "
+                    "%d written to the cache", kind, model, prompt, cached, output, written)
         return 0.0
     spend.cost_usd += cost
-    logger.info("llm %s: $%.5f, prompt %d tokens (%d from the provider's cache), output %d", kind, cost, prompt, cached,
-                output)
+    logger.info("llm %s: $%.5f, prompt %d tokens (%d from the provider's cache), output %d, %d written to the cache",
+                kind, cost, prompt, cached, output, written)
     return cost
 
 

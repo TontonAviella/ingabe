@@ -46,7 +46,7 @@ from src.services import background_jobs, llm_cache, part_outlines, stored_files
 logger = logging.getLogger(__name__)
 
 METHOD = "close-look/v1"  # changes when the questions do: answers of another method are not reused
-MODEL = "claude-opus-5-5"  # override with CLOSE_LOOK_MODEL (an empty setting is this default)
+MODEL = "claude-sonnet-5-6"  # Roger, 2026-12-23, after the test likely_cause tells of; override with CLOSE_LOOK_MODEL (an empty setting is this default)
 EFFORT = "medium"
 SEND_PX = 1568  # long side of every picture sent
 MAX_REGIONS = 4
@@ -677,9 +677,9 @@ NOT_SURE = "It is not sure what causes the signs it saw."
 def likely_cause(result: dict[str, Any]) -> Optional[str]:
     """What Claude thinks makes the plants look as they do, in its own sentence (it names what else it could be): the cause of
     the sign it is surest of, the first of them when several are alike. None when it was not at least fairly sure of any.
-    Measured 2026-12-22 on 130 expert-labelled phone photos of bean leaves it was not made on (docs/evidence/
-    ground_look_cause_2026_12_22/results.md): right on 64 of the 66 sick leaves where it named one, unsure on 21 of 87, and a
-    cause named on 2 of 43 healthy leaves. Other crops and diseases are not measured."""
+    Measured 2026-12-23 with Claude Sonnet 5.6 on 130 expert-labelled phone photos of bean leaves it was not made on (docs/
+    evidence/ground_look_sonnet_2026_12_23/results.md): right on 70 of the 72 sick leaves where it named one, unsure on 15 of
+    87, and a cause named on 1 of 43 healthy leaves. Other crops and diseases are not measured."""
     sure = [sign for sign in result["problems"] if sign["confidence"] != "low" and not _NO_CAUSE.search(sign["likely_cause"])]
     surest = next((sign for sign in sure if sign["confidence"] == "high"), sure[0] if sure else None)
     return _sentence(surest["likely_cause"]) if surest else None

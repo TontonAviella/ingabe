@@ -140,7 +140,7 @@ flight_yaw, make, model, orientation, position_error_m, placed_by, phone_placed`
   A drone still gets 404: its look is the field's. A drone still whose height and gimbal facts were stripped
   (re-saved, or sent through a messenger) is taken for a photo taken on the ground.
 - Only a person asking, for one photo, sends it: the photo goes to Claude (`CLOSE_LOOK_MODEL`, default
-  `claude-opus-5-5`), never from background work. The photo is read by `example_finder_pictures.stored_inspection_photo`
+  `claude-sonnet-5-6` since 2026-12-23), never from background work. The photo is read by `example_finder_pictures.stored_inspection_photo`
   (the layer's own prefix, at most 100 MB, its SHA-256 checked) and sent whole, at most 1,568 px on its long side. A
   kept look is not asked again. The day's cap (`CLOSE_LOOK_DAILY_USD`, $5) is shared with every close look: once it
   is spent the state is `spent` and nothing is sent. At most two ground looks run at once in one app process
@@ -156,9 +156,10 @@ flight_yaw, make, model, orientation, position_error_m, placed_by, phone_placed`
 - Shown (`close_look.ground_note`): the plants it names with their stage ("Looks like" with high confidence, "Maybe"
   with less, "Not known" for what it could not name), what it thinks is wrong with them, weeds, damage, and the signs it
   describes with where, for a person to check. "Sage thinks" is one sentence, the cause of the sign it is surest of
-  (`close_look.likely_cause`); with low confidence everywhere it says that it is not sure. Measured on 2026-12-22 on 130
-  expert-labelled phone photos of bean leaves: right on 64 of the 66 sick leaves where it named a cause, unsure on 21 of
-  87, and a cause on 2 of 43 healthy leaves (`docs/evidence/ground_look_cause_2026_12_22/results.md`); the first test, of
+  (`close_look.likely_cause`); with low confidence everywhere it says that it is not sure. Measured on 2026-12-23 on 130
+  expert-labelled phone photos of bean leaves: right on 70 of the 72 sick leaves where it named a cause, unsure on 15 of
+  87, and a cause on 1 of 43 healthy leaves (`docs/evidence/ground_look_sonnet_2026_12_23/results.md`). Claude Opus 5.5 did
+  about as well on the same photos (`docs/evidence/ground_look_cause_2026_12_22/results.md`); the first test, of
   2026-12-19, is in `docs/evidence/ground_look_beans_2026_12_19.md`. Its checks and doubts are kept, not shown. A change of
   the question, the model or the rule needs the test again, on photos it was not made on. Nothing it says
   changes a field's crop. An answer the model did not finish is never kept (`llm_cache.finished_json`).
