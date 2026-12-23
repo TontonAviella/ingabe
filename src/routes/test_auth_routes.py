@@ -226,3 +226,4 @@ async def test_logout_ends_the_workos_session_and_lands_on_the_app(client, worko
     assert r.status_code == 302 and r.headers["location"] == "/?signed_out=1"
     assert revoked == ["sess_9"]
     assert 'wos_session=""' in r.headers["set-cookie"] or "Max-Age=0" in r.headers["set-cookie"]
+    assert r.headers["clear-site-data"] == '"cache"'  # the maps' pictures do not stay on a shared computer

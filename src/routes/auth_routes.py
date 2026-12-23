@@ -160,6 +160,8 @@ async def auth_logout(request: Request):
             logger.warning("Revoking WorkOS session %s failed", ws_session.session_id, exc_info=True)
     response = RedirectResponse("/?signed_out=1", status_code=status.HTTP_302_FOUND)
     set_session_cookie(response, None, is_secure(request))
+    # The browser keeps pictures of maps and photos for days (layer_router.py): on a shared computer they go with the person.
+    response.headers["Clear-Site-Data"] = '"cache"'
     return response
 
 

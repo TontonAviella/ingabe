@@ -99,6 +99,19 @@ describe('fetching them while the map rests', () => {
     expect(asked.length).toBe(4);
   });
 
+  it('fetches one round at a time, however often the map is painted again', async () => {
+    rest();
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(260); // a round of some seconds is on its way
+      does.idle();
+    }
+    expect(new Set(asked).size).toBe(asked.length);
+    const underWay = asked.length;
+    does.remove(); // the page is left
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked.length).toBe(underWay);
+  });
+
   it('leaves alone a hidden map and pictures that the browser would not keep', async () => {
     rest({ visibility: 'none' });
     await vi.advanceTimersByTimeAsync(10_000);

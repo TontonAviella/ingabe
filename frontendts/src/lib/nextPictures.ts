@@ -81,10 +81,13 @@ export function fetchNextPictures(map: MLMap): void {
   };
 
   const fetchAll = async () => {
-    if (document.hidden || sparing()) return;
-    round = new AbortController();
-    const { signal } = round;
+    // The map also comes to rest after a repaint that moved nothing, while a round is still on its way: one at a time,
+    // or they add up and only the last can be stopped.
+    if (round || document.hidden || sparing()) return;
     const left = wanted();
+    const mine = new AbortController();
+    round = mine;
+    const { signal } = mine;
     const next = async () => {
       for (let address = left.shift(); address && !signal.aborted; address = left.shift()) {
         const reply = await fetch(address, { signal, priority: 'low' });
@@ -95,11 +98,13 @@ export function fetchNextPictures(map: MLMap): void {
     };
     // A picture that does not come is no error here: nobody waits for it, and the map asks for it itself when needed.
     await Promise.allSettled(Array.from({ length: AT_ONCE }, next));
+    if (round === mine) round = undefined;
   };
 
   const stop = () => {
     clearTimeout(resting);
     round?.abort();
+    round = undefined;
   };
   map.on('mousemove', (e) => {
     pointer = e.point;
