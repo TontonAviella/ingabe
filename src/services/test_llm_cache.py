@@ -86,9 +86,10 @@ def test_a_dated_or_routed_model_id_is_priced_as_its_base_model():
 
 def test_every_claude_model_we_can_choose_has_a_price():
     # A model with no price counts as $0, and a spending limit then never stops it (Opus 5.6, found 2026-12-22).
-    claude = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-6"]
+    claude = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6"]
     assert [m for m in claude if llm_cache.price(m, 1, 1) is None] == []
     assert llm_cache.price("claude-opus-5-6", 1_000_000, 0) == 4.0
+    assert llm_cache.price("claude-sonnet-5-6", 1_000_000, 1_000_000) == 12.0  # Sage since 2026-12-23
     assert llm_cache.price("claude-opus-5-6", 0, 1_000_000) == 20.0
 
 
