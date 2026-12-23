@@ -1,5 +1,7 @@
 import asyncio
 
+from botocore.exceptions import ClientError
+
 from src.services import photo_content, stored_files
 from src.services.test_farm_records import _FakeS3
 
@@ -84,3 +86,81 @@ def test_a_photo_and_its_analyses_go_with_its_last_layer():
         assert await photo_content.forget_if_unused(_Layers(using=0), s3, "b", {}) == []  # no photo: nothing to do
 
     asyncio.run(run())
+
+
+class _Store:
+    """Object storage with sizes and copies, and the layers that point into it, writing down each step."""
+
+    def __init__(self, objects: dict[str, bytes], layers: dict[str, str]):
+        self.objects, self.layers, self.steps, self.cut_copies = objects, layers, [], False
+
+    async def head_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        return {"ContentLength": len(self.objects[Key])}
+
+    async def copy(self, source, bucket, key):
+        self.steps.append("copy")
+        self.objects[key] = self.objects[source["Key"]][: 3 if self.cut_copies else None]
+
+    async def delete_object(self, Bucket, Key):
+        self.steps.append("delete")
+        del self.objects[Key]
+
+    async def execute(self, _sql, kept, uploaded):
+        self.steps.append("point")
+        self.layers.update({layer: kept for layer, key in self.layers.items() if key == uploaded})
+
+    def __call__(self, _span):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+
+PHOTO = b"orthophoto" * 100
+SHA = "f" * 64
+
+
+def _keep(store, monkeypatch, key, size=len(PHOTO), sha=SHA):
+    monkeypatch.setattr(photo_content, "async_conn", store)
+    return asyncio.run(photo_content.keep_one_original(store, "b", key, sha, size))
+
+
+def test_two_people_with_the_same_photo_share_one_original_that_names_neither(monkeypatch):
+    anna, ben = "uploads/anna/P1/L1.tif", "uploads/ben/P2/L2.TIF"
+    store = _Store({anna: PHOTO, ben: PHOTO}, {"L1": anna, "L1 copied": anna, "L2": ben})
+    kept = _keep(store, monkeypatch, anna)
+    assert store.steps == ["copy", "point", "delete"]  # the upload goes last, once nothing needs it
+    assert _keep(store, monkeypatch, ben) == kept == f"originals/{SHA}.tif"
+    assert store.objects == {kept: PHOTO}
+    assert set(store.layers.values()) == {kept}
+    assert _keep(store, monkeypatch, kept) == kept and store.objects == {kept: PHOTO}  # optimised again: nothing to do
+
+
+def test_another_photo_keeps_its_own_original(monkeypatch):
+    one, other = "uploads/anna/P1/L1.tif", "uploads/anna/P1/L2.tif"
+    store = _Store({one: PHOTO, other: PHOTO[:-1] + b"x"}, {"L1": one, "L2": other})
+    assert _keep(store, monkeypatch, one) != _keep(store, monkeypatch, other, sha="e" * 64)
+    assert len(store.objects) == 2
+
+
+def test_an_upload_that_is_not_the_file_that_was_read_stays(monkeypatch):
+    packed = "uploads/anna/P1/L1.gz"
+    store = _Store({packed: b"gz"}, {"L1": packed})
+    assert _keep(store, monkeypatch, packed) == packed
+    assert store.steps == [] and store.layers == {"L1": packed}
+
+
+def test_a_copy_cut_short_never_replaces_the_upload(monkeypatch):
+    upload = "uploads/anna/P1/L1.tif"
+    store = _Store({upload: PHOTO}, {"L1": upload})
+    store.cut_copies = True
+    assert _keep(store, monkeypatch, upload) == upload
+    assert store.objects[upload] == PHOTO and store.layers == {"L1": upload}
+    store.cut_copies = False  # the next upload of the photo puts the short copy right
+    kept = _keep(store, monkeypatch, upload)
+    assert store.objects == {kept: PHOTO}

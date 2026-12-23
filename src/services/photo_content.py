@@ -7,20 +7,30 @@ not in a table, so it works across partners: a layer only ever points at a photo
 
 Index entry: photo_content/v1/<sha256 of the uploaded file>-<target CRS>.json -> {"cog_key", "cog_srs"}.
 The optimised photo depends on the bytes and the target CRS, so both are in the key.
+
+The uploaded original is stored once too, under its own fingerprint: originals/<sha256><extension>, and every layer made
+from those bytes points at it (`keep_one_original`). That key names no person, project or layer: someone who uploads a
+file another partner has uploaded learns nothing of it. What a person says about their land (fields, names, corrections)
+is kept per layer, never per photo.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Any, Optional
 
+from botocore.exceptions import ClientError
+
+from src.database.pool import async_conn
 from src.services import drone_plots, field_flights
 
 logger = logging.getLogger(__name__)
 
 _INDEX_PREFIX = "photo_content/v1"
+_ORIGINALS = "originals"
 
 
 def index_key(sha256: str, target_srs: str) -> str:
@@ -51,6 +61,48 @@ async def remember(s3: Any, bucket: str, sha256: str, target_srs: str, cog_key: 
                             ContentType="application/json")
     except Exception:  # noqa: BLE001
         logger.warning("photo content index write failed for %s", sha256[:12], exc_info=True)
+
+
+def original_key(sha256: str, extension: str) -> str:
+    return f"{_ORIGINALS}/{sha256}{extension.lower()}"
+
+
+async def _stored_size(s3: Any, bucket: str, key: str) -> Optional[int]:
+    """How many bytes are stored under `key`; None when nothing is. Other trouble goes up."""
+    try:
+        return int((await s3.head_object(Bucket=bucket, Key=key))["ContentLength"])
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey"):
+            return None
+        raise
+
+
+async def keep_one_original(s3: Any, bucket: str, uploaded_key: str, sha256: str, size: int) -> str:
+    """Store this uploaded original once, whoever uploads it, and point every layer that uses the upload at it. Returns
+    the key that now holds it.
+
+    `sha256` and `size` are of the file that was read. Every step leaves the layers with a whole original: copy, check
+    the copy, point the layers at it, and only then delete the upload. Two people uploading the same file at once write
+    the same bytes to the same key. An upload that is not the file that was read (a gzipped one) stays as it is, and so
+    does one for which a step fails: that costs space, never a photo."""
+    kept = original_key(sha256, os.path.splitext(uploaded_key)[1])
+    if uploaded_key == kept:
+        return kept
+    try:
+        if await _stored_size(s3, bucket, uploaded_key) != size:
+            return uploaded_key
+        if await _stored_size(s3, bucket, kept) != size:
+            await s3.copy({"Bucket": bucket, "Key": uploaded_key}, bucket, kept)  # in parts when over 5 GB
+            if await _stored_size(s3, bucket, kept) != size:
+                raise OSError("the stored copy is not as long as the upload")
+        async with async_conn("photo_content.keep_one_original") as conn:  # no user: every partner's layers are seen
+            await conn.execute("UPDATE map_layers SET s3_key = $1 WHERE s3_key = $2", kept, uploaded_key)
+        await s3.delete_object(Bucket=bucket, Key=uploaded_key)
+    except Exception:  # noqa: BLE001 - the layer works with either key
+        logger.warning("the original of photo %s is stored more than once", sha256[:12], exc_info=True)
+        return uploaded_key
+    logger.info("the original of photo %s is stored once", sha256[:12])
+    return kept
 
 
 async def forget_if_unused(conn: Any, s3: Any, bucket: str, metadata: dict[str, Any]) -> list[str]:

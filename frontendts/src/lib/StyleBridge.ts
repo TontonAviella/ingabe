@@ -11,14 +11,16 @@ type ReplayFn = () => void;
 type CleanupFn = () => void;
 
 /**
- * Changes the map's style; the only way to do so in this app. The 3D hills come off first and TerrainOverlay puts them
- * back on 'style.load'. MapLibre (5.18) cannot take them off itself while it compares two styles: it then throws the
+ * Changes the map's style; the only way to do so in this app. The 3D hills come off first, off the map and out of the new
+ * style (one made from the map's own style names them), and TerrainOverlay puts them back on 'style.load'. MapLibre (5.18) cannot take them off itself while it compares two styles: it then throws the
  * whole map away and builds it anew, and until that is done it draws hills on a map that has no projection yet, which
  * fails ("shaderPreludeCode").
  */
 export function changeStyle(map: MLMap, style: StyleSpecification): void {
   if (map.getTerrain()) map.setTerrain(null);
-  map.setStyle(style);
+  const flat = { ...style };
+  delete flat.terrain;
+  map.setStyle(flat);
 }
 
 /**

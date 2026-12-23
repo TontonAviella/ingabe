@@ -1,4 +1,5 @@
 import os
+import functools
 import json
 from datetime import datetime, timezone
 from io import BytesIO
@@ -77,6 +78,7 @@ from src.services import (
     drone_first_look,
     industry,
     layer_service,
+    map_packing,
     photo_content,
     photo_context,
     photo_inspections,
@@ -1468,6 +1470,7 @@ async def _background_generate_cog(
     # here; it could attach another partner's different photo (audit 2026-10-09, R1-6).
 
     tmp_dir = cleanup_dir or tempfile.mkdtemp()
+    keep_original = None  # set once the uploaded file was read
     try:
         await _set_layer_cog_status(
             layer_id,
@@ -1495,6 +1498,8 @@ async def _background_generate_cog(
 
         # Same bytes uploaded before (any name, any partner): share that optimised photo and all its analyses.
         content_sha = await asyncio.to_thread(stored_files.file_sha256, local_input)
+        keep_original = functools.partial(photo_content.keep_one_original, s3, bucket_name, s3_key, content_sha,
+                                          os.path.getsize(local_input))
         same = await photo_content.find(s3, bucket_name, content_sha, target_srs)
         if same:
             async with get_async_db_connection() as conn:
@@ -1555,20 +1560,13 @@ async def _background_generate_cog(
         # Always use gdalwarp subprocess for COG generation.
         # The in-process Dask/rasterio path can segfault on multi-band rasters,
         # killing the uvicorn worker.  A subprocess crash is isolated.
-        # BIGTIFF=YES is required for outputs > 4 GB (drone orthos with overview
-        # pyramids routinely exceed Classic TIFF's 32-bit offset limit).
         gdalwarp_cmd = [
             "gdalwarp",
         ]
         if target_srs:
             gdalwarp_cmd.extend(["-t_srs", target_srs])
         gdalwarp_cmd.extend([
-            "-of", "COG",
-            "-co", "BIGTIFF=YES",
-            "-co", "BLOCKSIZE=512",
-            "-co", "COMPRESS=DEFLATE",
-            "-co", "OVERVIEWS=AUTO",
-            "-co", "OVERVIEW_RESAMPLING=NEAREST",
+            *map_packing.NEW_MAP,
             "-multi", "-wo", "NUM_THREADS=ALL_CPUS",
             local_input, local_cog,
         ])
@@ -1666,6 +1664,8 @@ async def _background_generate_cog(
             logger.warning("Failed to persist COG failure state for %s", layer_id, exc_info=True)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        if keep_original:  # last: nobody waits for it, and the tiles above were made from the upload
+            await keep_original()
 
 
 @router.post(
