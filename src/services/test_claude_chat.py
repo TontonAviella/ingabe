@@ -74,6 +74,25 @@ def test_nothing_the_model_was_told_is_lost():
     assert [t["input_schema"] for t in sent["tools"]] == [t["function"]["parameters"] for t in TOOLS]
 
 
+# Anthropic refused both as they are stored, over its OpenAI-compatible endpoint too (HTTP 400, 2026-12-23).
+@pytest.mark.anyio
+@pytest.mark.parametrize("cut_or_late", ["the call was cut from a long history", "the result came after the next question"])
+async def test_a_tool_result_out_of_its_place_does_not_stop_the_chat(claude, cut_or_late):
+    asked, (call, result) = _asked("Rain?"), _step("a", "get_forecast", "58 mm")
+    after = {"role": "user", "content": "And tomorrow?"}
+    history = [*asked[:2], result, after] if cut_or_late.startswith("the call") else [*asked, call, after, result]
+    api, client = claude(_text("Dry."))
+    await client.chat.completions.create(model=SONNET_5_6, max_tokens=4096, messages=history, tools=TOOLS)
+    assert api.sent[0]["messages"][-1]["content"][-1]["text"] == "And tomorrow?"
+    assert ("58 mm" in json.dumps(api.sent[0])) == (not cut_or_late.startswith("the call"))
+
+
+def test_a_question_in_parts_is_read():
+    parts = [{"type": "text", "text": "Rain?"}, {"type": "text", "text": " "}, {"type": "text", "text": "In Musanze."}]
+    sent = claude_request([*_asked("x")[:2], {"role": "user", "content": parts}], None)
+    assert [b["text"] for b in sent["messages"][0]["content"]] == ["Rain?", "In Musanze."]
+
+
 @pytest.mark.anyio
 async def test_the_next_step_of_an_answer_reads_all_of_the_one_before(claude):
     api, client = claude(_text("One moment."), _text("58 mm."))

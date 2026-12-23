@@ -95,8 +95,6 @@ class ClaudeApi:
 
     def _wrong(self, body: dict[str, Any]) -> Optional[str]:
         blocks = [b for m in body["messages"] for b in m["content"]]
-        if body["messages"][0]["role"] != "user":
-            return "messages: first message must use the \"user\" role"
         if any(b["type"] == "text" and not b["text"].strip() for b in blocks):
             return "messages: text content blocks must contain non-whitespace text"
         if body["model"] in _NO_FORCED_TOOL_CALL and body.get("tool_choice", {}).get("type") in ("any", "tool"):
@@ -105,6 +103,10 @@ class ClaudeApi:
             calls = {b["id"] for b in asked["content"] if b["type"] == "tool_use"}
             if calls - {b["tool_use_id"] for b in given["content"] if b["type"] == "tool_result"}:
                 return "messages: `tool_use` ids were found without `tool_result` blocks immediately after"
+        for before, given in zip([{"content": []}, *body["messages"]], body["messages"]):
+            calls = {b["id"] for b in before["content"] if b["type"] == "tool_use"}
+            if {b["tool_use_id"] for b in given["content"] if b["type"] == "tool_result"} - calls:
+                return "messages: unexpected `tool_use_id` found in `tool_result` blocks"
         if sum("cache_control" in b for b in [*body.get("tools", []), *body["system"], *blocks]) > 4:
             return "A maximum of 4 blocks with cache_control may be provided."
         return None

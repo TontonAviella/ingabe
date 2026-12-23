@@ -38,32 +38,40 @@ def with_prompt_cache(client: AsyncOpenAI) -> Union[AsyncOpenAI, ClaudeChat]:
     return ClaudeChat(client) if urlsplit(str(client.base_url)).hostname == "api.anthropic.com" else client
 
 
+def _text_blocks(content: Any) -> list[dict[str, Any]]:
+    """What a person or Sage wrote, a string or a list of text parts; Claude refuses an empty text."""
+    texts = [content or ""] if not isinstance(content, list) else [part["text"] for part in content]
+    return [{"type": "text", "text": text} for text in texts if text.strip()]
+
+
 def claude_request(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]],
                    tool_choice: Any = None) -> dict[str, Any]:
     """An OpenAI-shaped request as Anthropic's. All system messages go before the conversation, as its OpenAI-compatible
-    endpoint does."""
+    endpoint does. Each tool result goes right after its call, or Claude refuses the chat, now and at every later question:
+    a result can be stored after the person's next question, and the call of an old one can be cut from a long history,
+    which leaves nothing the result would answer."""
     shared, rules, own = str(messages[0]["content"]).partition(RULES_START)
     rest = [rules + own, *(m["content"] for m in messages[1:] if m["role"] == "system")]
     system = [{"type": "text", "text": shared, **_KEEP}]
     if after := "\n".join(text for text in rest if text.strip()):
         system.append({"type": "text", "text": after})
 
+    results = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
     talk: list[dict[str, Any]] = []
+
+    def say(role: str, blocks: list[dict[str, Any]]) -> None:
+        if blocks and talk and talk[-1]["role"] == role:
+            talk[-1]["content"].extend(blocks)
+        elif blocks:
+            talk.append({"role": role, "content": blocks})
+
     for m in messages[1:]:
-        if m["role"] == "system":
-            continue
-        role = "assistant" if m["role"] == "assistant" else "user"
-        if not talk or talk[-1]["role"] != role:
-            talk.append({"role": role, "content": []})
-        blocks = talk[-1]["content"]
-        if m["role"] == "tool":
-            blocks.append({"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]})
-        elif (m.get("content") or "").strip():  # Claude refuses an empty text
-            blocks.append({"type": "text", "text": m["content"]})
-        for call in m.get("tool_calls") or []:
-            blocks.append({"type": "tool_use", "id": call["id"], "name": call["function"]["name"],
-                           "input": json.loads(call["function"]["arguments"] or "{}")})
-    talk = [turn for turn in talk if turn["content"]]
+        if m["role"] in ("user", "assistant"):
+            say(m["role"], _text_blocks(m.get("content")))
+            calls = m.get("tool_calls") or []
+            say("assistant", [{"type": "tool_use", "id": call["id"], "name": call["function"]["name"],
+                               "input": json.loads(call["function"]["arguments"] or "{}")} for call in calls])
+            say("user", [{"type": "tool_result", "tool_use_id": call["id"], "content": results[call["id"]]} for call in calls])
     if talk:
         talk[-1]["content"][-1] |= _KEEP
 
