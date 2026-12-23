@@ -16,8 +16,8 @@ Name the one layer of the file you are editing before you edit it.
 |---|---|---|
 | Domain | `src/services/<domain>.py` (and subpackages) | other domain modules, `src/database`, stdlib, third-party compute libs |
 | Persistence | `src/database/models.py`, `alembic/` | SQLAlchemy only |
-| Orchestration | `src/pipelines/` (Dagster), `src/cron/` | domain |
-| Adapters / routing | `src/routes/`, `src/tools/` (Sage tool handlers), `src/dependencies/`, `src/senders/`, `src/wsgi.py` | domain, persistence |
+| Orchestration | `src/pipelines/` (Dagster) | domain |
+| Adapters / routing | `src/routes/`, `src/tools/` (Sage tool handlers), `src/dependencies/`, `src/wsgi.py` | domain, persistence |
 | Presentation | `frontendts/`, `src/renderer/` | API responses only |
 
 ## Design principles
