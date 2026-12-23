@@ -315,6 +315,36 @@ async def test_timeline_crud(conn, brain):
     assert dates == sorted(dates, reverse=True)
 
 
+@pytest.mark.postgres
+async def test_a_note_goes_only_on_a_page_that_its_writer_alone_reads(conn, brain):
+    """Until 2026-12-23 a note about a place with a page others read too went on that page, for all of them to see."""
+    reader, title = str(uuid.uuid4()), f"Rulindo coop {RUN_TAG}"
+    pages = {"public": f"coop-public-{RUN_TAG}", "shared": f"coop-shared-{RUN_TAG}"}
+    page = PageInput(type="cooperative", title=title, compiled_truth="A cooperative.")
+    await brain.put_page(conn, pages["public"], page, owner_uuid=TEST_OWNER, access_scope="public")
+    made = set()
+    for slug in (None, pages["public"]):  # found by its title, or named by Sage
+        made.add(await brain.note_page(conn, title if slug is None else "", TEST_OWNER, slug=slug))
+    [(own, _)] = {(s, None) for s, _ in made}  # one page for both notes
+    try:
+        assert own not in pages.values() and {how for _, how in made} == {"made", "found"}
+        scope = await conn.fetchrow("SELECT access_scope, owner_uuid::text AS owner, viewer_uuids, editor_uuids "
+                                    "FROM brain_pages WHERE slug = $1", own)
+        assert (scope["access_scope"], scope["owner"]) == ("private", TEST_OWNER)
+        assert not scope["viewer_uuids"] and not scope["editor_uuids"]
+        # a page of one's own that somebody else may read is not private either
+        await brain.put_page(conn, pages["shared"], PageInput(type="field", title=f"Plot {RUN_TAG}", compiled_truth="A plot."),
+                             owner_uuid=TEST_OWNER, viewer_uuids=[reader])
+        other, how = await brain.note_page(conn, "", TEST_OWNER, slug=pages["shared"])
+        assert how == "made" and other != pages["shared"]
+        await conn.execute("DELETE FROM brain_pages WHERE slug = $1", other)
+        # and one's own private page is used as it is
+        assert await brain.note_page(conn, "", TEST_OWNER, slug=SLUG_FIELD) == (SLUG_FIELD, "found")
+        assert await brain.note_page(conn, "Gasabo Test Field", TEST_OWNER) == (SLUG_FIELD, "found")
+    finally:
+        await conn.execute("DELETE FROM brain_pages WHERE slug = $1", own)
+
+
 # ---------------------------------------------------------------------------
 # 7. Tags
 # ---------------------------------------------------------------------------

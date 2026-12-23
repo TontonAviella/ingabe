@@ -2,7 +2,7 @@
 
 A new map is packed quickly, because someone waits for it: each pixel is stored as its difference from its neighbour
 (PREDICTOR). A piece of a real drone map took 70% of the space it took without, in the same time. A stored colour map can
-be packed again into lossless WebP, which took 40% but seven times as long: `scripts/repack_maps.py`, when nobody waits.
+be packed again into lossless WebP, which took 40% but seven times as long: at night, when nobody waits (map_repacking.py).
 Under fully see-through pixels WebP may keep another colour; the see-through layer itself stays the same, and that is what
 every reader of a map goes by.
 """
@@ -32,11 +32,14 @@ def can_be_smaller(path: str) -> bool:
 
 def pack_smallest(source: str, target: str) -> None:
     """Write `source` again as lossless WebP. Raises when that fails or the picture is not the same."""
+    import rasterio
     import rasterio.shutil
 
-    rasterio.shutil.copy(source, target, driver="COG", **_SMALLEST)
-    if not same_picture(source, target):
-        raise RuntimeError("the packed map is not the same picture")
+    # GDAL keeps 5% of the machine's memory by itself: packing took 4.7 GB on the live server, more than a night job may.
+    with rasterio.Env(GDAL_CACHEMAX=128):  # MB
+        rasterio.shutil.copy(source, target, driver="COG", **_SMALLEST)
+        if not same_picture(source, target):
+            raise RuntimeError("the packed map is not the same picture")
 
 
 def same_picture(one: str, other: str) -> bool:

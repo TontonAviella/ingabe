@@ -75,10 +75,13 @@ from src.services.posthog_analytics import (
 )
 from src.services.raster_zoom import default_raster_maxzoom, raster_source_minzoom
 from src.services import (
+    allowances,
     drone_first_look,
     industry,
     layer_service,
+    map_copies,
     map_packing,
+    raster_engine,
     photo_content,
     photo_context,
     photo_inspections,
@@ -800,6 +803,7 @@ async def upload_layer(
         import time
         start_time = time.time()
         logger.info(f"Upload started: file={file.filename}, user={session.get_user_id()}")
+        await _must_fit(session, file.size or 0)
 
         layer_result = await internal_upload_layer(
             map_id=forked_map.id,
@@ -887,6 +891,7 @@ async def presign_layer_upload(
     proxy timeout. After the browser finishes uploading, call
     ``POST /{map_id}/upload-complete`` to finalise processing.
     """
+    await _must_fit(session, 0)  # its size is not known before it is there: upload-complete looks again
     user_id = session.get_user_id()
     file_ext = os.path.splitext(filename)[1].lower() or ".bin"
     layer_id = generate_id(prefix="L")
@@ -997,6 +1002,20 @@ async def _r2_delete_object(s3_key: str):
         )
 
 
+async def _must_fit(session: UserContext, size: int, *, s3_key: Optional[str] = None) -> None:
+    """413 when a file of `size` bytes does not fit in what this person may upload. A file that is there already
+    (`s3_key`) is deleted then: no map would ever show it."""
+    try:
+        await allowances.check_upload(session.get_user_id(), size, s3_key=s3_key)
+    except allowances.Used as e:
+        if s3_key:
+            async with async_conn("upload.refused") as conn:
+                kept = await stored_files.layers_using(conn, s3_key)
+            if not kept:
+                await (await get_async_s3_client()).delete_object(Bucket=get_bucket_name(), Key=s3_key)
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e)) from e
+
+
 def _own_upload(s3_key: str, session: UserContext, *, project_id: Optional[str] = None,
                 layer_id: Optional[str] = None) -> None:
     """403 unless `s3_key` is the caller's own upload (of this project and layer when given)."""
@@ -1022,6 +1041,7 @@ async def init_multipart_upload(
     import time
 
     started_at = time.monotonic()
+    await _must_fit(session, file_size)
     user_id = session.get_user_id()
     file_ext = os.path.splitext(filename)[1].lower() or ".bin"
     layer_id = generate_id(prefix="L")
@@ -1366,7 +1386,7 @@ async def _prewarm_raster_tiles_after_cog(
     if not bounds or len(bounds) != 4:
         return
 
-    engine_url = os.environ.get("RASTER_TILE_ENGINE_URL", "").strip().rstrip("/")
+    engine_url = raster_engine.url()
     if not engine_url:
         return
 
@@ -1841,6 +1861,7 @@ async def _finish_upload(
             "head_object", f"layer {body.layer_id}",
         )
         file_size = int(head.get("ContentLength") or 0)
+        await _must_fit(session, file_size, s3_key=body.s3_key)
         upload_etag = str(head.get("ETag") or "").strip('"')
         capture_for_session(
             "backend_upload_processing_started",
@@ -1895,6 +1916,7 @@ async def _finish_upload(
                 shutil.copyfileobj(src, dst, length=8 * 1024 * 1024)
             os.remove(download_path)
             file_size = os.path.getsize(tmp_path)
+            await _must_fit(session, file_size, s3_key=body.s3_key)  # it is kept unpacked
         elif not (remote_raster_metadata and not landed_in_r2):
             tmp_path = download_path
             file_size = os.path.getsize(tmp_path)
@@ -2491,8 +2513,7 @@ async def remove_layer_from_map(
             detail="Layer not found or not associated with this map",
         )
 
-    photo_to_check = None
-    inspection_prefix = None
+    forgotten: Optional[dict] = None  # what a layer deleted for good says of its files
     async with get_async_db_connection() as conn:
         async with conn.transaction():
             # Get layer name and metadata for response and S3 cleanup
@@ -2543,25 +2564,9 @@ async def remove_layer_from_map(
                     layer_id,
                 )
                 logger.info("Deleted orphaned map_layers row for layer %s", layer_id)
-                # Files go with the row: earlier versions of this map still show the layer while the row exists.
-                # The optimised photo (cog_key) is shared by copies and identical uploads: it goes only once no
-                # layer uses it, checked after this transaction commits (photo_content.forget_if_unused).
-                photo_to_check = layer_metadata if isinstance(layer_metadata, dict) else None
-                # A photo inspection's original photos go with the row too (photo_inspections.forget_if_unused).
-                inspection_prefix = photo_inspections.stored_prefix(layer_metadata, layer_id)
-                s3_keys_to_delete = [
-                    layer_metadata[key_name]
-                    for key_name in ("pmtiles_key", "s3_key")
-                    if isinstance(layer_metadata, dict) and layer_metadata.get(key_name)
-                ]
-                try:
-                    s3 = await get_async_s3_client()
-                    bucket = get_bucket_name()
-                    for s3_key in s3_keys_to_delete:
-                        await s3.delete_object(Bucket=bucket, Key=s3_key)
-                        logger.info("Cleaned up S3 object: %s", s3_key)
-                except Exception as e:
-                    logger.warning("Failed to clean up S3 objects for layer %s: %s", layer_id, e)
+                # Its files go with the row, once that is certain (map_copies.forget_files): earlier versions of this
+                # map still show the layer while the row exists, and a map given to somebody points at the same files.
+                forgotten = layer_metadata if isinstance(layer_metadata, dict) else None
 
             # Remove the layer from the child map's layers array
             updated_layers = [lid for lid in forked_map.layers if lid != layer_id]
@@ -2575,18 +2580,8 @@ async def remove_layer_from_map(
                 updated_layers,
                 forked_map.id,
             )
-        if photo_to_check:
-            try:
-                await photo_content.forget_if_unused(conn, await get_async_s3_client(), get_bucket_name(),
-                                                     photo_to_check)
-            except Exception:  # noqa: BLE001 - the layer is removed; a leftover photo is only storage
-                logger.warning("Unused optimised photo cleanup failed for layer %s", layer_id, exc_info=True)
-        if inspection_prefix:
-            try:
-                await photo_inspections.forget_if_unused(conn, await get_async_s3_client(), get_bucket_name(),
-                                                         inspection_prefix, layer_id)
-            except Exception:  # noqa: BLE001 - the layer is removed; leftover photos are only storage
-                logger.warning("Photo inspection cleanup failed for layer %s", layer_id, exc_info=True)
+        if forgotten:
+            await map_copies.forget_files(conn, layer_id, forgotten)
 
     return LayerRemovalResponse(
         dag_child_map_id=forked_map.id,

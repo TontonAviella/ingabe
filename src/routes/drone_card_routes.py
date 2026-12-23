@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from src.database.models import LAYER_TYPE_RASTER, MapLayer
 from src.dependencies.dag import edit_layer, get_layer
 from src.dependencies.redis_client import get_async_redis
+from src.dependencies.sage_allowed import question_left, sage_on
 from src.dependencies.session import UserContext, verify_session_required
 from src.routes.field_tap_routes import HandLine
 from src.services import (
@@ -236,7 +237,8 @@ class AskedQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=asked_questions.QUESTION_CHARS)
 
 
-@router.post("/layer/{layer_id}/asked", status_code=202, operation_id="record_drone_photo_question")
+@router.post("/layer/{layer_id}/asked", status_code=202, operation_id="record_drone_photo_question",
+             dependencies=[Depends(question_left)])  # a model reads it
 async def record_drone_photo_question(
     body: AskedQuestion,
     background: BackgroundTasks,
@@ -297,7 +299,7 @@ async def _project_of(layer: MapLayer, user_id: str) -> Optional[str]:
         return await photo_context.project_of(conn, layer.layer_id)
 
 
-@router.post("/layer/{layer_id}/close-look", operation_id="start_field_close_look")
+@router.post("/layer/{layer_id}/close-look", operation_id="start_field_close_look", dependencies=[Depends(sage_on)])
 async def start_field_close_look(layer: MapLayer = Depends(edit_layer),
                                  session: UserContext = Depends(verify_session_required)) -> dict[str, str]:
     """A person asks for the close look at a drone photo (taken once: a kept look is not asked again). Returns how it
@@ -356,7 +358,8 @@ async def get_ground_photo_close_look(sha256: str, layer: MapLayer = Depends(get
                                             cast(str, layer.layer_id), sha256)
 
 
-@router.post("/layer/{layer_id}/photos/{sha256}/close-look", operation_id="start_ground_photo_close_look")
+@router.post("/layer/{layer_id}/photos/{sha256}/close-look", operation_id="start_ground_photo_close_look",
+             dependencies=[Depends(sage_on)])
 async def start_ground_photo_close_look(sha256: str, layer: MapLayer = Depends(edit_layer)) -> dict[str, Any]:
     """Start the close look at one photo taken on the ground, asked for by a person (once: a kept look is not asked
     again). It sends this photo to Claude. Returns how it stands."""
@@ -390,7 +393,7 @@ async def field_close_look_square(number: int, layer: MapLayer = Depends(get_lay
     return Response(content=picture, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
-@router.post("/layer/{layer_id}/records", operation_id="add_farm_record")
+@router.post("/layer/{layer_id}/records", operation_id="add_farm_record", dependencies=[Depends(sage_on)])
 async def add_farm_record(
     file: UploadFile = File(...),
     layer: MapLayer = Depends(edit_layer),

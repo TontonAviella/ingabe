@@ -470,12 +470,27 @@ def is_sha256(value: str) -> bool:
     return bool(_SHA256.fullmatch(value))
 
 
+_TAKEN_FOR = "photos_of"  # in photo_inspection, on a layer given to somebody: the layer the photos were uploaded for
+
+
+def for_copy(inspection: dict[str, Any], layer_id: str) -> dict[str, Any]:
+    """The inspection as a copy of layer `layer_id` holds it: the same photos, stored where they are."""
+    return {**inspection, _TAKEN_FOR: inspection.get(_TAKEN_FOR) or layer_id}
+
+
+def taken_for(layer_metadata: dict, layer_id: str) -> str:
+    """The layer whose upload stored this layer's photos: itself, or the one it was copied from."""
+    inspection = layer_metadata.get("photo_inspection") if isinstance(layer_metadata, dict) else None
+    of = inspection.get(_TAKEN_FOR) if isinstance(inspection, dict) else None
+    return of if isinstance(of, str) else layer_id
+
+
 def stored_prefix(layer_metadata: dict, layer_id: str) -> Optional[str]:
     """The storage prefix recorded on a photo-inspection layer, or None when the layer is not one (or the recorded
-    prefix is not this layer's own)."""
+    prefix is neither this layer's own nor that of the layer it was copied from)."""
     inspection = layer_metadata.get("photo_inspection") if isinstance(layer_metadata, dict) else None
     prefix = inspection.get("storage_prefix") if isinstance(inspection, dict) else None
-    if not isinstance(prefix, str) or not _is_layers_prefix(prefix, layer_id):
+    if not isinstance(prefix, str) or not _is_layers_prefix(prefix, taken_for(layer_metadata, layer_id)):
         return None
     return prefix
 
@@ -503,14 +518,15 @@ async def on_shown_maps(conn: Any, project_id: str) -> list[tuple[str, str, str]
 
 async def forget_if_unused(conn: Any, s3: Any, bucket: str, prefix: str, layer_id: str) -> list[str]:
     """Delete the original photos stored under `prefix`, the inspection of layer `layer_id`, once no map_layers row
-    holds that layer: after its row is deleted, or after an upload that did not create it. A retried upload that
-    fails because the layer already exists leaves the photos alone.
+    is that layer or a copy of it: after its row is deleted, or after an upload that did not create it. A retried upload
+    that fails because the layer already exists leaves the photos alone.
 
     Call on a connection without a user (row security would hide the row). Returns the deleted keys. Raises
     ValueError for a prefix that is not this layer's, and on a storage error (what is left is only storage)."""
     if not _is_layers_prefix(prefix, layer_id):
         raise ValueError(f"{prefix!r} is not where the photos of layer {layer_id!r} are stored")
-    if await conn.fetchval("SELECT count(*) FROM map_layers WHERE layer_id = $1", layer_id):
+    if await conn.fetchval("SELECT count(*) FROM map_layers WHERE layer_id = $1 "
+                           "OR metadata->'photo_inspection'->>'storage_prefix' = $2", layer_id, prefix):
         return []
     keys = await _keys_under(s3, bucket, prefix)
     limit = asyncio.Semaphore(_DELETE_CONCURRENCY)

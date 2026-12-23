@@ -101,10 +101,6 @@ async def _get_presigned_url(s3_key: str) -> str:
     return url
 
 
-def _get_raster_engine_url() -> str:
-    return os.environ.get("RASTER_TILE_ENGINE_URL", "").strip().rstrip("/")
-
-
 def _get_raster_engine_timeout() -> float:
     try:
         return max(1.0, float(os.environ.get("RASTER_TILE_ENGINE_TIMEOUT", "30.0")))
@@ -117,16 +113,6 @@ def _get_raster_engine_concurrency() -> int:
         return max(1, int(os.environ.get("RASTER_TILE_ENGINE_CONCURRENCY", "1")))
     except ValueError:
         return 1
-
-
-def _get_raster_engine_asset_url(s3_key: str | None) -> str | None:
-    """Return a GDAL-readable asset path for the Rust raster engine."""
-    if not s3_key:
-        return None
-    direct_s3 = os.environ.get("RASTER_TILE_ENGINE_DIRECT_S3", "").strip().lower()
-    if direct_s3 in {"1", "true", "yes", "on"}:
-        return f"/vsis3/{get_bucket_name()}/{s3_key}"
-    return None
 
 
 def _raw_raster_tiles_available(s3_key: str | None, metadata: dict, bounds) -> bool:
@@ -218,6 +204,7 @@ from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
 from src.services.raster_zoom import DEEPEST_ZOOM, raster_source_minzoom
 from src.services import photo_inspections, raster_display
+from src.services.raster_engine import asset_url as _get_raster_engine_asset_url, url as _get_raster_engine_url
 from opentelemetry import trace
 from src.dependencies.base_map import get_base_map_provider
 from src.utils import generate_id
@@ -234,6 +221,8 @@ SOCIAL_RENDER_SEMAPHORE = asyncio.Semaphore(2)  # Max 2 concurrent renders
 # Local workstation default: allow more concurrent reads than the old limit of 6.
 RASTER_TILE_SEMAPHORE = asyncio.Semaphore(int(os.environ.get("RASTER_TILE_CONCURRENCY", "12")))
 RASTER_ENGINE_SEMAPHORE = asyncio.Semaphore(_get_raster_engine_concurrency())
+# How long a browser keeps a raster tile whose address names its version: as long as the tile cache does (src/tile_cache.py).
+_VERSIONED_TILE_KEPT_S = 604800
 _RASTER_TILE_INFLIGHT_LOCKS: dict[str, asyncio.Lock] = {}
 _RASTER_TILE_INFLIGHT_GUARD = asyncio.Lock()
 
@@ -1054,16 +1043,18 @@ async def _raster_xyz_tile(
     # last_edited as its column, which the type checker refuses.
     version = layer_version(cast(datetime, layer.last_edited))
     _etag = f'"{layer.layer_id}-{version}"'
-    if_none_match = request.headers.get("if-none-match")
-    if if_none_match and if_none_match == _etag:
-        return Response(status_code=304)
-
-    # Who may keep a tile, and for how long, is CacheControlMiddleware's (src/wsgi.py): only the viewer's browser,
-    # since a layer's tiles need sign-in. The ETag (layer.last_edited changes on edit) lets it check cheaply.
+    # Only the viewer's browser may keep a tile, since a layer's tiles need sign-in: 5 minutes (CacheControlMiddleware,
+    # src/wsgi.py), or a week when the address names the version it is drawn from, as the map's addresses do: a change
+    # gives the layer other addresses. Asking whether a tile is still the same costs as long a trip as the tile.
     _tile_headers = {
         "Access-Control-Allow-Origin": "*",
+        "ETag": _etag,
     }
-    _tile_headers["ETag"] = _etag
+    if request.query_params.get("v") == version:
+        _tile_headers["Cache-Control"] = f"private, max-age={_VERSIONED_TILE_KEPT_S}, immutable"
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and if_none_match == _etag:
+        return Response(status_code=304, headers=_tile_headers)
 
     # --- Server-side cache: Redis -----------------------------------------
     cached = await tile_cache.get(layer.layer_id, z, x, y, fmt=fmt.cache_fmt, version=version)
@@ -1077,8 +1068,12 @@ async def _raster_xyz_tile(
     metadata = layer.metadata_dict or {}
 
     async def send(png: bytes, headers: dict[str, str], *, keep: bool) -> Response:
-        """Serve the drawn tile `png` in `fmt`; with `keep`, keep it in the tile cache first. A drawn tile that cannot
-        be made into `fmt` is served as drawn and not kept, so the next view draws it again."""
+        """Serve the drawn tile `png` in `fmt`; with `keep`, keep it in the tile cache first. Without, it stands in for
+        a tile that cannot be drawn now, and the browser may not keep it either. A drawn tile that cannot be made into
+        `fmt` is served as drawn and not kept, so the next view draws it again."""
+        # No ETag: the route answers the layer's ETag with 304 for any of its tiles, so a browser would keep a stand-in
+        # until the layer changes.
+        stand_in = {key: value for key, value in headers.items() if key != "ETag"} | {"Cache-Control": "no-cache"}
         try:
             tile = await fmt.from_drawn(png, metadata)
         except Exception:
@@ -1086,13 +1081,10 @@ async def _raster_xyz_tile(
                 "Raster tile for layer=%s z=%d x=%d y=%d could not be made %s; served as drawn",
                 layer.layer_id, z, x, y, fmt.suffix, exc_info=True,
             )
-            # No ETag: the route answers the layer's ETag with 304 for any of its tiles, so a browser would keep this
-            # stand-in until the layer changes.
-            served = {key: value for key, value in headers.items() if key != "ETag"} | {"Cache-Control": "no-cache"}
-            return Response(content=png, media_type=raster_display.PNG_TILE.media_type, headers=served)
+            return Response(content=png, media_type=raster_display.PNG_TILE.media_type, headers=stand_in)
         if keep:
             await tile_cache.put(layer.layer_id, z, x, y, tile, fmt=fmt.cache_fmt, version=version)
-        return Response(content=tile, media_type=fmt.media_type, headers=headers)
+        return Response(content=tile, media_type=fmt.media_type, headers=headers if keep else stand_in)
 
     # A photo's tile already kept as drawn for this version (the PNG route still serves tiles as drawn) is made into
     # `fmt`, not drawn again. A colour layer's is drawn again: until 2026-12-19 the tiles drawn ahead at its centre
@@ -1106,13 +1098,13 @@ async def _raster_xyz_tile(
 
     # --- Cache miss: render from optimized COG or raw uploaded raster -----
     cog_key = metadata.get("cog_key")
-    source_key = cog_key or layer.s3_key
+    source_key = cast("str | None", cog_key or layer.s3_key)  # the model types s3_key as its column
     source_kind = "optimized_cog" if cog_key else "raw_upload"
 
     if not source_key:
         return await send(
             _get_empty_tile(),
-            {**_tile_headers, "X-Raster-Status": "missing_source", "Cache-Control": "no-cache"},
+            {**_tile_headers, "X-Raster-Status": "missing_source"},
             keep=False,
         )
 
@@ -1158,7 +1150,6 @@ async def _raster_xyz_tile(
                         **_tile_headers,
                         "X-COG-Status": "pending",
                         "X-Raster-Status": "raw_engine_unavailable",
-                        "Cache-Control": "no-cache",
                     },
                     keep=False,
                 )

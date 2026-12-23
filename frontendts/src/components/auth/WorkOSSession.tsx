@@ -1,4 +1,4 @@
-import { Building, Building2, Check, Loader2, LogOut, User, Users } from 'lucide-react';
+import { Building, Building2, Check, Loader2, LogOut, Share2, User, Users } from 'lucide-react';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -285,6 +285,14 @@ export function WorkOSAccountMenu({ children }: React.PropsWithChildren) {
             <Link to="/admin/companies">
               <Building className="mr-2 h-4 w-4" />
               Companies
+            </Link>
+          </DropdownMenuItem>
+        )}
+        {me.is_owner && (
+          <DropdownMenuItem asChild className="cursor-pointer">
+            <Link to="/admin/sharing">
+              <Share2 className="mr-2 h-4 w-4" />
+              Sharing
             </Link>
           </DropdownMenuItem>
         )}

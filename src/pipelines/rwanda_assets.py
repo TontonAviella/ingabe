@@ -28,6 +28,7 @@ import asyncio
 import itertools
 import json
 import logging
+import os
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List
 
@@ -1835,4 +1836,31 @@ def nightly_satellite_views(
         # Fail the run so the alarm says so.
         raise RuntimeError(f"No photo's satellite view could be refreshed: {night['done']}, {len(night['failed'])} failed")
     return {"status": "ok", **night}
+
+
+@asset(
+    group_name="rwanda_precompute",
+    description="Nightly: the drone maps that came since are packed smaller, with the same picture",
+)
+@observed_dagster_asset(
+    asset_name="nightly_map_packing",
+    pipeline_family="stored_maps",
+    source_category="drone",
+    analysis_domain="agriculture",
+    evidence_kind="stored_map",
+)
+def nightly_map_packing(context: AssetExecutionContext) -> dict[str, Any]:
+    """Pack new drone maps to about 40% of their size (src/services/map_repacking.py). Runs at 21:00 UTC (23:00 in Kigali).
+
+    A map that could not be packed stays as it was and is tried again the next night; the run then fails, so the alarm
+    says so. It gives way to everything else on the machine: someone may still be working.
+    """
+    from src.services import map_repacking
+
+    os.nice(15)
+    done = asyncio.run(map_repacking.tonight(context.log.info))
+    if done.failed:
+        raise RuntimeError(f"{len(done.failed)} maps could not be packed and stay as they were: {', '.join(done.failed)}")
+    return {"status": "ok", "packed": len(done.switched), "waiting": len(done.waiting),
+            "gb_before": round(done.before / 1e9, 2), "gb_after": round(done.after / 1e9, 2)}
 

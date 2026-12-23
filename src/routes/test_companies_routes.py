@@ -46,6 +46,39 @@ async def as_user(monkeypatch, client):
 
 
 @pytest.mark.anyio
+async def test_only_the_owner_of_ingabe_sees_every_map_that_was_shared(client, as_user):
+    login, _, _ = as_user  # the first of PLATFORM_ADMIN_EMAILS is the owner
+    for email, status in (("someone@example.rw", 403), ("other@ingabe.rw", 403), ("staff@ingabe.rw", 200)):
+        login(email)
+        res = await client.get("/api/admin/companies/sharing")
+        assert res.status_code == status, email
+        assert (await client.get("/api/admin/companies/questions")).status_code == status, email
+        nobody = await client.put(f"/api/admin/companies/questions/{uuid.uuid4()}", json={"a_day": 30})
+        assert nobody.status_code == (404 if status == 200 else 403), email
+    assert isinstance(res.json()["shared"], list)
+
+
+@pytest.mark.anyio
+async def test_the_owner_decides_how_much_a_person_may_ask_sage(client, as_user):
+    login, _, _ = as_user
+    login("staff@ingabe.rw")
+    person = str(uuid.uuid4())
+    async with get_async_db_connection() as conn:
+        await conn.execute("INSERT INTO users (internal_uuid, email) VALUES ($1, $2)", person, f"{person[:8]}@example.test")
+    try:
+        for a_day in (0, None, 30):
+            res = await client.put(f"/api/admin/companies/questions/{person}", json={"a_day": a_day})
+            assert (res.status_code, res.json()) == (200, {"a_day": a_day})
+            listed = (await client.get("/api/admin/companies/questions")).json()
+            assert [p["a_day"] for p in listed["people"] if p["id"] == person] == [a_day] and listed["usual"] == 30
+        assert (await client.put(f"/api/admin/companies/questions/{person}", json={"a_day": -1})).status_code == 422
+        assert (await client.put(f"/api/admin/companies/questions/{person}", json={})).status_code == 422
+    finally:
+        async with get_async_db_connection() as conn:
+            await conn.execute("DELETE FROM users WHERE internal_uuid = $1", person)
+
+
+@pytest.mark.anyio
 async def test_staff_list_and_add_companies(client, as_user):
     login, calls, new_org = as_user
     login("Staff@Ingabe.rw")

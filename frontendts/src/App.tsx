@@ -21,6 +21,7 @@ const MapsList = lazyPage(() => import('./components/MapsList'));
 const ProjectView = lazyPage(() => import('./components/ProjectView'));
 const OrganizationMembers = lazyPage(() => import('./pages/OrganizationMembers'));
 const Companies = lazyPage(() => import('./pages/Companies'));
+const Sharing = lazyPage(() => import('./pages/Sharing'));
 const NotFound = lazyPage(() => import('./pages/NotFound'));
 const RequestAccess = lazyPage(() => import('./pages/RequestAccess'));
 const SignIn = lazyPage(() => import('./pages/SignIn'));
@@ -113,6 +114,14 @@ function AppContent() {
                   element={
                     <RequireAuth>
                       <Companies />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/admin/sharing"
+                  element={
+                    <RequireAuth>
+                      <Sharing />
                     </RequireAuth>
                   }
                 />

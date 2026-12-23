@@ -3211,9 +3211,9 @@ async def _handle_get_entity(ctx: LegacyToolContext) -> Dict[str, Any]:
 
 
 async def _handle_add_observation(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """Append a timeline observation to a Brain page: the one named by `slug`, else the one whose title is `about`,
-    else a page of the person's own made for notes about it (BrainService.note_page). The answer says which, so
-    Sage can say where the note went.
+    """Append a timeline observation to a Brain page that only this person reads: theirs named by `slug` or titled
+    `about`, else one made for notes about it (BrainService.note_page). The answer says which, so Sage can say where
+    the note went.
 
     Date defaults to today when not supplied. Source defaults to 'user_report'.
 
@@ -3253,9 +3253,9 @@ async def _handle_add_observation(ctx: LegacyToolContext) -> Dict[str, Any]:
             "summary": _summary,
             "date": _entry.date.isoformat(),
             # where the note went, to be said as it is
-            "saved_on": {"given": "the note page that was named",
-                         "found": "the existing note page with that title",
+            "saved_on": {"found": "the person's own note page about this",
                          "made": "a new note page of the person's own, made for this"}[_how],
+            "read_by": "only this person",
         }
     except Exception:
         # One fixed message: the raw database error named the row-security policy and told a note of another

@@ -21,6 +21,7 @@ from src.database.models import MapLayer
 from src.dependencies.dag import edit_layer, get_layer
 from src.dependencies.rate_limiter import heavy_limit
 from src.dependencies.redis_client import get_async_redis
+from src.dependencies.sage_allowed import question_left, sage_on
 from src.dependencies.session import UserContext, verify_session_required
 from src.routes.switched_routes import switched_route
 from src.services import (
@@ -345,7 +346,8 @@ class AskedQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=asked_questions.QUESTION_CHARS)
 
 
-@router.post("/towers/layer/{layer_id}/asked", status_code=202, operation_id="record_tower_photo_question")
+@router.post("/towers/layer/{layer_id}/asked", status_code=202, operation_id="record_tower_photo_question",
+             dependencies=[Depends(question_left)])  # a model reads it
 async def record_tower_photo_question(body: AskedQuestion, background: BackgroundTasks,
                                       inspection: _Inspection = Depends(_with_cards),
                                       session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
@@ -437,7 +439,8 @@ async def get_tower_photo_close_look(sha256: str, inspection: _Inspection = Depe
     return await _photo_look(inspection, _photo(inspection, sha256))
 
 
-@router.post("/towers/layer/{layer_id}/photos/{sha256}/close-look", operation_id="start_tower_photo_close_look")
+@router.post("/towers/layer/{layer_id}/photos/{sha256}/close-look", operation_id="start_tower_photo_close_look",
+             dependencies=[Depends(sage_on)])
 async def start_tower_photo_close_look(sha256: str, inspection: _Inspection = Depends(_edited)) -> dict[str, Any]:
     """Start the close look at a photo (once: a kept look is not asked again). Returns its state."""
     _close_look_here(inspection)
@@ -485,7 +488,7 @@ async def get_tower_close_looks(inspection: _Inspection = Depends(_viewed)) -> d
     return {"photos": out, "running": running, "whole": len(inspection.photos) <= close_look.AUTO_PHOTOS}
 
 
-@router.post("/towers/layer/{layer_id}/close-look", operation_id="start_tower_close_looks")
+@router.post("/towers/layer/{layer_id}/close-look", operation_id="start_tower_close_looks", dependencies=[Depends(sage_on)])
 async def start_tower_close_looks(inspection: _Inspection = Depends(_edited)) -> dict[str, Any]:
     """Look at every photo of a small inspection (at most close_look.AUTO_PHOTOS), one after another in the
     background; a larger one is looked at photo by photo, when a person asks."""

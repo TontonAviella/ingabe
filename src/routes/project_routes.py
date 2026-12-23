@@ -16,7 +16,9 @@ from fastapi import (
 )
 from fastapi.responses import Response, HTMLResponse
 from pydantic import BaseModel
+from src.dependencies.sage_allowed import sage_on
 from src.dependencies.session import (
+    WorkOSUserContext,
     external_auth_enabled,
     verify_session_required,
     UserContext,
@@ -52,7 +54,7 @@ from src.dependencies.postgres_connection import (
     PostgresConfigurationError,
 )
 from src.dependencies.dag import edit_project, get_project, may_edit, own_deleted_project
-from src.services import industry, project_people, workos_auth
+from src.services import industry, map_copies, project_people, workos_auth
 from src.services.map_service import (
     generate_id,
     map_picture,
@@ -157,6 +159,8 @@ async def list_user_projects(
     """
     started_at = time.monotonic()
     user_id = session.get_user_id()
+    if isinstance(session, WorkOSUserContext) and not deleted:
+        await project_people.claim_waiting(user_id, session.get_email(), session.email_verified)
 
     # Calculate offset for pagination
     offset = (page - 1) * limit
@@ -547,9 +551,10 @@ async def add_postgis_connection(
 
         # Start background task to generate database documentation
         try:
+            await sage_on(session)
             documentation_openai_client = get_openai_client(request)
         except HTTPException as e:
-            if e.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            if e.status_code not in (status.HTTP_503_SERVICE_UNAVAILABLE, status.HTTP_403_FORBIDDEN):  # none, or not for them
                 raise
             logger.info(
                 "Skipping database documentation LLM client for postgis connection %s: %s",
@@ -700,6 +705,7 @@ async def get_database_documentation(
     "/{project_id}/postgis-connections/{connection_id}/regenerate-documentation",
     response_model=PostgresConnectionResponse,
     operation_id="regenerate_database_documentation",
+    dependencies=[Depends(sage_on)],
 )
 async def regenerate_database_documentation(
     connection_id: str,
@@ -854,43 +860,62 @@ def _require_owner(project: MundiProject, session: UserContext, action: str) -> 
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"Only the project's owner can {action} it")
 
 
+def _require_may_share(project: MundiProject, session: UserContext) -> None:
+    """403 unless the signed-in user works on the project: giving somebody a copy changes nothing on it."""
+    if external_auth_enabled() and not project_people.can_work_on_project(
+            project.owner_uuid, project.editor_uuids, session.get_user_id()):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only people who work on this map can share it")
+
+
 class ProjectPerson(BaseModel):
     user_id: str
     email: Optional[str] = None
-    role: Optional[str] = None  # editor or viewer; None for the owner
+    # of someone who works on this very project (editor) or looks at it (viewer): shared before 2026-12-23
+    role: Optional[str] = None
 
 
-class ProjectGuest(BaseModel):
+class GivenMap(BaseModel):
+    email: str
+    since: str  # when they got a map of their own from this one (ISO)
+
+
+class InvitedToMap(BaseModel):
     id: int
     email: str
-    role: str  # editor or viewer
-    status: str  # invited (not signed in yet) or active
-    expires_at: str  # when their access ends (ISO)
+    until: str  # how long the invitation waits for them to sign in (ISO)
+    can_withdraw: bool  # by the signed-in user
 
 
 class ProjectPeopleResponse(BaseModel):
     owner: ProjectPerson
-    people: List[ProjectPerson]  # the people it is shared with
-    can_share: bool  # the signed-in user owns it (and sign-in is on)
-    colleagues: List[ProjectPerson] = []  # who the owner may share with; empty for everyone else
-    guests: List[ProjectGuest] = []  # people outside the organization with this project only, for a time; owner only
-    guest_days: List[int] = list(project_people.GUEST_DAYS)
+    people: List[ProjectPerson]  # who still works on this very project with its owner
+    is_owner: bool  # the signed-in user owns it: only they stop sharing this very project with someone
+    can_share: bool  # the signed-in user works on it (and sign-in is on)
+    # for who may share it; empty for everyone else:
+    colleagues: List[ProjectPerson] = []  # who gets a map at once
+    given: List[GivenMap] = []
+    invited: List[InvitedToMap] = []
 
 
 class ShareRequest(BaseModel):
     email: str
-    role: project_people.Role = "editor"
+    again: bool = False  # give another one, from the map as it is now, to someone who has one
 
 
 async def _people_response(conn, project: MundiProject, session: UserContext, listed: dict) -> ProjectPeopleResponse:
-    can_share = external_auth_enabled() and project_people.owns(project.owner_uuid, session.get_user_id())
+    user_id = session.get_user_id()
+    can_share = external_auth_enabled() and project_people.can_work_on_project(
+        project.owner_uuid, project.editor_uuids, user_id)
     return ProjectPeopleResponse(
         owner=ProjectPerson(**listed["owner"]),
         people=[ProjectPerson(**p) for p in listed["people"]],
+        is_owner=project_people.owns(project.owner_uuid, user_id),
         can_share=can_share,
-        colleagues=[ProjectPerson(**c) for c in await project_people.colleagues(conn, session.get_user_id())]
-        if can_share else [],
-        guests=[ProjectGuest(**g) for g in listed.get("guests", [])] if can_share else [],
+        colleagues=[ProjectPerson(**c) for c in await project_people.colleagues(conn, user_id)
+                    if not project_people.owns(project.owner_uuid, c["user_id"])] if can_share else [],
+        given=[GivenMap(**g) for g in listed["given"]] if can_share else [],
+        invited=[InvitedToMap(**i, can_withdraw=project_people.may_withdraw(i, project.owner_uuid, user_id))
+                 for i in listed["invited"]] if can_share else [],
     )
 
 
@@ -899,7 +924,7 @@ async def list_project_people(
     project: MundiProject = Depends(get_project),
     session: UserContext = Depends(verify_session_required),
 ):
-    """Who the project is shared with; for its owner, also the colleagues it can be shared with."""
+    """Who has a map from this project; for who may share it, also the colleagues it can be shared with."""
     async with get_async_db_connection(user_id=session.get_user_id()) as conn:
         return await _people_response(conn, project, session, await project_people.people(conn, project.id))
 
@@ -910,21 +935,27 @@ async def share_project(
     project: MundiProject = Depends(get_project),
     session: UserContext = Depends(verify_session_required),
 ):
-    """Shares the project with a colleague of its owner (someone in one of the owner's organizations) as editor or
-    viewer, or changes their role. Owner only."""
-    _require_owner(project, session, "share")
-    async with get_async_db_connection(user_id=session.get_user_id()) as conn:
+    """Gives anyone a map of their own from this project (src/services/project_people.py): a colleague at once, anybody
+    else when they sign in with the address, which gets an invitation. Someone who has one keeps it, unless `again`. For
+    the project's owner and who works on it with them."""
+    _require_may_share(project, session)
+    async with get_async_db_connection() as conn:  # no user: the new map is not theirs
         try:
-            listed = await project_people.share(conn, project.id, session.get_user_id(), body.email, body.role)
-        except project_people.NotOwner:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the project's owner can share it")
-        except project_people.NotShareable:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                f"{body.email} is not in your organization yet. Invite them from People first, then share.",
-            )
-        capture_for_session("backend_project_shared", session, {"project_id": project.id, "role": body.role})
-        return await _people_response(conn, project, session, listed)
+            invited = await project_people.share(conn, project.id, session.get_user_id(), body.email, body.again)
+        except project_people.NotShareable as why:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(why))
+        except map_copies.NothingToGive:
+            raise HTTPException(status.HTTP_409_CONFLICT, "There is no drone map, photo or file on this map to share yet.")
+        except map_copies.NotReadyYet:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "A drone map on it is still being prepared. Share it when it is ready.")
+        if invited is not None:
+            sent = await asyncio.to_thread(workos_auth.invite_to_map, body.email.strip().lower(), project_people.INVITATION_DAYS)
+            if sent:
+                await project_people.note_invitation(conn, invited, sent)
+        capture_for_session("backend_project_shared", session,
+                            {"project_id": project.id, "again": body.again, "invited": invited is not None})
+        return await _people_response(conn, project, session, await project_people.people(conn, project.id))
 
 
 @project_router.delete(
@@ -935,70 +966,36 @@ async def unshare_project(
     project: MundiProject = Depends(get_project),
     session: UserContext = Depends(verify_session_required),
 ):
-    """Stops sharing the project with someone (the owner always keeps it). Owner only."""
+    """Takes this very project away from someone it was shared with before 2026-12-23. Owner only."""
     _require_owner(project, session, "change who has")
     async with get_async_db_connection(user_id=session.get_user_id()) as conn:
-        try:
-            listed = await project_people.unshare(conn, project.id, session.get_user_id(), str(user_id))
-        except project_people.NotOwner:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the project's owner can change who has it")
+        for sent in await project_people.unshare(conn, str(project.id), session.get_user_id(), str(user_id)):
+            await asyncio.to_thread(workos_auth.revoke_map_invitation, sent)
+        listed = await project_people.people(conn, str(project.id))
         capture_for_session("backend_project_unshared", session, {"project_id": project.id})
         return await _people_response(conn, project, session, listed)
 
 
-class GuestRequest(BaseModel):
-    email: str
-    role: project_people.Role = "viewer"
-    days: int = 7
-
-
-@project_router.post("/{project_id}/guests", response_model=ProjectPeopleResponse, operation_id="invite_project_guest")
-async def invite_project_guest(
-    body: GuestRequest,
-    project: MundiProject = Depends(get_project),
-    session: UserContext = Depends(verify_session_required),
-):
-    """Shares this one project with anyone by email for 1, 7 or 30 days (a guest; src/services/project_people.py):
-    the address gets an invitation and opens the project by signing in with it. Inviting again renews the time and
-    changes the role. Owner only."""
-    _require_owner(project, session, "share")
-    async with get_async_db_connection(user_id=session.get_user_id()) as conn:
-        try:
-            guest = await project_people.invite_guest(conn, project.id, session.get_user_id(), body.email,
-                                                      body.role, body.days)
-        except project_people.NotOwner:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the project's owner can share it")
-        except ValueError as e:  # NotGuest or days
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
-        if not guest["signed_in"]:
-            invitation = await asyncio.to_thread(workos_auth.invite_guest, guest["email"], body.days)
-            if invitation:
-                await project_people.note_invitation(conn, guest["id"], invitation)
-        capture_for_session("backend_project_guest_invited", session,
-                            {"project_id": project.id, "role": body.role, "days": body.days})
-        return await _people_response(conn, project, session, await project_people.people(conn, project.id))
-
-
 @project_router.delete(
-    "/{project_id}/guests/{guest_id}", response_model=ProjectPeopleResponse, operation_id="remove_project_guest"
+    "/{project_id}/invitations/{given_id}", response_model=ProjectPeopleResponse, operation_id="withdraw_map_invitation"
 )
-async def remove_project_guest(
-    guest_id: int,
+async def withdraw_map_invitation(
+    given_id: int,
     project: MundiProject = Depends(get_project),
     session: UserContext = Depends(verify_session_required),
 ):
-    """Ends a guest's access to this project now. Owner only."""
-    _require_owner(project, session, "change who has")
+    """Withdraws an invitation to a map that still waits. For who sent it and the project's owner."""
+    _require_may_share(project, session)
     async with get_async_db_connection(user_id=session.get_user_id()) as conn:
         try:
-            invitation = await project_people.remove_guest(conn, project.id, session.get_user_id(), guest_id)
+            sent = await project_people.withdraw(conn, str(project.id), session.get_user_id(), given_id)
         except project_people.NotOwner:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the project's owner can change who has it")
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only who sent this invitation, or the map's owner, can withdraw it")
         except LookupError:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such guest on this project")
-        if invitation:
-            await asyncio.to_thread(workos_auth.revoke_guest_invitation, invitation)
-        capture_for_session("backend_project_guest_removed", session, {"project_id": project.id})
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "This invitation no longer waits")
+        if sent:
+            await asyncio.to_thread(workos_auth.revoke_map_invitation, sent)
+        capture_for_session("backend_map_invitation_withdrawn", session, {"project_id": project.id})
         return await _people_response(conn, project, session, await project_people.people(conn, project.id))
 
 

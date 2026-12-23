@@ -5,25 +5,46 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ProjectPeople, ShareProject } from '@/components/ShareProject';
 import { byButton, byText, click, findButton, findText, mount, unmountAll } from '@/test/dom';
 
-// Sharing a project from its map (Roger, 2026-10-22: Arnold was given Roger's projects by hand in the database).
+// Sharing gives each person a map of their own (Roger, 2026-12-23): what one changes or deletes never touches the other's.
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 const fetchMock = vi.mocked(apiFetch);
 
-const OWNER = { user_id: 'u-roger', email: 'roger@example.rw', role: null };
-const ARNOLD = { user_id: 'u-arnold', email: 'arnold@example.rw', role: null };
+const OWNER = { user_id: 'u-owner', email: 'owner@example.rw', role: null };
+const COLLEAGUE = { user_id: 'u-colleague', email: 'colleague@example.rw', role: null };
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-function choose(label: string, value: string) {
-  const select = document.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement | null;
-  if (!select) throw new Error(`no select ${label}`);
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-  setter?.call(select, value);
-  select.dispatchEvent(new Event('change', { bubbles: true }));
+function type(email: string) {
+  const input = document.querySelector('input[aria-label="Email of the person"]') as HTMLInputElement | null;
+  if (!input) throw new Error('no email box');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, email);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+/** A server that answers with `people`, changed by what is sent to it. */
+function serve(
+  people: ProjectPeople,
+  on: (method: string, url: string, body: { email: string; again: boolean }) => Partial<ProjectPeople>,
+) {
+  const sent: { method: string; url: string; body: unknown }[] = [];
+  let now = people;
+  fetchMock.mockImplementation(async (url, init) => {
+    const method = init?.method ?? 'GET';
+    if (method !== 'GET') {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      sent.push({ method, url: String(url), body });
+      now = { ...now, ...on(method, String(url), body) };
+    }
+    return json(now);
+  });
+  return sent;
+}
+
+const GIVEN = [{ email: 'colleague@example.rw', since: '2026-12-23T08:00:00Z' }];
+const MINE: ProjectPeople = { owner: OWNER, people: [], is_owner: true, can_share: true, colleagues: [COLLEAGUE] };
 
 /** The dialog's own Share button (the one that opened it is also labelled Share). */
 function submit(): Element {
@@ -49,101 +70,97 @@ afterEach(() => {
   vi.mocked(toast).mockReset();
 });
 
-describe('sharing a project', () => {
-  it('the owner shares with a colleague as editor', async () => {
-    let people: ProjectPeople = { owner: OWNER, people: [], can_share: true, colleagues: [ARNOLD] };
-    fetchMock.mockImplementation(async (url, init) => {
-      if (init?.method === 'PUT') {
-        people = { ...people, people: [{ ...ARNOLD, role: JSON.parse(String(init.body)).role }] };
-      }
-      expect(String(url)).toMatch(/^\/api\/projects\/P1\/people/);
-      return json(people);
-    });
+describe('sharing a map', () => {
+  it('gives a colleague their own map at once, and one more only when that is asked', async () => {
+    const sent = serve(MINE, () => ({ given: GIVEN }));
     await openShare();
-    await findText('roger@example.rw');
-    choose('Colleague', 'arnold@example.rw');
+    await findText('owner@example.rw');
+    expect(byText(/nothing they do changes this one/)).not.toBeNull();
+    expect(byText(/None of your other maps are shared/)).not.toBeNull();
+    expect(document.querySelector('datalist option')?.getAttribute('value')).toBe('colleague@example.rw');
+    type('Colleague@example.rw');
     click(submit());
-
-    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
-    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
-    expect(JSON.parse(String(put?.[1]?.body))).toEqual({ email: 'arnold@example.rw', role: 'editor' });
-    expect(vi.mocked(toast).mock.calls[0][0]).toBe('Shared with arnold@example.rw.');
-    await findText('Everyone in your organization already has it.');
+    await findText('Has their own map since 23 Dec');
+    type('Colleague@example.rw');
+    click(submit());
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    click(await findButton('Give colleague@example.rw one more, as this map is now'));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(toast).mock.calls.map(([words]) => words)).toEqual([
+      'Colleague@example.rw has their own map now.',
+      'Colleague@example.rw has their own map already. “Give again” makes them one more.',
+      'colleague@example.rw has one more map, as this one is now.',
+    ]);
+    expect(sent.map((s) => s.body)).toEqual([
+      { email: 'Colleague@example.rw', again: false },
+      { email: 'Colleague@example.rw', again: false },
+      { email: 'colleague@example.rw', again: true },
+    ]);
   });
 
-  it('someone it is shared with sees who has it but cannot change it', async () => {
-    fetchMock.mockResolvedValue(json({ owner: OWNER, people: [{ ...ARNOLD, role: 'editor' }], can_share: false, colleagues: [] }));
+  it('invites anybody else, and the invitation can be withdrawn until they open Ingabe', async () => {
+    const sent = serve(MINE, (method) => ({
+      invited: method === 'PUT' ? [{ id: 9, email: 'client@example.com', until: '2027-01-22T08:00:00Z', can_withdraw: true }] : [],
+    }));
     await openShare();
-    await findText('arnold@example.rw');
-    expect(byText('Can edit')).not.toBeNull();
-    expect(document.querySelector('select')).toBeNull();
+    await findText('owner@example.rw');
+    type('client@example.com');
+    click(submit());
+    await findText(/Invited, not opened yet · waits until 22 Jan/);
+    expect(vi.mocked(toast).mock.calls[0][0]).toBe('client@example.com is invited, and gets their own map when they open Ingabe.');
+    click(await findButton('Withdraw the invitation of client@example.com'));
+    await vi.waitFor(() => expect(byText(/Invited, not opened yet/)).toBeNull());
+    expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual(['PUT /api/projects/P1/people', 'DELETE /api/projects/P1/invitations/9']);
+  });
+
+  it('is there for who works on the map of another too, who does not change who works on it', async () => {
+    const me = { user_id: 'u-me', email: 'me@example.rw', role: 'editor' as const };
+    serve({ ...MINE, people: [me], is_owner: false }, () => ({ given: GIVEN }));
+    await openShare();
+    await findText('Works on this same map');
     expect(byButton(/Stop sharing/)).toBeNull();
-    expect(byText(/Only its owner can change this/)).not.toBeNull();
+    type('colleague@example.rw');
+    click(submit());
+    await findText('Has their own map since 23 Dec');
   });
 
-  it('says to invite people first when nobody else is in the organization', async () => {
-    fetchMock.mockResolvedValue(json({ owner: OWNER, people: [], can_share: true, colleagues: [] }));
+  it('lets the owner stop sharing the very map with somebody', async () => {
+    const sent = serve({ ...MINE, people: [{ ...COLLEAGUE, role: 'editor' }] }, () => ({ people: [] }));
     await openShare();
-    await findText('Nobody else is in your organization yet.');
-    expect(byText(/Someone outside your organization/)).not.toBeNull(); // a guest can still be invited
+    click(await findButton('Stop sharing with colleague@example.rw'));
+    await vi.waitFor(() => expect(byText('Works on this same map')).toBeNull());
+    expect(sent[0]).toEqual({ method: 'DELETE', url: '/api/projects/P1/people/u-colleague', body: undefined });
   });
 
-  it('shows the server refusal', async () => {
-    fetchMock.mockImplementation(async (_url, init) =>
-      init?.method === 'PUT'
-        ? json({ detail: 'arnold@example.rw is not in your organization yet. Invite them from People first, then share.' }, 404)
-        : json({ owner: OWNER, people: [], can_share: true, colleagues: [ARNOLD] }),
+  it('is not there for who only looks at the map of another', async () => {
+    fetchMock.mockResolvedValue(
+      json({ ...MINE, people: [{ ...COLLEAGUE, role: 'viewer' }], is_owner: false, can_share: false, colleagues: [] }),
     );
     await openShare();
-    await findText('roger@example.rw');
-    choose('Colleague', 'arnold@example.rw');
-    click(submit());
-    await vi.waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
-    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain('Invite them from People first');
+    await findText('Looks at this same map');
+    expect(document.querySelector('form')).toBeNull();
   });
 
-  it('the owner invites a guest for this project only, for a chosen time, and can end it', async () => {
-    const calls: { method: string; url: string; body: unknown }[] = [];
-    let people: ProjectPeople = { owner: OWNER, people: [], can_share: true, colleagues: [], guests: [], guest_days: [1, 7, 30] };
-    fetchMock.mockImplementation(async (url, init) => {
-      const method = init?.method ?? 'GET';
-      calls.push({ method, url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      if (method === 'POST') {
-        people = {
-          ...people,
-          guests: [{ id: 9, email: 'client@example.com', role: 'viewer', status: 'invited', expires_at: '2026-11-25T08:00:00Z' }],
-        };
-      }
-      if (method === 'DELETE') people = { ...people, guests: [] };
-      return json(people);
-    });
+  it('shows why the server refused', async () => {
+    fetchMock.mockImplementation(async (_url, init) =>
+      init?.method === 'PUT' ? json({ detail: 'A drone map on it is still being prepared. Share it when it is ready.' }, 409) : json(MINE),
+    );
     await openShare();
-    await findText(/Someone outside your organization/);
-    const input = document.querySelector('input[aria-label="Guest\'s email"]') as HTMLInputElement;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'Client@Example.com');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    choose('How long', '30');
-    click(await findButton('Invite'));
-    await findText(/Invited, not signed in yet/);
-    expect(calls.find((c) => c.method === 'POST')).toEqual({
-      method: 'POST',
-      url: '/api/projects/P1/guests',
-      body: { email: 'Client@Example.com', role: 'viewer', days: 30 },
-    });
-    expect(byText(/can view until/)).not.toBeNull();
-    click(await findButton("End client@example.com's access now"));
-    await vi.waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/projects/P1/guests/9')).toBe(true));
-    await vi.waitFor(() => expect(byText(/Invited, not signed in yet/)).toBeNull());
+    await findText('owner@example.rw');
+    type('colleague@example.rw');
+    click(submit());
+    await vi.waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain('still being prepared');
   });
 
   it('gives the focus back to the button that opened it', async () => {
-    fetchMock.mockImplementation(async () => json({ owner: OWNER, people: [], can_share: true, colleagues: [ARNOLD] }));
+    fetchMock.mockImplementation(async () => json(MINE));
     await openShare({ focused: true });
     const share = byButton(/^Share$/);
-    await findText('Share this project');
+    await findText('Share this map');
     expect(document.activeElement).not.toBe(share);
     click(await findButton('Close'));
-    await vi.waitFor(() => expect(byText('Share this project')).toBeNull());
+    await vi.waitFor(() => expect(byText('Share this map')).toBeNull());
     await vi.waitFor(() => expect(document.activeElement).toBe(share));
   });
 });

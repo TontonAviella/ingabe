@@ -134,11 +134,26 @@ def test_two_people_with_the_same_photo_share_one_original_that_names_neither(mo
     anna, ben = "uploads/anna/P1/L1.tif", "uploads/ben/P2/L2.TIF"
     store = _Store({anna: PHOTO, ben: PHOTO}, {"L1": anna, "L1 copied": anna, "L2": ben})
     kept = _keep(store, monkeypatch, anna)
-    assert store.steps == ["copy", "point", "delete"]  # the upload goes last, once nothing needs it
+    assert store.steps == ["copy", "point", "point", "delete"]  # the upload goes last, once nothing needs it
     assert _keep(store, monkeypatch, ben) == kept == f"originals/{SHA}.tif"
     assert store.objects == {kept: PHOTO}
     assert set(store.layers.values()) == {kept}
     assert _keep(store, monkeypatch, kept) == kept and store.objects == {kept: PHOTO}  # optimised again: nothing to do
+
+
+def test_a_map_given_to_somebody_while_its_upload_is_put_away_keeps_its_original(monkeypatch):
+    upload = "uploads/anna/P1/L1.tif"
+    store = _Store({upload: PHOTO}, {"L1": upload})
+    point = store.execute
+
+    async def execute(sql, kept, uploaded):
+        await point(sql, kept, uploaded)
+        if store.steps.count("point") == 1:  # the copy was being made: this step waited for it, but did not see it
+            store.layers["L2 given"] = upload
+
+    store.execute = execute
+    kept = _keep(store, monkeypatch, upload)
+    assert store.layers == {"L1": kept, "L2 given": kept} and store.objects == {kept: PHOTO}
 
 
 def test_another_photo_keeps_its_own_original(monkeypatch):
