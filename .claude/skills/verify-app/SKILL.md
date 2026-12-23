@@ -1,5 +1,5 @@
 ---
-name: verify
+name: verify-app
 description: "Use before committing any change a person could see or a client could be told: a change to the field panel, the cards, a route they read, or the numbers and words they show. Also when the user says \"verify\", \"did you run it\", \"open it in a browser\", or \"prove it works\". Starts a no-sign-in copy of the app on its own database, runs the browser tests against it, and has you read the screenshot."
 ---
 
