@@ -4,7 +4,7 @@ import legendSymbol, { type RenderElement } from 'legend-symbol-ts';
 import { TroubleBox } from '@/components/Trouble';
 import { useMayEdit } from '@/lib/mayEdit';
 import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
-import { chosenBackground, keepBackground } from '../lib/background';
+import { BASEMAP_SOURCE_IDS, chosenBackground, keepBackground, onBackground } from '../lib/background';
 import { changeStyle, StyleBridge } from '../lib/StyleBridge';
 
 function renderTree(tree: RenderElement | null): JSX.Element | null {
@@ -137,15 +137,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import {
-  AJAXError,
-  type LayerSpecification,
-  type MapGeoJSONFeature,
-  type MapOptions,
-  Map as MLMap,
-  NavigationControl,
-  type SourceSpecification,
-} from 'maplibre-gl';
+import { AJAXError, type LayerSpecification, type MapGeoJSONFeature, type MapOptions, Map as MLMap, NavigationControl } from 'maplibre-gl';
 import type { ChatCompletionUserMessageParam } from 'openai/resources/chat/completions';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from 'react-bootstrap-icons';
@@ -261,18 +253,6 @@ interface MapLibreMapProps {
   errors: ErrorEntry[];
   invalidateMapData: () => void;
 }
-
-// Known basemap source IDs — these are the only sources that should be
-// removed/replaced when switching basemaps (overlay sources stay untouched).
-// Defined at module level so the Set isn't recreated on every render.
-const BASEMAP_SOURCE_IDS = new Set([
-  'openstreetmap',
-  'esri-satellite',
-  'esri-topo',
-  // OpenFreeMap vector style uses these source IDs:
-  'ne2_shaded',
-  'openmaptiles',
-]);
 
 const H3_RENDER_LAYER_PREFIXES = ['h3-risk-fill-', 'h3-risk-extrusion-', 'h3-risk-outline-'];
 
@@ -595,69 +575,17 @@ export default function MapLibreMap({
       }
       const newBasemapStyle = await response.json();
 
-      // 2. Build a merged style: new basemap sources/layers + existing overlay sources/layers
+      // 2. The farm's own layers on the new background, with paint overrides so they survive the setStyle diff
       const currentStyle = map.getStyle();
       if (!currentStyle) return;
-
-      // Separate overlay sources/layers from basemap ones
-      const overlaySources: Record<string, SourceSpecification> = {};
-      const overlayLayers: LayerSpecification[] = [];
-
-      if (currentStyle.sources) {
-        for (const [id, src] of Object.entries(currentStyle.sources)) {
-          if (!BASEMAP_SOURCE_IDS.has(id)) {
-            overlaySources[id] = src as SourceSpecification;
-          }
-        }
-      }
-      if (currentStyle.layers) {
-        for (const layer of currentStyle.layers) {
-          const src = 'source' in layer ? layer.source : undefined;
-          if (typeof src === 'string' && BASEMAP_SOURCE_IDS.has(src)) continue;
-          overlayLayers.push(layer as LayerSpecification);
-        }
-      }
-
-      // 3. Compose merged style
-      const mergedSources: Record<string, SourceSpecification> = {};
-      const mergedLayers: LayerSpecification[] = [];
-
-      // New basemap sources and layers
-      for (const [id, src] of Object.entries(newBasemapStyle.sources || {})) {
-        mergedSources[id] = src as SourceSpecification;
-      }
-      for (const layer of newBasemapStyle.layers || []) {
-        mergedLayers.push(layer as LayerSpecification);
-      }
-
-      // Overlay sources and layers (on top)
-      for (const [id, src] of Object.entries(overlaySources)) {
-        mergedSources[id] = src;
-      }
-      for (const layer of overlayLayers) {
-        mergedLayers.push(layer);
-      }
-
-      // Inject paint overrides so they survive the setStyle diff
-      const mergedStyle = {
-        ...currentStyle,
-        sources: mergedSources,
-        layers: mergedLayers,
-        // Use glyphs/sprite from new basemap if available, fall back to current
-        glyphs: newBasemapStyle.glyphs || currentStyle.glyphs,
-        sprite: newBasemapStyle.sprite || currentStyle.sprite,
-        metadata: {
-          ...(currentStyle.metadata || {}),
-          current_basemap: newBasemap,
-        },
-      };
+      const mergedStyle = onBackground(currentStyle, newBasemapStyle, newBasemap);
       injectOverridesIntoStyle(mergedStyle, paintOverridesRef.current);
       hideInStyle(mergedStyle, hiddenLayerIDsRef.current);
 
       // Preserve projection
       const currentProjection = map.getProjection();
 
-      // 4. Apply with setStyle — MapLibre diffs and updates atomically
+      // 3. Apply with setStyle — MapLibre diffs and updates atomically
       changeStyle(map, mergedStyle);
 
       // Re-apply non-mercator projection
@@ -667,7 +595,7 @@ export default function MapLibreMap({
         });
       }
 
-      // 5. This person's choice, on this device: the map itself, which others open too, is not changed
+      // 4. This person's choice, on this device: the map itself, which others open too, is not changed
       keepBackground(newBasemap);
       setBackground(newBasemap);
     } catch (error) {
