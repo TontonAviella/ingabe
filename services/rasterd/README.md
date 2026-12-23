@@ -25,7 +25,13 @@ constructs Forge3D scene/layer objects for Sphere flood results.
 GET /healthz
 GET /tiles/{z}/{x}/{y}.png?url=<signed-raster-url-or-vsis3-path>&layer_id=<id>&bands=1,2,3
 GET /debug/cache
+POST /forget?url=<the same url or path>
 ```
+
+`RASTERD_RENDER_CONCURRENCY` tiles are drawn at a time (4 in `docker-compose.yml`), each with open files of its own: an open
+file draws one tile at a time, so renders that shared it waited for each other. 24 tiles at once took 97 to 135 ms instead of
+261 to 416 ms (Mac, 2026-12-23). `/forget` closes a file that was replaced by another with the same name; until then tiles
+are read from the new file by the old one's table of contents and fail.
 
 The FastAPI app delegates uploaded raster XYZ tiles to this service when
 `RASTER_TILE_ENGINE_URL` is set. With `RASTER_TILE_ENGINE_DIRECT_S3=1`, the app

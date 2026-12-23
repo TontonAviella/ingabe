@@ -8,20 +8,20 @@ use std::path::Path;
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use gdal::raster::ResampleAlg;
 use gdal::Dataset;
 use gdal_sys::{
-    GDALClose, GDALDatasetH, GDALWarp, GDALWarpAppOptionsFree, GDALWarpAppOptionsNew, VSIFree,
-    VSIGetMemFileBuffer, VSIUnlink,
+    GDALClose, GDALDatasetH, GDALWarp, GDALWarpAppOptionsFree, GDALWarpAppOptionsNew,
+    VSICurlPartialClearCache, VSIFree, VSIGetMemFileBuffer, VSIUnlink,
 };
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder, Rgba, RgbaImage};
@@ -64,8 +64,72 @@ impl GdalArgv {
 #[derive(Clone)]
 struct AppState {
     cache: Arc<Mutex<LruCache<String, Arc<Vec<u8>>>>>,
-    dataset_cache: Arc<Mutex<LruCache<String, Arc<Mutex<Dataset>>>>>,
+    desks: Arc<Desks>,
     render_permits: Arc<Semaphore>,
+}
+
+type OpenRasters = LruCache<String, Dataset>;
+
+/// The rasters each render at a time keeps open. An open raster draws one tile at a time, so renders that shared one
+/// waited for each other however many were allowed: each has a desk of its own, with its own open rasters.
+struct Desks(Vec<Mutex<OpenRasters>>);
+
+impl Desks {
+    fn new(renders: usize, rasters: NonZeroUsize) -> Self {
+        Self(
+            (0..renders)
+                .map(|_| Mutex::new(LruCache::new(rasters)))
+                .collect(),
+        )
+    }
+
+    /// The desk if nobody is at it. One left by a render that crashed is taken over: its rasters are only read.
+    fn free(desk: &Mutex<OpenRasters>) -> Option<MutexGuard<'_, OpenRasters>> {
+        match desk.try_lock() {
+            Ok(desk) => Some(desk),
+            Err(TryLockError::Poisoned(left)) => Some(left.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// A free desk, one that has the raster open if there is one: opening a raster takes longer than drawing a tile.
+    /// There are as many desks as render permits, so whoever holds a permit finds one, or waits while a file is let go.
+    fn take(&self, open_path: &str) -> MutexGuard<'_, OpenRasters> {
+        let mut other = None;
+        for desk in self.0.iter().filter_map(Self::free) {
+            if desk.contains(open_path) {
+                return desk;
+            }
+            other = other.or(Some(desk));
+        }
+        other.unwrap_or_else(|| self.0[0].lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Closes the raster on every desk, waiting for the tiles being drawn. Returns how many were open. All desks are
+    /// held until GDAL has dropped the pieces it keeps of remote files by name: one that opened the raster before that
+    /// would have the old table of contents again.
+    fn close(&self, open_path: &str) -> Result<usize> {
+        let name = CString::new(open_path)?;
+        let mut desks: Vec<_> = self
+            .0
+            .iter()
+            .map(|desk| desk.lock().unwrap_or_else(PoisonError::into_inner))
+            .collect();
+        let closed = desks
+            .iter_mut()
+            .filter_map(|desk| desk.pop(open_path))
+            .count();
+        unsafe { VSICurlPartialClearCache(name.as_ptr()) };
+        Ok(closed)
+    }
+
+    /// How many rasters are open, and how many may be; a desk with a tile on it right now is not counted.
+    fn open(&self) -> (usize, usize) {
+        let free = self.0.iter().filter_map(Self::free);
+        free.fold((0, 0), |(len, cap), desk| {
+            (len + desk.len(), cap + desk.cap().get())
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,6 +137,11 @@ struct TileQuery {
     url: String,
     layer_id: Option<String>,
     bands: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgetQuery {
+    url: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -121,9 +190,10 @@ async fn main() -> Result<()> {
         cache: Arc::new(Mutex::new(LruCache::new(
             NonZeroUsize::new(cache_cap).expect("cache cap is non-zero"),
         ))),
-        dataset_cache: Arc::new(Mutex::new(LruCache::new(
+        desks: Arc::new(Desks::new(
+            render_concurrency,
             NonZeroUsize::new(dataset_cache_cap).expect("dataset cache cap is non-zero"),
-        ))),
+        )),
         render_permits: Arc::new(Semaphore::new(render_concurrency)),
     };
 
@@ -131,6 +201,7 @@ async fn main() -> Result<()> {
         .route("/healthz", get(healthz))
         .route("/debug/cache", get(debug_cache))
         .route("/tiles/:z/:x/:y.png", get(tile_png))
+        .route("/forget", post(forget))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
@@ -156,14 +227,33 @@ async fn healthz() -> Json<serde_json::Value> {
     }))
 }
 
+/// Lets go of a raster whose file was replaced by another with the same name. Without this it stays open, and tiles are
+/// read from the new file by the old one's table of contents.
+async fn forget(State(state): State<AppState>, Query(query): Query<ForgetQuery>) -> Response {
+    let open_path = gdal_open_path(&query.url);
+    let closing = tokio::task::spawn_blocking(move || -> Result<usize> {
+        let closed = state.desks.close(&open_path)?;
+        info!("forgot {open_path}: open {closed} times");
+        Ok(closed)
+    });
+    match closing.await {
+        Ok(Ok(closed)) => Json(serde_json::json!({ "closed": closed })).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("forget failed: {e}"),
+        ),
+    }
+}
+
 async fn debug_cache(State(state): State<AppState>) -> Json<CacheStats> {
     let cache = state.cache.lock().expect("cache lock");
-    let dataset_cache = state.dataset_cache.lock().expect("dataset cache lock");
+    let (dataset_len, dataset_cap) = state.desks.open();
     Json(CacheStats {
         len: cache.len(),
         cap: cache.cap().get(),
-        dataset_len: dataset_cache.len(),
-        dataset_cap: dataset_cache.cap().get(),
+        dataset_len,
+        dataset_cap,
     })
 }
 
@@ -204,12 +294,11 @@ async fn tile_png(
     };
     let started = Instant::now();
     let url = query.url.clone();
-    let dataset_cache = state.dataset_cache.clone();
-    let render = tokio::task::spawn_blocking(move || {
-        render_webmercator_tile(&dataset_cache, &url, z, x, y, &bands)
-    })
-    .await
-    .unwrap_or_else(|e| Err(TileError::Render(anyhow!("tile worker join failed: {e}"))));
+    let desks = state.desks.clone();
+    let render =
+        tokio::task::spawn_blocking(move || render_webmercator_tile(&desks, &url, z, x, y, &bands))
+            .await
+            .unwrap_or_else(|e| Err(TileError::Render(anyhow!("tile worker join failed: {e}"))));
     drop(render_permit);
     let elapsed_ms = started.elapsed().as_millis();
 
@@ -311,24 +400,25 @@ fn cache_key(layer_id: Option<&str>, url: &str, z: u32, x: u32, y: u32, bands: &
 }
 
 fn render_webmercator_tile(
-    dataset_cache: &Arc<Mutex<LruCache<String, Arc<Mutex<Dataset>>>>>,
+    desks: &Desks,
     url: &str,
     z: u32,
     x: u32,
     y: u32,
     bands: &[usize],
 ) -> std::result::Result<Vec<u8>, TileError> {
-    let dataset_handle = open_dataset(dataset_cache, url)?;
-    let dataset = dataset_handle
-        .lock()
-        .map_err(|_| TileError::Render(anyhow!("dataset cache lock poisoned")))?;
+    let open_path = gdal_open_path(url);
+    let mut desk = desks.take(&open_path);
+    let dataset: &Dataset = desk
+        .try_get_or_insert(open_path.clone(), || Dataset::open(Path::new(&open_path)))
+        .map_err(|e| TileError::Render(e.into()))?;
 
     let auth_code = dataset
         .spatial_ref()
         .ok()
         .and_then(|srs| srs.auth_code().ok());
     if auth_code != Some(3857) {
-        return render_raw_webmercator_tile(&dataset, z, x, y, bands).map_err(TileError::Render);
+        return render_raw_webmercator_tile(dataset, z, x, y, bands).map_err(TileError::Render);
     }
 
     let gt = dataset
@@ -401,32 +491,6 @@ fn render_webmercator_tile(
     }
 
     encode_rgba_png(&band_data, out_w, out_h, out_x0, out_y0).map_err(TileError::Render)
-}
-
-fn open_dataset(
-    dataset_cache: &Arc<Mutex<LruCache<String, Arc<Mutex<Dataset>>>>>,
-    url: &str,
-) -> std::result::Result<Arc<Mutex<Dataset>>, TileError> {
-    let open_path = gdal_open_path(url);
-    {
-        let mut cache = dataset_cache
-            .lock()
-            .map_err(|_| TileError::Render(anyhow!("dataset cache lock poisoned")))?;
-        if let Some(dataset) = cache.get(&open_path).cloned() {
-            return Ok(dataset);
-        }
-    }
-
-    let dataset = Dataset::open(Path::new(&open_path)).map_err(|e| TileError::Render(e.into()))?;
-    let dataset = Arc::new(Mutex::new(dataset));
-    let mut cache = dataset_cache
-        .lock()
-        .map_err(|_| TileError::Render(anyhow!("dataset cache lock poisoned")))?;
-    if let Some(existing) = cache.get(&open_path).cloned() {
-        return Ok(existing);
-    }
-    cache.put(open_path, dataset.clone());
-    Ok(dataset)
 }
 
 fn render_raw_webmercator_tile(

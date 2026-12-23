@@ -201,6 +201,7 @@ import {
   refusedWithoutWords,
   serverFailureMessage,
 } from '../lib/mapLoadError';
+import { fetchNextPictures } from '../lib/nextPictures';
 import { serverError } from '../lib/serverError';
 import type {
   Conversation,
@@ -935,6 +936,7 @@ export default function MapLibreMap({
 
       const newMap = new MLMap(mapOptions);
       keepZoomLimit(newMap);
+      fetchNextPictures(newMap);
       setNoMap(null);
       localMapRef.current = newMap;
       watchGraphics(newMap.getCanvas());

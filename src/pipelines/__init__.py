@@ -45,14 +45,13 @@ try:
         rwanda_assets,
         schedules,
     )
-
-    HAS_DAGSTER = True
 except ImportError:
     HAS_DAGSTER = False
     defs = None
     logger.info("Dagster not installed — pipeline orchestration disabled")
+else:
+    HAS_DAGSTER = True
 
-if HAS_DAGSTER:
     # ─── Load all assets from modules ───────────────────────────────────────
     all_assets = load_assets_from_modules([rwanda_assets])
 
@@ -149,6 +148,13 @@ if HAS_DAGSTER:
         tags={"category": "rwanda", "precompute": "true"},
     )
 
+    nightly_map_packing_job = define_asset_job(
+        name="nightly_map_packing_job",
+        description="Nightly: pack the new drone maps smaller, with the same picture → storage",
+        selection=AssetSelection.assets(rwanda_assets.nightly_map_packing),
+        tags={"category": "rwanda", "precompute": "true"},
+    )
+
     daily_weather_ingest_job = define_asset_job(
         name="daily_weather_ingest_job",
         description="Daily: fill the missing days of AgERA5 weather per district → PostgreSQL",
@@ -176,6 +182,7 @@ if HAS_DAGSTER:
         nightly_cache_cleanup_job,
         nightly_parcel_ndvi_job,
         nightly_satellite_views_job,
+        nightly_map_packing_job,
         daily_weather_ingest_job,
     ]
 
@@ -191,6 +198,7 @@ if HAS_DAGSTER:
         schedules.nightly_cache_cleanup_schedule,
         schedules.nightly_parcel_ndvi_schedule,
         schedules.nightly_satellite_views_schedule,
+        schedules.nightly_map_packing_schedule,
         schedules.daily_weather_ingest_schedule,
     ]
 

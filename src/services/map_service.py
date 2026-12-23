@@ -657,6 +657,9 @@ async def get_map_style_internal(
                     "id": f"raster-layer-{layer_id}",
                     "type": "raster",
                     "source": source_id,
+                    # A sharp tile fades in over the blurred one under it: MapLibre's 300 ms is a third of a second
+                    # more blur on every step of the zoom.
+                    "paint": {"raster-fade-duration": 100},
                 }
             )
     else:

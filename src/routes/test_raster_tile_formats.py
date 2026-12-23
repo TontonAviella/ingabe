@@ -79,10 +79,11 @@ def _engine(monkeypatch):
     return drawn
 
 
-def _ask(route, layer, z=Z, headers=None, xy=None):
-    """The tile over the same ground at zoom `z`, or tile `xy` of zoom `z`."""
+def _ask(route, layer, z=Z, headers=None, xy=None, v=None):
+    """The tile over the same ground at zoom `z`, or tile `xy` of zoom `z`; `v`: the version its address names."""
     x, y = xy or (X >> (Z - z), Y >> (Z - z))
-    return asyncio.run(route(z, x, y, SimpleNamespace(headers=headers or {}), layer=layer))
+    asked = SimpleNamespace(headers=headers or {}, query_params={} if v is None else {"v": v})
+    return asyncio.run(route(z, x, y, asked, layer=layer))
 
 
 def test_the_map_gets_webp_kept_apart_from_the_png(monkeypatch):
@@ -166,11 +167,14 @@ def test_a_tile_that_fails_to_draw_is_an_empty_webp_that_is_not_kept(monkeypatch
     monkeypatch.setattr(layer_router, "_get_presigned_url", gone)
     monkeypatch.delenv("RASTER_SOURCE_MINZOOM", raising=False)
 
-    reply = _ask(layer_router.get_raster_xyz_tile_webp, _layer())
+    layer = _layer()
+    reply = _ask(layer_router.get_raster_xyz_tile_webp, layer, v=layer_version(layer.last_edited))
 
     assert reply.media_type == "image/webp"
     assert Image.open(io.BytesIO(reply.body)).convert("RGBA").getchannel("A").getextrema() == (0, 0), "all transparent"
     assert cache.kept == {}
+    # nor by the browser, or a moment's failure would be a hole in the map for a week
+    assert "etag" not in reply.headers and reply.headers["cache-control"] == "no-cache"
 
 
 def test_a_drawn_tile_that_is_not_a_picture_is_served_as_drawn_and_not_kept(monkeypatch):
@@ -217,6 +221,27 @@ def test_a_tile_the_browser_has_is_not_sent_again(monkeypatch):
 
     assert reply.status_code == 304
     assert drawn == []
+
+
+WEEK = "private, max-age=604800, immutable"
+
+
+def test_a_tile_whose_address_names_its_version_is_kept_by_the_browser_for_a_week(monkeypatch):
+    """Drawn, from the tile cache, or unchanged. An address without a version, or with an old one, may show another
+    picture tomorrow: how long it is kept is left to the middleware (5 minutes)."""
+    monkeypatch.setattr(layer_router, "tile_cache", FakeTileCache())
+    _engine(monkeypatch)
+    layer = _layer()
+    now = layer_version(layer.last_edited)
+
+    def kept(**asked):
+        reply = _ask(layer_router.get_raster_xyz_tile_webp, layer, **asked)
+        return reply.status_code, reply.headers.get("cache-control")
+
+    assert kept(v=now) == (200, WEEK)
+    assert kept(v=now) == (200, WEEK), "from the tile cache"
+    assert kept(v=now, headers={"if-none-match": f'"LtileFormat1-{now}"'}) == (304, WEEK)
+    assert kept() == kept(v=str(int(now) - 1)) == (200, None)
 
 
 def test_the_tile_url_the_map_asks_for_is_a_route_the_app_serves():
@@ -346,7 +371,7 @@ def test_the_tiles_drawn_ahead_are_the_ones_the_first_view_reads(monkeypatch):
 
 async def _view(route, layer, headers=None):
     """The route's reply to a map asking for tile Z/X/Y of `layer`."""
-    return await route(Z, X, Y, SimpleNamespace(headers=headers or {}), layer=layer)
+    return await route(Z, X, Y, SimpleNamespace(headers=headers or {}, query_params={}), layer=layer)
 
 
 def test_a_tile_drawn_from_the_layer_before_it_changed_is_not_served_after_the_change(monkeypatch):

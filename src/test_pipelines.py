@@ -45,6 +45,7 @@ class TestPipelineDefinitions:
             "nightly_cache_cleanup_job",
             "nightly_parcel_ndvi_job",
             "nightly_satellite_views_job",
+            "nightly_map_packing_job",
             "daily_weather_ingest_job",
         }
 
@@ -63,6 +64,7 @@ class TestPipelineDefinitions:
             "nightly_cache_cleanup",
             "nightly_parcel_ndvi",
             "nightly_satellite_views",
+            "nightly_map_packing",
             "daily_weather_ingest",
         }
 

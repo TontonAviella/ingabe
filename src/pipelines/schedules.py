@@ -130,6 +130,18 @@ nightly_satellite_views_schedule = ScheduleDefinition(
     default_status=DefaultScheduleStatus.RUNNING,
 )
 
+# ─── New drone maps, packed smaller ───────────────────────────────────
+
+# 21:00 UTC is 23:00 in Kigali; it stops starting maps after 2.5 hours (map_repacking.NIGHT_S), before midnight UTC's job.
+nightly_map_packing_schedule = ScheduleDefinition(
+    name="nightly_map_packing",
+    cron_schedule="0 21 * * *",  # Every night at 9 PM UTC
+    job_name="nightly_map_packing_job",
+    execution_timezone="UTC",
+    description="Nightly: pack the new drone maps smaller, with the same picture → storage",
+    default_status=DefaultScheduleStatus.RUNNING,
+)
+
 # ─── Weather data schedule ──────────────────────────────────────────────
 
 daily_weather_ingest_schedule = ScheduleDefinition(

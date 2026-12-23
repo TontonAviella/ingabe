@@ -81,6 +81,7 @@ from src.services import (
     layer_service,
     map_copies,
     map_packing,
+    raster_engine,
     photo_content,
     photo_context,
     photo_inspections,
@@ -1385,7 +1386,7 @@ async def _prewarm_raster_tiles_after_cog(
     if not bounds or len(bounds) != 4:
         return
 
-    engine_url = os.environ.get("RASTER_TILE_ENGINE_URL", "").strip().rstrip("/")
+    engine_url = raster_engine.url()
     if not engine_url:
         return
 

@@ -513,8 +513,9 @@ class CacheControlMiddleware(BaseHTTPMiddleware):
 
     The one owner of how long a tile may be kept, and by whom: whatever Cache-Control a tile route sets is replaced,
     unless it says the reply must not be kept (``no-cache`` / ``no-store``: a stand-in while the real tile cannot be
-    made) or that only the viewer may keep it at an address otherwise public (``private``: a COG tile drawn from one
-    of our own layers), which is left as the route said.
+    made) or that only the viewer may keep it (``private``: a COG tile drawn from one of our own layers at an address
+    otherwise public; a raster layer's tile at an address that names its version, kept a week), which is left as the
+    route said.
     """
 
     # Immutable hashed assets (Vite adds content hash to filenames)
