@@ -219,7 +219,7 @@ def reply(result: dict[str, Any]) -> str:
     estimate). The days each square was seen and the soil's fuller caveats are on the map's key, on a tap of a
     hexagon, and in the satellite question card, which says every sentence."""
     if result.get("status") != "success":
-        return str(result.get("error") or "The satellite view could not be made just now.")
+        return str(result.get("says") or result.get("error") or "The satellite view could not be made just now.")
     if result.get("compared"):
         return _reply_compared(result)
     plants, soil, field, shown = result.get("plants"), result.get("soil"), result.get("field"), result.get("map")

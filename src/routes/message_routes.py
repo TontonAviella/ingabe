@@ -2018,8 +2018,9 @@ async def _maybe_run_fast_place_plants_turn(
     conversation: Conversation,
     openai_messages: list[dict],
 ) -> bool:
-    """"NDVI of Kivumu cell last month": the place's map is shown and told in the tool's own sentences, with no model call. A name
-    that is no place, or a place the satellite could not be read for, is left to the model."""
+    """"NDVI of Kivumu cell last month": the place's map is shown and told in the tool's own sentences, with no model call. So is
+    that a place is still being read, or could not be: the model would read the same again, and be paid for it (2026-12-24). A name
+    that is no place is left to the model."""
     asked = next((message for message in reversed(openai_messages) if message.get("role") != "system"), None)
     if asked is None or asked.get("role") != "user":
         return False  # the model is answering already: the same reading would run again at each of its steps
@@ -2043,10 +2044,12 @@ async def _maybe_run_fast_place_plants_turn(
             IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id), session=session)))
     status = result.get("status")
     logger.info("Sage fast place plants route: conv=%s status=%s elapsed=%.3fs", conversation.id, status, asyncio.get_running_loop().time() - started)
-    if status not in ("success", "ambiguous"):
+    if "stopped_after_seconds" in result:  # the limit's own words are for a model
+        result = place_view.still_reading(f"{fast_call.arguments['name']} {fast_call.arguments['level']}".removesuffix(" auto"))
+    elif status not in ("success", "ambiguous", "reading") and "place" not in result:
         return False
     await _say_without_model(
-        satellite_view_reply(result) if status == "success" else _admin_boundary_fast_reply(result), map_id=map_id, user_id=user_id,
+        _admin_boundary_fast_reply(result) if status == "ambiguous" else satellite_view_reply(result), map_id=map_id, user_id=user_id,
         partner_id=partner_id, conversation_id=conversation.id, turn_id=f"fast-place-plants-{conversation.id}-{_uuid.uuid4().hex[:8]}")
     capture_for_session("backend_sage_fast_place_plants_answered", session, {
         "map_id": map_id, "conversation_id": conversation.id, "status": status,

@@ -8,13 +8,18 @@ Three tiers:
 
 import io
 import json
+import os
 from datetime import date
 
 import httpx
 import numpy as np
 import pytest
+import rasterio
+from rasterio._err import CPLE_BaseError
+from rasterio.enums import Resampling
 
 from src import worldcover
+from src.services import kept_files
 from src.worldcover import (
     WORLDCOVER_CLASSES,
     LUT_ALL,
@@ -127,6 +132,66 @@ def test_a_look_up_that_fails_keeps_the_year_before_it_and_is_tried_again_soon(b
     files["down"] = True
     clock[0] += worldcover._CHECK_S + 1
     assert worldcover.newest_year() == 2025
+
+
+@pytest.fixture
+def far_map(tmp_path, monkeypatch):
+    """The archive's two files on this disk, 12 km across, with smaller pictures of their own; Rwanda is a part of each."""
+    monkeypatch.setattr(kept_files, "ROOT", tmp_path / "kept")
+    monkeypatch.setattr(worldcover, "_RWANDA_BOUNDS", (29.55, -2.07, 29.58, -2.04))
+    monkeypatch.setattr(worldcover, "_OWN_STEP", 64)
+    far = [str(tmp_path / f"{zone}.tif") for zone in ("35M", "36M")]
+    for file, crs, west in zip(far, ("EPSG:32735", "EPSG:32736"), (780_000, 112_000)):
+        classes = np.random.default_rng(3).choice(np.array([1, 2, 5, 7, 11], dtype=np.uint8), (1200, 1200))
+        with rasterio.open(file, "w", driver="GTiff", width=1200, height=1200, count=1, dtype="uint8", crs=crs, nodata=0, tiled=True,
+                           transform=rasterio.Affine(10, 0, west, 0, -10, 9_776_000)) as out:
+            out.write(classes, 1)
+            out.build_overviews([2, 4], Resampling.mode)
+    monkeypatch.setattr(worldcover, "get_tile_urls", lambda zones, year: far)
+    return far
+
+
+def test_our_own_copy_of_the_land_map_gives_what_the_archive_gives(far_map, monkeypatch):
+    assert worldcover.get_rwanda_tile_urls(2024) == far_map  # until it is here
+    assert worldcover.keep(2024) == ["35M", "36M"] and worldcover.keep(2024) == []  # once
+    own = worldcover.get_rwanda_tile_urls(2024)
+    assert all("land-map" in path for path in own)
+    for ours, theirs in zip(own, far_map):
+        assert os.path.getsize(ours) < os.path.getsize(theirs)
+        for level in ({}, {"overview_level": 0}, {"overview_level": 1}):  # as seen from near, and its smaller pictures
+            with rasterio.open(ours, **level) as a, rasterio.open(theirs, **level) as b:
+                mine, whole = a.read(1), b.read(1)
+                assert a.profile["transform"] == b.profile["transform"] and mine.shape == whole.shape
+                assert np.array_equal(mine[mine > 0], whole[mine > 0]) and 0.05 < (mine > 0).mean() < 0.9
+    # the squares of a map and the counts of a district are read over a grid laid on the whole file
+    inside = (29.555, -2.065, 29.575, -2.045)
+    here = [vrt.read(1, window=vrt.window(*inside)) for vrt, _ in worldcover.open_rwanda_datasets_warped(2024)]
+    monkeypatch.setattr(worldcover, "get_rwanda_tile_urls", lambda year: far_map)
+    there = [vrt.read(1, window=vrt.window(*inside)) for vrt, _ in worldcover.open_rwanda_datasets_warped(2024)]
+    assert all(np.array_equal(a, b) and (a > 0).any() for a, b in zip(here, there))
+
+
+def test_a_copy_that_broke_off_is_never_read(far_map, monkeypatch):
+    os.truncate(far_map[1], 200_000)
+    with pytest.raises(CPLE_BaseError):
+        worldcover.keep(2024)
+    urls = worldcover.get_rwanda_tile_urls(2024)
+    assert "land-map" in urls[0] and urls[1] == far_map[1]
+
+
+def test_a_copy_a_full_disk_emptied_is_not_kept(far_map, monkeypatch):
+    """It opens well and holds nothing, and a land map with nothing in it has no lakes."""
+    import rasterio.shutil
+
+    def copy(src, path, **options):
+        with rasterio.open(path, "w", driver="GTiff", width=src.width, height=src.height, count=1, dtype="uint8", crs=src.crs, transform=src.transform,
+                           nodata=0, sparse_ok=True, tiled=True) as out:
+            out.build_overviews([2, 4], Resampling.nearest)
+
+    monkeypatch.setattr(rasterio.shutil, "copy", copy)
+    with pytest.raises(OSError, match="disk full"):
+        worldcover.keep(2024)
+    assert worldcover.get_rwanda_tile_urls(2024) == far_map
 
 
 def test_a_layers_tiles_are_of_the_year_it_was_made_with():

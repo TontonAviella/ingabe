@@ -3,10 +3,14 @@ import threading
 import time
 from datetime import date
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from xml.sax.saxutils import escape
 
 import httpx
 import numpy as np
+
+from src.services import kept_files
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +31,8 @@ _CHECK_S, _RETRY_S = 24 * 3600, 15 * 60  # how long an answer holds; how soon a 
 # another in 2025 than in 2024, mostly crops for rangeland or the other way round. Ruhango's cropland went from 34% to 24% to 15%.
 CARE = ("The map is an estimate made from satellite pictures. From one year's map to the next nearly one square in five changes class, "
         "mostly between crops and rangeland, so a difference between two years does not show that the land itself changed.")
+
+_OWN_STEP = 512  # squares: whole ones of the archive's smallest picture, so that each picture is cut where its squares end
 
 _found: Optional[Tuple[int, float]] = None  # (the newest year, until when that holds)
 _finding = threading.Lock()
@@ -55,7 +61,7 @@ def newest_year() -> int:
 
 def _is_settled(year: int, today: date) -> bool:
     """Whether the files of every zone are there and were last changed SETTLED_DAYS ago or longer."""
-    for url in get_rwanda_tile_urls(year):
+    for url in get_tile_urls(_RWANDA_MGRS_ZONES, year):
         answer = httpx.head(url, timeout=5.0)
         if answer.status_code in (403, 404):  # the bucket says "forbidden" of a file it does not have
             return False
@@ -153,8 +159,76 @@ def get_tile_urls(zones: List[str], year: int) -> List[str]:
 
 
 def get_rwanda_tile_urls(year: int) -> List[str]:
-    """ESRI 10m LULC COG URLs for Rwanda (MGRS zones 35M and 36M)."""
-    return get_tile_urls(_RWANDA_MGRS_ZONES, year)
+    """Where Rwanda's two files of the land map are read (MGRS zones 35M and 36M): our own copy, or the archive."""
+    return [str(own) if (own := _own_file(zone, year)).exists() else url
+            for zone, url in zip(_RWANDA_MGRS_ZONES, get_tile_urls(_RWANDA_MGRS_ZONES, year))]
+
+
+def _own_file(zone: str, year: int) -> Path:
+    return kept_files.ROOT / "land-map" / f"{zone}_{year}.tif"
+
+
+def keep(year: int) -> List[str]:
+    """Keep Rwanda's part of a year's land map on our own disk, some 40 MB, and return the zones that were fetched. The archive is
+    in America: a square of the map took 4 to 6 s from there and 0.1 s from here (2026-12-24). A year never changes once it has
+    settled, so it is fetched once.
+
+    The copy is as large as the archive's file, empty outside Rwanda, and holds the archive's own smaller pictures: a reader lays a
+    grid over the whole file, and over a smaller one that grid lay a part of a square aside, so that other squares were picked."""
+    import rasterio
+    from rasterio.shutil import copy
+    from rasterio.warp import transform_bounds
+
+    made = []
+    for zone, url in zip(_RWANDA_MGRS_ZONES, get_tile_urls(_RWANDA_MGRS_ZONES, year)):
+        own = _own_file(zone, year)
+        if own.exists():
+            continue
+        own.parent.mkdir(parents=True, exist_ok=True)
+        part = own.with_suffix(".part")
+        href = f"/vsicurl/{url}" if url.startswith("http") else url  # by its bare address a VRT's source is fetched whole
+        # a slow line may take its time; one that has stopped is given up (GDAL_HTTP_TIMEOUTS would cut both off)
+        env: Dict[str, Any] = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR", "GDAL_HTTP_MAX_RETRY": 4, "GDAL_HTTP_RETRY_DELAY": 2,
+                               "GDAL_HTTP_CONNECTTIMEOUT": 20, "GDAL_HTTP_LOW_SPEED_LIMIT": 1000, "GDAL_HTTP_LOW_SPEED_TIME": 30}
+        with rasterio.Env(**env):
+            with rasterio.open(href) as src:
+                west, south, east, north = transform_bounds("EPSG:4326", src.crs, *_RWANDA_BOUNDS)
+                c0, c1 = ((int((x - src.transform.c) / src.transform.a) // _OWN_STEP + more) * _OWN_STEP for x, more in ((west, 0), (east, 1)))
+                r0, r1 = ((int((src.transform.f - y) / src.transform.a) // _OWN_STEP + more) * _OWN_STEP for y, more in ((north, 0), (south, 1)))
+                c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(c1, src.width), min(r1, src.height)
+                place = f'xOff="{c0}" yOff="{r0}" xSize="{c1 - c0}" ySize="{r1 - r0}"'
+                only_rwanda = (
+                    f'<VRTDataset rasterXSize="{src.width}" rasterYSize="{src.height}"><SRS>{escape(src.crs.to_wkt())}</SRS>'
+                    f'<GeoTransform>{", ".join(repr(number) for number in src.transform.to_gdal())}</GeoTransform>'
+                    f'<VRTRasterBand dataType="Byte" band="1"><NoDataValue>0</NoDataValue><SimpleSource><SourceFilename>{escape(href)}'
+                    f'</SourceFilename><SourceBand>1</SourceBand><SrcRect {place}/><DstRect {place}/></SimpleSource></VRTRasterBand></VRTDataset>')
+            with rasterio.open(only_rwanda) as cut:
+                copy(cut, str(part), driver="COG", compress="DEFLATE", overview_resampling="nearest", sparse_ok="YES", num_threads="2")
+            if not _same(href, str(part), (c0, r0, c1, r1)):
+                part.unlink()
+                raise OSError(f"the copy of the land map {zone} {year} is not what the archive has; is the disk full?")
+        part.replace(own)
+        made.append(zone)
+    return made
+
+
+def _same(theirs: str, ours: str, part: Tuple[int, int, int, int]) -> bool:
+    """Whether two files of the land map hold the same squares in this part (first column and row, last column and row), in each of
+    their pictures. Read from the archive a second time: a copy cut off by a full disk opens well and is empty, and an empty land
+    map has no lakes."""
+    import rasterio
+
+    with rasterio.open(theirs) as src:
+        smaller = [1, *src.overviews(1)]
+    for level, by in enumerate(smaller):
+        options: Dict[str, Any] = {"overview_level": level - 1} if level else {}
+        c0, r0, c1, r1 = (at // by for at in part)
+        with rasterio.open(theirs, **options) as a, rasterio.open(ours, **options) as b:
+            for top in range(r0, r1, 4 * _OWN_STEP):
+                window = ((top, min(top + 4 * _OWN_STEP, r1)), (c0, c1))
+                if a.shape != b.shape or not np.array_equal(a.read(1, window=window), b.read(1, window=window)):
+                    return False
+    return True
 
 
 def open_rwanda_datasets_warped(year: int):

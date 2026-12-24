@@ -83,14 +83,21 @@ def start(key: str, work: Callable[[Progress], Awaitable[None]]) -> Job:
 _shared: dict[str, asyncio.Task[Any]] = {}
 
 
+class StillRunning(TimeoutError):
+    """The shared work goes on; an error of the work itself, a TimeoutError too, comes as it is."""
+
+
 async def shared(key: str, work: Callable[[], Coroutine[Any, Any, T]], wait_s: Optional[float] = None) -> T:
     """What `work` gives, or its error: run once for however many ask while it runs. It goes on when one who asked has left.
-    With `wait_s` nobody waits longer than that (TimeoutError), and whoever asks next finds the same work further on."""
+    With `wait_s` nobody waits longer than that (StillRunning), and whoever asks next finds the same work further on."""
     task = _shared.get(key)
     if task is None or task.done():
         task = _shared[key] = asyncio.get_running_loop().create_task(work())
         task.add_done_callback(lambda done: _shared.pop(key, None) if _shared.get(key) is done else None)
-    return await asyncio.wait_for(asyncio.shield(task), wait_s)
+    done, _ = await asyncio.wait({task}, timeout=wait_s)
+    if not done:
+        raise StillRunning()
+    return task.result()
 
 
 @contextlib.asynccontextmanager

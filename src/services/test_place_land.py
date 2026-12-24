@@ -13,7 +13,7 @@ from pyproj import Transformer
 from rasterio.enums import Resampling
 from shapely.ops import transform as shapely_transform
 
-from src.services import kept_files, land_maps, place_land as pl, raster_process, satellite_season, satellite_view as sv
+from src.services import clear_days, kept_files, land_maps, place_land as pl, raster_process, satellite_season, satellite_view as sv, sentinel_passes
 
 ZONE, OTHER = "EPSG:32735", "EPSG:32736"
 WEST, NORTH = 780_000.0, 9_775_400.0
@@ -85,6 +85,7 @@ def archive(tmp_path, monkeypatch):
         return [one for one in scenes if since.isoformat() <= one["datetime"][:10] <= until.isoformat()]
 
     monkeypatch.setattr(satellite_season, "search", search)
+    monkeypatch.setattr(sentinel_passes, "_near_items", lambda *asked: [])  # the near archive has none of them
     scene.asked = asked  # type: ignore[attr-defined]
     return scene
 
@@ -199,7 +200,7 @@ def test_a_day_the_cloud_map_calls_clear_is_not_offered_when_haze_hid_it(archive
     archive("2026-12-22", 0.62)
     place = _small()
     days = pl.days_of(place, [(date(2026, 12, 1), TODAY)], TODAY)
-    assert days.shares(int(place.land.sum()))[date(2026, 12, 17)] == pytest.approx(0.1, abs=0.02)
+    assert date(2026, 12, 17) not in days.shares(int(place.land.sum()))
     assert pl.offered(place, days) == [date(2026, 12, 22)]
 
 
@@ -348,6 +349,7 @@ def test_what_is_kept_is_told_when_the_archive_cannot_be_searched_for_the_last_d
         raise sv.NoPicture("The satellite archive could not be searched just now.")
 
     monkeypatch.setattr(satellite_season, "search", down)
+    monkeypatch.setattr(sentinel_passes, "_near_items", down)
     later = pl.for_question(place, date(2026, 12, 26))
     assert later.offered == (date(2026, 12, 20),) and later.picture is not None
     with pytest.raises(sv.NoPicture):  # weeks without a look are not passed over
@@ -366,12 +368,62 @@ def test_a_long_look_back_goes_on_from_where_it_was_stopped(archive, monkeypatch
         return search(bbox, since, until)
 
     monkeypatch.setattr(satellite_season, "search", stops_in_august)
+    monkeypatch.setattr(sentinel_passes, "_near_items", lambda *asked: stops_in_august(*asked) and [])
     with pytest.raises(sv.NoPicture):
         pl.for_question(place, TODAY, [date(2026, 3, 1)])
     archive.asked.clear()
     monkeypatch.setattr(satellite_season, "search", search)
+    monkeypatch.setattr(sentinel_passes, "_near_items", lambda *asked: [])
     assert pl.for_question(place, TODAY, [date(2026, 3, 1)]).whole
     assert not any(date(2026, 9, 1) <= since <= date(2026, 11, 30) for since, _ in archive.asked)  # those months were kept
+
+
+def test_days_only_one_archive_answered_for_are_used_and_asked_again(archive, monkeypatch):
+    """Each archive lacks a pass now and then that the other has: 13 May 2026 the near one, a tile of 4 December the far one."""
+    archive("2026-11-20", 0.6)
+    place, wanted = _small(), [(date(2026, 11, 1), date(2026, 11, 30))]
+
+    def down(*_):
+        raise sv.NoPicture("not now")
+
+    monkeypatch.setattr(sentinel_passes, "_near_items", down)
+    assert pl.offered(place, pl.days_of(place, wanted, TODAY)) == [date(2026, 11, 20)]
+    monkeypatch.setattr(sentinel_passes, "_near_items", lambda *asked: [])
+    archive("2026-11-25", 0.7)
+    assert pl.offered(place, pl.days_of(place, wanted, TODAY)) == [date(2026, 11, 25), date(2026, 11, 20)]
+    monkeypatch.setattr(satellite_season, "search", down)  # both answered: these days are not asked for again
+    assert len(pl.offered(place, pl.days_of(place, wanted, TODAY))) == 2
+
+
+def test_what_was_looked_at_is_written_oldest_first(archive):
+    """Read as it is kept, newest first, two months that were there were read again."""
+    place = _small()
+    pl.days_of(place, [(date(2026, 5, 10), date(2026, 10, 8)), (date(2026, 11, 1), date(2026, 11, 30))], TODAY)
+    kept = pl.kept_days(place).read
+    assert list(kept) == sorted(kept) and pl.missing(kept, [(date(2026, 8, 10), date(2026, 11, 20))]) == [(date(2026, 10, 9), date(2026, 10, 31))]
+
+
+@pytest.mark.parametrize("place_of", [_small, _district])
+def test_a_place_reads_the_same_from_the_kept_clear_days_as_from_the_files(archive, tmp_path, monkeypatch, place_of):
+    cloud, haze = np.zeros((400, 400), dtype=bool), np.zeros((800, 800), dtype=bool)
+    cloud[100:102, 100:140], haze[330:380, 200:300] = True, True
+    archive("2026-11-20", 0.5, cloud=cloud)
+    archive("2026-12-05", 0.6, haze=haze)
+    archive("2026-12-22", 0.7)
+    place, wanted = place_of(), [(date(2026, 11, 1), TODAY)]
+    read = pl.days_of(place, wanted, TODAY)
+    monkeypatch.setattr(kept_files, "ROOT", tmp_path / "another")
+    night = clear_days.add(date(2026, 11, 1), TODAY, 60)
+    archive.asked.clear()
+    kept = pl.days_of(place, wanted, TODAY)
+    assert night["made"] == 3 and archive.asked == [(date(2026, 12, 21), TODAY)]  # the archives are asked for the last days only
+    assert [one.day for one in kept.scenes] == [one.day for one in read.scenes] and np.array_equal(kept.seen, read.seen)
+    assert 0 < read.shares(int(place.land.sum()))[date(2026, 11, 20)] < 1
+    # a kept file that is damaged: that pass is read from its own files, and is made again the next night
+    monkeypatch.setattr(pl, "DAYS_KIND", "read-again")
+    broken = clear_days.kept(clear_days.known().passes[0])
+    Path(broken).write_bytes(b"no picture")
+    assert np.array_equal(pl.days_of(place, wanted, TODAY).seen, read.seen) and not Path(broken).exists()
 
 
 def test_two_pictures_are_compared_over_the_ground_both_saw(archive):

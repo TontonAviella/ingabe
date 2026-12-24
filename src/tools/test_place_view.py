@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date
@@ -72,6 +74,7 @@ def world(monkeypatch):
             return TODAY
 
     monkeypatch.setattr(tool, "date", Today)
+    monkeypatch.setattr(tool, "_late", {})
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
     monkeypatch.setattr(tool, "get_async_read_connection", read_connection)
     monkeypatch.setattr(tool.admin_boundaries, "resolve_admin_boundary", resolve)
@@ -190,3 +193,47 @@ def test_a_layer_keeps_the_day_it_was_drawn_on_as_its_newest(monkeypatch, tmp_pa
     assert "reading" not in listed  # the last days are never settled: they do not make it unread
     part = replace(land, place=replace(land.place, whole=False))  # type: ignore[type-var]
     assert land_days.listed(part, "plants")["reading"] is True
+
+
+@pytest.mark.anyio
+async def test_a_slow_place_is_said_after_a_while_and_whoever_asks_next_finds_the_same_reading(world, monkeypatch):
+    go, begun = threading.Event(), []
+    read = pl.for_question
+
+    def slow(*asked, **more):
+        begun.append(1)
+        go.wait(10)
+        return read(*asked, **more)
+
+    monkeypatch.setattr(pl, "for_question", slow)
+    monkeypatch.setattr(tool, "WAIT_S", 0.1)
+    first = await _ask()
+    assert first["status"] == "reading" and "still reading the satellite's pictures of Kivumu cell" in reply(first)
+    assert world["put"] is None and world["told"] == []
+    go.set()
+    monkeypatch.setattr(tool, "WAIT_S", 10)
+    assert (await _ask())["status"] == "success" and len(begun) == 1
+
+
+@pytest.mark.anyio
+async def test_a_slow_reading_that_fails_in_the_end_is_said_once_and_then_tried_again(world, monkeypatch):
+    """Else "ask again in a minute" would be said for ever about a place that cannot be read."""
+    go = threading.Event()
+
+    def fails(*_, **__):
+        go.wait(10)
+        raise sv.NoPicture("The satellite archive could not be searched just now.")
+
+    read = pl.for_question
+    monkeypatch.setattr(pl, "for_question", fails)
+    monkeypatch.setattr(tool, "WAIT_S", 0.1)
+    assert (await _ask())["status"] == "reading"
+    go.set()
+    for _ in range(100):
+        if tool._late:
+            break
+        await asyncio.sleep(0.05)
+    monkeypatch.setattr(pl, "for_question", read)
+    monkeypatch.setattr(tool, "WAIT_S", 10)
+    assert (await _ask())["error"] == "The satellite archive could not be searched just now."
+    assert (await _ask())["status"] == "success"

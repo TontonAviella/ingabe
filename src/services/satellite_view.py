@@ -76,7 +76,7 @@ from rasterio.warp import transform_bounds
 from rasterio.windows import Window, from_bounds
 from rasterio.windows import bounds as window_bounds
 from rasterio.windows import transform as window_transform
-from scipy.ndimage import median_filter
+from scipy.ndimage import correlate1d
 from shapely.geometry import Polygon, box, shape
 from shapely.ops import transform as shapely_transform
 from shapely.validation import make_valid
@@ -258,7 +258,13 @@ def on_land(seen: View, ground: Any) -> View:
 def hazy(blue: np.ndarray, square_m: float = SQUARE_M) -> np.ndarray:
     """Squares under haze or thin cloud the scene's class map let through (module docstring)."""
     block = max(3, int(HAZE_ACROSS_M // square_m) | 1)  # an odd number of squares, or there is no middle one
-    return median_filter(blue.astype(np.float32), size=block, mode="nearest") > HAZE_BLUE
+    # The middle one of the squares around is above the limit exactly when more than half of them are. Counting them is the same
+    # answer as sorting them (scipy's median_filter, until 2026-12-24), in a tenth of the time and less memory.
+    around, count = np.ones(block), np.uint8 if block <= 15 else np.uint16
+    above = (blue > HAZE_BLUE).view(np.uint8)
+    for axis in (0, 1):
+        above = correlate1d(above, around, axis=axis, output=count, mode="nearest")
+    return np.asarray(above > block * block // 2)
 
 
 def ndvi_of(red: np.ndarray, nir: np.ndarray) -> np.ndarray:
@@ -996,37 +1002,63 @@ def _near(ground: Any, whole: Polygon) -> Any:
     return near if shapely.is_valid(near) else ground  # that quick cut does not promise a clean shape
 
 
-def _inside(cell: int, bbox: Sequence[float], ground: Any = None) -> Optional[tuple[dict[str, Any], float, tuple[float, float]]]:
-    """A hexagon cut to the photo's frame, or to the photo's own shape when `ground` gives it (photo_shape): (its
-    outline, the share of it left, a point inside what is left), or None when nothing is left. A hexagon's value is the
-    mean of the measured ground under it, so it is not drawn over ground outside the photo that was not measured."""
-    west, south, east, north = bbox
-    corners = [(lng, lat) for lat, lng in h3_numbers.cell_to_boundary(cell)]
-    middle_lat, middle_lon = h3_numbers.cell_to_latlng(cell)
-    share, at, pieces = 1.0, (middle_lon, middle_lat), [[corners + corners[:1]]]
-    if ground is not None or not all(west <= x <= east and south <= y <= north for x, y in corners):
-        whole = Polygon(corners)
-        frame = box(west, south, east, north) if ground is None else ground
-        if not frame.covers(whole):
-            left = whole.intersection(_near(frame, whole))
-            parts = [part for part in getattr(left, "geoms", [left]) if isinstance(part, Polygon) and part.area > 0]
-            if not parts:  # nothing, or only a point or a line of it
-                return None
-            share = float(sum(part.area for part in parts) / whole.area)
-            pieces = [[list(ring.coords) for ring in (part.exterior, *part.interiors)] for part in parts]
-            if not frame.covers(shapely.Point(at)):
-                point = max(parts, key=lambda part: part.area).representative_point()
-                at = (float(point.x), float(point.y))
-    rounded = [[[[round(float(x), 7), round(float(y), 7)] for x, y in ring] for ring in piece] for piece in pieces]
+_Cut = tuple[dict[str, Any], float, tuple[float, float]]  # a hexagon's outline, the share of it left, a point inside what is left
+
+
+def _polygons(rings: Sequence[Sequence[Sequence[float]]]) -> np.ndarray:
+    """A shape without holes for each ring of corners, all made in one go."""
+    many = [len(ring) for ring in rings]
+    points = np.array([point for ring in rings for point in ring], dtype=np.float64).reshape(-1, 2)
+    return np.asarray(shapely.polygons(shapely.linearrings(points, indices=np.repeat(np.arange(len(rings)), many))), dtype=object)
+
+
+def _rounded(rings: Sequence[Sequence[Sequence[float]]]) -> list[list[list[float]]]:
+    return [[[round(float(x), 7), round(float(y), 7)] for x, y in ring] for ring in rings]
+
+
+def _cut(cell: int, whole: Polygon, frame: Any) -> Optional[_Cut]:
+    """A hexagon that reaches over the frame, cut to it; None when nothing is left."""
+    left = whole.intersection(_near(frame, whole))
+    parts = [part for part in getattr(left, "geoms", [left]) if isinstance(part, Polygon) and part.area > 0]
+    if not parts:  # nothing, or only a point or a line of it
+        return None
+    lat, lon = h3_numbers.cell_to_latlng(cell)
+    at = (lon, lat)
+    if not frame.covers(shapely.Point(at)):
+        point = max(parts, key=lambda part: part.area).representative_point()
+        at = (float(point.x), float(point.y))
+    rounded = [_rounded([list(ring.coords) for ring in (part.exterior, *part.interiors)]) for part in parts]
     outline = {"type": "Polygon", "coordinates": rounded[0]} if len(rounded) == 1 else {"type": "MultiPolygon", "coordinates": rounded}
-    return outline, share, (round(at[0], 7), round(at[1], 7))
+    return outline, float(sum(part.area for part in parts) / whole.area), (round(at[0], 7), round(at[1], 7))
+
+
+def _inside(cells: np.ndarray, bbox: Sequence[float], ground: Any = None) -> list[Optional[_Cut]]:
+    """Each hexagon cut to the photo's frame, or to the photo's own shape when `ground` gives it (photo_shape); None when nothing
+    of it is left. A hexagon's value is the mean of the measured ground under it, so it is not drawn over ground outside the photo
+    that was not measured. Which hexagons lie wholly inside is asked of all of them at once: most do, and nothing is cut of them."""
+    corners = [[(lng, lat) for lat, lng in h3_numbers.cell_to_boundary(int(cell))] for cell in cells]
+    wholes = _polygons(corners)
+    west, south, east, north = bbox
+    frame = box(west, south, east, north) if ground is None else ground
+    asked = _prepared(frame)
+    whole_in, touches = shapely.covers(asked, wholes), shapely.intersects(asked, wholes)
+    cuts: list[Optional[_Cut]] = []
+    for cell, ring, whole, inside, touching in zip(cells, corners, wholes, whole_in, touches):
+        if inside:
+            lat, lon = h3_numbers.cell_to_latlng(int(cell))
+            cuts.append(({"type": "Polygon", "coordinates": _rounded([ring + ring[:1]])}, 1.0, (round(lon, 7), round(lat, 7))))
+        else:
+            cuts.append(_cut(int(cell), whole, frame) if touching else None)
+    return cuts
 
 
 @dataclass(frozen=True)
 class _Squares:
     """The measured squares of a grid, ready to be laid under hexagons."""
 
-    shapes: shapely.STRtree  # in the grid's own coordinates
+    index: np.ndarray  # [row, column] of the joined squares: which of the measured ones lies there, or -1
+    corner: tuple[float, float]  # west and north of the first
+    size: tuple[float, float]  # how wide and how tall one is, in the grid's own coordinates
     to_grid: Optional[Callable[[np.ndarray], np.ndarray]]  # longitudes and latitudes to those; None for a grid that is in them
 
 
@@ -1089,17 +1121,20 @@ def _placed(bbox: Sequence[float], size: int, under: _Squares, ground: Any = Non
     west, south, east, north = bbox
     pad = 2 * float(h3.average_hexagon_edge_length(size, unit="m")) / 111_000  # a hexagon's width, in degrees
     around = np.array(sorted(h3_numbers.geo_to_cells(box(west - pad, south - pad, east + pad, north + pad), size)), dtype=np.uint64)
-    cuts_around = [_inside(int(cell), bbox, ground) for cell in around]
+    cuts_around = _inside(around, bbox, ground)
     touching = np.array([cut is not None for cut in cuts_around], dtype=bool)
     cells, cuts = around[touching], [cut for cut in cuts_around if cut is not None]
     nothing = np.zeros(0, dtype=np.int64)
     if not cuts:
         return [], nothing, nothing, nothing.astype(np.float64), nothing.astype(np.float64)
-    outlines = np.array([shape(outline) for outline, _, _ in cuts], dtype=object)
+    plain = np.array([outline["type"] == "Polygon" and len(outline["coordinates"]) == 1 for outline, _, _ in cuts])
+    outlines = np.empty(len(cuts), dtype=object)
+    outlines[plain] = _polygons([outline["coordinates"][0] for (outline, _, _), one in zip(cuts, plain) if one]) if plain.any() else []
+    outlines[~plain] = [shape(outline) for (outline, _, _), one in zip(cuts, plain) if not one]
     if under.to_grid is not None:
         outlines = shapely.transform(outlines, under.to_grid)
-    place, squares = under.shapes.query(outlines, predicate="intersects")
-    ground_shared = _shared(outlines, place, shapely.bounds(under.shapes.geometries[squares]))
+    place, squares, bounds = _under(outlines, under)
+    ground_shared = _shared(outlines, place, bounds)
     touching_only = ground_shared <= 0
     place, squares, ground_shared = place[~touching_only], squares[~touching_only], ground_shared[~touching_only]
     held = np.bincount(place, weights=ground_shared, minlength=len(cuts))
@@ -1110,12 +1145,33 @@ def _placed(bbox: Sequence[float], size: int, under: _Squares, ground: Any = Non
 def _squares_at(grid: Grid, side: int, rows: np.ndarray, cols: np.ndarray) -> _Squares:
     """The squares at (rows, cols) of a grid joined side x side."""
     a, _, c, _, e, f = grid.transform  # a north-up grid: the two turning terms are 0
-    wide, tall = a * side, e * side
-    shapes = shapely.box(c + cols * wide, f + (rows + 1) * tall, c + (cols + 1) * wide, f + rows * tall)
-    if grid.crs == "EPSG:4326":
-        return _Squares(shapely.STRtree(shapes), None)
-    to_grid = Transformer.from_crs("EPSG:4326", grid.crs, always_xy=True).transform
-    return _Squares(shapely.STRtree(shapes), lambda points: np.column_stack(to_grid(points[:, 0], points[:, 1])))
+    index = np.full((int(rows.max()) + 1, int(cols.max()) + 1), -1, dtype=np.int64)
+    index[rows, cols] = np.arange(rows.size)
+    to_grid = None
+    if grid.crs != "EPSG:4326":
+        turned = Transformer.from_crs("EPSG:4326", grid.crs, always_xy=True).transform
+        to_grid = lambda points: np.column_stack(turned(points[:, 0], points[:, 1]))  # noqa: E731
+    return _Squares(index, (c, f), (a * side, -e * side), to_grid)
+
+
+def _under(outlines: np.ndarray, squares: _Squares) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For every pairing of an outline with a measured square in the box around it: (the outline's place, the square's place among
+    the measured ones, the square's west, south, east and north). The squares lie in rows and columns, so which are near is
+    counted, not searched."""
+    (west, north), (wide, tall) = squares.corner, squares.size
+    down, across = squares.index.shape
+    box_of = shapely.bounds(outlines)
+    c0, c1 = (np.clip(np.floor((box_of[:, at] - west) / wide).astype(np.int64), low, across - 1) for at, low in ((0, 0), (2, -1)))
+    r0, r1 = (np.clip(np.floor((north - box_of[:, at]) / tall).astype(np.int64), low, down - 1) for at, low in ((3, 0), (1, -1)))
+    broad, high = np.maximum(c1 - c0 + 1, 0), np.maximum(r1 - r0 + 1, 0)
+    many = broad * high
+    place = np.repeat(np.arange(len(outlines)), many)
+    nth = np.arange(many.sum()) - np.repeat(np.cumsum(many) - many, many)
+    rows, cols = r0[place] + nth // broad[place], c0[place] + nth % broad[place]
+    found = squares.index[rows, cols]
+    there = found >= 0
+    place, rows, cols, found = place[there], rows[there], cols[there], found[there]
+    return place, found, np.column_stack((west + cols * wide, north - (rows + 1) * tall, west + (cols + 1) * wide, north - rows * tall))
 
 
 def value_hexagons(values: np.ndarray, grid: Grid, bbox: Sequence[float], ground: Any, square_m: float,

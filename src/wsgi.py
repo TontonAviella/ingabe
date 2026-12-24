@@ -36,7 +36,7 @@ from src.routes.cog_tile_router import cog_tile_router
 from src.routes.partner_routes import router as partner_router
 from src.routes.profile_routes import router as profile_router
 from src.routes import access_request_routes, auth_routes, companies_routes
-from src.services import workos_auth
+from src.services import raster_process, workos_auth
 from src.dependencies.workos_session import WorkOSSessionMiddleware
 from src.dependencies.db_pool import close_all_pools
 from src.dependencies.rate_limiter import limiter, rate_limit_exceeded_handler
@@ -277,7 +277,15 @@ async def lifespan(app: FastAPI):
                 logging.getLogger("src.services.access_requests").warning("Reading WorkOS' log failed", exc_info=True)
             await asyncio.sleep(access_requests.POLL_SECONDS)
 
+    async def _warm_raster_workers():
+        await asyncio.sleep(5)  # the first requests after a restart go before
+        try:
+            await asyncio.to_thread(raster_process.warm_up, "src.services.place_land")
+        except Exception:  # noqa: BLE001 - they start with the first question then
+            logging.getLogger("src.services.raster_process").warning("The raster workers could not be started ahead", exc_info=True)
+
     workers_enabled = _background_workers_enabled()
+    raster_warm_task = asyncio.create_task(_warm_raster_workers()) if workers_enabled else None
     hook_task = asyncio.create_task(_brain_hook_loop()) if workers_enabled else None
     # One process reads WorkOS' log, so a request is pushed once.
     access_task = asyncio.create_task(_access_request_loop()) if workers_enabled and workos_auth.enabled() else None
@@ -304,6 +312,8 @@ async def lifespan(app: FastAPI):
     yield
 
     workos_warm_task.cancel()
+    if raster_warm_task is not None:
+        raster_warm_task.cancel()
     if access_task is not None:
         access_task.cancel()
     if checks_task is not None:

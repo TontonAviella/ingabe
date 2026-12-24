@@ -22,13 +22,13 @@ class TestSentinel1Service:
         assert svc1 is svc2
 
     def test_sign_href_leaves_other_urls_alone(self):
-        from src.services.sentinel1_service import _sign_href
-        assert _sign_href("https://example.com/test.tif") == "https://example.com/test.tif"
+        from src.services.planetary_store import signed
+        assert signed("https://example.com/test.tif") == "https://example.com/test.tif"
 
     def test_sign_href_fetches_one_token_per_container_with_a_time_limit(self, monkeypatch):
         """planetary_computer.sign fetched the token with no timeout; a stalled request held a thread for minutes."""
         from datetime import datetime, timedelta, timezone
-        from src.services import sentinel1_service as s1
+        from src.services import planetary_store as store
 
         calls = []
 
@@ -38,27 +38,27 @@ class TestSentinel1Service:
             return type("R", (), {"raise_for_status": lambda self: None,
                                   "json": lambda self: {"msft:expiry": expiry, "token": "st=a&se=b&sig=c"}})()
 
-        monkeypatch.setattr(s1, "_sas_tokens", {})
-        monkeypatch.setattr(s1.httpx, "get", get)
+        monkeypatch.setattr(store, "_tokens", {})
+        monkeypatch.setattr(store.httpx, "get", get)
         blob = "https://sentinel1euwestrtc.blob.core.windows.net/sentinel1-grd-rtc/GRD/2026/9/30/x/measurement/vv.tif"
-        assert s1._sign_href(blob) == f"{blob}?st=a&se=b&sig=c"
-        assert s1._sign_href(blob.replace("vv.tif", "vh.tif")).endswith("?st=a&se=b&sig=c")
-        assert s1._sign_href(f"{blob}?st=a&se=b&sig=c") == f"{blob}?st=a&se=b&sig=c"  # already signed
+        assert store.signed(blob) == f"{blob}?st=a&se=b&sig=c"
+        assert store.signed(blob.replace("vv.tif", "vh.tif")).endswith("?st=a&se=b&sig=c")
+        assert store.signed(f"{blob}?st=a&se=b&sig=c") == f"{blob}?st=a&se=b&sig=c"  # already signed
         assert len(calls) == 1
         assert calls[0][0].endswith("/sentinel1euwestrtc/sentinel1-grd-rtc")
         assert calls[0][1].read is not None and calls[0][1].connect is not None
 
     def test_sign_href_returns_the_url_unsigned_when_the_token_fails(self, monkeypatch):
         import httpx
-        from src.services import sentinel1_service as s1
+        from src.services import planetary_store as store
 
         def get(*args, **kwargs):
             raise httpx.ReadTimeout("token endpoint stalled")
 
-        monkeypatch.setattr(s1, "_sas_tokens", {})
-        monkeypatch.setattr(s1.httpx, "get", get)
+        monkeypatch.setattr(store, "_tokens", {})
+        monkeypatch.setattr(store.httpx, "get", get)
         blob = "https://sentinel1euwestrtc.blob.core.windows.net/sentinel1-grd-rtc/GRD/vv.tif"
-        assert s1._sign_href(blob) == blob
+        assert store.signed(blob) == blob
 
 
 # ── sar_water tests ──
@@ -357,6 +357,29 @@ class TestSARNDVIPredictor:
             t.join()
         # The second caller waited for the first training and reused its outcome (here, its failure).
         assert len(trainings) == 1
+
+
+def test_a_key_that_cannot_be_had_is_not_asked_for_again_at_once(monkeypatch):
+    """Thirty passes of four files each asked 120 times, each up to half a minute, though the other archive had them all."""
+    import httpx
+    from src.services import planetary_store as store, sentinel_passes
+
+    asked = []
+
+    def silent(url, **_):
+        asked.append(url)
+        raise httpx.ReadTimeout("no answer")
+
+    monkeypatch.setattr(store, "_tokens", {})
+    monkeypatch.setattr(store, "_no_key", {})
+    monkeypatch.setattr(store.httpx, "get", silent)
+    near = {name: f"https://account.blob.core.windows.net/container/{name}.tif" for name in sentinel_passes.NAMES}
+    far = {name: f"https://elsewhere/{name}.tif" for name in sentinel_passes.NAMES}
+    from datetime import date
+    both = sentinel_passes.Pass(date(2026, 12, 22), "35MQT", "S2A", far, near)
+    assert all(sentinel_passes.signed(both).near == {} for _ in range(30)) and len(asked) == 1
+    only_near = sentinel_passes.Pass(date(2026, 12, 22), "35MQT", "S2A", {}, near)
+    assert sentinel_passes.signed(only_near).near == near  # nothing else has it: tried all the same
 
 
 class TestSentinel1TimeSeries:

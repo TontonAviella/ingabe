@@ -11,6 +11,7 @@ import asyncio
 import multiprocessing
 import os
 import signal
+import sys
 import time
 from concurrent.futures.process import BrokenProcessPool
 
@@ -68,6 +69,43 @@ def test_a_worker_that_dies_is_replaced():
     with pytest.raises(BrokenProcessPool):
         raster_process.run(os._exit, 1)
     assert raster_process.run(sum, [2, 2]) == 4
+
+
+def test_the_workers_are_ready_before_the_first_question():
+    raster_process._shutdown()
+    raster_process.warm_up("wave")  # a module nothing here loads by itself
+    assert all(raster_process.run(_has_loaded, "wave") for _ in range(2 * raster_process.WORKERS))
+
+
+def test_fresh_workers_are_new_ones_and_a_wedged_one_does_not_hold_it_up(monkeypatch):
+    first = raster_process.run(os.getpid)
+    raster_process.fresh()
+    assert raster_process.run(os.getpid) != first
+    monkeypatch.setattr(raster_process, "WAIT_LIMIT_S", 0.5)
+    with pytest.raises(TimeoutError):
+        raster_process.run(time.sleep, 60)
+    begun = time.monotonic()
+    raster_process.fresh()
+    monkeypatch.setattr(raster_process, "WAIT_LIMIT_S", 60.0)
+    assert raster_process.run(abs, -1) == 1 and time.monotonic() - begun < 30
+
+
+def test_a_worker_keeps_little_of_what_it_read():
+    """Three workers each with 5% of the server's memory for GDAL alone took a 2 GB container to its limit (24 December 2026)."""
+    raster_process._shutdown()
+    assert raster_process.run(_cache) == int(raster_process.GDAL_CACHE_MB) * 2**20
+
+
+def _cache() -> int:
+    from rasterio._env import get_gdal_config
+    from rasterio.env import Env
+
+    with Env():
+        return int(get_gdal_config("GDAL_CACHEMAX"))
+
+
+def _has_loaded(module: str) -> bool:
+    return module in sys.modules
 
 
 def _use_the_pool_then_return(answer_pipe) -> None:

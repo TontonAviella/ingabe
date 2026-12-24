@@ -188,6 +188,18 @@ def test_the_reading_goes_on_until_there_is_an_earlier_look_to_compare_with(tmp_
     assert change is not None and change.before == TODAY - timedelta(days=30) and change.median == pytest.approx(0.2, abs=0.01)
 
 
+@pytest.mark.parametrize("square_m", [3, 10, 20, 40])
+def test_counting_the_squares_above_the_limit_says_what_their_middle_one_says(square_m):
+    from scipy.ndimage import median_filter
+
+    some = np.random.default_rng(square_m)
+    for rows, cols in ((1, 1), (2, 40), (57, 61)):
+        blue = np.where(some.random((rows, cols)) < 0.2, sv.HAZE_BLUE, some.integers(0, 2 * sv.HAZE_BLUE, (rows, cols))).astype(np.uint16)
+        across = max(3, int(sv.HAZE_ACROSS_M // square_m) | 1)
+        middle = median_filter(blue.astype(np.float32), size=across, mode="nearest")
+        assert np.array_equal(sv.hazy(blue, square_m), middle > sv.HAZE_BLUE)
+
+
 def test_ground_under_haze_takes_an_older_sharp_look(tmp_path, in_process):
     in_process([
         _pass(tmp_path, TODAY - timedelta(days=2), ndvi=0.25, haze_west_of=0.6),  # the class map calls it all clear
