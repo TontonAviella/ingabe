@@ -68,7 +68,7 @@
     "type": "function",
     "function": {
       "name": "get_ndvi_stats",
-      "description": "Read the latest NDVI vegetation index statistics for a single Rwanda district. Returns one weekly mean NDVI number. ONLY use for simple single-number NDVI lookups like 'what is the NDVI in Musanze'. Do NOT use for situation overviews, status reports, or assessment questions \u2014 use get_insurance_intelligence instead, which combines rainfall + NDVI + ET + dry spells + triggers into one report. WHEN TO USE: one weekly mean NDVI value for ONE named Rwanda district. WHEN NOT TO USE: sector/cell granularity \u2014 use get_cell_ndvi_stats. Real-time over a polygon \u2014 use get_field_health. User-uploaded field \u2014 use get_parcel_ndvi_stats.",
+      "description": "Read the latest weekly mean NDVI kept for a Rwanda district, as a number without a map. Do NOT use for situation overviews, status reports, or assessment questions \u2014 use get_insurance_intelligence instead, which combines rainfall + NDVI + ET + dry spells + triggers into one report. WHEN TO USE: the weekly numbers of several districts beside each other. WHEN NOT TO USE: how green one named place is, now or earlier \u2014 use show_plants_of_a_place. Sector/cell granularity \u2014 use get_cell_ndvi_stats. Real-time over a polygon \u2014 use get_field_health. User-uploaded field \u2014 use get_parcel_ndvi_stats.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -86,7 +86,7 @@
     "type": "function",
     "function": {
       "name": "get_cell_ndvi_stats",
-      "description": "Read NDVI vegetation index statistics at sector or cell level within a district. Returns sector_name and cell_name in every row so results can be grouped by sector. When sector is provided, returns only cells in that sector. When only district is provided, returns all sectors with their cells. Use as a SUPPLEMENT after get_insurance_intelligence when the user wants spatial breakdown. Do NOT use as the primary tool for situation/overview questions. WHEN TO USE: sector- or cell-level NDVI within a named Rwanda district. WHEN NOT TO USE: district-level summary \u2014 use get_ndvi_stats. User-uploaded polygon \u2014 use get_parcel_ndvi_stats.",
+      "description": "Read NDVI vegetation index statistics at sector or cell level within a district. Returns sector_name and cell_name in every row so results can be grouped by sector. When sector is provided, returns only cells in that sector. When only district is provided, returns all sectors with their cells. Use as a SUPPLEMENT after get_insurance_intelligence when the user wants spatial breakdown. Do NOT use as the primary tool for situation/overview questions. WHEN TO USE: the NDVI of the sectors or cells within a named Rwanda district, beside each other. WHEN NOT TO USE: how green one named sector or cell is, now or earlier \u2014 use show_plants_of_a_place. District-level summary \u2014 use get_ndvi_stats. User-uploaded polygon \u2014 use get_parcel_ndvi_stats.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -197,7 +197,7 @@
     "type": "function",
     "function": {
       "name": "get_agri_indices",
-      "description": "Get REAL-TIME agricultural vegetation indices for Rwanda ADMINISTRATIVE BOUNDARIES only (districts, sectors, cells). Computes 6 indices: NDVI, EVI, NDWI, SAVI, NDRE, NDBI. Only use when the user explicitly asks for district/sector/cell level analysis. Do NOT use for custom areas, buffers, fields, or drawn polygons \u2014 use get_field_health instead for those. WHEN TO USE: Rwanda ADMIN boundaries (district/sector/cell) needing live multi-index values now. WHEN NOT TO USE: user-drawn polygon \u2014 use get_field_health. Pre-aggregated weekly NDVI only \u2014 use get_ndvi_stats or get_cell_ndvi_stats.",
+      "description": "Get REAL-TIME agricultural vegetation indices for Rwanda ADMINISTRATIVE BOUNDARIES only (districts, sectors, cells). Computes 6 indices: NDVI, EVI, NDWI, SAVI, NDRE, NDBI. Only use when the user explicitly asks for district/sector/cell level analysis. Do NOT use for custom areas, buffers, fields, or drawn polygons \u2014 use get_field_health instead for those. WHEN TO USE: Rwanda ADMIN boundaries (district/sector/cell) needing live multi-index values now. WHEN NOT TO USE: only how green one named place is \u2014 use show_plants_of_a_place. User-drawn polygon \u2014 use get_field_health. Pre-aggregated weekly NDVI only \u2014 use get_ndvi_stats or get_cell_ndvi_stats.",
       "strict": false,
       "parameters": {
         "type": "object",

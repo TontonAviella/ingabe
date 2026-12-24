@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 from src.services import satellite_ahead as ahead
@@ -113,3 +114,57 @@ def test_the_layers_already_on_a_map_are_drawn_again_from_the_fresh_view_and_one
     sql = " ".join(ahead.DRAWN_SQL.split())
     assert "photo.layer_id = ANY(m.layers)" in sql and "m.id = p.maps[array_upper(p.maps, 1)]" in sql
     assert "m.soft_deleted_at IS NULL" in sql and "p.soft_deleted_at IS NULL" in sql
+
+
+def test_a_place_on_a_map_moves_on_with_the_satellite_too(monkeypatch):
+    """Farms were drawn again each night and places were not: a cell's map would have stayed on the day it was first asked for."""
+    read, put_with = [], []
+
+    async def unit(**names):
+        return {"status": "not_found"} if names["cell"] == "Gone" else {
+            "status": "success", "admin_level": "cell", "admin_name": names["cell"], "within": {"sector": names["sector"], "district": names["district"]}}
+
+    class Place:
+        def __init__(self, unit):
+            self.full_name = f"{unit['admin_name']} cell in {unit['within']['sector']}, {unit['within']['district']}"
+
+    def for_question(place, today):
+        read.append(place.full_name)
+        return place
+
+    async def put(keys, land, **where):
+        put_with.append((keys, land, where))
+        return [ahead.satellite_layers.OnMap("Lnew", "Plants", "satellite_plants", where["map_id"] == "M2", None)]
+
+    monkeypatch.setattr(ahead.admin_boundaries, "resolve_admin_geometry", unit)
+    monkeypatch.setattr(ahead.place_land, "of_unit", Place)
+    monkeypatch.setattr(ahead.place_land, "for_question", for_question)
+    monkeypatch.setattr(ahead.land_maps, "of_place", lambda seen, today: seen.full_name)
+    monkeypatch.setattr(ahead.land_maps, "put", put)
+    cell = "cell:Karongi:Ruganda:"
+    rows = [(cell + "Gone", "M0", "P0", "U0"), (cell + "Kivumu", "M1", "P1", "U1"), (cell + "Kivumu", "M2", "P2", "U2")]
+    assert asyncio.run(ahead.draw_places_again(rows, TODAY)) == {"places": 2, "drawn": 1, "failed": [cell + "Gone"], "not_reached": 0}
+    assert read == ["Kivumu cell in Ruganda, Karongi"]  # read once, shown on two maps
+    assert put_with[0] == (["plants"], "Kivumu cell in Ruganda, Karongi", {
+        "photo_layer_id": cell + "Kivumu", "photo_name": "Kivumu cell in Ruganda, Karongi", "photo_key": None, "photo_url": None, "user_uuid": "U1",
+        "map_id": "M1", "project_id": "P1", "only_there": True})
+    late = iter((0.0, 0.0, 99.0, 99.0))
+    assert asyncio.run(ahead.draw_places_again(rows[1:], TODAY, clock=lambda: next(late), budget_s=10))["not_reached"] == 0
+    late = iter((0.0, 99.0))
+    assert asyncio.run(ahead.draw_places_again(rows[1:], TODAY, clock=lambda: next(late), budget_s=10))["not_reached"] == 1
+    sql = " ".join(ahead.PLACES_SQL.split())
+    assert "m.id = p.maps[array_upper(p.maps, 1)]" in sql and "m.soft_deleted_at IS NULL" in sql and "p.soft_deleted_at IS NULL" in sql
+
+
+def test_an_archive_that_has_stopped_is_told_and_a_cloudy_fortnight_is_not(monkeypatch):
+    """Every map goes on saying its day, so nobody would see that no new pass comes in any more."""
+    passes = {1.0: date(2026, 12, 1), 2.0: date(2026, 12, 8), 3.0: None}
+
+    def ready(box):
+        return SimpleNamespace(plants=SimpleNamespace(newest_pass=passes[box[0]])) if box[0] in passes else None
+
+    monkeypatch.setattr(ahead.satellite_view, "ready", ready)
+    photos = [(f"L{n}", [float(n), 0.0, 0.0, 0.0]) for n in (1, 2, 3, 4)]
+    assert ahead.quiet_since(photos, date(2026, 12, 20)) is None
+    assert ahead.quiet_since(photos, date(2026, 12, 21)) == date(2026, 12, 8)
+    assert ahead.quiet_since(photos[2:], date(2026, 12, 21)) is None and ahead.quiet_since([], TODAY) is None

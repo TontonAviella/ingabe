@@ -7,34 +7,62 @@ import asyncio
 import logging
 import time
 from datetime import date
-from typing import Any, cast
+from typing import Any, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from shapely.geometry import shape
 
 from src.database.models import LAYER_TYPE_RASTER, MapLayer, MundiMap
 from src.dependencies.dag import edit_map, get_layer
 from src.dependencies.session import UserContext, verify_session_required
 from src.routes.field_tap_routes import OutlineIn
-from src.services import background_jobs, industry, land_days, land_maps, photo_context, photo_plots, satellite_view
+from src.services import (admin_boundaries, background_jobs, industry, land_days, land_maps, photo_context, photo_plots, place_land,
+                          satellite_view)
 from src.structures import async_read_conn
 from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
 
 
+async def _in_agriculture(layer: MapLayer) -> bool:
+    async with async_read_conn("land_maps.industry") as conn:
+        return industry.available("land_maps", await industry.industry_of_layer(conn, str(layer.layer_id)))
+
+
 async def _farm_photo(layer: MapLayer) -> list[float]:
     """The photo's place, when it is a drone photo of a farm; 404 otherwise. Runs after the layer's own access check."""
-    async with async_read_conn("land_maps.industry") as conn:
-        project_industry = await industry.industry_of_layer(conn, str(layer.layer_id))
     metadata = layer.metadata_dict or {}
-    if (not industry.available("land_maps", project_industry) or layer.type != LAYER_TYPE_RASTER
+    if (not await _in_agriculture(layer) or layer.type != LAYER_TYPE_RASTER
             or not photo_context.is_photo_ready(metadata) or not photo_context.is_georeferenced(metadata, layer.bounds)):
         raise HTTPException(404, "No satellite maps here: they are for drone photos of farms")
     bounds = [float(v) for v in cast(list[float], layer.bounds)]
     if satellite_view.too_wide(bounds):
         raise HTTPException(404, "This photo is wider than one farm")
     return bounds
+
+
+async def _place(layer: MapLayer, key: str) -> Optional[land_maps.Land]:
+    """The village, cell, sector or district this layer is a map of (tools/place_view.py), as the layer shows it; None for any other
+    layer. Its dates go by the layer, not by the place: what this map shows stays its newest, whoever asks about the place later."""
+    metadata = layer.metadata_dict or {}
+    names, days = admin_boundaries.unit_names(str(metadata.get("source_layer_id") or "")), metadata.get("place_days")
+    if not names or not days:
+        return None
+    if key != "plants" or not await _in_agriculture(layer):
+        raise HTTPException(404, "No such map")
+    unit = await admin_boundaries.resolve_admin_geometry(**names)
+    if unit["status"] != "success":
+        raise HTTPException(404, "This place is no longer known")
+
+    def as_drawn() -> land_maps.Land:
+        place = place_land.of_unit(unit)
+        return land_maps.of_place(place_land.ready(place, date.today(), [date.fromisoformat(day) for day in days]), date.today())
+
+    try:
+        return await asyncio.to_thread(as_drawn)
+    except satellite_view.NoPicture as why:
+        raise HTTPException(503, str(why)) from why
 
 
 router = APIRouter()
@@ -88,8 +116,16 @@ def _map_of(kind: str) -> str:
 @router.get("/layer/{layer_id}/land-maps/{kind}/days", operation_id="days_of_land_map")
 async def days_of_land_map(kind: str, layer: MapLayer = Depends(get_layer),
                            session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
-    """The earlier days this map can show here. Read from what is kept; no satellite is asked."""
-    key, bounds = _map_of(kind), await _farm_photo(layer)
+    """The earlier days this map can show here, from what is kept. A place whose months were not all looked at yet has that done
+    beside the answer (`reading`): ask again."""
+    key = _map_of(kind)
+    if here := await _place(layer, key):
+        listed = await asyncio.to_thread(land_days.listed, here, key)
+        assert here.place is not None
+        if listed.get("reading"):
+            listed["reading"] = place_land.start_reading_rest(here.place.place, date.today())
+        return listed
+    bounds = await _farm_photo(layer)
     land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), (layer.metadata_dict or {})["cog_key"])
     return await asyncio.to_thread(land_days.listed, land, key)
 
@@ -98,19 +134,24 @@ async def days_of_land_map(kind: str, layer: MapLayer = Depends(get_layer),
 async def land_map_on_a_day(kind: str, day: date, layer: MapLayer = Depends(get_layer),
                             session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """This map as that day's reading gives it, for the asker's screen alone: nothing is saved."""
-    key, bounds = _map_of(kind), await _farm_photo(layer)
-    s3, bucket = await get_async_s3_client(), get_bucket_name()
-    photo_key, photo_url = await photo_context.stored_photo(s3, bucket, layer.metadata_dict)
-    land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
+    key = _map_of(kind)
     outlines: dict[str, dict[str, Any]] = {}
-    try:
-        outlines = await photo_plots.outlines(s3, bucket, str(layer.layer_id), layer.metadata_dict or {}, photo_url or "")
-    except Exception:  # the map of that day is still shown, its fields by name alone
-        logger.exception("land maps: the fields of %s could not be read for an earlier day", layer.layer_id)
+    here = await _place(layer, key)
+    if here:
+        land = here
+    else:
+        bounds = await _farm_photo(layer)
+        s3, bucket = await get_async_s3_client(), get_bucket_name()
+        photo_key, photo_url = await photo_context.stored_photo(s3, bucket, layer.metadata_dict)
+        land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
+        try:
+            outlines = await photo_plots.outlines(s3, bucket, str(layer.layer_id), layer.metadata_dict or {}, photo_url or "")
+        except Exception:  # the map of that day is still shown, its fields by name alone
+            logger.exception("land maps: the fields of %s could not be read for an earlier day", layer.layer_id)
     try:
         return await land_days.apart(land_days.shown, land, key, day, outlines)
     except land_days.NotThatDay as why:
-        raise HTTPException(404, "The satellite has no clear picture of this farm on that day.") from why
+        raise HTTPException(404, f"The satellite has no clear picture of {'this place' if here else 'this farm'} on that day.") from why
     except satellite_view.NoPicture as why:
         raise HTTPException(503, str(why)) from why
 

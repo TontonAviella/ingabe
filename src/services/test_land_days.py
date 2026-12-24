@@ -106,7 +106,7 @@ def test_soil_moisture_is_the_file_of_those_ten_days_read_once(land, monkeypatch
 def test_leaf_water_is_read_from_that_days_own_pass_on_the_same_tile(land, monkeypatch):
     bands = {name: f"{name}.tif" for name in ("red", "nir", "blue", "scl", "nir08", "swir16")}
     tile = {"is": "35MQT"}
-    monkeypatch.setattr(ss, "_search", lambda bbox, since, until: [(since, until)])
+    monkeypatch.setattr(ss, "search", lambda bbox, since, until: [(since, until)])
     monkeypatch.setattr(sv, "passes_of", lambda items, skip, keep: [(items[0][0], tile["is"], bands)])
     monkeypatch.setattr(ss, "_read_all", lambda jobs: [("bands", (np.full(GRID.shape, 3000), np.full(GRID.shape, 2000)))])
     said = ld.shown(land, "leaf_water", OCT, {"a": FIELD})
@@ -224,3 +224,93 @@ def test_a_day_that_could_not_be_read_is_tried_again(monkeypatch):
     with pytest.raises(sv.NoPicture):
         ld._once(("box", "leaf_water", OCT), fails)
     assert ld._once(("box", "leaf_water", OCT), lambda: "read") == "read"
+
+
+def _place(by_month: bool, figures: dict[date, float], hidden: dict[date, int] = {}) -> tuple[lm.Land, dict]:
+    """A place of 36 squares whose pictures read these; `hidden`: how many of its columns clouds hid."""
+    from src.services import place_land as pl
+
+    where = pl.Place("Kabuye", shapely.box(BOX[0], BOX[1], BOX[2], BOX[3]), GRID, np.ones(GRID.shape, dtype=bool), 990.0 if by_month else 6.0)
+
+    def picture(day: date) -> pl.Picture:
+        ndvi = np.full(GRID.shape, figures[day], dtype=np.float32)
+        ndvi[:, :hidden.get(day, 0)] = np.nan
+        return pl.Picture((day,), by_month, ndvi, float(np.isfinite(ndvi).mean()))
+
+    there = tuple(sorted(figures, reverse=True))
+    seen = pl.Seen(where, pl.Days(((there[-1], TODAY),), (), np.zeros((0, 5), dtype=np.uint8), ()), there, picture(there[0]), True)
+    pl_picture = {day: picture(day) for day in there}
+    land = _land(view=None, season=None, slope=None)
+    return replace(land, ground=where.outline, place=replace(seen, picture=pl_picture[there[0]])), pl_picture
+
+
+def test_a_district_is_told_and_compared_by_the_month(land, monkeypatch):
+    """The size of the place decides: a district is seldom seen whole on one day, so its pictures are months."""
+    months = {date(2026, 11, 1): 0.58, date(2026, 10, 1): 0.49, date(2025, 11, 1): 0.56}
+    there, pictures = _place(True, months)
+    monkeypatch.setattr(ld, "_read", type(ld._read)(maxsize=8, ttl=60))
+    monkeypatch.setattr(ld.place_land, "picture", lambda place, days, day: pictures[day])
+    listed = ld.listed(there, "plants")
+    assert listed["newest"] == "November 2026" and listed["days"][0] == {"day": "2026-10-01", "when": "October 2026"}
+    assert [(one["says"], one["when"]) for one in listed["quick"]] == [("A month ago", "October 2026"), ("A year ago", "November 2025")]
+    assert listed["note"] == "Each month is the middle of its clear days. Months that saw less than 70% are left out."
+    # any day of a month is that month, and the month that is not over yet is said
+    said = ld.compared(there, "plants", [date(2026, 10, 23), date(2026, 12, 15)], "Kabuye")
+    assert said["sentences"] == ["Kabuye read 0.49 in October 2026 and reads 0.58 in November 2026: greener."]
+    assert said["care"] == ["In December 2026 the satellite has not seen enough of it clearly yet.", "All its land is counted, forest and towns too."]
+    shown = ld.shown(there, "plants", date(2026, 10, 1), {})
+    assert (shown["legend"]["value"], shown["legend"]["when"], shown["fields"]) == ("0.49", "Oct 2026", {})
+    assert shown["legend"]["use"] == "The newest reads 0.58, November 2026."
+    name = there.place.place.name  # the key leads with the place: nothing else on the map says whose figure it is
+    assert (shown["legend"]["name"], shown["legend"]["title"]) == (name, f"Plants in {name}, Oct 2026")
+    with pytest.raises(ld.NotThatDay):
+        ld.on(there, "plants", date(2026, 9, 1))
+
+
+def test_a_places_two_pictures_are_compared_on_the_ground_both_saw(land, monkeypatch):
+    days = {date(2026, 12, 22): 0.6, date(2026, 11, 29): 0.4}
+    there, pictures = _place(False, days, {date(2026, 11, 29): 2})
+    green_hills = pictures[date(2026, 12, 22)].ndvi
+    green_hills[:, :2], green_hills[:, 2:] = 0.9, 0.42  # what clouds hid in November is what is greenest
+    monkeypatch.setattr(ld, "_read", type(ld._read)(maxsize=8, ttl=60))
+    monkeypatch.setattr(ld.place_land, "picture", lambda place, days, day: pictures[day])
+    green_hills[0, 2] = 0.9
+    said = ld.compared(there, "plants", [date(2026, 11, 29)], "Kabuye")
+    assert said["sentences"] == ["Kabuye read 0.40 on 29 Nov and reads 0.42 on 22 Dec: about as green."]
+    green_hills[:, 2:4] = 0.9  # now half of the place and more is greener, but only a part of the ground that both saw
+    said = ld.compared(there, "plants", [date(2026, 11, 29)], "Kabuye")
+    assert said["sentences"][0].startswith("Kabuye read 0.40 on 29 Nov and reads 0.90 on 22 Dec")
+    assert said["care"] == ["On the ground seen both times (67% of it) it went from 0.40 to 0.66.", "All its land is counted, forest and towns too."]
+
+
+def test_last_month_of_a_district_is_the_month_before_this_one(land):
+    """Asked on 5 January: December has a picture and is last month. It was read as the month before the newest picture: November."""
+    there, _ = _place(True, {date(2026, 12, 1): 0.61, date(2026, 11, 1): 0.58})
+    january = replace(there, today=date(2027, 1, 5))
+    assert ld.months_before(january, "plants", 1) == date(2026, 12, 1)
+    said = ld.compared(january, "plants", [date(2026, 12, 1)], "Kabuye")
+    assert said["sentences"] == ["Kabuye reads 0.61 in December 2026."] and said["then"] == []
+    # one day's picture keeps its own rule: a month before what it is compared with
+    cell, _ = _place(False, {date(2026, 12, 22): 0.6, date(2026, 11, 20): 0.4})
+    assert ld.months_before(cell, "plants", 1) == date(2026, 11, 22)
+
+
+def test_the_newest_figure_is_told_where_no_earlier_one_can_be(land):
+    """"NDVI on 20 December" was answered with "The reading nearest to 20 Dec is the newest one." and no figure."""
+    there, _ = _place(False, {date(2026, 12, 22): 0.6})
+    said = ld.compared(there, "plants", [date(2026, 11, 22)], "Kabuye")
+    assert said["sentences"] == ["Kabuye reads 0.60 on 22 Dec."] and said["care"][0] == "There is no earlier picture of it to compare with."
+    two, _ = _place(False, {date(2026, 12, 22): 0.6, date(2026, 11, 1): 0.4})
+    said = ld.compared(two, "plants", [date(2026, 12, 20)], "Kabuye")
+    assert said["sentences"] == ["Kabuye reads 0.60 on 22 Dec."] and said["care"][0] == "The reading nearest to 20 Dec is the newest one."
+
+
+def test_older_pictures_are_not_denied_before_they_were_looked_for(land, monkeypatch):
+    there, pictures = _place(False, {date(2026, 12, 22): 0.6, date(2026, 6, 25): 0.4})
+    monkeypatch.setattr(ld, "_read", type(ld._read)(maxsize=8, ttl=60))
+    monkeypatch.setattr(ld.place_land, "picture", lambda place, days, day: pictures[day])
+    part = ld.compared(replace(there, place=replace(there.place, whole=False)), "plants", [date(2026, 6, 1)], "Kabuye")
+    assert part["sentences"] == ["Kabuye read 0.40 on 25 Jun and reads 0.60 on 22 Dec: greener."]
+    assert part["care"][0] == "The clear day nearest to 1 Jun is 25 Jun."
+    whole = ld.compared(there, "plants", [date(2026, 6, 1)], "Kabuye")
+    assert whole["care"][0] == "The satellite's readings kept for this land go back to 25 Jun." and whole["sentences"] == ["Kabuye reads 0.60 on 22 Dec."]

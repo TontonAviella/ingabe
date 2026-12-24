@@ -111,7 +111,7 @@ def _water(passes: Sequence[tuple[date, dict[str, str], sv.Grid, np.ndarray]], s
     return None
 
 
-def _search(bbox: Sequence[float], since: date, today: date) -> list[dict[str, Any]]:
+def search(bbox: Sequence[float], since: date, today: date) -> list[dict[str, Any]]:
     """Every pass from `since` to today, in searches of SEARCH_DAYS: a search gives one page, and a year of a photo that two or
     more tiles cover does not fit on it. Raises sv.NoPicture."""
     found: list[dict[str, Any]] = []
@@ -130,7 +130,7 @@ def _search(bbox: Sequence[float], since: date, today: date) -> list[dict[str, A
 def read(bbox: Sequence[float], today: date, old: Optional[Season] = None) -> Season:
     """The season over bbox. old: the one kept, to which only the passes since are added. Raises sv.NoPicture."""
     since = old.newest_pass + timedelta(days=1) if old and old.newest_pass else today - timedelta(days=YEAR_DAYS)
-    items = _search(bbox, since, today)
+    items = search(bbox, since, today)
     view = None if old else sv.ready(bbox)
     tile = old.tile if old else view.plants.tile if view and view.plants else None
     clear: list[tuple[date, dict[str, str], sv.Grid, np.ndarray]] = []
@@ -243,7 +243,7 @@ def water_on(bbox: Sequence[float], season: Season, day: date) -> Water:
     if season.water and season.water.day == day:
         return season.water
     # another tile's squares lie elsewhere: its pass of the same day says nothing of these
-    passes = [hrefs for on, tile, hrefs in sv.passes_of(_search(bbox, day, day), frozenset(), season.tile)
+    passes = [hrefs for on, tile, hrefs in sv.passes_of(search(bbox, day, day), frozenset(), season.tile)
               if on == day and season.tile in (None, tile)]
     if not passes or not {"nir08", "swir16"} <= passes[0].keys():
         raise sv.NoPicture("The satellite's archive holds no leaf water for that day.")

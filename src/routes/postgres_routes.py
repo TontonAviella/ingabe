@@ -152,7 +152,8 @@ class LayerMetadata(BaseModel):
     pointcloud_anchor: Optional[dict] = None  # {lon: float, lat: float}
     pointcloud_z_range: Optional[List[float]] = None  # [min_z, max_z]
     photo_inspection: Optional[PhotoSetSaid] = None
-    # a map of a drone photo's land (land_maps): which one it is, and the photo's layer. One of a photo shows at a time.
+    # a map of the land (land_maps): which one it is, and what of: a drone photo's layer, or a place ("cell:Karongi:Ruganda:Kivumu").
+    # One shows at a time.
     analysis_kind: Optional[str] = None
     source_layer_id: Optional[str] = None
 

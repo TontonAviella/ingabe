@@ -31,6 +31,7 @@ WORLDCOVER_CLASSES = {
 
 # Cropland class value — ESRI uses 5 (ESA WorldCover used 40)
 CROPLAND_CLASS = 5
+WATER_CLASS = 1
 
 # Alias for convenience
 CLASS_NAMES = WORLDCOVER_CLASSES

@@ -8,19 +8,20 @@ a new pass comes every five days and FAO's soil moisture every ten.
 
 After it comes the photo's year and its slope (land_maps.make_ahead): the first night about two minutes a photo, then the
 passes since. No map gets a layer it does not have: a map goes on when its reader asks for it. One that is on a map is drawn
-again when the satellite has seen the land since (draw_again).
+again when the satellite has seen the land since (draw_again), a village, cell, sector or district too (draw_places_again).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections import Counter
 from datetime import date
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
-from src.services import industry, land_maps, photo_context, satellite_layers, satellite_view
+from src.services import admin_boundaries, industry, land_maps, photo_context, place_land, satellite_layers, satellite_view
 from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,11 @@ logger = logging.getLogger(__name__)
 # The night's run shares the pipelines' one run slot with the 02:00 UTC jobs. Photos it does not reach in this time
 # keep the view they have, or get one on the first ask, and are first in line the next night only by being stale.
 BUDGET_MINUTES = 90
+PLACES_BUDGET_MINUTES = 40  # for the places after them: a district's new month is minutes of reading
+
+# A satellite passes over every farm at least every five days, clouds or not, and the archive has the pass a day later. When none
+# of the farms has had one for this long it is the archive that has stopped, and nobody would notice: every map keeps its day.
+QUIET_DAYS = 12
 
 # Drone photos that are on the newest map of a farm project, neither deleted (a project keeps its older map
 # versions; a photo taken off the map since is not made ahead). Read with no user set, so every owner's photos are
@@ -64,6 +70,60 @@ DRAWN_SQL = """
     ORDER BY m.id, photo.layer_id
 """
 DRAWN_KINDS = list(satellite_layers.KINDS)
+
+
+# The maps that have a layer of a place of the country (tools/place_view.py), and which place.
+PLACES_SQL = """
+    SELECT DISTINCT ON (l.metadata->>'source_layer_id', m.id)
+           l.metadata->>'source_layer_id', m.id, m.project_id, l.owner_uuid::text
+    FROM map_layers l
+    JOIN user_mundiai_maps m ON l.layer_id = ANY(m.layers)
+    JOIN user_mundiai_projects p ON p.id = m.project_id
+    WHERE l.metadata->>'analysis_kind' = %s
+      AND l.metadata ? 'place_days'
+      AND m.soft_deleted_at IS NULL
+      AND p.soft_deleted_at IS NULL
+      AND m.id = p.maps[array_upper(p.maps, 1)]
+    ORDER BY l.metadata->>'source_layer_id', m.id
+"""
+
+
+async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock: Callable[[], float] = time.monotonic,
+                            budget_s: float = PLACES_BUDGET_MINUTES * 60) -> dict[str, Any]:
+    """Each place of these rows (PLACES_SQL) looked at again, and its layers drawn again when the satellite has seen it since: a
+    place is read once, however many maps show it. Returns {"places", "drawn", "failed": [codes], "not_reached"}."""
+    started, drawn, failed = clock(), 0, []
+    maps_of: dict[str, list[Sequence[Any]]] = {}
+    for code, *on_map in rows:
+        maps_of.setdefault(code, []).append(on_map)
+    reached = 0
+    for code, maps in maps_of.items():
+        if clock() - started > budget_s:
+            break
+        reached += 1
+        try:
+            unit = await admin_boundaries.resolve_admin_geometry(**(admin_boundaries.unit_names(code) or {}))
+            if unit["status"] != "success":
+                raise LookupError(f"no such place: {unit['status']}")
+            place = await asyncio.to_thread(place_land.of_unit, unit)
+            land = land_maps.of_place(await asyncio.to_thread(place_land.for_question, place, today), today)
+            for map_id, project_id, owner in maps:
+                layers = await land_maps.put(["plants"], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None,
+                                             photo_url=None, user_uuid=owner, map_id=map_id, project_id=project_id, only_there=True)
+                drawn += sum(1 for layer in layers if not layer.reused)
+        except Exception:  # noqa: BLE001 - one place must not end the night for the others
+            logger.exception("satellite views ahead: the place %s could not be drawn again", code)
+            failed.append(code)
+    return {"places": len(maps_of), "drawn": drawn, "failed": failed, "not_reached": len(maps_of) - reached}
+
+
+def quiet_since(photos: Sequence[tuple[str, list[float]]], today: date) -> Optional[date]:
+    """The day of the newest satellite pass over any of these photos, clear or not, when that is too long ago to be the weather;
+    None while passes come, and when none is known."""
+    passes = [view.plants.newest_pass for _, box in photos
+              if (view := satellite_view.ready(box)) is not None and view.plants is not None and view.plants.newest_pass is not None]
+    newest = max(passes, default=None)
+    return newest if newest is not None and (today - newest).days > QUIET_DAYS else None
 
 
 async def draw_again(rows: Iterable[Sequence[Any]], today: date) -> dict[str, Any]:

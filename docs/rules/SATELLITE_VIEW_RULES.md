@@ -30,6 +30,21 @@ Roger, 2026-12-24, on the date in the map's key: "what if someone can choose to 
 - **Checked** on one farm by separate code against the satellites' own files, every day offered: 1,720 figures of fields, none different; 111 of the whole farm, 10 of them different by 0.01, because the app leaves out squares a cloud hid and a strip under one square wide at the photo's edge. Not checked on the ground.
 - A photo's shape is never prepared in place (`satellite_view._prepared`): three days of one farm drawn at once ended the whole process.
 
+## A village, a cell, a sector or a district
+
+Roger, 2026-12-24, on the dates: "this has to work to all over the country to any type of farm that we ask or cell or districts, depends on what the users ask ... system has to sense and know exactly what, where, how map size". The plants map is there for every village, cell, sector and district (`place_land.py`; Sage's `show_plants_of_a_place`, `tools/place_view.py`); growth, leaf water, soil moisture and slope are a farm's alone so far.
+
+- **The size of the place decides**, nobody has to choose: squares of 10 m to 32 km2, 20 m to 128 km2, 40 m above; one clear day to 150 km2, and above that the middle of a month's clear days, because in 13 months two districts were seen whole on 9 and 17 days. The key and Sage's sentence say which day or month it is.
+- **All land is counted, and open water is not.** The borders of the districts along Lake Kivu run into the lake: 20% of the ground inside Karongi's is water, and it was drawn and counted as bare land until somebody looked at the map (0.58 for November 2026 with the lake, 0.63 without). The check by separate code had agreed to four decimals, for it counted the same border: look at the picture too. The water is that of the yearly land map (`worldcover`), and when it cannot be read no figure is made.
+- **Forest and towns are counted**, and the key says so: a place's figure is not one crop's.
+- **Haze is looked for before a day is offered**, and two pictures are compared only over the ground both saw.
+- **The first question about a place reads the weeks it is about**; the rest of the 13 months is read behind it, and the date list says that more is coming. Until then an older picture is not said to be missing. A district's first comparison takes one to two minutes; what was read is kept 45 days.
+- **"Last month" of a district is the month before this one**; of a day's picture it is a month before the picture it is compared with. Where no earlier picture can be shown the answer is the newest figure with its date, and why.
+- **A plain question costs no model** (`sage_routing._plants_of_a_place`): one named place, how green, and a time that the code reads for certain. Any other word sends the question to the model, and so does a change with no time to compare with.
+- **The key leads with the place's name** and says where it lies (286 names of cells are shared). Two places, or a farm and a place, never show at once (`landsBeside`).
+- **It moves on with the satellite.** Every night at 02:00 in Kigali each place that is on a map is looked at again, as every farm is, and drawn again when there is something newer (`satellite_ahead.draw_places_again`). When no farm has had a pass for 12 days the night's run fails, so that somebody looks: the maps would only go on saying an older day.
+- **Checked** by separate code on the satellites' own files, square by square: a village, a cell, a sector and two districts. Not checked on the ground.
+
 ## How they are drawn
 
 H3 hexagons in up to three sizes that take over from one another as the map is zoomed in (Roger, 2026-11-23: 10 m squares under outlined 100 m squares could not be read). None is finer than the data, and all are cut to the photo's own shape, not to its frame. An older look is grey: in colour a month-old look read as a sick crop beside the fresh part.
