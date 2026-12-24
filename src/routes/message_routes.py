@@ -59,6 +59,8 @@ from src.services.map_service import (
     generate_id,
 )
 from src.services.life_harness import (
+    ANSWER_NOW,
+    ToolRounds,
     life_harness_tool_signature,
     repeated_life_harness_tool_error,
     validate_life_harness_tool_args,
@@ -2127,7 +2129,10 @@ async def _scope_request_to_map_industry(map_id: str) -> Optional[str]:
 BRAIN_PACKET_TIMEOUT_SECONDS = float(os.environ.get("SAGE_BRAIN_PACKET_TIMEOUT_SECONDS", "5"))
 
 
-UNFINISHED_TURN_REPLY = "I stopped before finishing this request. Please ask again."
+# Read only when no answer could be written at all (the AI model failed, the server restarted): tools that fail do not end a
+# turn (life_harness.ToolRounds).
+UNFINISHED_TURN_REPLY = "Something went wrong on our side, so I have no answer for you yet. Please ask again."
+SAGE_STEPS = 25  # the most model steps of one turn; the last is for the answer
 STOPPED_TURN_REPLY = "Stopped."
 # A running turn saves a message at least every tool call (each at most SAGE_TOOL_TIMEOUT_SECONDS, 120 s by
 # default); a turn silent for longer than this is no longer running.
@@ -2231,6 +2236,7 @@ async def process_chat_interaction_task(
     _lock_key = chat_lock_key(conversation.id)
     # tool_call_id -> (tool name, arguments), for result checks.
     _tool_calls_by_id: dict[str, tuple[str, Any]] = {}
+    _rounds = ToolRounds(SAGE_STEPS)
 
     async def add_chat_completion_message(
         message: Union[ChatCompletionMessage, ChatCompletionMessageParam],
@@ -2274,6 +2280,7 @@ async def process_chat_interaction_task(
                 conversation.id,
             )
         if isinstance(message_dict, dict) and message_dict.get("role") == "tool":
+            _rounds.returned(message_dict.get("content"))
             turn_trace.tool_finished(
                 str(message_dict.get("tool_call_id") or ""), message_dict.get("content")
             )
@@ -2288,8 +2295,6 @@ async def process_chat_interaction_task(
             "message_id": user_message_id,
         },
     ) as turn_trace:
-        _consecutive_tool_errors = 0
-        _MAX_CONSECUTIVE_TOOL_ERRORS = 3
         _recent_tool_signatures: list[str] = []
 
         # Initialised inside the loop per LLM call, but referenced by the
@@ -2297,9 +2302,10 @@ async def process_chat_interaction_task(
         # a turn_id to attach when the very first iteration cancels).
         turn_id: str | None = None
 
-        for i in range(25):
-            if i == 24:
-                turn_trace.flag("step_limit")
+        for i in range(SAGE_STEPS):
+            _answer_now = _rounds.must_answer(i)
+            if _answer_now:
+                turn_trace.flag("tools_keep_failing" if _rounds.keep_failing else "step_limit")
             # Check if the message processing has been cancelled
             if _stop_asked(conversation.id):
                 turn_trace.flag("cancelled")
@@ -2573,11 +2579,14 @@ async def process_chat_interaction_task(
                 ),
             )
 
+            if _answer_now:
+                _llm_messages = [*_llm_messages, {"role": "user", "content": ANSWER_NOW}]
+            _tool_choice = "none" if _answer_now else _turn_plan.tool_choice
             _llm_kwargs = dict(
                 **chat_completions_args,
                 messages=_llm_messages,
                 tools=tools_payload if tools_payload else None,
-                tool_choice=_turn_plan.tool_choice,
+                tool_choice=_tool_choice,
                 max_tokens=_max_tokens,
             )
 
@@ -2620,6 +2629,7 @@ async def process_chat_interaction_task(
                     # tool; a guarded retry may replace it with a tool call.
                     _guard_armed = (
                         abdication_guard_enabled()
+                        and not _answer_now
                         and bool(tools_payload)
                         and bool(openai_messages)
                         and openai_messages[-1].get("role") == "user"
@@ -2632,6 +2642,8 @@ async def process_chat_interaction_task(
                         _finish_reason = None
                         _attempted_models.append(_model_name)
                         _attempt_tools = copy.deepcopy(tools_payload) if tools_payload else None
+                        if _answer_now and _model_name.startswith("ollama:"):
+                            _attempt_tools = None  # it does not read tool_choice, and a call it made now would be dropped
                         if _attempt_tools and not supports_strict_tool_schema(_model_name):
                             for tool in _attempt_tools:
                                 tool.get("function", {}).pop("strict", None)
@@ -2639,7 +2651,7 @@ async def process_chat_interaction_task(
                             **_llm_kwargs,
                             "model": _model_name,
                             "tools": _attempt_tools,
-                            "tool_choice": "auto" if _attempt_tools else None,
+                            "tool_choice": _tool_choice if _attempt_tools else None,
                         }
                         # Provider routing: an `ollama:<tag>` chain entry is
                         # served by the local Ollama container (OpenAI-compat
@@ -2954,6 +2966,9 @@ async def process_chat_interaction_task(
                     logger.debug("kue_stream_token done=True (post-LLM cancel) failed", exc_info=True)
                 break
 
+            if _answer_now:
+                assistant_message.tool_calls = None  # a model may call a tool although it was told that it cannot
+
             # An empty reply is not stored: it says nothing, and it would be sent again with every later question.
             # close_unfinished_turn then tells the person that this one was not finished.
             if not assistant_message.tool_calls and not (assistant_message.content or "").strip():
@@ -3111,27 +3126,7 @@ async def process_chat_interaction_task(
                                 )
                             )
 
-            # Track consecutive rounds where tool calls returned errors.
-            # This prevents the LLM from retrying the same failing tool in a
-            # loop until it exhausts the provider rate limit.
-            if assistant_message.tool_calls:
-                if isinstance(tool_result, dict) and tool_result.get("status") == "error":
-                    _consecutive_tool_errors += 1
-                else:
-                    _consecutive_tool_errors = 0
-
-                if _consecutive_tool_errors >= _MAX_CONSECUTIVE_TOOL_ERRORS:
-                    logger.warning(
-                        "Breaking tool call loop after %d consecutive error rounds "
-                        "for conversation %s",
-                        _consecutive_tool_errors, conversation.id,
-                    )
-                    await kue_notify_error(
-                        conversation.id,
-                        "The tool keeps failing. Please try rephrasing your request "
-                        "or start a new chat.",
-                    )
-                    break
+            _rounds.finish()
 
         # Name the chat once Sage has answered in it (in the background; the list shows "New chat" until then).
         if conversation.title == PENDING_TITLE:

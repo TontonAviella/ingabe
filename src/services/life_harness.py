@@ -282,3 +282,41 @@ def repeated_life_harness_tool_error(
             "next tool, or ask the user one concise clarification question."
         ),
     }
+
+
+FAILED_ROUNDS_BEFORE_ANSWERING = 3
+ANSWER_NOW = (
+    "(From Ingabe, not from the person.) No more tools can be used for this question. Answer it now from what the "
+    "tools above returned: give the figures they did return, and say in one plain sentence what could not be read. "
+    "Never guess a figure. If none of them returned anything, say that plainly."
+)
+
+
+class ToolRounds:
+    """When Sage stops looking things up and answers with what she has: after three rounds in a row in which every tool
+    failed, and at a turn's last step. Until 2026-12-24 three rounds whose last tool failed ended the turn, and the
+    person read "I stopped before finishing this request" while two of the tools had answered."""
+
+    def __init__(self, steps: int) -> None:
+        self._last_step = steps - 1
+        self._failed_rounds = 0
+        self._round: list[bool] = []
+
+    def returned(self, content: Any) -> None:
+        """One tool's result, as the model reads it."""
+        try:
+            result = json.loads(content) if isinstance(content, str) else content
+        except ValueError:  # words, not an object: something was returned
+            result = None
+        self._round.append(isinstance(result, dict) and result.get("status") == "error")
+
+    def finish(self) -> None:
+        self._failed_rounds = self._failed_rounds + 1 if self._round and all(self._round) else 0
+        self._round = []
+
+    @property
+    def keep_failing(self) -> bool:
+        return self._failed_rounds >= FAILED_ROUNDS_BEFORE_ANSWERING
+
+    def must_answer(self, step: int) -> bool:
+        return self.keep_failing or step >= self._last_step

@@ -184,3 +184,8 @@ async def test_the_guards_second_try_goes_through(claude, model, choice):
     response = await client.chat.completions.create(**guard_request(turn, TOOLS))
     assert [c.function.name for c in guard_tool_calls(llm_cache.finished_calls(response))] == ["get_forecast"]
     assert api.sent[0]["tool_choice"]["type"] == choice
+
+
+@pytest.mark.parametrize("asked, sent", [("auto", "auto"), ("none", "none"), ("required", "any"), (None, "auto")])
+def test_sage_can_be_told_to_answer_without_another_tool(asked, sent):
+    assert claude_chat.claude_request(_asked("Rain?"), TOOLS, asked)["tool_choice"] == {"type": sent}
