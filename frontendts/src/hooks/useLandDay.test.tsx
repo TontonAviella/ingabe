@@ -102,6 +102,9 @@ function Screen({ map, layers = LAYERS }: { map: MLMap; layers?: MapLayer[] }) {
       <button type="button" onClick={() => land.show('second', 'satellite_plants', '2026-08-31')}>
         Second in August
       </button>
+      <button type="button" onClick={() => land.show('district:Karongi', 'satellite_plants', '2026-08-31')}>
+        District in August
+      </button>
     </>
   );
 }
@@ -120,7 +123,8 @@ describe('a map of the land on a day a person chooses', () => {
   it('is drawn where the map’s own layer lies, under the fields, with their figures of that day', async () => {
     const { order, sources } = open();
     await findText('L1 on newest: its own');
-    expect(answers.asked).toEqual(['/api/layer/photo/land-maps/satellite_plants/days']); // no day is read before one is chosen
+    // the list alone is asked for: no day is read before one is chosen
+    await vi.waitFor(() => expect(answers.asked).toEqual(['/api/layer/photo/land-maps/satellite_plants/days']));
     click(await findButton('October'));
     await findText('L1 on 2026-10-23: 0.09');
     await vi.waitFor(() => expect(order()).toEqual(['photo-raster', 'plants-2026-10-23', 'plants-stored', 'field-taps-line']));
@@ -167,6 +171,17 @@ describe('a map of the land on a day a person chooses', () => {
     await findText('M1 on 2026-08-31: 0.09');
     await findText('Drawn: newest and 2026-08-31');
     expect(answers.asked.at(-1)).toBe('/api/layer/second/land-maps/satellite_plants/days/2026-08-31');
+  });
+
+  it('of a district shows the farm’s map no more, and asks for the days of its own layer', async () => {
+    const district: MapLayer = { ...SECOND, id: 'D1', metadata: { ...SECOND.metadata, source_layer_id: 'district:Karongi' } };
+    open(false, [...LAYERS, district]);
+    await findText('L1 on newest: its own'); // the farm's, until the district is asked for
+    click(await findButton('District in August'));
+    await findText('D1 on 2026-08-31: 0.09');
+    expect(answers.asked.at(-1)).toBe('/api/layer/D1/land-maps/satellite_plants/days/2026-08-31');
+    click(await findButton('Plants'));
+    await findText('L1 on newest: its own');
   });
 
   it('forgets the day of a map that was left, also before the map has settled', async () => {

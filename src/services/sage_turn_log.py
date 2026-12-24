@@ -43,7 +43,10 @@ RULES: dict[str, tuple[str, str]] = {
     "guard_fired": ("Asked to use the tool", "After answering without tools, Sage was asked once to call the tool "
                     "(abdication guard)."),
     "guard_recovered": ("Used the tool when asked", "After the abdication guard, Sage did call a tool."),
-    "step_limit": ("Step limit reached", "A turn may take at most 25 model steps; this one reached the last."),
+    "step_limit": ("Step limit reached", "A turn may take at most 25 model steps; at the last, Sage was told to "
+                   "answer with what it had."),
+    "tools_keep_failing": ("Told to answer with what it has", "Every tool failed in three rounds in a row; Sage was told to "
+                           "answer with what it had found and to say what could not be read."),
     "fallback_model": ("Backup model answered", "The main AI model failed and a backup model answered."),
     "rate_limited": ("AI model busy", "The AI model refused with 'too many requests'."),
     "llm_error": ("AI model error", "The AI model returned an error on this turn."),

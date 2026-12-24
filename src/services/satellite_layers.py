@@ -271,6 +271,7 @@ class Shades:
     unit: str = ""
 
 
+PLANTS_SHADES = Shades(tuple(low for low, _ in ndvi_classes.NDVI_SHADES[1:]), tuple(shade for _, shade in ndvi_classes.NDVI_SHADES), "bare", "dense")
 GROWTH_SHADES = Shades((-0.1, 0.1, 0.2, 0.3, 0.4), ("#b98a5e", "#e8dfc8", "#c5c78c", "#8ca86a", "#5a8952", "#2c6540"), "less", "more")
 WATER_SHADES = Shades((0.1, 0.2, 0.3, 0.4), ("#e0d8c2", "#b7c9cf", "#86aebf", "#4f8aa6", "#265f80"), "less", "more")
 SLOPE_SHADES = Shades((8, 16, 24, 32), ("#e4dccb", "#cdb99a", "#b18f68", "#8a6443", "#5f3f29"), "flat", "steep", "%")

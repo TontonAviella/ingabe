@@ -79,7 +79,7 @@ def claude_request(messages: list[dict[str, Any]], tools: Optional[list[dict[str
     if tools:
         request["tools"] = [{"name": f["name"], "description": f.get("description", ""), "input_schema": f["parameters"]}
                             for f in (tool["function"] for tool in tools)]
-        request["tool_choice"] = {"type": "any" if tool_choice == "required" else "auto"}
+        request["tool_choice"] = {"type": {"required": "any", "none": "none"}.get(tool_choice, "auto")}
     return request
 
 

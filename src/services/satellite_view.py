@@ -11,7 +11,7 @@ project_satellite_ndvi_soil_check_2026_11_23):
   were clear, and the wait between clear ones was 42 days at worst. Taking, for each 10 m square, its newest
   clear look covered the whole photo on all 34 days checked, with the middle square 10 days old or less on 24.
 - The scene's own cloud map misses haze. A pass it called fully clear (23 Oct) read NDVI 0.25 with half the
-  usual spread and a blue band 2.5 times the usual over two thirds of the photo. HAZE_BLUE over HAZE_BLOCK
+  usual spread and a blue band 2.5 times the usual over two thirds of the photo. HAZE_BLUE over HAZE_ACROSS_M
   squares flagged under 0.1% of the squares on the 22 sharpest passes of the year, and 38% and 49% on the two
   passes seen hazy by eye. One place, judged by eye: a first rule, not a tested one.
 - A square seen a month before its neighbour is not the same crop moment: NDVI went 0.31 to 0.55 between
@@ -91,7 +91,7 @@ SQUARE_M = 10  # Sentinel-2's red and near-infrared pixels
 # How far back passes are searched, in days, each step only when squares are still without a sharp look.
 LOOKBACKS = (45, 100, 180)
 HAZE_BLUE = 900.0  # blue reflectance x 10,000; sharp passes read 330-750 across the photo, hazy ground 1,080+
-HAZE_BLOCK = 7  # squares on a side (70 m): haze is wide, a bright roof or bare plot is not
+HAZE_ACROSS_M = 70  # haze is wide, a bright roof or bare plot is not
 OLDER_AFTER_DAYS = 14  # a square seen this long before or after the photo's main look is another moment: drawn in grey
 EARLIER_GAP_DAYS = 14  # a change is measured against a look at least this much older
 EARLIER_SHARE = 0.5  # of the main look's squares that the earlier look must cover before change is stated
@@ -255,15 +255,20 @@ def on_land(seen: View, ground: Any) -> View:
 # --- Plants: the newest clear look at each square ----------------------------------------------------------
 
 
-def hazy(blue: np.ndarray) -> np.ndarray:
+def hazy(blue: np.ndarray, square_m: float = SQUARE_M) -> np.ndarray:
     """Squares under haze or thin cloud the scene's class map let through (module docstring)."""
-    return median_filter(blue.astype(np.float32), size=HAZE_BLOCK, mode="nearest") > HAZE_BLUE
+    block = max(3, int(HAZE_ACROSS_M // square_m) | 1)  # an odd number of squares, or there is no middle one
+    return median_filter(blue.astype(np.float32), size=block, mode="nearest") > HAZE_BLUE
+
+
+def ndvi_of(red: np.ndarray, nir: np.ndarray) -> np.ndarray:
+    red, nir = red.astype(np.float32), nir.astype(np.float32)
+    total = red + nir
+    return np.where(total > 0, (nir - red) / np.where(total > 0, total, 1.0), np.nan).astype(np.float32)
 
 
 def look_from_bands(day: date, red: np.ndarray, nir: np.ndarray, blue: np.ndarray, usable: np.ndarray) -> Look:
-    red, nir = red.astype(np.float32), nir.astype(np.float32)
-    total = red + nir
-    ndvi = np.where(total > 0, (nir - red) / np.where(total > 0, total, 1.0), np.nan).astype(np.float32)
+    ndvi = ndvi_of(red, nir)
     clear = usable & np.isfinite(ndvi)
     return Look(day, ndvi, clear, clear & ~hazy(blue))
 
@@ -322,7 +327,7 @@ def _enough(looks: Sequence[Look]) -> bool:
     return change_since(looks, ndvi, seen, from_haze)[0] is not None
 
 
-def in_threads(jobs: Sequence[Any], env: dict[str, str]) -> list[Any]:
+def in_threads(jobs: Sequence[Any], env: dict[str, str], at_once: int = THREADS_IN_WORKER) -> list[Any]:
     """Each job() in its own thread under the GDAL settings (they are per thread). Used inside a raster worker,
     where waiting on the network in threads holds up nobody else."""
     def run(job: Any) -> Any:
@@ -331,7 +336,7 @@ def in_threads(jobs: Sequence[Any], env: dict[str, str]) -> list[Any]:
 
     if not jobs:
         return []
-    with ThreadPoolExecutor(max_workers=min(len(jobs), THREADS_IN_WORKER)) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(jobs), at_once)) as pool:
         return list(pool.map(run, jobs))
 
 
@@ -396,6 +401,23 @@ def _tile_of(item: dict[str, Any]) -> str:
     return parts[1] if len(parts) > 1 else ""
 
 
+def scenes_of(items: Sequence[dict[str, Any]]) -> list[tuple[date, str, dict[str, str]]]:
+    """Every scene with the files a look needs, as (day, tile, band addresses); one sent twice counts once."""
+    found: dict[tuple[date, str], dict[str, str]] = {}
+    for item in items:
+        assets = item.get("assets") or {}
+        hrefs = {"red": _href(assets, ("red", "B04")), "nir": _href(assets, ("nir", "B08")),
+                 "blue": _href(assets, ("blue", "B02")), "scl": _href(assets, ("scl", "SCL"))}
+        stamp = str(item.get("datetime") or "")[:10]
+        if not stamp or not all(hrefs.values()):
+            continue
+        # the two bands the water in the leaves is read from; not every archive has them under these names
+        hrefs.update({name: href for name, asked in (("nir08", ("nir08", "B8A")), ("swir16", ("swir16", "B11")))
+                      if (href := _href(assets, asked))})
+        found.setdefault((date.fromisoformat(stamp), _tile_of(item)), hrefs)  # type: ignore[arg-type]
+    return [(day, tile, hrefs) for (day, tile), hrefs in found.items()]
+
+
 def passes_of(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str], keep: Optional[str] = None
               ) -> list[tuple[date, str, dict[str, str]]]:
     """(day, tile, band addresses) newest first, one a day, all from one tile: `keep` when it has a pass here, else the tile
@@ -407,20 +429,9 @@ def passes_of(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str], keep:
     pass of the land's own, and its figures with it.
     """
     by_tile: dict[str, dict[date, dict[str, str]]] = {}
-    for item in items:
-        assets = item.get("assets") or {}
-        hrefs = {"red": _href(assets, ("red", "B04")), "nir": _href(assets, ("nir", "B08")),
-                 "blue": _href(assets, ("blue", "B02")), "scl": _href(assets, ("scl", "SCL"))}
-        stamp = str(item.get("datetime") or "")[:10]
-        if not stamp or not all(hrefs.values()):
-            continue
-        tile = _tile_of(item)
-        if tile in skip_tiles:
-            continue
-        # the two bands the water in the leaves is read from; not every archive has them under these names
-        hrefs.update({name: href for name, asked in (("nir08", ("nir08", "B8A")), ("swir16", ("swir16", "B11")))
-                      if (href := _href(assets, asked))})
-        by_tile.setdefault(tile, {}).setdefault(date.fromisoformat(stamp), hrefs)  # type: ignore[arg-type]
+    for day, tile, hrefs in scenes_of(items):
+        if tile not in skip_tiles:
+            by_tile.setdefault(tile, {})[day] = hrefs
     if not by_tile:
         return []
     tile = keep if keep in by_tile else max(by_tile, key=lambda name: (len(by_tile[name]), name))
@@ -977,6 +988,14 @@ def hexagon_sizes(area_m2: float, square_m: float) -> list[int]:
     return sizes
 
 
+def _near(ground: Any, whole: Polygon) -> Any:
+    """The part of a shape around a hexagon: what cutting that hexagon needs. A district's outline has thousands of corners."""
+    west, south, east, north = whole.bounds
+    pad = east - west  # the straight cuts lie well outside the hexagon
+    near = shapely.clip_by_rect(ground, west - pad, south - pad, east + pad, north + pad)
+    return near if shapely.is_valid(near) else ground  # that quick cut does not promise a clean shape
+
+
 def _inside(cell: int, bbox: Sequence[float], ground: Any = None) -> Optional[tuple[dict[str, Any], float, tuple[float, float]]]:
     """A hexagon cut to the photo's frame, or to the photo's own shape when `ground` gives it (photo_shape): (its
     outline, the share of it left, a point inside what is left), or None when nothing is left. A hexagon's value is the
@@ -989,7 +1008,7 @@ def _inside(cell: int, bbox: Sequence[float], ground: Any = None) -> Optional[tu
         whole = Polygon(corners)
         frame = box(west, south, east, north) if ground is None else ground
         if not frame.covers(whole):
-            left = whole.intersection(frame)
+            left = whole.intersection(_near(frame, whole))
             parts = [part for part in getattr(left, "geoms", [left]) if isinstance(part, Polygon) and part.area > 0]
             if not parts:  # nothing, or only a point or a line of it
                 return None
@@ -1009,6 +1028,53 @@ class _Squares:
 
     shapes: shapely.STRtree  # in the grid's own coordinates
     to_grid: Optional[Callable[[np.ndarray], np.ndarray]]  # longitudes and latitudes to those; None for a grid that is in them
+
+
+_AT_ONCE = 1_000_000  # edges times squares worked on together: some 100 MB
+
+
+def _shared(outlines: np.ndarray, place: np.ndarray, squares: np.ndarray) -> np.ndarray:
+    """How much ground each square (its west, south, east and north) shares with the outline at `place` of the outlines.
+
+    Exact, and in one go: walking round a shape, the ground under each of its edges is added going one way and taken off going the
+    other, and under a straight edge the part of it that lies in a square has a formula. Cutting the shapes against each other gives
+    the same to a billionth of a square, and took most of the time of a drawing (2026-12-24: a cell 4.1 s, now 1.0; a district 13 s,
+    now 4)."""
+    parts, of_outline = shapely.get_parts(outlines, return_index=True)
+    rings, of_part = shapely.get_rings(parts, return_index=True)
+    points, of_ring = shapely.get_coordinates(rings, return_index=True)
+    follows = of_ring[1:] == of_ring[:-1]
+    start, end, ring = points[:-1][follows], points[1:][follows], of_ring[:-1][follows]
+    # the ground a ring holds counts for its outside and against its holes, whichever way round it is written
+    hole = np.concatenate([[False], of_part[1:] == of_part[:-1]])
+    middle = points[np.searchsorted(of_ring, ring)]  # near the edge, so that no digits are lost
+    turn = np.bincount(ring, weights=(start[:, 0] - middle[:, 0]) * (end[:, 1] - middle[:, 1])
+                       - (end[:, 0] - middle[:, 0]) * (start[:, 1] - middle[:, 1]), minlength=len(rings))
+    sign = np.where(hole, 1.0, -1.0) * np.sign(turn)
+    owner = of_outline[of_part[ring]]  # rises: the edges of one outline lie together
+    first, count = np.searchsorted(owner, np.arange(len(outlines))), np.bincount(owner, minlength=len(outlines))
+
+    shared = np.zeros(len(place))
+    ends = np.cumsum(count[place])
+    cuts = np.searchsorted(ends, np.arange(_AT_ONCE, ends[-1] if ends.size else 0, _AT_ONCE))
+    for some in np.split(np.arange(len(place)), cuts):
+        many = count[place[some]]
+        pair = np.repeat(np.arange(len(some)), many)
+        edge = np.arange(many.sum()) - np.repeat(np.cumsum(many) - many, many) + first[place[some]][pair]
+        west, south, east, north = squares[some][pair].T
+        wide, tall = east - west, north - south
+        x0, x1 = start[edge, 0] - west, end[edge, 0] - west
+        y0, y1 = start[edge, 1] - south, end[edge, 1] - south
+        steep = np.divide(y1 - y0, x1 - x0, out=np.zeros_like(x0), where=x1 != x0)
+        left, right = np.clip(x0, 0, wide), np.clip(x1, 0, wide)
+        low, high = y0 + (left - x0) * steep, y0 + (right - x0) * steep
+        # the height under the edge, held between the square's foot and its top, summed from left to right
+        up_to = lambda y: np.where(y <= 0, 0.0, np.where(y >= tall, tall * (y - tall / 2), y * y / 2))  # noqa: E731
+        level = np.abs(high - low) < 1e-6 * tall
+        under = np.where(level, np.clip((low + high) / 2, 0, tall),
+                         np.divide(up_to(high) - up_to(low), high - low, out=np.zeros_like(low), where=~level))
+        shared[some] = np.bincount(pair, weights=sign[ring[edge]] * (right - left) * under, minlength=len(some))
+    return shared
 
 
 def _placed(bbox: Sequence[float], size: int, under: _Squares, ground: Any = None
@@ -1033,7 +1099,7 @@ def _placed(bbox: Sequence[float], size: int, under: _Squares, ground: Any = Non
     if under.to_grid is not None:
         outlines = shapely.transform(outlines, under.to_grid)
     place, squares = under.shapes.query(outlines, predicate="intersects")
-    ground_shared = shapely.area(shapely.intersection(outlines[place], under.shapes.geometries[squares]))
+    ground_shared = _shared(outlines, place, shapely.bounds(under.shapes.geometries[squares]))
     touching_only = ground_shared <= 0
     place, squares, ground_shared = place[~touching_only], squares[~touching_only], ground_shared[~touching_only]
     held = np.bincount(place, weights=ground_shared, minlength=len(cuts))
@@ -1053,11 +1119,12 @@ def _squares_at(grid: Grid, side: int, rows: np.ndarray, cols: np.ndarray) -> _S
 
 
 def value_hexagons(values: np.ndarray, grid: Grid, bbox: Sequence[float], ground: Any, square_m: float,
-                   said: Callable[[float], dict[str, Any]]) -> dict[str, Any]:
+                   said: Callable[[float], dict[str, Any]], finest_m: Optional[float] = None, most: int = MAX_SQUARES) -> dict[str, Any]:
     """Any one measure over the photo as hexagons of the plants' sizes: {"geojson", "sizes", "square_m", "latitude"}.
     values: one number a square of `grid`, nan where there is none. said(mean of a hexagon) gives its properties, with its
-    `figure`: what the map writes on it (_with_figure)."""
-    side = max(1, int(np.ceil(np.sqrt(np.isfinite(values).sum() / MAX_SQUARES))))
+    `figure`: what the map writes on it (_with_figure). finest_m: for ground wider than a farm (place_land), the square its smallest
+    hexagon is sized by."""
+    side = max(1, int(np.ceil(np.sqrt(np.isfinite(values).sum() / most))))
     joined = _blocks(values, side, "mean")
     rows, cols = np.nonzero(np.isfinite(joined))
     drawn: dict[str, Any] = {"geojson": {"type": "FeatureCollection", "features": []}, "sizes": [], "square_m": square_m * side,
@@ -1066,7 +1133,8 @@ def value_hexagons(values: np.ndarray, grid: Grid, bbox: Sequence[float], ground
         return drawn
     under = _squares_at(grid, side, rows, cols)
     values_of = joined[rows, cols].astype(np.float64)
-    drawn["sizes"] = sizes = hexagon_sizes(rows.size * (square_m * side) ** 2, SQUARE_M * side)
+    sized_by = SQUARE_M * side if finest_m is None else max(finest_m, square_m * side)
+    drawn["sizes"] = sizes = hexagon_sizes(rows.size * (square_m * side) ** 2, sized_by)
     for size in sizes:
         cuts, place, squares, shared, held = _placed(bbox, size, under, ground)
         total = np.bincount(place, weights=values_of[squares] * shared, minlength=len(cuts))

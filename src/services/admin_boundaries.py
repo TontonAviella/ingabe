@@ -88,7 +88,7 @@ async def resolve_admin_geometry(
 
     if cache_key in _cache:
         _cache.move_to_end(cache_key)
-        return {"status": "success", "admin_level": level, "admin_name": name, "geometry": _cache[cache_key]}
+        return dict(_cache[cache_key])
 
     if conn is None:
         async with get_async_read_connection() as read_conn:
@@ -99,11 +99,29 @@ async def resolve_admin_geometry(
     row = await conn.fetchrow(f"SELECT ST_AsGeoJSON(ST_Union(geom))::text FROM ({result['query']}) q")
     if not (row and row[0]):
         return {"status": "not_found", "admin_level": level, "admin_name": name}
-    geom = json.loads(row[0])
-    _cache[cache_key] = geom
+    unit = {**result, "geometry": json.loads(row[0])}
+    _cache[cache_key] = unit
     if len(_cache) > _CACHE_MAX:
         _cache.popitem(last=False)
-    return {**result, "geometry": geom}
+    return dict(unit)
+
+
+# What one unit is kept by: its level and its names from the largest down, "cell:Karongi:Ruganda:Kivumu". No name of the 17,409
+# units holds a colon (2026-12-24), and those names together are one place.
+_CODE_PARTS = {"district": ("district",), "sector": ("district", "sector"), "cell": ("district", "sector", "cell"),
+               "village": ("district", "sector", "cell", "village")}
+
+
+def unit_code(level: str, name: str, within: dict[str, str]) -> str:
+    names = {**within, level: name}
+    return ":".join((level, *(names[part] for part in _CODE_PARTS[level])))
+
+
+def unit_names(code: str) -> Optional[dict[str, str]]:
+    """The names in a unit_code, as resolve_admin_geometry takes them; None for anything else."""
+    level, *names = code.split(":")
+    parts = _CODE_PARTS.get(level, ())
+    return dict(zip(parts, names)) if parts and len(names) == len(parts) and all(names) else None
 
 
 async def lookup_admin_geometry(

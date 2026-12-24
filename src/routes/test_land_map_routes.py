@@ -196,3 +196,63 @@ async def test_an_unknown_map_and_a_photo_of_no_farm_have_no_days(through_time, 
         with pytest.raises(HTTPException) as refused:
             await ask
         assert refused.value.status_code == 404
+
+
+def _map_of_a_cell(**more: Any) -> Any:
+    return _photo(layer_id="Lcell", type="vector", metadata_dict={
+        "analysis_kind": "satellite_plants", "source_layer_id": "cell:Karongi:Ruganda:Kivumu", "place_days": ["2026-12-22"], **more})
+
+
+@pytest.fixture
+def cell(world, monkeypatch):
+    """A cell whose map was drawn on 22 December and whose earlier days were not all looked at yet."""
+    import numpy as np
+
+    from src.services import place_land as pl
+
+    async def geometry(**names):
+        world["names"] = names
+        return {"status": "success", "admin_level": "cell", "admin_name": "Kivumu",
+                "within": {"sector": "Ruganda", "district": "Karongi"}, "geometry": {"type": "Polygon", "coordinates": [[[29.52, -2.03], [29.54, -2.03], [29.54, -2.01], [29.52, -2.01], [29.52, -2.03]]]}}
+
+    def ready(place, today, drawn):
+        world["drawn"] = list(drawn)
+        return pl.Seen(place, pl.Days((), (), np.zeros((0, 1), dtype=np.uint8), ()), (date(2026, 12, 22), date(2026, 11, 29)),
+                       picture(place, None, drawn[0]), False)
+
+    def picture(place, days, day):
+        return pl.Picture((day,), False, np.where(place.land, 0.62 if day.month == 12 else 0.52, np.nan).astype(np.float32), 1.0)
+
+    monkeypatch.setattr(routes.admin_boundaries, "resolve_admin_geometry", geometry)
+    monkeypatch.setattr(pl, "open_water", lambda outline, grid: np.zeros(grid.shape, dtype=bool))
+    monkeypatch.setattr(pl, "ready", ready)
+    monkeypatch.setattr(pl, "picture", picture)
+    monkeypatch.setattr(pl, "start_reading_rest", lambda place, today: world.setdefault("rest", []).append(place.name) or True)
+    monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
+    return world
+
+
+@pytest.mark.anyio
+async def test_a_places_map_offers_its_days_from_the_one_it_was_drawn_on(cell):
+    listed = await routes.days_of_land_map("satellite_plants", _map_of_a_cell(), SESSION)
+    assert (listed["newest"], [one["day"] for one in listed["days"]], listed["reading"]) == ("22 Dec", ["2026-11-29"], True)
+    assert cell["drawn"] == [date(2026, 12, 22)] and cell["rest"] == ["Kivumu cell"]
+    assert cell["names"] == {"district": "Karongi", "sector": "Ruganda", "cell": "Kivumu"}
+
+
+@pytest.mark.anyio
+async def test_a_place_on_an_earlier_day_carries_that_days_figure_and_says_the_newest(cell):
+    shown = await routes.land_map_on_a_day("satellite_plants", date(2026, 11, 29), _map_of_a_cell(), SESSION)
+    assert (shown["day"], shown["legend"]["value"], shown["legend"]["when"], shown["fields"]) == ("2026-11-29", "0.52", "29 Nov", {})
+    assert shown["legend"]["use"] == "The newest reads 0.62, 22 Dec."
+    with pytest.raises(HTTPException, match="this place"):
+        await routes.land_map_on_a_day("satellite_plants", date(2026, 11, 30), _map_of_a_cell(), SESSION)
+
+
+@pytest.mark.anyio
+async def test_a_place_has_no_other_map_and_none_outside_agriculture(cell):
+    with pytest.raises(HTTPException):
+        await routes.days_of_land_map("satellite_growth", _map_of_a_cell(), SESSION)
+    cell["industry"] = "telecom"
+    with pytest.raises(HTTPException):
+        await routes.days_of_land_map("satellite_plants", _map_of_a_cell(), SESSION)

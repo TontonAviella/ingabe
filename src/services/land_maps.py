@@ -23,7 +23,7 @@ from pyproj import Transformer
 from shapely.geometry import box
 from shapely.ops import transform as shapely_transform
 
-from src.services import field_health, land_slope, ndvi_classes, photo_shape, satellite_season, satellite_view
+from src.services import field_health, land_slope, ndvi_classes, photo_shape, place_land, satellite_season, satellite_view
 from src.services import satellite_layers as layers
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,7 @@ class Land:
     season: Optional[satellite_season.Season]
     slope: Optional[land_slope.Slope]
     ground: Any = None  # the photo's own shape: everything is drawn inside it, and counted on it (seen_on)
+    place: Optional[place_land.Seen] = None  # the land of a village, cell, sector or district; its plants are read from this
 
     def seen_on(self, ground: Any) -> "Land":
         """This land once the photo's shape is known. The one way to give it: what is said of the view is counted on it too."""
@@ -107,7 +108,45 @@ def _shown(values: np.ndarray, grid: satellite_view.Grid, land: Land) -> Shown:
     return Shown(values[there], shares[there]) if there.any() else Shown(values[known], np.ones(int(known.sum())))
 
 
+def month_words(day: date) -> str:
+    return f"{day:%B %Y}"
+
+
+def _place_when(seen: place_land.Picture, today: date) -> str:
+    return month_words(seen.when) if seen.month else _on(seen.when, today)
+
+
+def _place_plants(seen: place_land.Seen, today: date) -> Optional[Told]:
+    now = seen.picture
+    if now is None:
+        return None
+    when, name = _place_when(now, today), seen.place.full_name
+    cls = ndvi_classes.ndvi_class(now.middle)
+    assert cls is not None
+    facts = [f"{name} reads {now.middle:.2f} in greenness (NDVI) at a typical place {'in' if now.month else 'on'} {when}: "
+             f"{ndvi_classes.ground_label(cls).lower()}.",
+             f"The satellite saw {_part(now.share)} of it" + (f", over {len(now.days)} clear days." if now.month and len(now.days) > 1 else "."),
+             counted(seen.place)]
+    return Told(f"How green {name} was {'in' if now.month else 'on'} {when}", when, tuple(facts))
+
+
+def counted(place: place_land.Place) -> str:
+    return "All its land is counted, forest and towns too" + (
+        f"; open water, {_part(place.water)} of the ground inside its border, is not." if _has_water(place) else ".")
+
+
+def _has_water(place: place_land.Place) -> bool:
+    return place.water >= 0.005
+
+
+def _part(share: float) -> str:
+    """99.6% is not all of it."""
+    return "all" if share >= 0.9995 else f"{min(99, round(100 * share))}%"
+
+
 def _plants(land: Land) -> Optional[Told]:
+    if land.place:
+        return _place_plants(land.place, land.today)
     plants = land.view.plants if land.view else None
     if plants is None:
         return None
@@ -220,7 +259,32 @@ def _slope_plan(land: Land, photo: str) -> layers.Plan:
                        [f"From heights every {land_slope.SQUARE_M} m"])(photo)
 
 
+_PLACE_SQUARES = 160_000  # squares a place's hexagons are worked out from; more are first joined into wider ones
+_PLACE_MAXZOOM = {10: layers.PLANTS_MAXZOOM, 20: 14, 40: 12}  # by the side of its squares: a tile's step stays far under a hexagon's side
+
+
+def _place_plan(land: Land, name: str) -> layers.Plan:
+    assert land.place is not None and land.place.picture is not None
+    place, now = land.place.place, land.place.picture
+    when = satellite_view.day_words(now.when, land.today) if not now.month else f"{now.when:%b %Y}"
+    cls = ndvi_classes.ndvi_class(now.middle)
+    notes = [*([place.within] if place.within else []), f"Seen: {_part(now.share)} of it" + (f", the middle of {len(now.days)} clear days" if now.month and len(now.days) > 1 else ""),
+             "NDVI of all its land, forest and towns too" + ("; water left out" if _has_water(place) else "")]
+    return layers.Plan(
+        layers.PLANTS_KIND, f"Plants (NDVI) - {name}", f"{layers.DRAWING}:{','.join(day.isoformat() for day in now.days)}:{now.share:.3f}",
+        lambda: satellite_view.value_hexagons(now.ndvi, place.grid, land.bbox, place.outline, place.side, lambda v: _reading(
+            v, 2, f"{v:.2f}", "NDVI", when), place.hexagon_side, _PLACE_SQUARES),
+        # the key leads with the place: nothing else on the map says whose figure it is
+        lambda _: {**layers.shades_legend(f"Plants in {place.name}", when, layers.PLANTS_SHADES, notes, now.middle, f"{now.middle:.2f}",
+                                          ndvi_classes.ground_label(cls).lower() if cls else "",
+                                          "Pale places are the least green: look there first.", "NDVI"), "name": place.name},
+        lambda layer_id, legend, bands: layers.shades_style(layer_id, legend, bands, layers.PLANTS_SHADES), _PLACE_MAXZOOM[place.side],
+        more={"place_days": [day.isoformat() for day in now.days]})  # what its date button goes by (land_map_routes)
+
+
 def _plants_plan(land: Land, photo: str) -> layers.Plan:
+    if land.place:
+        return _place_plan(land, photo)
     assert land.view is not None and land.view.plants is not None
     return layers.plants_plan(land.view.plants, land.bbox, photo, land.ground)
 
@@ -253,6 +317,12 @@ def ready(bounds: Sequence[float], today: date, photo_key: Optional[str] = None)
     bbox = tuple(float(v) for v in bounds)
     ground = photo_shape.kept(photo_key) if photo_key else None
     return Land(bbox, today, view_of(bbox, ground), satellite_season.ready(bbox), land_slope.ready(bbox), ground)
+
+
+def of_place(seen: place_land.Seen, today: date) -> Land:
+    """The land of a village, a cell, a sector or a district: its plants, from what was read of it."""
+    west, south, east, north = seen.place.outline.bounds
+    return Land((west, south, east, north), today, None, None, None, seen.place.outline, seen)
 
 
 def view_of(bounds: Sequence[float], ground: Any) -> Optional[satellite_view.View]:

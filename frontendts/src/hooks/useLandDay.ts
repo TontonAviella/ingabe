@@ -3,7 +3,7 @@ import type { AddLayerObject, GeoJSONSource, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useState } from 'react';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { getJson } from '@/lib/apiJson';
-import { landLayer } from '@/lib/landMaps';
+import { landDaysUrl, landLayer } from '@/lib/landMaps';
 import type { ServerError } from '@/lib/serverError';
 import type { MapLayer } from '@/lib/types';
 
@@ -13,6 +13,7 @@ import type { MapLayer } from '@/lib/types';
 /** land_days.SOURCE */
 export const LAND_ON_A_DAY = 'land-on-a-day';
 const LONG = 60 * 60_000; // a day long gone reads the same all day
+const ASK_AGAIN_MS = 20_000; // while more days of a place are looked at
 
 interface LandDays {
   /** The day the map itself is of, in words. */
@@ -22,6 +23,10 @@ interface LandDays {
   days: { day: string; when: string }[];
   /** What is left out, and what a day means on this map. */
   note: string;
+  /** Each one is a whole month: a district is never seen on one day. */
+  months?: boolean;
+  /** More of them come: the satellite's earlier days are still looked at. */
+  reading?: boolean;
 }
 
 interface DayPicture {
@@ -70,12 +75,13 @@ export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidde
   const of = layer ? landLayer(layer) : null;
   const layerId = layer?.id ?? null;
   const chosen = of ? land.day(of.photo) : null;
-  const base = of && `/api/layer/${of.photo}/land-maps/${of.kind}/days`;
+  const base = layer && of && landDaysUrl(layer.id, of);
   const days = useQuery({
     queryKey: ['land-days', of?.photo, of?.kind, layerId], // a layer drawn again has a newer day
     queryFn: () => getJson<LandDays>(base ?? ''),
     enabled: !!base,
     staleTime: LONG,
+    refetchInterval: (query) => (query.state.data?.reading ? ASK_AGAIN_MS : false),
     retry: false, // the map is whole without it
   });
   // what the map holds now: the map's own layer gives way only once the day is drawn, or the farm would be bare in between

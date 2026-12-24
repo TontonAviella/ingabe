@@ -1824,8 +1824,9 @@ def nightly_satellite_views(
 
     Runs nightly at midnight UTC (02:00 in Kigali), before the 02:00 UTC jobs. What is read again, and why it is
     one search a photo on most nights, is in src/services/satellite_ahead.py and satellite_view.refresh. The views
-    are files on the cache volume the app reads. A map that already has a satellite layer gets it drawn again when the
-    satellite has seen the land since.
+    are files on the cache volume the app reads. A map that already has a satellite layer, of a farm or of a place, gets it
+    drawn again when the satellite has seen the land since. When no farm has had a pass for longer than the satellites
+    ever leave one, the run fails, so that the alarm says so.
     """
     from src.services import land_maps, satellite_ahead
 
@@ -1840,14 +1841,23 @@ def nightly_satellite_views(
         raise RuntimeError(f"No photo's satellite view could be refreshed: {night['done']}, {len(night['failed'])} failed")
     years = satellite_ahead.make_ahead(photos, date.today(), refresh=land_maps.make_ahead)
     context.log.info("Satellite views ahead, each photo's year and slope: %s", years)
-    again = asyncio.run(satellite_ahead.draw_again(
-        postgres.execute_query(satellite_ahead.DRAWN_SQL, (satellite_ahead.DRAWN_KINDS,)), date.today()))
-    context.log.info("Satellite views ahead, layers drawn again: %s", again)
+    of_farms = postgres.execute_query(satellite_ahead.DRAWN_SQL, (satellite_ahead.DRAWN_KINDS,))
+    of_places = postgres.execute_query(satellite_ahead.PLACES_SQL, (land_maps.BY_KEY["plants"].kind,))
+
+    async def draw() -> tuple[dict[str, Any], dict[str, Any]]:  # in one loop: both save through the same connections
+        return await satellite_ahead.draw_again(of_farms, date.today()), await satellite_ahead.draw_places_again(of_places, date.today())
+
+    again, places = asyncio.run(draw())
+    context.log.info("Satellite views ahead, layers drawn again: %s; places: %s", again, places)
+    if quiet := satellite_ahead.quiet_since(photos, date.today()):
+        raise RuntimeError(f"No satellite pass over any farm since {quiet}: the archive has stopped, or the search for passes has")
+    if places["failed"]:
+        raise RuntimeError(f"{len(places['failed'])} places could not be looked at again: {', '.join(places['failed'])}")
     if again["failed"]:
         raise RuntimeError(f"The satellite layers of {len(again['failed'])} maps could not be drawn again: {', '.join(again['failed'])}")
     if photos and len(years["failed"]) == len(photos):
         raise RuntimeError(f"No photo's year could be read from the satellite ({len(photos)} photos)")
-    return {"status": "ok", **night, "drawn_again": again["drawn"]}
+    return {"status": "ok", **night, "drawn_again": again["drawn"] + places["drawn"]}
 
 
 @asset(

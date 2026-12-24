@@ -605,6 +605,7 @@ PROBLEM_TAGS = frozenset({
     "llm_error",
     "fallback_model",
     "step_limit",
+    "tools_keep_failing",
     "reply_cut",
     "no_reply",
     "shortlist_bm25_fallback",

@@ -7,11 +7,13 @@ import type { LandDay } from '@/hooks/useLandDay';
 
 const MONTH = new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
+const monthOf = (day: string) => MONTH.format(new Date(`${day}T00:00:00Z`));
+
 /** The days by their month, newest first: "23" of October 2026; ten days are "11-20". */
 function byMonth(days: { day: string; when: string }[]) {
   const months: { name: string; days: { day: string; when: string; short: string }[] }[] = [];
   for (const one of days) {
-    const name = MONTH.format(new Date(`${one.day}T00:00:00Z`));
+    const name = monthOf(one.day);
     if (months.at(-1)?.name !== name) months.push({ name, days: [] });
     months.at(-1)?.days.unshift({ ...one, short: one.when.split(' ')[0] });
   }
@@ -82,28 +84,48 @@ export function DateChoice({ dates, onChosen }: { dates: LandDay; onChosen: () =
           </button>
         ))}
       </div>
-      <ul className="m-0 flex max-h-36 list-none flex-col gap-1 overflow-y-auto p-0 pr-1">
-        {byMonth(days.days).map((month) => (
-          <li key={month.name} className="flex items-baseline gap-2">
-            <span className="w-14 shrink-0 text-[11px] text-fg-muted">{month.name}</span>
-            <span className="flex flex-wrap gap-1">
-              {month.days.map((one) => (
-                <button
-                  key={one.day}
-                  type="button"
-                  aria-pressed={day === one.day}
-                  aria-label={one.when}
-                  className={chip(day === one.day)}
-                  onClick={() => choose(one.day)}
-                >
-                  {one.short}
-                </button>
-              ))}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <p className="m-0 text-[10.5px] leading-snug text-fg-subtle">{days.note}</p>
+      {days.months ? (
+        <div className="flex max-h-36 flex-wrap gap-1 overflow-y-auto">
+          {days.days.map((one) => (
+            <button
+              key={one.day}
+              type="button"
+              aria-pressed={day === one.day}
+              aria-label={one.when}
+              className={chip(day === one.day)}
+              onClick={() => choose(one.day)}
+            >
+              {monthOf(one.day)}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <ul className="m-0 flex max-h-36 list-none flex-col gap-1 overflow-y-auto p-0 pr-1">
+          {byMonth(days.days).map((month) => (
+            <li key={month.name} className="flex items-baseline gap-2">
+              <span className="w-14 shrink-0 text-[11px] text-fg-muted">{month.name}</span>
+              <span className="flex flex-wrap gap-1">
+                {month.days.map((one) => (
+                  <button
+                    key={one.day}
+                    type="button"
+                    aria-pressed={day === one.day}
+                    aria-label={one.when}
+                    className={chip(day === one.day)}
+                    onClick={() => choose(one.day)}
+                  >
+                    {one.short}
+                  </button>
+                ))}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="m-0 text-[10.5px] leading-snug text-fg-subtle">
+        {days.reading && <span className="block text-fg-muted">Earlier dates are still being read from the satellite.</span>}
+        {days.note}
+      </p>
     </div>
   );
 }

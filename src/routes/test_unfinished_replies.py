@@ -11,6 +11,7 @@ from openai.types.chat.chat_completion_message_tool_call import Function
 
 from src._test_streaming_mock import MockResponse, recv_non_streaming
 from src.routes import message_routes
+from src.services.life_harness import ANSWER_NOW
 
 QUESTION = "how has the NDVI of my field changed?"
 # Without a slug and key this tool answers before it touches the Brain, with these words: they show that it ran.
@@ -73,3 +74,17 @@ async def test_a_half_written_call_goes_back_to_the_model(sync_auth_client, webs
 async def test_an_empty_reply_is_not_kept_and_the_person_is_told(sync_auth_client, websocket_url_for_map):
     _, stored = _ask(sync_auth_client, websocket_url_for_map, [MockResponse("")])
     assert [m["content"] for m in stored if m["role"] == "assistant"] == [message_routes.UNFINISHED_TURN_REPLY]
+
+
+@pytest.mark.anyio
+@pytest.mark.timeout(120)
+async def test_tools_that_keep_failing_do_not_take_the_answer_away(sync_auth_client, websocket_url_for_map):
+    """Roger, 2026-12-24, of "I stopped before finishing this request": "this ain't right"."""
+    sent, stored = _ask(sync_auth_client, websocket_url_for_map, [
+        *(MockResponse(None, _call(json.dumps({"slug": f"field-{n}", "key": ""}))) for n in range(3)),
+        MockResponse("The field's history could not be read just now.")])
+    assert [request["tool_choice"] for request in sent] == ["auto", "auto", "auto", "none"]
+    assert ANSWER_NOW in str(sent[-1]["messages"][-1]) and ANSWER_NOW not in str(sent[-2]["messages"])
+    assert [m["content"] for m in stored if m["role"] == "assistant" and m["content"]] == [
+        "The field's history could not be read just now."]
+    assert not any(ANSWER_NOW in str(m["content"]) for m in stored)  # it is Ingabe's word to Sage, not the person's

@@ -1,5 +1,6 @@
 from src.services.life_harness import (
     NEMOTRON_SUPER3_MODEL,
+    ToolRounds,
     apply_life_harness_system_prompt,
     apply_life_harness_tool_contracts,
     life_harness_tool_signature,
@@ -164,3 +165,32 @@ def test_h5_retrieves_pipeline_proof_workflow():
 
     titles = {skill["title"] for skill in skills}
     assert "Pipeline proof workflow" in titles
+
+
+FAILED = '{"status": "error", "error": "The satellite archive did not answer"}'
+FOUND = '{"status": "success", "soil_moisture_pct": 41}'
+
+
+def _rounds(*rounds: tuple[str, ...]) -> ToolRounds:
+    seen = ToolRounds(steps=25)
+    for results in rounds:
+        for content in results:
+            seen.returned(content)
+        seen.finish()
+    return seen
+
+
+def test_three_rounds_in_which_every_tool_failed_are_enough():
+    assert not _rounds((FAILED,), (FAILED,)).must_answer(2)
+    assert _rounds((FAILED,), (FAILED, FAILED), (FAILED,)).must_answer(3)
+
+
+def test_a_round_in_which_one_tool_answered_did_not_fail():
+    """2026-12-24: a question got soil moisture and a field's figures, each beside a failed call that came last."""
+    assert not _rounds((FAILED,), (FOUND, FAILED), (FOUND, FAILED), (FAILED,)).must_answer(4)
+    assert not _rounds((FAILED,), (FAILED,), ("Plain words, not an object",), (FAILED,)).must_answer(4)
+
+
+def test_the_last_step_of_a_turn_is_for_the_answer():
+    seen = _rounds((FOUND,))
+    assert [step for step in range(25) if seen.must_answer(step)] == [24] and not seen.keep_failing

@@ -81,6 +81,7 @@ from src.tools.rgb_visual import (
     analyze_rgb_field,
     AnalyzeRgbFieldArgs,
 )
+from src.tools.place_view import ShowPlantsOfAPlaceArgs, show_plants_of_a_place
 from src.tools.satellite_view import (
     ShowPlantsAndSoilFromSatelliteArgs,
     show_plants_and_soil_from_satellite,
@@ -231,6 +232,11 @@ def get_pydantic_tool_calls() -> PydanticToolRegistry:
         "show_plants_and_soil_from_satellite": (
             show_plants_and_soil_from_satellite,
             ShowPlantsAndSoilFromSatelliteArgs,
+            IngabeToolCallMetaArgs,
+        ),
+        "show_plants_of_a_place": (
+            show_plants_of_a_place,
+            ShowPlantsOfAPlaceArgs,
             IngabeToolCallMetaArgs,
         ),
         "analyze_raster_object_candidates": (

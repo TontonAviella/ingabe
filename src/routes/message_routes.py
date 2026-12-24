@@ -59,6 +59,8 @@ from src.services.map_service import (
     generate_id,
 )
 from src.services.life_harness import (
+    ANSWER_NOW,
+    ToolRounds,
     life_harness_tool_signature,
     repeated_life_harness_tool_error,
     validate_life_harness_tool_args,
@@ -93,6 +95,7 @@ from src.dependencies.sage_routing import (
     RASTER_FACT_TOOL,
     RASTER_H3_CONTEXT_TOOL,
     RASTER_OBJECT_CANDIDATES_TOOL,
+    PLACE_PLANTS_TOOL,
     SATELLITE_VIEW_TOOL,
     build_project_fast_tool_call,
     detect_raster_building_count_question,
@@ -1997,6 +2000,60 @@ async def _maybe_run_fast_raster_fact_turn(
     return True
 
 
+async def _say_without_model(text: str, *, map_id: str, user_id: str, partner_id: str | None, conversation_id: int, turn_id: str) -> None:
+    """An answer the code wrote itself, into the conversation and onto the screen."""
+    async with async_conn("sage.fast_answer.persist", user_id=user_id, partner_id=partner_id) as conn:
+        await conn.execute(
+            "INSERT INTO chat_completion_messages (map_id, sender_id, message_json, conversation_id) VALUES ($1, $2, $3, $4)",
+            map_id, user_id, json.dumps({"role": "assistant", "content": text}), conversation_id)
+    await kue_stream_token(conversation_id, text, turn_id=turn_id)
+    await kue_stream_token(conversation_id, "", done=True, turn_id=turn_id)
+
+
+async def _maybe_run_fast_place_plants_turn(
+    *,
+    map_id: str,
+    session: UserContext,
+    user_id: str,
+    conversation: Conversation,
+    openai_messages: list[dict],
+) -> bool:
+    """"NDVI of Kivumu cell last month": the place's map is shown and told in the tool's own sentences, with no model call. A name
+    that is no place, or a place the satellite could not be read for, is left to the model."""
+    asked = next((message for message in reversed(openai_messages) if message.get("role") != "system"), None)
+    if asked is None or asked.get("role") != "user":
+        return False  # the model is answering already: the same reading would run again at each of its steps
+    fast_call = build_project_fast_tool_call(extract_last_user_text(openai_messages), get_request_industry())
+    if not fast_call or fast_call.tool_name != PLACE_PLANTS_TOOL:
+        return False
+
+    from src.tools import place_view
+    from src.tools.pyd import IngabeToolCallMetaArgs
+    from src.tools.satellite_view import reply as satellite_view_reply
+
+    started = asyncio.get_running_loop().time()
+    partner_id = session.get_org_id()
+    async with async_conn("sage.fast_place_plants", user_id=user_id, partner_id=partner_id) as conn:
+        project_id = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", map_id)
+    if not project_id:
+        return False
+    async with kue_ephemeral_action(conversation.id, "Reading the satellite over this place..."):
+        result = await _within_tool_limit(PLACE_PLANTS_TOOL, place_view.show_plants_of_a_place(
+            place_view.ShowPlantsOfAPlaceArgs(**fast_call.arguments),  # type: ignore[arg-type]
+            IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id), session=session)))
+    status = result.get("status")
+    logger.info("Sage fast place plants route: conv=%s status=%s elapsed=%.3fs", conversation.id, status, asyncio.get_running_loop().time() - started)
+    if status not in ("success", "ambiguous"):
+        return False
+    await _say_without_model(
+        satellite_view_reply(result) if status == "success" else _admin_boundary_fast_reply(result), map_id=map_id, user_id=user_id,
+        partner_id=partner_id, conversation_id=conversation.id, turn_id=f"fast-place-plants-{conversation.id}-{_uuid.uuid4().hex[:8]}")
+    capture_for_session("backend_sage_fast_place_plants_answered", session, {
+        "map_id": map_id, "conversation_id": conversation.id, "status": status,
+        "duration_ms": int((asyncio.get_running_loop().time() - started) * 1000)})
+    return True
+
+
 async def _maybe_run_fast_satellite_view_turn(
     *,
     map_id: str,
@@ -2059,20 +2116,7 @@ async def _maybe_run_fast_satellite_view_turn(
             "duration_ms": int((asyncio.get_running_loop().time() - started) * 1000),
         },
     )
-    async with async_conn("sage.fast_satellite_view.persist", user_id=user_id, partner_id=partner_id) as conn:
-        await conn.execute(
-            """
-            INSERT INTO chat_completion_messages
-            (map_id, sender_id, message_json, conversation_id)
-            VALUES ($1, $2, $3, $4)
-            """,
-            map_id,
-            user_id,
-            json.dumps({"role": "assistant", "content": assistant_text}),
-            conversation.id,
-        )
-    await kue_stream_token(conversation.id, assistant_text, turn_id=turn_id)
-    await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
+    await _say_without_model(assistant_text, map_id=map_id, user_id=user_id, partner_id=partner_id, conversation_id=conversation.id, turn_id=turn_id)
     logger.info(
         "Sage fast satellite view route: conv=%s layer_id=%s status=%s elapsed=%.3fs",
         conversation.id,
@@ -2096,6 +2140,7 @@ async def _run_first_fast_path(
     # Built at call time so tests can patch individual handlers.
     handlers = (
         ("admin_boundary", _maybe_run_fast_admin_boundary_turn),
+        ("place_plants", _maybe_run_fast_place_plants_turn),
         ("raster_object", _maybe_run_fast_raster_object_turn),
         ("satellite_view", _maybe_run_fast_satellite_view_turn),
         ("raster_context", _maybe_run_fast_raster_context_turn),
@@ -2127,7 +2172,10 @@ async def _scope_request_to_map_industry(map_id: str) -> Optional[str]:
 BRAIN_PACKET_TIMEOUT_SECONDS = float(os.environ.get("SAGE_BRAIN_PACKET_TIMEOUT_SECONDS", "5"))
 
 
-UNFINISHED_TURN_REPLY = "I stopped before finishing this request. Please ask again."
+# Read only when no answer could be written at all (the AI model failed, the server restarted): tools that fail do not end a
+# turn (life_harness.ToolRounds).
+UNFINISHED_TURN_REPLY = "Something went wrong on our side, so I have no answer for you yet. Please ask again."
+SAGE_STEPS = 25  # the most model steps of one turn; the last is for the answer
 STOPPED_TURN_REPLY = "Stopped."
 # A running turn saves a message at least every tool call (each at most SAGE_TOOL_TIMEOUT_SECONDS, 120 s by
 # default); a turn silent for longer than this is no longer running.
@@ -2231,6 +2279,7 @@ async def process_chat_interaction_task(
     _lock_key = chat_lock_key(conversation.id)
     # tool_call_id -> (tool name, arguments), for result checks.
     _tool_calls_by_id: dict[str, tuple[str, Any]] = {}
+    _rounds = ToolRounds(SAGE_STEPS)
 
     async def add_chat_completion_message(
         message: Union[ChatCompletionMessage, ChatCompletionMessageParam],
@@ -2274,6 +2323,7 @@ async def process_chat_interaction_task(
                 conversation.id,
             )
         if isinstance(message_dict, dict) and message_dict.get("role") == "tool":
+            _rounds.returned(message_dict.get("content"))
             turn_trace.tool_finished(
                 str(message_dict.get("tool_call_id") or ""), message_dict.get("content")
             )
@@ -2288,8 +2338,6 @@ async def process_chat_interaction_task(
             "message_id": user_message_id,
         },
     ) as turn_trace:
-        _consecutive_tool_errors = 0
-        _MAX_CONSECUTIVE_TOOL_ERRORS = 3
         _recent_tool_signatures: list[str] = []
 
         # Initialised inside the loop per LLM call, but referenced by the
@@ -2297,9 +2345,10 @@ async def process_chat_interaction_task(
         # a turn_id to attach when the very first iteration cancels).
         turn_id: str | None = None
 
-        for i in range(25):
-            if i == 24:
-                turn_trace.flag("step_limit")
+        for i in range(SAGE_STEPS):
+            _answer_now = _rounds.must_answer(i)
+            if _answer_now:
+                turn_trace.flag("tools_keep_failing" if _rounds.keep_failing else "step_limit")
             # Check if the message processing has been cancelled
             if _stop_asked(conversation.id):
                 turn_trace.flag("cancelled")
@@ -2573,11 +2622,14 @@ async def process_chat_interaction_task(
                 ),
             )
 
+            if _answer_now:
+                _llm_messages = [*_llm_messages, {"role": "user", "content": ANSWER_NOW}]
+            _tool_choice = "none" if _answer_now else _turn_plan.tool_choice
             _llm_kwargs = dict(
                 **chat_completions_args,
                 messages=_llm_messages,
                 tools=tools_payload if tools_payload else None,
-                tool_choice=_turn_plan.tool_choice,
+                tool_choice=_tool_choice,
                 max_tokens=_max_tokens,
             )
 
@@ -2620,6 +2672,7 @@ async def process_chat_interaction_task(
                     # tool; a guarded retry may replace it with a tool call.
                     _guard_armed = (
                         abdication_guard_enabled()
+                        and not _answer_now
                         and bool(tools_payload)
                         and bool(openai_messages)
                         and openai_messages[-1].get("role") == "user"
@@ -2632,6 +2685,8 @@ async def process_chat_interaction_task(
                         _finish_reason = None
                         _attempted_models.append(_model_name)
                         _attempt_tools = copy.deepcopy(tools_payload) if tools_payload else None
+                        if _answer_now and _model_name.startswith("ollama:"):
+                            _attempt_tools = None  # it does not read tool_choice, and a call it made now would be dropped
                         if _attempt_tools and not supports_strict_tool_schema(_model_name):
                             for tool in _attempt_tools:
                                 tool.get("function", {}).pop("strict", None)
@@ -2639,7 +2694,7 @@ async def process_chat_interaction_task(
                             **_llm_kwargs,
                             "model": _model_name,
                             "tools": _attempt_tools,
-                            "tool_choice": "auto" if _attempt_tools else None,
+                            "tool_choice": _tool_choice if _attempt_tools else None,
                         }
                         # Provider routing: an `ollama:<tag>` chain entry is
                         # served by the local Ollama container (OpenAI-compat
@@ -2954,6 +3009,9 @@ async def process_chat_interaction_task(
                     logger.debug("kue_stream_token done=True (post-LLM cancel) failed", exc_info=True)
                 break
 
+            if _answer_now:
+                assistant_message.tool_calls = None  # a model may call a tool although it was told that it cannot
+
             # An empty reply is not stored: it says nothing, and it would be sent again with every later question.
             # close_unfinished_turn then tells the person that this one was not finished.
             if not assistant_message.tool_calls and not (assistant_message.content or "").strip():
@@ -3111,27 +3169,7 @@ async def process_chat_interaction_task(
                                 )
                             )
 
-            # Track consecutive rounds where tool calls returned errors.
-            # This prevents the LLM from retrying the same failing tool in a
-            # loop until it exhausts the provider rate limit.
-            if assistant_message.tool_calls:
-                if isinstance(tool_result, dict) and tool_result.get("status") == "error":
-                    _consecutive_tool_errors += 1
-                else:
-                    _consecutive_tool_errors = 0
-
-                if _consecutive_tool_errors >= _MAX_CONSECUTIVE_TOOL_ERRORS:
-                    logger.warning(
-                        "Breaking tool call loop after %d consecutive error rounds "
-                        "for conversation %s",
-                        _consecutive_tool_errors, conversation.id,
-                    )
-                    await kue_notify_error(
-                        conversation.id,
-                        "The tool keeps failing. Please try rephrasing your request "
-                        "or start a new chat.",
-                    )
-                    break
+            _rounds.finish()
 
         # Name the chat once Sage has answered in it (in the background; the list shows "New chat" until then).
         if conversation.title == PENDING_TITLE:

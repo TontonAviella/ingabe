@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { landLayer, landShown, NO_LAND } from '@/lib/landMaps';
+import { landLayer, landShown, landsBeside, NO_LAND } from '@/lib/landMaps';
 import { shownAtFirst } from '@/lib/openingView';
 import type { MapLayer } from '@/lib/types';
 
@@ -26,7 +26,8 @@ function keep(key: string, value: unknown) {
 
 export interface LandChoice {
   shown: (photo: string) => string | null;
-  /** Show this map of the photo's land in place of the one before; null puts them away. It shows its newest day, or `day`. */
+  /** Show this map of the photo's land in place of the one before; null puts them away. It shows its newest day, or `day`. A place's
+   * map puts the farms' away, and a farm's the places': one map at a time. */
   show: (photo: string, kind: string | null, day?: string | null) => void;
   /** The day a person chose for the map that shows (ISO); null: the newest. Kept for this visit alone, so nobody comes back
    * to figures of a day they have forgotten. */
@@ -53,7 +54,7 @@ export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true)
   const isShown = useCallback(
     (layer: MapLayer) => {
       const land = landLayer(layer);
-      if (land) return landShown(layers, land.photo, lands[land.photo]) === land.kind;
+      if (land) return landShown(layers, land.photo, lands) === land.kind;
       return chosen[layer.id] ?? (!farm || shownAtFirst(layer, layers));
     },
     [chosen, farm, lands, layers],
@@ -65,17 +66,21 @@ export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true)
     (photo: string, day: string | null) => setDrawn((before) => ((before[photo] ?? null) === day ? before : { ...before, [photo]: day })),
     [],
   );
-  const show = useCallback((photo: string, kind: string | null, day: string | null = null) => {
-    setDays(onDay(photo, day));
-    setLands((before) => {
-      const next = { ...before, [photo]: kind ?? NO_LAND };
-      keep(LAND_KEY, next);
-      return next;
-    });
-  }, []);
+  const show = useCallback(
+    (photo: string, kind: string | null, day: string | null = null) => {
+      setDays(onDay(photo, day));
+      const away = kind ? landsBeside(layers, photo).map((other) => [other, NO_LAND]) : [];
+      setLands((before) => {
+        const next = { ...before, ...Object.fromEntries(away), [photo]: kind ?? NO_LAND };
+        keep(LAND_KEY, next);
+        return next;
+      });
+    },
+    [layers],
+  );
   const land = useMemo<LandChoice>(
     () => ({
-      shown: (photo) => landShown(layers, photo, lands[photo]),
+      shown: (photo) => landShown(layers, photo, lands),
       show,
       day: (photo) => days[photo] ?? null,
       choose,
