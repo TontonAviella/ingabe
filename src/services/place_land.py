@@ -214,11 +214,12 @@ def of_unit(unit: dict[str, Any]) -> Place:
 def open_water(outline: Any, grid: sv.Grid) -> np.ndarray:
     """The squares of the grid that are open water. Raises satellite_view.NoPicture when that cannot be read: a lake is never
     counted as bare land without a word."""
-    name = _key(outline, grid, str(worldcover.LULC_YEAR).encode())
+    year = worldcover.newest_year()
+    name = _key(outline, grid, str(year).encode())
     kept = kept_files.read(WATER_KIND, name)
     if kept is not None:
         return np.unpackbits(kept[1]["water"], count=math.prod(grid.shape)).astype(bool).reshape(grid.shape)
-    how, got = raster_process.run(_water, worldcover.get_rwanda_tile_urls(), (grid.crs, grid.transform, grid.shape), worldcover.WATER_CLASS,
+    how, got = raster_process.run(_water, worldcover.get_rwanda_tile_urls(year), (grid.crs, grid.transform, grid.shape), worldcover.WATER_CLASS,
                                   sv.READ_ENV)
     if how == "error":
         logger.warning("place land: the land map could not be read: %s", got)
