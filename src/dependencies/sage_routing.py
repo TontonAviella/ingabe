@@ -1481,8 +1481,8 @@ def build_project_fast_tool_call(text: str, project_industry: str | None) -> Fas
     )
     if (crop_screening or asks_greenness_or_soil_water) and industry.available(SATELLITE_VIEW_TOOL, project_industry):
         asks = "soil_moisture" if _SOIL_WATER.search(text) else "growth" if _GREW.search(text) else None
-        shown: dict[str, object] = {"show": asks} if asks and not _GREENNESS.search(text) else {}
-        return FastToolCall(SATELLITE_VIEW_TOOL, shown, "fast:plants_and_soil_from_satellite")
+        shown = asks if asks and not _GREENNESS.search(text) else "plants"
+        return FastToolCall(SATELLITE_VIEW_TOOL, {"show": shown}, "fast:plants_and_soil_from_satellite")
     return fast
 
 

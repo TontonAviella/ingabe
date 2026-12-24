@@ -39,17 +39,18 @@ class ShowPlantsAndSoilFromSatelliteArgs(BaseModel):
         description="The layer_id of the drone photo (orthophoto raster) whose crops or plants the question is about.",
     )
     show: Shown = Field(
-        "plants",
-        description="The one map the question asks for: plants (NDVI, crop health), growth (how much greener each place became in "
+        ...,
+        description="The one map the question asks for: plants (NDVI, crop health; also when it asks for no map in particular), growth (how much greener each place became in "
                     "the last weeks), leaf_water (water in the leaves), soil_moisture, or slope (how steep the land is).",
     )
     plot_number: Optional[int] = Field(
-        None,
+        ...,
         description="Only when the question is about ONE field or plot: its number, as get_drone_photo_findings gives it. The map "
-                    "then goes there and the answer is that field's own.",
+                    "then goes there and the answer is that field's own. Pass null for the whole photo.",
     )
     outlined_field: bool = Field(
-        False, description="With plot_number: true for a field the person outlined ('Field 7'), false for a plot ('Plot 7').")
+        ..., description="With plot_number: true for a field the person outlined ('Field 7'), false for a plot ('Plot 7') or when "
+                         "plot_number is null.")
 
 
 async def show_plants_and_soil_from_satellite(
@@ -149,12 +150,13 @@ async def show_plants_and_soil_from_satellite(
 
 
 async def one_field_named(text: str, layer_id: str, metadata: Any) -> dict[str, Any]:
-    """"Is the soil wet in Nursery?" is about that field: the arguments that say so, for a question answered with no model. {}
-    when the words name no field of this photo by the farm's own name; the question is then the whole photo's."""
+    """"Is the soil wet in Nursery?" is about that field: the arguments that say so, for a question answered with no model. No
+    number when the words name no field of this photo by the farm's own name; the question is then the whole photo's."""
     s3, bucket = await get_async_s3_client(), get_bucket_name()
     _, photo_url = await photo_context.stored_photo(s3, bucket, metadata)
     named = await photo_plots.named_in(text, s3, bucket, layer_id, photo_context.known_metadata(metadata), photo_url) if photo_url else None
-    return {"plot_number": named[0], "outlined_field": named[1]} if named else {}
+    number, outlined = named or (None, False)
+    return {"plot_number": number, "outlined_field": outlined}
 
 
 # What each part of the answer is read from, for the line of sources under it.

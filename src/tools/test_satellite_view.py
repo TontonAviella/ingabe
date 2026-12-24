@@ -9,9 +9,10 @@ from typing import Any, Optional
 import numpy as np
 import pytest
 
+from src.dependencies.sage_routing import build_project_fast_tool_call
 from src.services import land_maps, satellite_layers, satellite_season, satellite_view as sv
 from src.tools import satellite_view as tool
-from src.tools.pyd import IngabeToolCallMetaArgs
+from src.tools.pyd import IngabeToolCallMetaArgs, tool_from
 
 META = IngabeToolCallMetaArgs(user_uuid="user-1", conversation_id=1, map_id="M1", project_id="P1", session=None)
 BOX = [30.41749, -1.7009, 30.43148, -1.69289]
@@ -84,7 +85,28 @@ def world(monkeypatch):
 
 
 async def _ask(**asked: Any) -> dict[str, Any]:
-    return await tool.show_plants_and_soil_from_satellite(tool.ShowPlantsAndSoilFromSatelliteArgs(layer_id="Lphoto", **asked), META)
+    whole_photo = {"layer_id": "Lphoto", "show": "plants", "plot_number": None, "outlined_field": False}
+    return await tool.show_plants_and_soil_from_satellite(tool.ShowPlantsAndSoilFromSatelliteArgs(**{**whole_photo, **asked}), META)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("asked, shown", [("Is the soil wet enough under this photo?", "soil_moisture"), ("Are my crops healthy in this photo?", "plants")])
+async def test_a_question_answered_with_no_model_gives_the_tool_every_input(world, monkeypatch, asked, shown):
+    """As message_routes puts them together: the route's own inputs, and those that name the field."""
+    async def none_named(*args):
+        return None
+
+    monkeypatch.setattr(tool.photo_plots, "named_in", none_named)
+    fast = build_project_fast_tool_call(asked, "agriculture")
+    assert fast is not None
+    args = tool.ShowPlantsAndSoilFromSatelliteArgs(layer_id="Lphoto", **fast.arguments, **await tool.one_field_named(asked, "Lphoto", {}))
+    assert (args.show, args.plot_number, args.outlined_field) == (shown, None, False)
+
+
+def test_sage_can_be_given_this_tool():
+    """An input with a default is refused where the tools are built (pyd.tool_from), and then no question at all is answered."""
+    made = tool_from(tool.show_plants_and_soil_from_satellite, tool.ShowPlantsAndSoilFromSatelliteArgs)
+    assert set(made["function"]["parameters"]["required"]) == {"layer_id", "show", "plot_number", "outlined_field"}
 
 
 PLANTS_SHOWN = {"photo": "Lphoto", "kind": satellite_layers.PLANTS_KIND}

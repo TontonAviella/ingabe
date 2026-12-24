@@ -1391,7 +1391,7 @@ def test_in_a_farm_project_a_crop_question_about_a_drone_photo_goes_to_the_satel
     text = "analyze crop stress in this uploaded raster"
     farm = build_project_fast_tool_call(text, "agriculture")
     assert farm is not None and farm.tool_name == SATELLITE_VIEW_TOOL == "show_plants_and_soil_from_satellite"
-    assert farm.arguments == {} and farm.reason == "fast:plants_and_soil_from_satellite"
+    assert farm.arguments == {"show": "plants"} and farm.reason == "fast:plants_and_soil_from_satellite"
     masts = build_project_fast_tool_call(text, "telecom")
     assert masts is not None and masts.tool_name == "create_raster_h3_context_layer"
     wet = build_project_fast_tool_call("Is the soil wet enough under this orthophoto?", "agriculture")
