@@ -61,6 +61,9 @@ def test_the_quick_choices_name_the_real_day_and_none_is_far_from_what_it_is_cal
     assert [(one["says"], one["when"]) for one in ld.listed(land, "soil_moisture")["quick"]] == [
         ("A month ago", "11-20 Nov"), ("3 months ago", "11-20 Sep"), ("A year ago", "11-20 Dec 2025")]
     assert ld.listed(land, "slope") == {"newest": None, "quick": [], "note": "", "days": []}
+    # clouds since: the days are counted from the newest picture, and it is itself weeks old
+    later = ld.listed(replace(land, today=date(2027, 1, 12)), "plants")
+    assert [(one["says"], one["when"]) for one in later["quick"]][0] == ("A month before", "29 Nov 2026")
 
 
 @pytest.mark.parametrize("key, day", [("plants", CLOUDY), ("plants", LAST), ("plants", date(2026, 10, 24)), ("growth", AUG), ("slope", OCT),
@@ -252,7 +255,7 @@ def test_a_district_is_told_and_compared_by_the_month(land, monkeypatch):
     monkeypatch.setattr(ld.place_land, "picture", lambda place, days, day: pictures[day])
     listed = ld.listed(there, "plants")
     assert listed["newest"] == "November 2026" and listed["days"][0] == {"day": "2026-10-01", "when": "October 2026"}
-    assert [(one["says"], one["when"]) for one in listed["quick"]] == [("A month ago", "October 2026"), ("A year ago", "November 2025")]
+    assert [(one["says"], one["when"]) for one in listed["quick"]] == [("A month before", "October 2026"), ("A year before", "November 2025")]
     assert listed["note"] == "Each month is the middle of its clear days. Months that saw less than 70% are left out."
     # any day of a month is that month, and the month that is not over yet is said
     said = ld.compared(there, "plants", [date(2026, 10, 23), date(2026, 12, 15)], "Kabuye")
@@ -293,6 +296,19 @@ def test_last_month_of_a_district_is_the_month_before_this_one(land):
     # one day's picture keeps its own rule: a month before what it is compared with
     cell, _ = _place(False, {date(2026, 12, 22): 0.6, date(2026, 11, 20): 0.4})
     assert ld.months_before(cell, "plants", 1) == date(2026, 11, 22)
+
+
+@pytest.mark.parametrize("last, today, months, itself", [
+    (date(2026, 11, 29), date(2026, 12, 24), [1], "last month"),
+    (date(2026, 12, 2), date(2026, 12, 24), [1], None),
+    (date(2026, 11, 29), date(2026, 11, 30), [1], None),
+    (date(2026, 12, 22), date(2027, 1, 1), [1], "last month"),
+    (date(2026, 11, 29), date(2027, 2, 1), [2], "2 months ago"),
+    (date(2026, 11, 29), date(2026, 12, 24), [12], None),
+    (date(2026, 11, 29), date(2026, 12, 24), [12, 1], "last month"),
+    (date(2026, 11, 29), date(2026, 12, 24), [], None)])
+def test_a_newest_reading_from_the_time_asked_for_is_known_as_that(last, today, months, itself):
+    assert ld._itself_from_then(last, today, months) == itself
 
 
 def test_the_newest_figure_is_told_where_no_earlier_one_can_be(land):

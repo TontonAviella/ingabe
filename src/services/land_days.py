@@ -100,12 +100,13 @@ def listed(land: Land, key: str) -> dict[str, Any]:
     """What a person can choose from: {"newest": its words or None, "quick": [{"says", "day", "when"}], "days": [{"day", "when"}]};
     "months" when each is a whole month, "reading" while more of a place's days are being looked at."""
     last, days = newest(land, key), earlier(land, key)
+    old = last is not None and (land.today - last).days > _FAR_DAYS  # "a month ago" of a newest picture a month old is two months ago
     quick, taken = [], set()
     for says, back, apart in _BACK:
         near = nearest(days, last - timedelta(days=back)) if last else None
         if near and last and abs((last - near).days - back) <= apart and near not in taken:
             taken.add(near)
-            quick.append({"says": says, "day": near.isoformat(), "when": _said(land, key, near)})
+            quick.append({"says": says.replace("ago", "before") if old else says, "day": near.isoformat(), "when": _said(land, key, near)})
     return {"newest": _said(land, key, last) if last else None, "quick": quick, "note": _note(land, key),
             "days": [{"day": day.isoformat(), "when": _said(land, key, day)} for day in days],
             **({"months": True} if _by_month(land, key) else {}),
@@ -237,6 +238,13 @@ def months_before(land: Land, key: str, months: int) -> Optional[date]:
     return last - relativedelta(months=months) if last else None
 
 
+def _itself_from_then(last: date, today: date, months: Sequence[int]) -> Optional[str]:
+    """"last month" when the newest reading is itself of the month asked for, or older; None when it is newer. Clouds can hide a
+    place for weeks: on 24 December 2026 "last month" of a sector whose newest clear look was of 29 November showed 23 October."""
+    back = next((back for back in months if back > 0 and last < today.replace(day=1) - relativedelta(months=back - 1)), None)
+    return None if back is None else "last month" if back == 1 else f"{back} months ago"
+
+
 def of_place(place: place_land.Place, today: date, months_back: Sequence[int] = (), day: Optional[date] = None) -> tuple[Land, list[date]]:
     """A place as a question about it needs it, and the days the question asks for: so many months before its newest picture, or a
     day it names. Seconds, half a minute the first time. Raises satellite_view.NoPicture."""
@@ -280,9 +288,10 @@ def _moved(land: Land, there: Land, was: str, now: str) -> tuple[Optional[float]
 
 
 def compared(land: Land, key: str, asked: Sequence[date], whose: str = "The whole farm",
-             outline: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+             outline: Optional[dict[str, Any]] = None, months: Sequence[int] = ()) -> Optional[dict[str, Any]]:
     """This map on the days asked for beside its newest reading, in words, for the farm or for one field:
-    {"what", "now": {"when", "figure"}, "then": [{"day", "when", "figure"}], "sentences", "care"}. Where nothing earlier can be
+    {"what", "now": {"when", "figure"}, "then": [{"day", "when", "figure"}], "shown", "sentences", "care"}. `shown` is the one of
+    `then` the map is to show; None for the newest, which is itself what `months` back means when clouds hid all since. Where nothing earlier can be
     shown the sentence is the newest figure with its date, and `care` says why. None when the newest reading has no figure to
     compare with. Raises as `on` does when an archive could not be read."""
     last = newest(land, key)
@@ -358,4 +367,8 @@ def compared(land: Land, key: str, asked: Sequence[date], whose: str = "The whol
                          else f"{whose} reads {now} {during} {now_when}.")
     if land.place:
         care.append(land_maps.counted(land.place.place))
-    return {"what": _WHAT[key], "now": {"when": now_when, "figure": now}, "then": then, "sentences": sentences, "care": list(dict.fromkeys(care))}
+    itself = _itself_from_then(its_last, land.today, months) if then else None
+    if itself:
+        care.insert(0, f"The newest reading, {now_when}, is itself from {itself}.")
+    return {"what": _WHAT[key], "now": {"when": now_when, "figure": now}, "then": then, "shown": then[0] if then and not itself else None,
+            "sentences": sentences, "care": list(dict.fromkeys(care))}

@@ -80,7 +80,7 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
         told = land_maps.BY_KEY["plants"].told(land)
         if told is None:
             return {"status": "error", "error": f"The satellite has not seen enough of {name} without clouds in the last {place_land.MONTHS} months."}
-        compared = await land_days.apart(land_days.compared, land, "plants", wanted, place.full_name) if wanted else None
+        compared = await land_days.apart(land_days.compared, land, "plants", wanted, place.full_name, None, args.months_back or []) if wanted else None
     except satellite_view.NoPicture as why:
         return {"status": "error", "error": str(why)}
     except Exception:  # noqa: BLE001 - told to the reader in plain words; the cause is in the log
@@ -88,7 +88,7 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
         return {"status": "error", "error": f"The satellite's picture of {name} could not be made just now. Nothing was added to the map."}
     place_land.start_reading_rest(place, date.today())  # the days its date button offers
 
-    then = compared["then"][0] if compared and compared["then"] else None
+    then = compared["shown"] if compared else None
     layers = await land_maps.put(["plants"], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None, photo_url=None,
                                  user_uuid=meta.user_uuid, map_id=meta.map_id, project_id=meta.project_id)
     for layer in layers:
@@ -98,7 +98,7 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
             await asyncio.sleep(0.2)
     return {
         "status": "success", "place": name, "within": unit["within"], "showing": "Plants" if layers else None, "one_tap_away": [],
-        **({"compared": [{"key": "plants", **compared}], "map_shows": then["when"] if then else "the newest picture", "missing": []}
+        **({"compared": [{"key": "plants", **compared}], "map_shows": (then or compared["now"])["when"], "missing": []}
            if compared else {"map": {"says": told.says, "facts": list(told.facts)}, "missing": []}),
         "layers": [{"layer_id": layer.layer_id, "name": layer.name, "kind": layer.kind, "already_on_map": layer.reused} for layer in layers],
         "not_drawn": [] if layers else ["the plants map"],
