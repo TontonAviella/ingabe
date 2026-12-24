@@ -247,8 +247,8 @@ def reply(result: dict[str, Any]) -> str:
     parts = [f"**{head}**", *(["\n".join(points)] if points else [])]
     if result.get("showing"):
         others = [name.lower() for name in result["one_tap_away"]]
-        parts.append(f"The map shows {result['showing'].lower()}: tap a hexagon to read it. {', '.join(others[:-1]).capitalize()} "
-                     f"and {others[-1]} are one tap away in Layers.")
+        parts.append(f"The map shows {result['showing'].lower()}: tap a hexagon to read it." + (
+            f" {', '.join(others[:-1]).capitalize()} and {others[-1]} are one tap away in Layers." if others else ""))
     if result.get("not_drawn"):
         parts.append(f"I could not draw {' or '.join(result['not_drawn'])} just now; the numbers above still hold.")
     read = [_SOURCE_OF[name] for name, part in (("plants", plants or (field and field["now"])), ("soil", soil or (field and field["soil"])),

@@ -166,6 +166,7 @@ import { useSpotFigures } from '@/hooks/useSpotFigures';
 import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhoto, inspectionPhotoUrl } from '@/lib/inspectionPhoto';
+import { onlyPlaces } from '@/lib/landMaps';
 import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
@@ -1378,11 +1379,12 @@ export default function MapLibreMap({
   // Under the zoom buttons, the way back from anywhere: the view the map opened with.
   const layersNow = useRef(mapData?.layers);
   layersNow.current = mapData?.layers;
+  const ofAFarm = farmProject && !onlyPlaces(mapData?.layers ?? NO_LAYERS);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new map instance needs the button again
   useEffect(() => {
     const map = localMapRef.current;
     if (!map) return;
-    const [name, says] = farmProject ? ['Whole farm', 'Show the whole farm'] : ['Whole map', 'Show everything on the map'];
+    const [name, says] = ofAFarm ? ['Whole farm', 'Show the whole farm'] : ['Whole map', 'Show everything on the map'];
     const whole = new MapButton({ icon: WHOLE, name, says }, () => {
       const box = openingBox(layersNow.current ?? []);
       if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, bearing: 0, pitch: map.getPitch(), duration: 700 });
@@ -1395,7 +1397,7 @@ export default function MapLibreMap({
         /* the map is gone already */
       }
     };
-  }, [mapInstanceId, farmProject]);
+  }, [mapInstanceId, ofAFarm]);
 
   // Track whether initial zoom has been performed — using a ref avoids
   // re-triggering the setStyle effect when this flag changes.

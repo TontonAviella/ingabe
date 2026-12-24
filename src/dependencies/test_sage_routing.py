@@ -19,6 +19,7 @@ import pytest
 
 from src.dependencies.sage_routing import (
     build_project_fast_tool_call,
+    PLACE_PLANTS_TOOL,
     SATELLITE_VIEW_TOOL,
     AGRICULTURE,
     ALWAYS_ON,
@@ -1460,6 +1461,45 @@ def test_a_question_about_an_earlier_time_is_not_answered_with_todays_map(asked,
 def test_a_time_the_words_do_not_settle_goes_to_the_model(asked):
     assert build_fast_tool_call(asked) is not None  # without the time it would be answered at once
     assert build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24)) is None
+
+
+@pytest.mark.parametrize("asked, name, level, parents, months, day", [
+    ("How green is Kivumu cell?", "Kivumu", "cell", {}, None, None),
+    ("NDVI of Kivumu cell in Ruganda sector, Karongi last month", "Kivumu", "cell", {"sector": "Ruganda", "district": "Karongi"}, [1], None),
+    ("How did the greenness of Remera sector in Gasabo district change over the last three months?", "Remera", "sector", {"district": "Gasabo"}, [3], None),
+    ("Show me the NDVI of Karongi a year ago", "Karongi", "district", {}, [12], None),
+    ("what is the NDVI in Nyagatare district?", "Nyagatare", "district", {}, None, None),
+    ("Greenness in Murambi village on 23 October", "Murambi", "village", {}, None, "2026-10-23")])
+def test_how_green_one_named_place_is_needs_no_model(asked, name, level, parents, months, day):
+    """Roger, 2026-12-24: "this has to work to all over the country to any type of farm that we ask or cell or districts"."""
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))
+    assert fast is not None and fast.tool_name == PLACE_PLANTS_TOOL
+    assert fast.arguments == {"name": name, "level": level, "cell": None, "sector": None, "district": None, **parents, "months_back": months, "day": day}
+    away = build_project_fast_tool_call(asked, "telecom", date(2026, 12, 24))
+    assert away is None or away.tool_name != PLACE_PLANTS_TOOL
+
+
+@pytest.mark.parametrize("asked", [
+    "How green is this cell?", "NDVI of the district", "How green is my cell?", "NDVI by sector in Huye",  # no place, or the parts of one
+    "Compare the NDVI of Karongi and Huye", "Which cell in Ruganda sector is the greenest?", "NDVI of Kivumu cell and Nyarugenge cell",
+    "NDVI of the maize in Kivumu cell", "How green is Kivumu cell and how much did it rain?", "Why is Kivumu cell less green?",
+    "NDVI of Kivumu cell in October 2024", "NDVI of Kivumu cell last season", "Kivumu cell", "Is Kivumu cell wet?", "What is NDVI?",
+    "estimate NDVI under the clouds for Musanze using SAR",
+    # a change with no time to compare with, one crop's ground, and what grows there
+    "How has the NDVI of Karongi changed?", "What is the change in NDVI in Karongi?", "NDVI of the crops in Kivumu cell last month",
+    "What vegetation is in Kivumu cell?"])
+def test_a_question_that_asks_more_than_how_green_one_place_is_goes_to_the_model(asked):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))
+    assert fast is None or fast.tool_name != PLACE_PLANTS_TOOL
+
+
+@pytest.mark.parametrize("asked, today, day", [
+    ("NDVI of Karongi in December", date(2026, 12, 3), "2026-12-03"), ("NDVI of Karongi in December", date(2026, 12, 24), "2026-12-15"),
+    ("NDVI of Karongi last December", date(2026, 12, 3), "2025-12-15"), ("NDVI of Karongi in November", date(2026, 12, 3), "2026-11-15"),
+    ("NDVI of Karongi on 20 December", date(2026, 12, 3), "2025-12-20")])
+def test_the_month_that_has_only_begun_is_this_years(asked, today, day):
+    fast = build_project_fast_tool_call(asked, "agriculture", today)
+    assert fast is not None and fast.arguments["day"] == day
 
 
 @pytest.mark.parametrize("asked", ["Show the crop health on this drone photo this week", "May I see the crop health on this drone photo?",

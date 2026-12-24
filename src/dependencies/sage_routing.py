@@ -93,6 +93,8 @@ RASTER_FACT_TOOL = "describe_user_raster"
 # In a farm project a question about the crops on a drone photo is answered from the satellite (NDVI over the
 # whole photo, and soil moisture), not from the photo's colours (Roger, 2026-11-22).
 SATELLITE_VIEW_TOOL = "show_plants_and_soil_from_satellite"
+# The same for one village, cell, sector or district named in the question, with or without a photo (Roger, 2026-12-24).
+PLACE_PLANTS_TOOL = "show_plants_of_a_place"
 
 # Tools that build_fast_tool_call can return and that message_routes runs
 # deterministically, without a model call, when the map state allows it.
@@ -102,6 +104,7 @@ FAST_PATH_TOOLS = frozenset({
     RASTER_OBJECT_CANDIDATES_TOOL,
     RASTER_FACT_TOOL,
     SATELLITE_VIEW_TOOL,
+    PLACE_PLANTS_TOOL,
 })
 
 # Map tool name -> category. Tools not in this dict are treated as
@@ -140,6 +143,7 @@ _TOOL_CATEGORIES: dict[str, str] = {
     # --- Agricultural data products ---
     "get_field_health": AGRICULTURE,
     "show_plants_and_soil_from_satellite": AGRICULTURE,
+    "show_plants_of_a_place": AGRICULTURE,
     "get_ndvi_stats": AGRICULTURE,
     "get_cell_ndvi_stats": AGRICULTURE,
     "get_soil_properties": AGRICULTURE,
@@ -1472,6 +1476,10 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
     """The fast path for a turn in a project of this industry: build_fast_tool_call, kept only when the project's
     industry may use its tool (industry.serves; an industry that could not be found gets only the tools every
     industry may use)."""
+    if industry.available(PLACE_PLANTS_TOOL, project_industry):
+        asked = _plants_of_a_place(text, today or date.today())
+        if asked is not None:
+            return FastToolCall(PLACE_PLANTS_TOOL, asked, "fast:plants_of_a_place")
     fast = build_fast_tool_call(text)
     if fast is None or not industry.available(fast.tool_name, project_industry):
         return None
@@ -1560,8 +1568,11 @@ def _day_named(text: str, today: date) -> tuple[date | None, str]:
         return None, text + (" years" if named else "")
     found = named[0]
     month = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec").index(found.group("month")[:3].lower()) + 1
+    number = found.group("day") or found.group("alone")
+    if not number and month == today.month and not found.group("last") and int(found.group("year") or today.year) == today.year:
+        return min(today, today.replace(day=15)), text[:found.start()] + " " + text[found.end():]  # this month, which has only begun
     try:
-        day = date(int(found.group("year") or today.year), month, int(found.group("day") or found.group("alone") or 15))
+        day = date(int(found.group("year") or today.year), month, int(number or 15))
         # "last December", asked in December, is the one before
         if not found.group("year") and (day > today or (found.group("last") and month == today.month)):
             day = day.replace(year=day.year - 1)
@@ -1570,6 +1581,50 @@ def _day_named(text: str, today: date) -> tuple[date | None, str]:
     if not 0 <= (today - day).days <= _MONTHS_KEPT * 31:
         return None, text + " years"
     return day, text[:found.start()] + " " + text[found.end():]
+
+
+_PLACE_NAMED = re.compile(r"\b(?P<name>[a-z][a-z'-]*)\s+(?P<level>village|cell|sector|district)\b", re.IGNORECASE)
+_HOW_GREEN = re.compile(rf"\b({_GREEN_WORDS}|green)\b", re.IGNORECASE)
+# All a question may hold beside the place, the time and the greenness. One more word can change what is asked ("the maize of",
+# "which part of", "compare it with", "and the rain"), and then the model reads it.
+_PLAIN_WORDS = frozenset("""show me us give tell put see can could you please may i we want to the a what whats what's is are was were how did do does
+    have has it its look looks like for of in on at over during from by with map maps right now today currently current latest newest satellite layer colours
+    level index plants plant in""".split())
+# They ask for two times: plain only beside the time to compare with ("how has it changed" names none).
+_CHANGE_WORDS = frozenset(("change", "changed", "changing"))
+
+
+_NO_NAMES = frozenset("""this that these those my our your his her their each every any all whole entire same other another which one per by next
+    nearest whose administrative""".split())
+
+
+def _plants_of_a_place(text: str, today: date) -> dict[str, object] | None:
+    """The arguments of show_plants_of_a_place for a question that asks how green one named place is, now or at a time that is
+    plain, and nothing more: "NDVI of Kivumu cell in Karongi last month". None for any other."""
+    if not _HOW_GREEN.search(text):
+        return None
+    months, rest = _months_back(text)
+    day, rest = _day_named(rest, today)
+    if (months and day) or _ANOTHER_TIME.search(rest):
+        return None
+    named = {found["level"].lower(): found["name"] for found in _PLACE_NAMED.finditer(rest)}
+    if len(named) != len(_PLACE_NAMED.findall(rest)):
+        return None  # two of one kind
+    rest = _PLACE_NAMED.sub(" ", _HOW_GREEN.sub(" ", rest))
+    words = re.findall(r"[a-z'-]+|\d+", rest.lower())
+    districts = [word for word in words if word in _DISTRICTS_LOWER]
+    if districts and (len(districts) > 1 or "district" in named):
+        return None
+    if districts:
+        named["district"] = districts[0].capitalize()
+    plain = _PLAIN_WORDS | _CHANGE_WORDS if months or day else _PLAIN_WORDS
+    if not named or any(word not in plain for word in words if word not in districts):
+        return None
+    if any(name.lower() in _PLAIN_WORDS | _NO_NAMES for name in named.values()):
+        return None  # "this cell", "in the district"
+    level = min(named, key=_ADMIN_SIZE_ORDER.index)
+    return {"name": named.pop(level), "level": level, **{parent: named.get(parent) for parent in _ADMIN_PARENT_LEVELS},
+            "months_back": months or None, "day": day.isoformat() if day else None}
 
 
 def _raster_object_max_area_m2(targets: list[str]) -> float:

@@ -95,6 +95,7 @@ from src.dependencies.sage_routing import (
     RASTER_FACT_TOOL,
     RASTER_H3_CONTEXT_TOOL,
     RASTER_OBJECT_CANDIDATES_TOOL,
+    PLACE_PLANTS_TOOL,
     SATELLITE_VIEW_TOOL,
     build_project_fast_tool_call,
     detect_raster_building_count_question,
@@ -1999,6 +2000,60 @@ async def _maybe_run_fast_raster_fact_turn(
     return True
 
 
+async def _say_without_model(text: str, *, map_id: str, user_id: str, partner_id: str | None, conversation_id: int, turn_id: str) -> None:
+    """An answer the code wrote itself, into the conversation and onto the screen."""
+    async with async_conn("sage.fast_answer.persist", user_id=user_id, partner_id=partner_id) as conn:
+        await conn.execute(
+            "INSERT INTO chat_completion_messages (map_id, sender_id, message_json, conversation_id) VALUES ($1, $2, $3, $4)",
+            map_id, user_id, json.dumps({"role": "assistant", "content": text}), conversation_id)
+    await kue_stream_token(conversation_id, text, turn_id=turn_id)
+    await kue_stream_token(conversation_id, "", done=True, turn_id=turn_id)
+
+
+async def _maybe_run_fast_place_plants_turn(
+    *,
+    map_id: str,
+    session: UserContext,
+    user_id: str,
+    conversation: Conversation,
+    openai_messages: list[dict],
+) -> bool:
+    """"NDVI of Kivumu cell last month": the place's map is shown and told in the tool's own sentences, with no model call. A name
+    that is no place, or a place the satellite could not be read for, is left to the model."""
+    asked = next((message for message in reversed(openai_messages) if message.get("role") != "system"), None)
+    if asked is None or asked.get("role") != "user":
+        return False  # the model is answering already: the same reading would run again at each of its steps
+    fast_call = build_project_fast_tool_call(extract_last_user_text(openai_messages), get_request_industry())
+    if not fast_call or fast_call.tool_name != PLACE_PLANTS_TOOL:
+        return False
+
+    from src.tools import place_view
+    from src.tools.pyd import IngabeToolCallMetaArgs
+    from src.tools.satellite_view import reply as satellite_view_reply
+
+    started = asyncio.get_running_loop().time()
+    partner_id = session.get_org_id()
+    async with async_conn("sage.fast_place_plants", user_id=user_id, partner_id=partner_id) as conn:
+        project_id = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", map_id)
+    if not project_id:
+        return False
+    async with kue_ephemeral_action(conversation.id, "Reading the satellite over this place..."):
+        result = await _within_tool_limit(PLACE_PLANTS_TOOL, place_view.show_plants_of_a_place(
+            place_view.ShowPlantsOfAPlaceArgs(**fast_call.arguments),  # type: ignore[arg-type]
+            IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id), session=session)))
+    status = result.get("status")
+    logger.info("Sage fast place plants route: conv=%s status=%s elapsed=%.3fs", conversation.id, status, asyncio.get_running_loop().time() - started)
+    if status not in ("success", "ambiguous"):
+        return False
+    await _say_without_model(
+        satellite_view_reply(result) if status == "success" else _admin_boundary_fast_reply(result), map_id=map_id, user_id=user_id,
+        partner_id=partner_id, conversation_id=conversation.id, turn_id=f"fast-place-plants-{conversation.id}-{_uuid.uuid4().hex[:8]}")
+    capture_for_session("backend_sage_fast_place_plants_answered", session, {
+        "map_id": map_id, "conversation_id": conversation.id, "status": status,
+        "duration_ms": int((asyncio.get_running_loop().time() - started) * 1000)})
+    return True
+
+
 async def _maybe_run_fast_satellite_view_turn(
     *,
     map_id: str,
@@ -2061,20 +2116,7 @@ async def _maybe_run_fast_satellite_view_turn(
             "duration_ms": int((asyncio.get_running_loop().time() - started) * 1000),
         },
     )
-    async with async_conn("sage.fast_satellite_view.persist", user_id=user_id, partner_id=partner_id) as conn:
-        await conn.execute(
-            """
-            INSERT INTO chat_completion_messages
-            (map_id, sender_id, message_json, conversation_id)
-            VALUES ($1, $2, $3, $4)
-            """,
-            map_id,
-            user_id,
-            json.dumps({"role": "assistant", "content": assistant_text}),
-            conversation.id,
-        )
-    await kue_stream_token(conversation.id, assistant_text, turn_id=turn_id)
-    await kue_stream_token(conversation.id, "", done=True, turn_id=turn_id)
+    await _say_without_model(assistant_text, map_id=map_id, user_id=user_id, partner_id=partner_id, conversation_id=conversation.id, turn_id=turn_id)
     logger.info(
         "Sage fast satellite view route: conv=%s layer_id=%s status=%s elapsed=%.3fs",
         conversation.id,
@@ -2098,6 +2140,7 @@ async def _run_first_fast_path(
     # Built at call time so tests can patch individual handlers.
     handlers = (
         ("admin_boundary", _maybe_run_fast_admin_boundary_turn),
+        ("place_plants", _maybe_run_fast_place_plants_turn),
         ("raster_object", _maybe_run_fast_raster_object_turn),
         ("satellite_view", _maybe_run_fast_satellite_view_turn),
         ("raster_context", _maybe_run_fast_raster_context_turn),

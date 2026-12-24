@@ -16,6 +16,7 @@ from typing import Any, Optional
 import numpy as np
 import pytest
 import rasterio
+import shapely
 from rasterio.transform import from_origin
 from rasterio.warp import transform_bounds
 from pyproj import Transformer
@@ -289,6 +290,30 @@ def test_a_hexagons_figure_is_the_average_of_the_land_in_it_each_square_by_its_s
         for size in drawn["sizes"]:
             for feature in _by_size(drawn["geojson"]["features"], size)[5::max(1, 400 if size == 12 else 60)]:
                 assert feature["properties"][key] == pytest.approx(_exactly(feature, plants, values), abs=0.0051)
+
+
+def test_the_ground_a_square_shares_with_a_shape_is_what_cutting_the_two_leaves():
+    """Any shape: with a hole, in pieces, written round either way, with edges along the squares' own."""
+    ring = [(0, 0), (70, 10), (90, 55), (40, 95), (5, 60)]
+    shapes = [Polygon(ring), Polygon(ring[::-1]), Polygon(ring, [[(30, 30), (50, 30), (50, 50), (30, 50)]]),
+              Polygon(ring[::-1], [[(30, 30), (30, 50), (50, 50), (50, 30)]]), box(10, 10, 60, 40),
+              shapely.MultiPolygon([box(0, 0, 25, 25), Polygon([(40, 40), (80, 45), (60, 90)])])]
+    # as far from 0 as the ground of a map zone is: no digits may be lost there
+    outlines = np.array([shapely.transform(one, lambda points: points + (780_000, 9_775_000)) for one in shapes], dtype=object)
+    squares = np.array([(780_000 + x, 9_775_000 + y, 780_010 + x, 9_775_010 + y) for x in range(-10, 100, 10) for y in range(-10, 100, 10)])
+    place, square = (each.ravel() for each in np.meshgrid(np.arange(len(shapes)), np.arange(len(squares)), indexing="ij"))
+    cut = shapely.area(shapely.intersection(outlines[place], shapely.box(*squares[square].T)))
+    assert np.abs(sv._shared(outlines, place, squares[square]) - cut).max() < 1e-6 and cut.max() == pytest.approx(100)
+
+
+def test_many_squares_are_worked_through_in_parts_with_the_same_result(monkeypatch):
+    outlines = np.array([box(0, 0, 35, 35), Polygon([(20, 0), (60, 30), (10, 50)])], dtype=object)
+    squares = np.array([(x, y, x + 10, y + 10) for x in range(0, 60, 10) for y in range(0, 50, 10)] * 2, dtype=np.float64)
+    place = np.repeat([0, 1], len(squares) // 2)
+    whole = sv._shared(outlines, place, squares)
+    monkeypatch.setattr(sv, "_AT_ONCE", 13)
+    assert np.array_equal(sv._shared(outlines, place, squares), whole) and whole[:30].sum() == pytest.approx(35 * 35)
+    assert sv._shared(outlines, place[:0], squares[:0]).size == 0
 
 
 def test_a_hexagon_mostly_over_ground_no_pass_saw_is_not_drawn():
