@@ -169,10 +169,11 @@ def add(first: date, today: date, budget_s: float, *, clock: Callable[[], float]
             raise sv.NoPicture("The archives' lists of satellite passes could not be read just now.")
         now = Known(first, new.until, new.passes)
     else:
-        # by one archive alone a pass can be missing, or go by its other name: what was known of these days stays
-        there = {_which(one) for one in new.passes}
-        stay = tuple(one for one in before.passes if first <= one.day and (one.day < since or new.until < today and _which(one) not in there))
-        both = sorted(new.passes + stay, key=lambda one: one.day, reverse=True)
+        # by one archive alone a pass can be missing, go by its other name, or lack its second half: what was known stays as it was
+        alone = new.until < today
+        stay = tuple(one for one in before.passes if first <= one.day and (one.day < since or alone))
+        there = {_which(one) for one in stay}
+        both = sorted((*(one for one in new.passes if _which(one) not in there), *stay), key=lambda one: one.day, reverse=True)
         now = Known(first, max(new.until, min(before.until, today)), tuple(both))
     _write(now)
     missing = [one for one in now.passes if kept(one) is None]

@@ -107,3 +107,30 @@ def test_haze_over_a_corner_of_a_wide_square_does_not_take_it_and_cloud_does():
                          four(hazy, hazy, hazy, clear), four(clear, clear, clear, cloud)])
     assert sp.sharp_of(squares, 2).tolist() == [[True, True, True, False, False]]
     assert sp.sharp_of(squares, 1).sum() == (squares == clear).sum()
+
+
+def test_an_archive_that_let_a_search_wait_is_left_out_for_a_while(monkeypatch):
+    """A question asks for the last days three times: 30 s each time, and the place was "still being read" for as long as it lasted."""
+    now, asked = [1000.0], []
+
+    def far(*_):
+        asked.append("far")
+        return []
+
+    def near(*_):
+        asked.append("near")
+        now[0] += 30
+        raise TimeoutError()
+
+    monkeypatch.setattr(sp, "_silent", {})
+    monkeypatch.setattr(sp.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sp.satellite_season, "search", far)
+    monkeypatch.setattr(sp, "_near_items", near)
+    days = date(2026, 12, 20), date(2026, 12, 24)
+    assert [sp.search((29, -2, 30, -1), *days)[1] for _ in range(3)] == [False] * 3 and asked.count("near") == 1
+    now[0] += sp._SILENT_S
+    sp.search((29, -2, 30, -1), *days)
+    assert asked.count("near") == 2 and asked.count("far") == 4
+    monkeypatch.setattr(sp, "_silent", {"near": now[0] + 60, "far": now[0] + 60})
+    sp.search((29, -2, 30, -1), *days)
+    assert asked.count("near") == 3  # both silent: asked all the same

@@ -18,10 +18,12 @@ import httpx
 logger = logging.getLogger(__name__)
 
 API = "https://planetarycomputer.microsoft.com/api"
-_TOKEN_TIMEOUT = httpx.Timeout(30.0, connect=20.0)  # connecting gets 20 s, as in gdal_http.GDAL_HTTP_TIMEOUTS
+_TOKEN_TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 _tokens: dict[tuple[str, str], tuple[str, datetime]] = {}
 _lock = threading.Lock()  # held while fetching, so parallel reads share one request
-_RETRY_S = 300  # when the key could not be had: thirty passes of four files each asked 120 times, up to 30 s each
+# When the key could not be had nobody asks again for a while: thirty passes of four files each asked 120 times, up to 30 s each.
+# Once can be chance, and the radar's files lie nowhere else; twice in a row is an archive that does not answer.
+_RETRY_S, _RETRY_AGAIN_S = 15, 300
 _no_key: dict[tuple[str, str], tuple[float, str]] = {}  # until when nobody asks again, and why
 
 
@@ -34,16 +36,17 @@ def _token(account: str, container: str) -> str:
         cached = _tokens.get((account, container))
         if cached and (cached[1] - datetime.now(timezone.utc)).total_seconds() > 60:
             return cached[0]
-        until, why = _no_key.get((account, container), (0.0, ""))
-        if time.monotonic() < until:
-            raise NoKey(why)
+        before = _no_key.get((account, container))
+        if before and time.monotonic() < before[0]:
+            raise NoKey(before[1])
         try:
             answer = httpx.get(f"{API}/sas/v1/token/{account}/{container}", timeout=_TOKEN_TIMEOUT, headers={"User-Agent": "mundi.ai/1.0"})
             answer.raise_for_status()
         except httpx.HTTPError as failed:
-            _no_key[(account, container)] = (time.monotonic() + _RETRY_S, f"no key a short while ago: {type(failed).__name__}")
+            _no_key[(account, container)] = (time.monotonic() + (_RETRY_AGAIN_S if before else _RETRY_S), f"no key a short while ago: {type(failed).__name__}")
             raise
         body = answer.json()
+        _no_key.pop((account, container), None)
         _tokens[(account, container)] = (body["token"], datetime.fromisoformat(body["msft:expiry"].replace("Z", "+00:00")))
         return body["token"]
 

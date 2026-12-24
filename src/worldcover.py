@@ -32,6 +32,7 @@ _CHECK_S, _RETRY_S = 24 * 3600, 15 * 60  # how long an answer holds; how soon a 
 CARE = ("The map is an estimate made from satellite pictures. From one year's map to the next nearly one square in five changes class, "
         "mostly between crops and rangeland, so a difference between two years does not show that the land itself changed.")
 
+_COPY_CACHE_MB = 128  # left to itself GDAL keeps 5% of the machine's memory: 1.2 GB, in a container of 2 (found 2026-12-24)
 _OWN_STEP = 512  # squares: whole ones of the archive's smallest picture, so that each picture is cut where its squares end
 
 _found: Optional[Tuple[int, float]] = None  # (the newest year, until when that holds)
@@ -189,7 +190,8 @@ def keep(year: int) -> List[str]:
         href = f"/vsicurl/{url}" if url.startswith("http") else url  # by its bare address a VRT's source is fetched whole
         # a slow line may take its time; one that has stopped is given up (GDAL_HTTP_TIMEOUTS would cut both off)
         env: Dict[str, Any] = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR", "GDAL_HTTP_MAX_RETRY": 4, "GDAL_HTTP_RETRY_DELAY": 2,
-                               "GDAL_HTTP_CONNECTTIMEOUT": 20, "GDAL_HTTP_LOW_SPEED_LIMIT": 1000, "GDAL_HTTP_LOW_SPEED_TIME": 30}
+                               "GDAL_HTTP_CONNECTTIMEOUT": 20, "GDAL_HTTP_LOW_SPEED_LIMIT": 1000, "GDAL_HTTP_LOW_SPEED_TIME": 30,
+                               "GDAL_CACHEMAX": _COPY_CACHE_MB}
         with rasterio.Env(**env):
             with rasterio.open(href) as src:
                 west, south, east, north = transform_bounds("EPSG:4326", src.crs, *_RWANDA_BOUNDS)

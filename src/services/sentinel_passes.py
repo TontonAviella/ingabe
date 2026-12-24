@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date
@@ -108,10 +109,33 @@ def paired(far: Sequence[dict[str, Any]], near: Sequence[dict[str, Any]]) -> lis
     return [one for _, one in sorted(passes, key=lambda it: (it[0][:16], it[1].name), reverse=True)]
 
 
+_PATIENCE_S = 5.0  # a search that failed sooner costs nothing to ask again
+_SILENT_S = 120.0  # an archive that let a search wait for nothing is left out this long: a question asks for the last days three times
+_silent: dict[str, float] = {}  # until when
+
+
+class Silent(Exception):
+    """The archive did not answer a search a short while ago."""
+
+
+def _asked(archive: str, other: str, look: Callable[..., list[dict[str, Any]]], *args: Any) -> list[dict[str, Any]]:
+    """What an archive's search gives. One that has just been silent is not waited for again, unless the other one is silent too."""
+    begun = time.monotonic()
+    if begun < _silent.get(archive, 0.0) and begun >= _silent.get(other, 0.0):
+        raise Silent(f"the {archive} archive did not answer a short while ago")
+    try:
+        return look(*args)
+    except Exception:
+        if time.monotonic() - begun > _PATIENCE_S:
+            _silent[archive] = time.monotonic() + _SILENT_S
+        raise
+
+
 def search(bbox: Sequence[float], since: date, until: date) -> tuple[list[Pass], bool]:
     """(every pass over the box in these days, whether both archives answered). Raises satellite_view.NoPicture when neither did."""
     with ThreadPoolExecutor(max_workers=2) as pool:
-        far, near = pool.submit(satellite_season.search, bbox, since, until), pool.submit(_near_items, bbox, since, until)
+        far = pool.submit(_asked, "far", "near", satellite_season.search, bbox, since, until)
+        near = pool.submit(_asked, "near", "far", _near_items, bbox, since, until)
     if (why := near.exception()) is not None:
         logger.warning("sentinel passes: the near archive could not be searched: %s: %s", type(why).__name__, why)
         return paired(far.result(), []), False

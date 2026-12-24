@@ -380,6 +380,13 @@ def test_a_key_that_cannot_be_had_is_not_asked_for_again_at_once(monkeypatch):
     assert all(sentinel_passes.signed(both).near == {} for _ in range(30)) and len(asked) == 1
     only_near = sentinel_passes.Pass(date(2026, 12, 22), "35MQT", "S2A", {}, near)
     assert sentinel_passes.signed(only_near).near == near  # nothing else has it: tried all the same
+    # once can be chance: it is asked again soon; an archive that fails again is left alone for minutes
+    now = store.time.monotonic()
+    monkeypatch.setattr(store.time, "monotonic", lambda: now + 16)
+    store.signed(near["red"])
+    monkeypatch.setattr(store.time, "monotonic", lambda: now + 60)
+    store.signed(near["red"])
+    assert len(asked) == 2
 
 
 class TestSentinel1TimeSeries:

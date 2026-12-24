@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -151,6 +153,20 @@ def test_one_silent_archive_costs_a_night_nothing_and_days_of_it_raise_the_alarm
     night = cd.add(FIRST, TODAY + timedelta(days=1), 60)
     assert (night["passes"], night["made"], night["until"]) == (3, 1, TODAY.isoformat())
     assert cd.behind(night, TODAY + timedelta(days=1)) is None and cd.behind(night, TODAY + timedelta(days=5)) is not None
+
+
+def test_a_night_with_the_near_archive_alone_leaves_what_was_known_as_it_was(archives, monkeypatch):
+    """The same pass came back under its other name: its good file was deleted and made again, and a second half was lost."""
+    first = archives["flown"]("2026-12-20")
+    second = dataclasses.replace(first, name=f"{first.name}_1")
+    archives["passes"].append(second)
+    cd.add(FIRST, TODAY, 60)
+    made = {one.name: Path(cd.kept(one)).stat().st_mtime_ns for one in (first, second)}
+    other = dataclasses.replace(first, name="S2A_35MQT_20261220_near", far={}, near=first.far)
+    monkeypatch.setattr(sp, "search", lambda *_: ([other], False))
+    night = cd.add(FIRST, TODAY, 60)
+    assert {one.name for one in cd.known().passes} == set(made) and night["made"] == 0
+    assert {one.name: Path(cd.kept(one)).stat().st_mtime_ns for one in (first, second)} == made
 
 
 def test_neither_archive_answering_stops_only_a_first_night(archives, monkeypatch):

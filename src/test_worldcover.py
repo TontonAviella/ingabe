@@ -179,6 +179,17 @@ def test_a_copy_that_broke_off_is_never_read(far_map, monkeypatch):
     assert "land-map" in urls[0] and urls[1] == far_map[1]
 
 
+def test_copying_the_land_map_keeps_little_in_memory(far_map, monkeypatch):
+    """GDAL takes 5% of the machine's memory when nobody says how much: 1.2 GB on the server, in a container of 2."""
+    import rasterio.shutil
+    from rasterio._env import get_gdal_config
+
+    real, seen = rasterio.shutil.copy, []
+    monkeypatch.setattr(rasterio.shutil, "copy", lambda *a, **k: (seen.append(get_gdal_config("GDAL_CACHEMAX")), real(*a, **k))[1])
+    worldcover.keep(2024)
+    assert seen and all(int(some) in (128, 128 * 2**20) for some in seen)
+
+
 def test_a_copy_a_full_disk_emptied_is_not_kept(far_map, monkeypatch):
     """It opens well and holds nothing, and a land map with nothing in it has no lakes."""
     import rasterio.shutil
