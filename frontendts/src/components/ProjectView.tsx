@@ -15,7 +15,7 @@ import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
 import { type LandChoice, useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { useLandFigures } from '@/hooks/useLandFigures';
-import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
+import { CHAT_CONNECTION_TOAST, chatFailed, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
@@ -108,13 +108,14 @@ export default function ProjectView() {
   });
 
   const [conversationId, setConversationId] = usePersistedState<number | null>('conversationId', [projectId], null);
+  const fetchConversations = async () => {
+    const res = await apiFetch(`/api/conversations?project_id=${projectId}`);
+    if (!res.ok) throw new Error('Failed to fetch conversations');
+    return (await res.json()) as Conversation[];
+  };
   const { data: conversations, isError: conversationsError } = useQuery({
     queryKey: ['project', projectId, 'conversations'],
-    queryFn: async () => {
-      const res = await apiFetch(`/api/conversations?project_id=${projectId}`);
-      if (!res.ok) throw new Error('Failed to fetch conversations');
-      return (await res.json()) as Conversation[];
-    },
+    queryFn: fetchConversations,
     enabled: isReady && !!project,
     retry: 5,
     retryDelay: (attempt) => 1000 * attempt,
@@ -432,7 +433,13 @@ export default function ProjectView() {
     {
       // One notice that updates in place while retrying, gone once the chat is back (they used to stack).
       onError: () => {
-        toast.error('Chat connection lost. Reconnecting…', { id: CHAT_CONNECTION_TOAST });
+        if (conversationId === null) return;
+        void chatFailed({
+          id: conversationId,
+          known: conversations,
+          askWhichThereAre: fetchConversations,
+          forget: (gone) => setConversationId((open) => (open === gone ? null : open)),
+        });
       },
       onOpen: () => toast.dismiss(CHAT_CONNECTION_TOAST),
       // The handshake cannot refresh the sign-in (it could not send the new cookie back).
