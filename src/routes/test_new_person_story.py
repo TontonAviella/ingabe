@@ -1,6 +1,7 @@
 """Somebody new, from the email to the owner's word, through the real routes: a map is shared with an address nobody at Ingabe
 knows, they sign in, an account and the map become theirs, the owner's phone says so, they ask Sage, and the owner limits
-them, switches Sage off for them and on again. Only WorkOS and the model's reply are stand-ins; the phone message goes out
+them, switches Sage off for them and on again. They see only the industry of that map until the owner opens the other one.
+Only WorkOS and the model's reply are stand-ins; the phone message goes out
 over HTTP."""
 
 import json
@@ -147,6 +148,38 @@ async def test_somebody_new_comes_in_through_a_shared_map_and_the_owner_decides_
     for closed in ("sharing", "questions", ""):
         assert (await client.get(f"/api/admin/companies/{closed}".rstrip("/"))).status_code == 403, closed
 
+    # It is a farm map: they are in Agriculture without being asked, and Telecom Towers is closed to them.
+    async def works_in() -> tuple:
+        body = (await client.get("/api/user/industry")).json()
+        return body["industry"], body["locked"]
+
+    async def new_project() -> str:
+        made = await client.post("/api/maps/create", json={"title": "Another"})
+        assert made.status_code == 200, made.text
+        return (await client.get(f"/api/projects/{made.json()['project_id']}")).json()["industry"]
+
+    async def opens(industries: list[str]):
+        await ingabe["sign_in"](OWNER)
+        said = await client.put(f"/api/admin/companies/industries/{person}", json={"industries": industries})
+        await ingabe["sign_in"](NEW)
+        return said
+
+    assert await works_in() == ("agriculture", True)
+    refused = await client.put("/api/user/industry", json={"industry": "telecom"})
+    assert (refused.status_code, refused.json()["detail"]) == (403, "You work in Agriculture. Ask Ingabe if that needs to change.")
+    assert (await client.put(f"/api/admin/companies/industries/{person}", json={"industries": ["telecom"]})).status_code == 403  # not theirs to open
+    assert await new_project() == "agriculture"
+
+    # The owner opens the other one: they go on in Agriculture, and may switch. Closed again, it is as before.
+    assert (await opens(["telecom", "agriculture"])).json() == {"industries": ["agriculture", "telecom"]}
+    assert await works_in() == ("agriculture", False)
+    assert (await client.put("/api/user/industry", json={"industry": "telecom"})).status_code == 200
+    assert await new_project() == "telecom"
+    assert (await opens([])).status_code == 400 and (await opens(["mining"])).status_code == 400
+    assert (await opens(["agriculture"])).status_code == 200
+    assert await works_in() == ("agriculture", True)
+    assert (await client.get("/api/projects/")).json()["other_industries"] == []
+
     # They ask Sage; the owner allows one question a day: the next is refused before the model is asked.
     reply, calls = await ask(own_map)
     assert reply.status_code == 200 and calls >= 1, reply.text
@@ -182,3 +215,4 @@ async def test_somebody_new_comes_in_through_a_shared_map_and_the_owner_decides_
     assert (row["now"], row["new_person"], row["gave"]) == ("has", True, ["Drone map"])
     [seen] = [p for p in (await client.get("/api/admin/companies/questions")).json()["people"] if p["id"] == person]
     assert (seen["asked_today"], seen["a_day"], seen["company"]) == (2, None, None)
+    assert (seen["industries"], seen["decides"]) == (["agriculture"], "owner")

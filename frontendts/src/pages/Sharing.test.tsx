@@ -23,15 +23,49 @@ const ROW = {
 };
 
 const PEOPLE = [
-  { id: 'u-new', email: 'new@example.com', company: null, asked_today: 3, a_day: 30, owner: false },
-  { id: 'u-owner', email: 'owner@example.rw', company: 'Ingabe', asked_today: 0, a_day: null, owner: true },
+  {
+    id: 'u-new',
+    email: 'new@example.com',
+    company: null,
+    asked_today: 3,
+    a_day: 30,
+    owner: false,
+    industries: ['agriculture'],
+    decides: 'owner',
+  },
+  {
+    id: 'u-partner',
+    email: 'jean@bk.rw',
+    company: 'Insure Co',
+    asked_today: 0,
+    a_day: 30,
+    owner: false,
+    industries: ['agriculture'],
+    decides: 'company',
+  },
+  {
+    id: 'u-owner',
+    email: 'owner@example.rw',
+    company: 'Ingabe',
+    asked_today: 0,
+    a_day: null,
+    owner: true,
+    industries: ['agriculture', 'telecom'],
+    decides: 'ingabe',
+  },
+];
+const INDUSTRIES = [
+  { key: 'agriculture', label: 'Agriculture' },
+  { key: 'telecom', label: 'Telecom Towers' },
 ];
 
 function answer(shared: unknown[]) {
   const people = structuredClone(PEOPLE);
   const asked = vi.fn(async (url: string, init?: RequestInit) => {
-    if (init?.method === 'PUT') people[0].a_day = JSON.parse(String(init.body)).a_day;
-    return new Response(JSON.stringify(url.includes('/questions') ? { people, usual: 30 } : { shared }), { status: 200 });
+    if (init?.method === 'PUT') Object.assign(people[0], JSON.parse(String(init.body)));
+    return new Response(JSON.stringify(url.includes('/questions') ? { people, usual: 30, industries: INDUSTRIES } : { shared }), {
+      status: 200,
+    });
   });
   vi.stubGlobal('fetch', asked);
   return asked;
@@ -78,7 +112,7 @@ describe('Sharing: every map that was shared', () => {
     await findText('No company · 3 asked today');
     expect([...(choice()?.options ?? [])].map((o) => o.text)).toEqual(['No limit', '30 a day', 'Sage off']);
     expect(choice()?.value).toBe('30');
-    expect(document.querySelectorAll('select')).toHaveLength(1); // the owner's own questions have no limit to choose
+    expect(document.querySelectorAll('select[aria-label^="Questions to Sage"]')).toHaveLength(2); // the owner's own have no limit to choose
     for (const [value, sent] of [
       ['no-limit', null],
       ['0', 0],
@@ -96,6 +130,33 @@ describe('Sharing: every map that was shared', () => {
         expect(choice()?.value).toBe(value);
       });
     }
+  });
+
+  it('lets the owner open the other industry for somebody without a company, and for nobody else', async () => {
+    const asked = answer([]);
+    open();
+    await findText('No company · 3 asked today');
+    const choices = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label^="Industries open to"]')];
+    expect(choices.map((c) => c.getAttribute('aria-label'))).toEqual(['Industries open to new@example.com']);
+    expect([...choices[0].options].map((o) => o.text)).toEqual([
+      'Agriculture only',
+      'Telecom Towers only',
+      'Agriculture and Telecom Towers',
+    ]);
+    expect(choices[0].selectedOptions[0].text).toBe('Agriculture only');
+    const said = [...document.querySelectorAll('li')].map((li) => li.textContent ?? '');
+    expect(said[1]).toContain('Agriculture only'); // the partner company's, set on the Companies page
+    expect(said[2]).toContain('Agriculture and Telecom Towers');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(choices[0], 'agriculture,telecom');
+    choices[0].dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      const put = asked.mock.calls.find(([, init]) => init?.method === 'PUT');
+      expect(put?.[0]).toBe('/api/admin/companies/industries/u-new');
+      expect(JSON.parse(String(put?.[1]?.body))).toEqual({ industries: ['agriculture', 'telecom'] });
+      expect(document.querySelector<HTMLSelectElement>('select[aria-label^="Industries"]')?.selectedOptions[0].text).toBe(
+        'Agriculture and Telecom Towers',
+      );
+    });
   });
 
   it('shows and asks nothing for anybody but the owner', async () => {

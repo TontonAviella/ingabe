@@ -8,7 +8,8 @@ import { refusedWithoutWords } from '@/lib/mapLoadError';
 
 // The owner of Ingabe sees every map that was shared, at once: who, to whom, when, which map, where it is and what went
 // along, and what came of it (Roger, 2026-12-23): the record of src/services/sharing_record.py. Above it the owner decides,
-// person by person, how many questions a day each may ask Sage (src/services/allowances.py).
+// person by person, how many questions a day each may ask Sage (src/services/allowances.py) and, for somebody without a
+// company, which industries are open to them (src/services/industry.py; Roger, 2026-12-24).
 
 interface Shared {
   at: string | null; // null: shared before anybody wrote down when
@@ -58,6 +59,13 @@ interface Person {
   asked_today: number;
   a_day: number | null; // null: no limit; 0: none at all
   owner: boolean;
+  industries: string[]; // open to them; none: their company has none yet
+  decides: 'ingabe' | 'company' | 'owner'; // who says so: only of somebody without a company it is the owner
+}
+
+interface Industry {
+  key: string;
+  label: string;
 }
 
 const QUESTIONS_KEY = ['sage-questions'];
@@ -68,36 +76,46 @@ function aDay(n: number | null): string {
   return n === 0 ? 'Sage off' : `${n} a day`;
 }
 
-function QuestionsToSage() {
+function opens(open: string[], industries: Industry[]): string {
+  if (open.length === 0) return 'No industry yet';
+  const names = open.map((key) => industries.find((i) => i.key === key)?.label ?? key);
+  return names.length === 1 ? `${names[0]} only` : names.join(' and ');
+}
+
+const PICK =
+  'h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel sm:h-9';
+
+function WhatEachMayUse() {
   const queryClient = useQueryClient();
   const { data, error } = useQuery({
     queryKey: QUESTIONS_KEY,
-    queryFn: () => call<{ people: Person[]; usual: number }>('questions'),
+    queryFn: () => call<{ people: Person[]; usual: number; industries: Industry[] }>('questions'),
     retry: false,
   });
   const decide = useMutation({
-    mutationFn: ({ person, a_day }: { person: Person; a_day: number | null }) =>
-      call(`questions/${person.id}`, {
+    mutationFn: ({ person, about, choice }: { person: Person; about: 'questions' | 'industries'; choice: object; said: string }) =>
+      call(`${about}/${person.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ a_day }),
+        body: JSON.stringify(choice),
       }),
-    onSuccess: (_, { person, a_day }) => toast.success(`${person.email}: ${aDay(a_day).toLowerCase()}`),
+    onSuccess: (_, { person, said }) => toast.success(`${person.email}: ${said}`),
     onError: (err: Error) => toast.error(err.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: QUESTIONS_KEY }),
   });
 
   return (
-    <section aria-labelledby="questions-to-sage" className="flex flex-col gap-2">
-      <h2 id="questions-to-sage" className="m-0 text-base font-semibold">
-        Questions to Sage
+    <section aria-labelledby="what-each-may-use" className="flex flex-col gap-2">
+      <h2 id="what-each-may-use" className="m-0 text-base font-semibold">
+        What each person may use
       </h2>
       {error && <TroubleBox>{(error as Error).message}</TroubleBox>}
       {data && (
         <>
           <p className="m-0 text-sm text-gray-400">
-            Someone from outside your company starts with {data.usual} a day. Sage off also stops close looks at photos and reading farm
-            documents. A change counts at once.
+            Someone you share a map with sees only the industry of that map, until you open the other one here. Someone from outside your
+            company starts with {data.usual} questions to Sage a day; Sage off also stops close looks at photos and reading farm documents.
+            A change counts at once.
           </p>
           <ul className="m-0 list-none divide-y divide-gray-800 rounded-md border border-gray-700 p-0">
             {data.people.map((p) => {
@@ -110,15 +128,38 @@ function QuestionsToSage() {
                       {p.company ?? 'No company'} · {p.asked_today} asked today
                     </div>
                   </div>
+                  {p.decides === 'owner' ? (
+                    <select
+                      className={PICK}
+                      aria-label={`Industries open to ${p.email}`}
+                      value={p.industries.join()}
+                      disabled={decide.isPending}
+                      onChange={(e) => {
+                        const industries = e.target.value.split(',');
+                        decide.mutate({ person: p, about: 'industries', choice: { industries }, said: opens(industries, data.industries) });
+                      }}
+                    >
+                      {[...data.industries.map((i) => [i.key]), data.industries.map((i) => i.key)].map((open) => (
+                        <option key={open.join()} value={open.join()}>
+                          {opens(open, data.industries)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="text-gray-400">{opens(p.industries, data.industries)}</span>
+                  )}
                   {p.owner ? (
                     <span className="text-gray-400">You: no limit</span>
                   ) : (
                     <select
-                      className="h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel sm:h-9"
+                      className={PICK}
                       aria-label={`Questions to Sage for ${p.email}`}
                       value={String(p.a_day ?? NO_LIMIT)}
                       disabled={decide.isPending}
-                      onChange={(e) => decide.mutate({ person: p, a_day: e.target.value === NO_LIMIT ? null : Number(e.target.value) })}
+                      onChange={(e) => {
+                        const a_day = e.target.value === NO_LIMIT ? null : Number(e.target.value);
+                        decide.mutate({ person: p, about: 'questions', choice: { a_day }, said: aDay(a_day).toLowerCase() });
+                      }}
                     >
                       {choices.map((n) => (
                         <option key={String(n)} value={String(n ?? NO_LIMIT)}>
@@ -167,7 +208,7 @@ export default function Sharing() {
   return (
     <div className="flex w-full max-w-5xl flex-col gap-6 p-6 text-gray-100">
       <h1 className="text-xl font-semibold">Sharing</h1>
-      {me && <QuestionsToSage />}
+      {me && <WhatEachMayUse />}
       <h2 className="m-0 -mb-3 text-base font-semibold">Maps that were shared</h2>
       {error && <TroubleBox>{(error as Error).message}</TroubleBox>}
       {isLoading && <p className="text-sm text-gray-400">Loading…</p>}

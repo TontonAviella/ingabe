@@ -157,10 +157,13 @@ async def list_sharing(request: Request, session: UserContext = Depends(verify_s
 
 @router.get("/questions")
 async def list_questions(request: Request, session: UserContext = Depends(verify_session_required)):
-    """Everybody in Ingabe, and how many questions each may ask Sage in a day. For the owner of Ingabe only."""
+    """Everybody in Ingabe, how many questions each may ask Sage in a day, and which industries are open to them. For the
+    owner of Ingabe only."""
     _require_owner(request)
     async with async_conn("allowances.people") as conn:
-        return {"people": await allowances.people(conn), "usual": allowances.usual_questions()}
+        people = [{**p, **await industry.access(conn, p["id"])} for p in await allowances.people(conn)]
+        return {"people": people, "usual": allowances.usual_questions(),
+                "industries": [{"key": k, "label": v["label"]} for k, v in industry.INDUSTRIES.items()]}
 
 
 class Questions(BaseModel):
@@ -177,6 +180,26 @@ async def decide_questions(user_id: str, body: Questions, request: Request,
         except LookupError as e:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This person is not in Ingabe any more") from e
     return {"a_day": body.a_day}
+
+
+class OpenIndustries(BaseModel):
+    industries: list[str]
+
+
+@router.put("/industries/{user_id}")
+async def decide_industries(user_id: str, body: OpenIndustries, request: Request,
+                            session: UserContext = Depends(verify_session_required)):
+    """The owner's word for one person without a company: which industries are open to them (industry.decide)."""
+    owner = _require_owner(request)
+    async with async_conn("industry.decide") as conn:
+        try:
+            if (await industry.access(conn, user_id))["decides"] != "owner":
+                raise ValueError("Their company decides this, on the Companies page")
+            return {"industries": await industry.decide(conn, user_id, body.industries, owner.email)}
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+        except LookupError as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This person is not in Ingabe any more") from e
 
 
 @router.get("/access-requests")

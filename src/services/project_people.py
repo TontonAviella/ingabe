@@ -28,7 +28,7 @@ from typing import Any, Optional
 import asyncpg
 
 from src.database.pool import async_conn
-from src.services import map_copies, phone_push
+from src.services import industry, map_copies, phone_push
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,9 @@ async def share(conn: asyncpg.Connection, project_id: str, giver_id: str, email:
 
 
 async def _has_theirs(conn: asyncpg.Connection, given_id: int, user_id: str, own: str) -> None:
-    """Writes down that somebody got their own map `own`, and the names of what is on it (it was made just now)."""
+    """Writes down that somebody got their own map `own`, and the names of what is on it (it was made just now). Its industry
+    is open to them from now on."""
+    await industry.given(conn, user_id, await industry.industry_of_project(conn, own))
     await conn.execute(
         "UPDATE given_maps SET user_id = $2, copy_id = $3::text, accepted_at = now(), expires_at = NULL, gave = ARRAY("
         "SELECT l.name FROM user_mundiai_projects p JOIN map_layers l ON l.source_map_id = p.maps[1] WHERE p.id = $3::text "
@@ -233,10 +235,12 @@ async def claim_invitations(conn: asyncpg.Connection, user_id: str, email: Optio
     if not email or not verified:
         return []
     invited = await conn.fetch(
-        "SELECT id FROM given_maps WHERE email = $1 AND copy_id IS NULL AND ended_at IS NULL AND expires_at > now() "
+        "SELECT id, project_id FROM given_maps WHERE email = $1 AND copy_id IS NULL AND ended_at IS NULL AND expires_at > now() "
         "ORDER BY id", email.strip().lower())
     got: list[str] = []
     for invitation in invited:
+        # they came for a map of this industry, also when it cannot be given just now
+        await industry.given(conn, user_id, await industry.industry_of_project(conn, invitation["project_id"]))
         try:
             async with conn.transaction():
                 sent = await conn.fetchrow(  # locked: two sign-ins at once give one map

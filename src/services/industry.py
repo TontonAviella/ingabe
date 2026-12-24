@@ -8,10 +8,15 @@ The settings (Roger, 2026-10-25: a partner company works in one industry, and on
   (claim_company_industry).
 - organizations.tier = 'internal': Ingabe's own company. Its people see every industry and switch freely; for them
   the company's industry is only the default until they choose their own.
+- industry_access: the industries of somebody who acts for no company (Roger, 2026-12-24: whoever a map is shared with sees
+  only that map's industry, until the owner opens the other one for them). The maps they were given say it (`given`), and
+  the owner's word on the Sharing page (`decide`) comes before that. Whoever steps out of a partner company ("Yourself, in
+  no team") or is taken out of it keeps its industry: leaving a company opens nothing.
 - users.industry: the industry a user chose (asked at sign-in, switched from the Account menu). It counts only where the
-  user may choose: in Ingabe's own company, in a partner company that has no industry yet, or with no company.
-- The industry a user works in now (current_industry, the one place this is decided): a partner company's industry
-  when it has one (locked: no choice, no switch, no other industries shown); else their own choice, else their
+  user may choose: in Ingabe's own company, in a partner company that has no industry yet, or with no company and more than
+  one industry open to them.
+- The industry a user works in now (current_industry, the one place this is decided): the one they are held to
+  (locked_industry: no choice, no switch, no other industries shown); else their own choice, else their
   company's; None until anyone chooses, and in the legacy single-user mode. It is copied onto each project they
   create (agriculture when None), and their home lists only its projects, a project shared with them under its own
   industry; with None the home lists every industry. The home also says how many of their projects are in the other
@@ -34,7 +39,7 @@ import re
 from typing import Any, Callable, Optional
 
 from src.database.pool import get_request_industry
-from src.services import field_taps, tower_inspection
+from src.services import allowances, field_taps, tower_inspection
 
 INDUSTRIES: dict[str, dict[str, str]] = {
     "agriculture": {"label": "Agriculture", "note": "Farms, plots and crops"},
@@ -334,15 +339,73 @@ async def save_company_industry(conn: Any, org_id: str, industry: str) -> bool:
     return status.endswith(" 1")
 
 
-async def locked_industry(conn: Any, org_id: Optional[str]) -> Optional[str]:
-    """The one industry a partner company's people work in; None when they may choose: no company, Ingabe's own
-    company (tier 'internal'), or a partner company not given an industry yet."""
-    if not org_id:
-        return None
-    row = await conn.fetchrow("SELECT industry, tier FROM organizations WHERE id::text = $1", org_id)
-    if row is None or row["tier"] == "internal":
-        return None
-    return row["industry"] if row["industry"] in INDUSTRIES else None
+async def locked_industry(conn: Any, user_id: Optional[str], org_id: Optional[str]) -> Optional[str]:
+    """The one industry this person is held to; None when they may choose. Acting for a partner company: its industry, once it
+    has one. Acting for none: the only one open to them (_open_to). Ingabe's own company (tier 'internal') chooses."""
+    company = await conn.fetchrow("SELECT industry, tier FROM organizations WHERE id::text = $1", org_id) if org_id else None
+    if company is not None:
+        return company["industry"] if company["tier"] != "internal" and company["industry"] in INDUSTRIES else None
+    open_to = await _open_to(conn, user_id)
+    return open_to[0] if len(open_to) == 1 else None
+
+
+async def _open_to(conn: Any, user_id: Optional[str]) -> list[str]:
+    """The industries open to somebody who acts for no company, in INDUSTRIES order: those of the companies they are in; for
+    who is in none, what the owner of Ingabe decided, else those of the maps they were given. All of them for Ingabe's own
+    people, and for somebody of whom none of this is known: they choose."""
+    if not user_id or await allowances.is_ingabes_own(conn, user_id):
+        return list(INDUSTRIES)
+    known = await _of_their_companies(conn, user_id) or set(
+        await conn.fetchval("SELECT industries FROM industry_access WHERE user_id = $1", user_id) or [])
+    return [name for name in INDUSTRIES if name in known] or list(INDUSTRIES)
+
+
+async def _of_their_companies(conn: Any, user_id: str) -> Optional[set[str]]:
+    """The industries of the companies somebody is in (empty: theirs have none yet); None when they are in none."""
+    rows = await conn.fetch("SELECT o.industry FROM user_organizations m JOIN organizations o ON o.id = m.org_id WHERE m.user_id = $1",
+                            user_id)
+    return {r["industry"] for r in rows if r["industry"] in INDUSTRIES} if rows else None
+
+
+async def given(conn: Any, user_id: str, map_industry: Optional[str]) -> None:
+    """Somebody gets a map of this industry, or signs in for one: it is open to them, with those of the projects they have
+    already. What the owner decided for them stays."""
+    await conn.execute(
+        "INSERT INTO industry_access (user_id, industries) SELECT $1, array_agg(DISTINCT theirs.industry) FROM ("
+        "SELECT $2::text AS industry UNION SELECT industry FROM user_mundiai_projects WHERE owner_uuid::text = $1) theirs "
+        "WHERE theirs.industry = ANY($3::text[]) HAVING count(*) > 0 "
+        "ON CONFLICT (user_id) DO UPDATE SET industries = ARRAY("
+        "SELECT DISTINCT unnest(industry_access.industries || EXCLUDED.industries)) WHERE industry_access.decided_by IS NULL",
+        user_id, map_industry, list(INDUSTRIES))
+
+
+async def decide(conn: Any, user_id: str, industries: list[str], by: str) -> list[str]:
+    """The owner's word: which industries are open to this person. They go on in the one they work in, when it is still open.
+    ValueError for none or an unknown one; LookupError: nobody."""
+    wanted = [name for name in INDUSTRIES if name in {check_industry(i) for i in industries}]
+    if not wanted:
+        raise ValueError("Choose at least one industry")
+    async with conn.transaction():
+        if not await conn.fetchval("SELECT 1 FROM users WHERE internal_uuid = $1", user_id):
+            raise LookupError(user_id)
+        now = await current_industry(conn, user_id, None)
+        if now:  # else they would be asked which one, or find themselves in one they chose long ago
+            await save_industry(conn, user_id, now)
+        await conn.execute(
+            "INSERT INTO industry_access (user_id, industries, decided_by) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO UPDATE "
+            "SET industries = EXCLUDED.industries, decided_by = EXCLUDED.decided_by, decided_at = now()", user_id, wanted, by)
+    return wanted
+
+
+async def access(conn: Any, user_id: str) -> dict[str, Any]:
+    """For the owner: the industries open to a person, and who decides that: "ingabe" (its own people see all), "company" (set
+    on the Companies page) or "owner" (decide)."""
+    if await allowances.is_ingabes_own(conn, user_id):
+        return {"industries": list(INDUSTRIES), "decides": "ingabe"}
+    theirs = await _of_their_companies(conn, user_id)
+    if theirs is not None:
+        return {"industries": [name for name in INDUSTRIES if name in theirs], "decides": "company"}
+    return {"industries": await _open_to(conn, user_id), "decides": "owner"}
 
 
 async def claim_company_industry(conn: Any, org_id: Optional[str], industry: str) -> bool:
@@ -359,13 +422,13 @@ async def claim_company_industry(conn: Any, org_id: Optional[str], industry: str
 
 async def current_industry_and_source(conn: Any, user_id: Optional[str],
                                       org_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
-    """(industry, source): the industry the user works in now and where it comes from. A partner company's industry
-    when it has one ("company", locked); else their own choice ("you"), else their company's industry ("company"),
-    the default for members who never chose; (None, None) when neither has chosen or there is no account (legacy
-    single-user mode)."""
-    locked = await locked_industry(conn, org_id)
+    """(industry, source): the industry the user works in now and where it comes from. The one they are held to (locked):
+    a partner company's ("company"), or the only one open to somebody without a company ("maps"); else their own choice
+    ("you"), else their company's industry ("company"), the default for members who never chose; (None, None) when neither
+    has chosen or there is no account (legacy single-user mode)."""
+    locked = await locked_industry(conn, user_id, org_id)
     if locked:
-        return locked, "company"
+        return locked, "company" if org_id else "maps"
     own = await industry_of(conn, user_id)
     if own:
         return own, "you"
