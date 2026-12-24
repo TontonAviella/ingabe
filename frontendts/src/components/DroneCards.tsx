@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft, ChevronRight, FileUp, LoaderCircle } from 'lucide-react';
-import type { ExpressionSpecification, GeoJSONSource, Map as MLMap } from 'maplibre-gl';
+import type { ExpressionSpecification, GeoJSONSource, LayerSpecification, Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AskSageBox } from '@/components/AskSageBox';
@@ -38,10 +38,12 @@ import {
   useDroneDeck,
   useRemoveFarmRecord,
 } from '@/hooks/useDroneCards';
+import { OWN_FIELDS, outlineFill } from '@/hooks/useOutlines';
 import { usePhotoBands } from '@/hooks/usePhotoBands';
 import { useSeenPlaces } from '@/hooks/useSeenPlaces';
 import type { AskSage } from '@/lib/cardAnswer';
 import { deckQuestions, suggested } from '@/lib/deckQuestions';
+import { landOnPhoto } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import { OPENING_MAX_ZOOM } from '@/lib/openingView';
 import type { MapLayer } from '@/lib/types';
@@ -651,20 +653,24 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
     const overlay = answer?.overlay ?? null;
     const apply = () => {
       try {
+        // Under the reader's own fields, whichever was drawn first: while one is open the rest is dark, these plots too, and where
+        // two names would lie on each other the plot found gives way.
+        const own = outlineFill(OWN_FIELDS);
+        const add = (layer: LayerSpecification) => map.addLayer(layer, map.getLayer(own) ? own : undefined);
         if (!map.getSource(SPOTLIGHT.source)) map.addSource(SPOTLIGHT.source, { type: 'geojson', data: EMPTY });
         if (!map.getLayer(SPOTLIGHT.fill))
-          map.addLayer({
+          add({
             id: SPOTLIGHT.fill,
             type: 'fill',
             source: SPOTLIGHT.source,
             paint: { 'fill-color': '#0B0908', 'fill-opacity': 0.58 },
           });
         if (!map.getSource(SOURCE)) map.addSource(SOURCE, { type: 'geojson', data: EMPTY });
-        if (!map.getLayer(LAYERS.fill)) map.addLayer({ id: LAYERS.fill, type: 'fill', source: SOURCE, paint: {} });
-        if (!map.getLayer(LAYERS.casing)) map.addLayer({ id: LAYERS.casing, type: 'line', source: SOURCE, paint: {} });
-        if (!map.getLayer(LAYERS.line)) map.addLayer({ id: LAYERS.line, type: 'line', source: SOURCE, paint: {} });
-        if (!map.getLayer(LAYERS.label))
-          map.addLayer({
+        if (!map.getLayer(LAYERS.fill)) add({ id: LAYERS.fill, type: 'fill', source: SOURCE, paint: {} });
+        if (!map.getLayer(LAYERS.casing)) add({ id: LAYERS.casing, type: 'line', source: SOURCE, paint: {} });
+        if (!map.getLayer(LAYERS.line)) add({ id: LAYERS.line, type: 'line', source: SOURCE, paint: {} });
+        if (!map.getLayer(LAYERS.label)) {
+          const words: LayerSpecification = {
             id: LAYERS.label,
             type: 'symbol',
             source: SOURCE,
@@ -679,24 +685,26 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
               visibility: 'none',
             },
             paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
-          });
+          };
+          add(words);
+        }
         if (!map.getSource(SPOTS.source)) map.addSource(SPOTS.source, { type: 'geojson', data: EMPTY });
         if (!map.getLayer(SPOTS.fill))
-          map.addLayer({
+          add({
             id: SPOTS.fill,
             type: 'fill',
             source: SPOTS.source,
             paint: { 'fill-color': SPOT_COLOUR, 'fill-opacity': 0.9 },
           });
         if (!map.getLayer(SPOTS.line))
-          map.addLayer({
+          add({
             id: SPOTS.line,
             type: 'line',
             source: SPOTS.source,
             paint: { 'line-color': '#FFF1E6', 'line-width': byZoom(0.4, 1.5) },
           });
         if (!map.getLayer(BADGE_LAYER))
-          map.addLayer({
+          add({
             id: BADGE_LAYER,
             type: 'symbol',
             source: SOURCE,
@@ -854,7 +862,8 @@ export function DroneCards({
   }, [fieldInUse, pickPlot]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another photo has other plots
   useEffect(() => pickPlot(null), [layerId, pickPlot]);
-  const land = useMemo(() => onLand(found ?? null, plot.moving ? plot.number : null), [found, plot]);
+  const landKind = landOnPhoto(layers, hiddenLayerIDs, layerId);
+  const land = useMemo(() => onLand(found ?? null, plot.moving ? plot.number : null, landKind), [found, plot, landKind]);
   const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
   useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
   const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);

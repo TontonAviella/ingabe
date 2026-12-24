@@ -36,18 +36,19 @@ class NdviClass:
 
 
 NDVI_CLASSES: tuple[NdviClass, ...] = (
-    NdviClass("bare", "Bare soil or cloud", -1.0, "#d73027"),
-    NdviClass("sparse", "Thin plants", 0.1, "#fc8d59"),
-    NdviClass("moderate", "Green plants", 0.3, "#a6d96a"),
-    NdviClass("dense", "Thick plants", 0.6, "#1a9850"),
+    NdviClass("bare", "Bare soil or cloud", -1.0, "#e8dfc8"),
+    NdviClass("sparse", "Thin plants", 0.1, "#c5c78c"),
+    NdviClass("moderate", "Green plants", 0.3, "#8ca86a"),
+    NdviClass("dense", "Thick plants", 0.6, "#2c6540"),
 )
 
 
-# Finer steps inside the classes, for a picture that must show where inside a field the plants are weaker. Each
-# class keeps its family of colour: reds and oranges bare and sparse, light greens moderate, dark greens dense.
+# Finer steps inside the classes, for a picture that must show where inside a field the plants are weaker. One calm
+# scale from sand to deep green, each step darker than the one before (Roger, 2026-12-23: red to green was too bright,
+# and red read as damage where the soil was only bare). Light to dark is also what a colour-blind reader can follow.
 NDVI_SHADES: tuple[tuple[float, str], ...] = (
-    (-1.0, "#d73027"), (0.1, "#f46d43"), (0.2, "#fdae61"), (0.3, "#d9ef8b"), (0.4, "#a6d96a"), (0.5, "#66bd63"),
-    (0.6, "#1a9850"), (0.7, "#006837"),
+    (-1.0, "#e8dfc8"), (0.1, "#d9d0a6"), (0.2, "#c5c78c"), (0.3, "#a9b979"), (0.4, "#8ca86a"), (0.5, "#6c955b"),
+    (0.6, "#4a7f4d"), (0.7, "#2c6540"),
 )
 
 

@@ -1301,7 +1301,7 @@ def test_the_satellite_card_says_the_views_own_sentences_and_links_to_the_layers
     assert any("not confirmed against the rain of each week" in reason for reason in answer["how_sure"]["because"])
     assert [term["id"] for term in answer["terms"]] == ["ndvi", "soil_moisture"]
     assert "money" not in json.dumps(answer).lower() and "RWF" not in json.dumps(answer)
-    # where: the card's first question for Sage puts the two layers on the map, and Sage answers it with no model
+    # where: the card's first question for Sage puts plants on the map, and Sage answers it with no model
     first = answer["ask_sage"][0]
     assert first["label"] == drone_cards.SATELLITE_ON_MAP and drone_cards.SATELLITE_ON_MAP in answer["todo"]
     fast = sage_routing.build_project_fast_tool_call(first["prompt"], "agriculture")
@@ -1385,6 +1385,12 @@ def test_the_satellite_card_counts_the_fields_with_a_figure_of_their_own_and_is_
     none = dataclasses.replace(here, fields=fields[1:] * 18)
     assert "None of the 18 plots has a satellite figure of its own: it takes 4 whole squares inside the plot" in (
         drone_cards._satellite(analysis, none)["how_sure"]["because"])
+    # a smaller plot's figure is counted apart: some of it is its neighbours' land
+    small = dataclasses.replace(fields[1], satellite_said="thick plants on 19 Nov (satellite NDVI 0.70, mixed with its neighbours)",
+                                satellite_mixed=True)
+    told = drone_cards._satellite(analysis, dataclasses.replace(here, fields=(fields[0], small, small)))["how_sure"]["because"]
+    assert "1 of the 3 plots has a satellite figure of its own: it takes 4 whole squares inside the plot" in told
+    assert "The figure of 2 smaller plots is mixed with its neighbours" in told
     every = dataclasses.replace(here, fields=fields[:1])
     assert not any("whole squares" in b for b in drone_cards._satellite(analysis, every)["how_sure"]["because"])
     assert field_facts.said(fields[0]) == "Field 1 · 0.40 ha · green plants on 19 Nov (satellite NDVI 0.55)"

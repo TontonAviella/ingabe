@@ -2,7 +2,7 @@ import { type MapLayerMouseEvent, type MapMouseEvent, type Map as MLMap, Popup }
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { panelOffset } from '@/components/CardAnswer';
 import type { DroneCardAnswer } from '@/hooks/useDroneCards';
-import { PICKED_COLOUR } from '@/hooks/useOutlines';
+import { LAND_COLOUR } from '@/hooks/useOutlines';
 import { showOutline } from '@/lib/showOutline';
 import { smallThingAt } from '@/lib/tappedFeature';
 
@@ -11,7 +11,8 @@ export const ANSWER_SOURCE = 'drone-card-overlay';
 export const ANSWER_FILL = 'drone-card-fill';
 export const ANSWER_SPOTS = 'drone-card-spots-fill';
 const LIT = 'drone-card-lit';
-const PICKED = 'drone-card-picked';
+/** The line of the plot whose card is open. */
+export const ANSWER_PICKED = 'drone-card-picked';
 const PLOT_ZOOM = 19.5; // a plot of a few hundred square metres, with its neighbours around it
 
 /** The words of a plot's card, written by the server as one line ("Plot 4 · 0.08 ha · about 6,900 plants"): its name,
@@ -136,10 +137,10 @@ export function useAnswerPlots(
   useEffect(() => {
     try {
       if (!map?.getSource(ANSWER_SOURCE)) return;
-      // the picked land stands out as the reader's own picked field does; what the pointer is on, in white
+      // the open plot's line, as the reader's own open field has it, and that of the plot the pointer is on
       for (const [id, colour, number] of [
-        [PICKED, PICKED_COLOUR, picked],
-        [LIT, '#FFFFFF', lit],
+        [ANSWER_PICKED, LAND_COLOUR, picked],
+        [LIT, LAND_COLOUR, lit],
       ] as const) {
         if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: ANSWER_SOURCE, paint: { 'line-color': colour, 'line-width': 4 } });
         map.setFilter(id, ['==', ['get', 'number'], number ?? -1]);

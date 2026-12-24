@@ -45,6 +45,13 @@ describe('one tap opens one card', () => {
     expect(tappedThing(map(plot, dot), at, LAND)).toBe(dot);
   });
 
+  it('the figure written on a hexagon is the hexagon, so the plot under it still opens', () => {
+    const figure = { ...thing('LhexagonAAAA', 'Point'), properties: { h3_resolution: 12, reading: '0.64' } };
+    expect(smallThingAt(map(figure, plot), at)).toBeNull();
+    expect(tappedThing(map(figure, plot), at, LAND)).toBeNull();
+    expect(tappedThing(map(figure), at, LAND)).toBe(figure); // where no field lies, its hexagon's card
+  });
+
   it('a plot with a card of its own comes before a shape of another layer', () => {
     expect(smallThingAt(map(plot, shape), at)).toBeNull();
     expect(tappedThing(map(plot, shape), at, LAND)).toBeNull(); // the plot's own card opens

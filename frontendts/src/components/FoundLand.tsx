@@ -2,11 +2,14 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Trouble } from '@/components/Trouble';
+import { ANSWER_PICKED } from '@/hooks/useAnswerPlots';
 import { type DroneCardAnswer, type PlotListData, type PutRight, useCheckPlot, usePutRight } from '@/hooks/useDroneCards';
+import { useFieldYear } from '@/hooks/useFieldYear';
+import { useSpotlight } from '@/hooks/useSpotlight';
 import { TEXT_BUTTON } from '@/lib/landButtons';
 import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
-import { LandCard, landFacts } from './LandCard';
+import { LandCard, landAbout, landFacts } from './LandCard';
 import { MoveLine } from './MoveLine';
 import { FoundPlots } from './PlotList';
 
@@ -32,13 +35,18 @@ const besideItsLine = (plot: GeoJSON.Feature): GeoJSON.Feature[] =>
     : [];
 
 /** The found plots as the land shows them in Fields: without the reader's own fields, which that panel draws itself, and
- * without the line that is being moved. */
-export function onLand(found: DroneCardAnswer | null, moving: number | null): DroneCardAnswer | null {
+ * without the line that is being moved. `kind`: the map of the land that shows; each plot then carries its own figure on it. */
+export function onLand(found: DroneCardAnswer | null, moving: number | null, kind: string | null = null): DroneCardAnswer | null {
   if (!found?.overlay) return found;
   const shown = new Set(notOwn(found).map((row) => row.number));
+  const figures = new Map(notOwn(found).map((row) => [row.number, kind && row.facts?.on_map?.[kind]]));
   const { geojson } = found.overlay;
   const features = geojson.features
     .filter((f) => shown.has(f.properties?.number))
+    .map((f) => {
+      const said = figures.get(f.properties?.number);
+      return said ? { ...f, properties: { ...f.properties, said } } : f;
+    })
     .flatMap((f) => (f.properties?.number === moving ? besideItsLine(f) : [f]));
   return { ...found, overlay: { ...found.overlay, geojson: { ...geojson, features } } };
 }
@@ -134,6 +142,8 @@ export function FoundLand({
   const rows = notOwn(found);
   const plot = rows.find((row) => row.number === picked) ?? null;
   const land = plot && found.overlay?.geojson.features.find((f) => f.properties?.number === plot.number);
+  const through = useFieldYear(layerId, land?.geometry);
+  useSpotlight(map, land && !moving ? (land.geometry as GeoJSON.Polygon | GeoJSON.MultiPolygon) : null, ANSWER_PICKED);
   if (!plot || !land)
     return (
       <FoundPlots said={found.what} rows={rows} all={all} onAll={onAll} lit={lit} onLight={onLight} onOpen={onOpen}>
@@ -170,12 +180,14 @@ export function FoundLand({
           key={number}
           name={plot.name}
           called={called}
+          about={landAbout(plot.facts, plot.value)}
+          aboutNote={plot.size_note}
           known={landFacts(plot.facts, {
-            size: plot.value,
-            sizeNote: plot.size_note,
             countedByItself: right?.counted_by_itself,
             counting: plot.counting,
+            through,
           })}
+          through={through}
           crops={right && { options: right.crops, most: right.most_crops, named: plot.facts?.crops ?? [] }}
           ownName={plot.own_name ?? null}
           nameNote={`It stays ${called} too.`}

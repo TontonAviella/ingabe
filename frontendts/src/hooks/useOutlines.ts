@@ -3,16 +3,22 @@ import { useEffect, useMemo } from 'react';
 
 // Outlines drawn on the photo, for the reader's own fields and for a line being moved: each a line with a dark edge
 // under it, the dots on it to take hold of, the taps that made it and its name. What is drawn is all in the features:
-// `colour` and `width` of an outline; `kind` "tap", "corner" or "label" of a point, and a label's `label`.
+// `colour` and `width` of an outline, and `fill` where it is not lightly filled; `kind` "tap", "corner" or "label" of a point, and a label's `label` with,
+// in larger letters under it, its figure (`said`) when it has one.
 
 const EMPTY: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 const LABEL_FONT = ['Open Sans Semibold'];
 
-/** What is picked, wherever it is drawn: a plot, a field, a line being moved, the dot of a photo. */
+/** What is being chosen or worked on: an outline offered, a line being moved, the dot of a photo. */
 export const PICKED_COLOUR = '#f5a524';
+/** Land: the reader's own fields, and the field or plot that is open, with the rest of the map dark (useSpotlight). */
+export const LAND_COLOUR = '#ffffff';
 
 /** The layer that takes the taps on outlines drawn under this name. */
 export const outlineFill = (name: string) => `${name}-fill`;
+
+/** The name the reader's own fields are drawn under. */
+export const OWN_FIELDS = 'field-taps';
 
 /** Keeps `data` drawn on the map under `name`; null draws nothing. */
 export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.FeatureCollection | null) {
@@ -31,7 +37,7 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
           type: 'fill',
           source: name,
           filter: ['==', ['geometry-type'], 'Polygon'],
-          paint: { 'fill-color': ['get', 'colour'], 'fill-opacity': 0.12 },
+          paint: { 'fill-color': ['get', 'colour'], 'fill-opacity': ['coalesce', ['get', 'fill'], 0.12] },
         });
         map.addLayer({
           // a dark edge under every outline, so a pale line still shows on pale soil
@@ -69,7 +75,17 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
         type: 'symbol',
         source: name,
         filter: ['==', ['get', 'kind'], 'label'],
-        layout: { 'text-field': ['get', 'label'], 'text-font': LABEL_FONT, 'text-size': 13, 'text-allow-overlap': true },
+        layout: {
+          'text-field': [
+            'case',
+            ['==', ['coalesce', ['get', 'said'], ''], ''],
+            ['get', 'label'],
+            ['format', ['get', 'label'], { 'font-scale': 0.85 }, '\n', {}, ['get', 'said'], { 'font-scale': 1.1 }],
+          ],
+          'text-font': LABEL_FONT,
+          'text-size': 13,
+          'text-allow-overlap': true,
+        },
         paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
       });
     };

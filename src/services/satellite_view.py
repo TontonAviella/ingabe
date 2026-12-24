@@ -53,12 +53,14 @@ import logging
 import os
 import threading
 import time
+import warnings
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional, Sequence
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
 
 import h3
 import h3.api.basic_int as h3_numbers  # hexagons as numbers: thousands of squares are placed and sorted without strings
@@ -101,6 +103,7 @@ MAX_SQUARES = 20_000  # squares the drawing starts from; a larger photo's square
 HEX_OVER_SQUARE = 1.5  # the smallest hexagon holds this many measured squares: none is drawn finer than the data
 HEX_FEWEST = 7  # a wider size is added while the photo still holds this many of its hexagons
 HEX_SIZES = 3  # sizes drawn at most
+HEX_MEASURED = 0.5  # of a hexagon's ground that must be measured for it to be drawn
 READING_NEEDS = 0.15  # of a hexagon left inside the photo's frame before its reading is written on it
 MAX_AREA_KM2 = 100.0  # a wider box is not one farm's photo, and each pass would be a large read
 PASSES_AT_ONCE = raster_process.WORKERS
@@ -114,10 +117,10 @@ SOIL_YEAR_STEPS = 36  # ten-day periods in the year the newest reading is placed
 # Soil moisture is drawn in number bands, lightest to darkest blue. They say nothing about "dry" or "wet":
 # no cut has been tested against the ground.
 SOIL_BANDS: tuple[tuple[float, str], ...] = (
-    (0.0, "#eff3ff"), (45.0, "#bdd7e7"), (55.0, "#6baed6"), (65.0, "#3182bd"), (75.0, "#08519c"),
+    (0.0, "#e0d8c2"), (45.0, "#b7c9cf"), (55.0, "#86aebf"), (65.0, "#4f8aa6"), (75.0, "#265f80"),
 )
 
-_READ_ENV = {
+READ_ENV = {
     "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
     "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
     "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff",
@@ -161,17 +164,24 @@ class Plants:
     hazy: np.ndarray  # squares whose only clear looks were hazy: they may read low
     change: Optional[Change]
     passes_read: int
-    newest_pass: Optional[date] = None  # the newest pass the search held when this was made, clear or not
+    newest_pass: Optional[date] = None  # the newest pass looked at when this was made, clear or not (looked_until)
+    tile: Optional[str] = None  # the satellite's tile these squares are of; the photo keeps it from night to night (passes_of)
+    moved: Optional[np.ndarray] = None  # how far each square of `change` moved; nan elsewhere
+    land: Optional[np.ndarray] = None  # the share of each square that is ground the photo shows (on_land); None: all of it
+
+    def share(self, squares: np.ndarray) -> float:
+        """The share of the photo's land that lies in these squares."""
+        return float(squares.mean()) if self.land is None else float(self.land[squares].sum() / self.land.sum())
 
     @property
     def covered(self) -> float:
-        return float((self.seen > 0).mean())
+        return self.share(self.seen > 0)
 
     @property
     def main_day(self) -> date:
-        """The day most squares were seen."""
-        days, counts = np.unique(self.seen[self.seen > 0], return_counts=True)
-        return date.fromordinal(int(days[int(np.argmax(counts))]))
+        """The day most of the land was seen."""
+        days = np.unique(self.seen[self.seen > 0])
+        return date.fromordinal(int(max(days, key=lambda day: self.share(self.seen == day))))  # a tie goes to the older day
 
 
 @dataclass(frozen=True)
@@ -185,6 +195,7 @@ class Soil:
     centre: Optional[float]  # the reading at the photo's centre
     year_low: Optional[float]  # that centre's lowest and highest reading over the year before
     year_high: Optional[float]
+    land: Optional[np.ndarray] = None  # as Plants.land
 
 
 @dataclass(frozen=True)
@@ -195,6 +206,50 @@ class View:
     plants_missing: Optional[str]  # why there is no plants picture, in plain words
     soil: Optional[Soil]
     soil_missing: Optional[str]
+
+
+def _soil_grid(soil: Soil) -> Grid:
+    return Grid("EPSG:4326", (soil.step, 0.0, soil.west, 0.0, -soil.step, soil.north), (soil.percent.shape[0], soil.percent.shape[1]))
+
+
+def middle_of(values: np.ndarray, land: Optional[np.ndarray] = None) -> float:
+    """The middle of the values, each counted by the land it is for: half of the land reads less, half reads more."""
+    known = np.isfinite(values) if land is None else np.isfinite(values) & (land > 0)
+    if land is None:
+        return float(np.median(values[known]))
+    order = np.argsort(values[known], kind="stable")
+    sorted_values, below = values[known][order], np.cumsum(land[known][order], dtype=np.float64)
+    half = below[-1] / 2
+    at = int(np.searchsorted(below, half * (1 - 1e-9)))
+    if at + 1 < sorted_values.size and abs(below[at] - half) <= half * 1e-9:  # as much on both sides: between the two
+        return float((sorted_values[at] + sorted_values[at + 1]) / 2)
+    return float(sorted_values[at])
+
+
+def on_land(seen: View, ground: Any) -> View:
+    """The view with what it says of "this photo" counted over the ground the photo shows, each square by its share of it. The
+    box around a photo holds other people's land too: 39% of it at the farm where this was found (2026-12-23), whose NDVI was
+    said as 0.64 and is 0.63. ground: the photo's shape in longitude and latitude (photo_shape); None leaves the box.
+
+    The squares themselves stay as they are: a hexagon or a field at the photo's edge needs those beside it."""
+    if ground is None:
+        return seen
+    plants, soil = seen.plants, seen.soil
+    if plants is not None:
+        to_grid = Transformer.from_crs("EPSG:4326", plants.grid.crs, always_xy=True).transform
+        land = field_shares(shapely_transform(to_grid, ground), plants.grid)
+        change = plants.change
+        if change is not None and plants.moved is not None:
+            measured = np.isfinite(plants.moved) & (land > 0)
+            fresh = (plants.seen == change.now.toordinal()) & ~plants.hazy
+            whole = measured.any() and land[measured].sum() >= EARLIER_SHARE * land[fresh].sum()
+            change = replace(change, median=middle_of(plants.moved, land), squares=int(measured.sum())) if whole else None
+        # clouds may have hidden all of the photo's own ground from every pass that saw the rest of its box
+        plants = replace(plants, land=land, change=change) if (land[plants.seen > 0] > 0).any() else plants
+    if soil is not None:
+        land = field_shares(ground, _soil_grid(soil))
+        soil = replace(soil, land=land) if (land[np.isfinite(soil.percent)] > 0).any() else soil
+    return replace(seen, plants=plants, soil=soil)
 
 
 # --- Plants: the newest clear look at each square ----------------------------------------------------------
@@ -239,22 +294,24 @@ def _main_ordinal(seen: np.ndarray) -> int:
     return int(days[int(np.argmax(counts))])
 
 
-def change_since(looks: Sequence[Look], ndvi: np.ndarray, seen: np.ndarray, from_haze: np.ndarray) -> Optional[Change]:
+def change_since(looks: Sequence[Look], ndvi: np.ndarray, seen: np.ndarray, from_haze: np.ndarray
+                 ) -> tuple[Optional[Change], Optional[np.ndarray]]:
     """How far NDVI moved on the main look's squares since their newest sharp look EARLIER_GAP_DAYS or more
-    before it; None when no such look covers EARLIER_SHARE of them."""
+    before it, in all and square by square; (None, None) when no such look covers EARLIER_SHARE of them."""
     if not (seen > 0).any():
-        return None
+        return None, None
     main = _main_ordinal(seen)
     earlier = [look for look in looks if look.day.toordinal() <= main - EARLIER_GAP_DAYS]
     if not earlier:
-        return None
+        return None, None
     before, before_seen, before_haze = newest_clear(earlier)
     fresh = (seen == main) & ~from_haze
     both = fresh & (before_seen > 0) & ~before_haze
     if not fresh.any() or both.sum() < EARLIER_SHARE * fresh.sum():
-        return None
+        return None, None
+    moved = np.where(both, ndvi - before, np.nan).astype(np.float32)
     return Change(now=date.fromordinal(main), before=date.fromordinal(_main_ordinal(before_seen[both])),
-                  median=float(np.median(ndvi[both] - before[both])), squares=int(both.sum()))
+                  median=middle_of(moved), squares=int(both.sum())), moved
 
 
 def _enough(looks: Sequence[Look]) -> bool:
@@ -262,10 +319,10 @@ def _enough(looks: Sequence[Look]) -> bool:
     if not _all_sharp(looks):
         return False
     ndvi, seen, from_haze = newest_clear(looks)
-    return change_since(looks, ndvi, seen, from_haze) is not None
+    return change_since(looks, ndvi, seen, from_haze)[0] is not None
 
 
-def _in_threads(jobs: Sequence[Any], env: dict[str, str]) -> list[Any]:
+def in_threads(jobs: Sequence[Any], env: dict[str, str]) -> list[Any]:
     """Each job() in its own thread under the GDAL settings (they are per thread). Used inside a raster worker,
     where waiting on the network in threads holds up nobody else."""
     def run(job: Any) -> Any:
@@ -307,10 +364,10 @@ def _class_map(scl: str, bbox: Sequence[float]) -> tuple[str, Any]:
 
 def _class_maps(scls: Sequence[str], bbox: Sequence[float], env: dict[str, str]) -> list[tuple[str, Any]]:
     """In a raster worker: _class_map for several passes at once."""
-    return _in_threads([lambda scl=scl: _class_map(scl, bbox) for scl in scls], env)
+    return in_threads([lambda scl=scl: _class_map(scl, bbox) for scl in scls], env)
 
 
-def _band(href: str, grid: tuple[Any, Any, Any]) -> np.ndarray:
+def read_band(href: str, grid: tuple[Any, Any, Any]) -> np.ndarray:
     crs, transform, shape = grid
     ground = rasterio.transform.array_bounds(shape[0], shape[1], rasterio.Affine(*transform))
     with rasterio.open(href) as src:
@@ -322,7 +379,7 @@ def _band(href: str, grid: tuple[Any, Any, Any]) -> np.ndarray:
 def _bands(red: str, nir: str, blue: str, grid: tuple[Any, Any, Any], env: dict[str, str]) -> tuple[str, Any]:
     """In a raster worker: ("bands", (red, nir, blue)) on the grid, read side by side, or ("error", message)."""
     try:
-        return "bands", tuple(_in_threads([lambda href=href: _band(href, grid) for href in (red, nir, blue)], env))
+        return "bands", tuple(in_threads([lambda href=href: read_band(href, grid) for href in (red, nir, blue)], env))
     except Exception as why:  # noqa: BLE001 - a worker returns what happened; the caller logs it
         return "error", f"{type(why).__name__}: {why}"
 
@@ -334,11 +391,20 @@ def _href(assets: dict[str, Any], names: Sequence[str]) -> Optional[str]:
     return None
 
 
-def _passes(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str]) -> list[tuple[date, str, dict[str, str]]]:
-    """(day, tile, band addresses) newest first, one a day, from the tile with the most passes.
+def _tile_of(item: dict[str, Any]) -> str:
+    parts = str(item.get("id") or "").split("_")
+    return parts[1] if len(parts) > 1 else ""
+
+
+def passes_of(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str], keep: Optional[str] = None
+              ) -> list[tuple[date, str, dict[str, str]]]:
+    """(day, tile, band addresses) newest first, one a day, all from one tile: `keep` when it has a pass here, else the tile
+    with the most.
 
     A photo near the seam of two satellite grids gets every pass twice, once on each grid (Cyampirita does);
-    one grid is kept so squares line up from pass to pass.
+    one grid is kept so squares line up from pass to pass. Two tiles can also lie on the same grid with values about
+    0.01 apart (Huye, 2026-12-23), so a photo keeps its tile: chosen anew from one night's passes it could change with no
+    pass of the land's own, and its figures with it.
     """
     by_tile: dict[str, dict[date, dict[str, str]]] = {}
     for item in items:
@@ -348,21 +414,23 @@ def _passes(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str]) -> list
         stamp = str(item.get("datetime") or "")[:10]
         if not stamp or not all(hrefs.values()):
             continue
-        parts = str(item.get("id") or "").split("_")
-        tile = parts[1] if len(parts) > 1 else ""
+        tile = _tile_of(item)
         if tile in skip_tiles:
             continue
+        # the two bands the water in the leaves is read from; not every archive has them under these names
+        hrefs.update({name: href for name, asked in (("nir08", ("nir08", "B8A")), ("swir16", ("swir16", "B11")))
+                      if (href := _href(assets, asked))})
         by_tile.setdefault(tile, {}).setdefault(date.fromisoformat(stamp), hrefs)  # type: ignore[arg-type]
     if not by_tile:
         return []
-    tile = max(by_tile, key=lambda name: (len(by_tile[name]), name))
+    tile = keep if keep in by_tile else max(by_tile, key=lambda name: (len(by_tile[name]), name))
     return [(day, tile, by_tile[tile][day]) for day in sorted(by_tile[tile], reverse=True)]
 
 
-def _newest_day(items: Sequence[dict[str, Any]]) -> Optional[date]:
-    """The newest day among the search's passes, on any grid and whatever their files: what "a pass has come since"
-    is asked against. (_passes keeps one grid, and over a few days the grid it keeps can differ.)"""
-    days = [str(item.get("datetime") or "")[:10] for item in items]
+def newest_day(items: Sequence[dict[str, Any]], tile: Optional[str]) -> Optional[date]:
+    """The newest day among the search's passes of the photo's tile, clear or not and whatever their files: what "a pass has
+    come since" is asked against. A pass of another tile is no news of these squares. No tile: of any."""
+    days = [str(item.get("datetime") or "")[:10] for item in items if tile is None or _tile_of(item) == tile]
     return max((date.fromisoformat(day) for day in days if day), default=None)
 
 
@@ -374,21 +442,22 @@ def _spread(items: Sequence[Any], piles: int) -> list[list[Any]]:
     return [list(items[i::piles]) for i in range(min(piles, len(items)))]
 
 
-def _clear_passes(passes: list[tuple[date, str, dict[str, str]]], bbox: Sequence[float]
-                  ) -> tuple[Optional[str], list[tuple[date, dict[str, str], Grid, np.ndarray]], int]:
+def clear_passes(passes: list[tuple[date, str, dict[str, str]]], bbox: Sequence[float]
+                  ) -> tuple[Optional[str], list[tuple[date, dict[str, str], Grid, np.ndarray]], list[date]]:
     """Every pass's class map, read together: (a tile to leave out because its scenes do not hold the whole
-    box, the passes with clear ground as (day, band addresses, grid, usable squares), how many failed)."""
+    box, the passes with clear ground as (day, band addresses, grid, usable squares), the days that could not be read)."""
     piles = _spread(passes, raster_process.WORKERS)
     with ThreadPoolExecutor(max_workers=len(piles)) as pool:
         answers = list(pool.map(lambda pile: raster_process.run(_class_maps, [p[2]["scl"] for p in pile], list(bbox),
-                                                                _READ_ENV), piles))
-    clear, failed = [], 0
+                                                                READ_ENV), piles))
+    clear: list[tuple[date, dict[str, str], Grid, np.ndarray]] = []
+    failed: list[date] = []
     for pile, results in zip(piles, answers):
         for (day, tile, hrefs), (kind, got) in zip(pile, results):
             if kind == "edge":
-                return tile, [], 0
+                return tile, [], []
             if kind == "error":
-                failed += 1
+                failed.append(day)
                 logger.warning("satellite view: class map of %s could not be read: %s", day, got)
                 continue
             grid = Grid(got[0][0], tuple(got[0][1]), tuple(got[0][2]))  # type: ignore[arg-type]
@@ -397,19 +466,28 @@ def _clear_passes(passes: list[tuple[date, str, dict[str, str]]], bbox: Sequence
     return None, sorted(clear, key=lambda item: item[0], reverse=True), failed
 
 
-def plants_view(bbox: Sequence[float], today: date) -> Plants:
+def looked_until(newest: Optional[date], unread: Sequence[date], since: date) -> Optional[date]:
+    """The newest pass that need not be looked at again: the newest the search held or, when one since `since` could not be read,
+    the day before it. Until 2026-12-23 such a pass was taken as seen: one failed download, and a photo kept an older day until
+    the satellite came again."""
+    missed = [day for day in unread if day >= since]
+    return min(newest, min(missed) - timedelta(days=1)) if newest and missed else newest
+
+
+def plants_view(bbox: Sequence[float], today: date, tile: Optional[str] = None) -> Plants:
     """The newest clear look at each 10 m square of bbox (west, south, east, north), reading back in time until
     every square has a sharp one or LOOKBACKS runs out. Raises NoPicture.
 
     Each step back reads every pass's class map at once (one small file a pass), then the three bands of the
     passes with clear ground, newest first and PASSES_AT_ONCE at a time, stopping as soon as the picture is
-    whole and has an earlier look to be compared with.
+    whole and has an earlier look to be compared with. tile: the one the photo's squares are of already.
     """
     stac = STACService("earth_search", use_pystac=False)
     looks: list[Look] = []
     grid: Optional[Grid] = None
     skip_tiles: frozenset[str] = frozenset()
-    read = failed = extra = 0
+    read = extra = 0
+    failed: list[date] = []
     newest_pass: Optional[date] = None
     start = today + timedelta(days=1)
     for days in LOOKBACKS:
@@ -419,18 +497,19 @@ def plants_view(bbox: Sequence[float], today: date) -> Plants:
         if "error" in found:
             logger.warning("satellite view: scene search failed: %s", found["error"])
             raise NoPicture("The satellite's pictures could not be searched just now.")
-        newest_pass = max(filter(None, (newest_pass, _newest_day(found.get("items") or []))), default=None)
         clear: list[tuple[date, dict[str, str], Grid, np.ndarray]] = []
         for _ in range(3):  # a tile whose scenes stop short of the box is left out and the step read again
-            passes = _passes(found.get("items") or [], skip_tiles)
-            if not passes:
+            passes = passes_of(found.get("items") or [], skip_tiles, tile)
+            if not passes or (looks and passes[0][1] != tile):  # squares of two tiles are never put in one picture
                 break
             read += len(passes)
-            left_out, clear, class_failures = _clear_passes(passes, bbox)
+            left_out, clear, class_failures = clear_passes(passes, bbox)
             if left_out is None:
                 failed += class_failures
+                tile = passes[0][1]
                 break
             skip_tiles |= {left_out}
+        newest_pass = max(filter(None, (newest_pass, newest_day(found.get("items") or [], tile))), default=None)
         if grid is None and clear:
             grid = clear[0][2]
         waiting = [item for item in clear if item[2] == grid]
@@ -439,10 +518,10 @@ def plants_view(bbox: Sequence[float], today: date) -> Plants:
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
                 results = list(pool.map(
                     lambda item: raster_process.run(_bands, item[1]["red"], item[1]["nir"], item[1]["blue"],
-                                                    (item[2].crs, item[2].transform, item[2].shape), _READ_ENV), batch))
+                                                    (item[2].crs, item[2].transform, item[2].shape), READ_ENV), batch))
             for (day, _, _, usable), (kind, got) in zip(batch, results):
                 if kind == "error":
-                    failed += 1
+                    failed.append(day)
                     logger.warning("satellite view: bands of %s could not be read: %s", day, got)
                     continue
                 red, nir, blue = got
@@ -454,14 +533,16 @@ def plants_view(bbox: Sequence[float], today: date) -> Plants:
         if _all_sharp(looks):
             break
     if not looks or grid is None:
-        if failed and failed >= read:
+        if failed and len(failed) >= read:
             raise NoPicture("The satellite's pictures could not be read just now.")
         raise NoPicture(f"No satellite pass saw this ground clearly in the last {LOOKBACKS[-1]} days.")
     ndvi, seen, from_haze = newest_clear(looks)
     if not (seen > 0).any():  # class maps showed clear ground, but the bands held no value there
         raise NoPicture(f"No satellite pass saw this ground clearly in the last {LOOKBACKS[-1]} days.")
-    return Plants(grid=grid, ndvi=ndvi, seen=seen, hazy=from_haze, change=change_since(looks, ndvi, seen, from_haze),
-                  passes_read=read, newest_pass=newest_pass)
+    change, moved = change_since(looks, ndvi, seen, from_haze)
+    newest_pass = looked_until(newest_pass, failed, date.fromordinal(int(seen[seen > 0].min())))
+    return Plants(grid=grid, ndvi=ndvi, seen=seen, hazy=from_haze, change=change, passes_read=read, newest_pass=newest_pass, moved=moved,
+                  tile=tile)
 
 
 # --- Soil moisture ---------------------------------------------------------------------------------------------
@@ -556,7 +637,7 @@ def _keep(key: tuple[float, ...], made: View) -> bool:
     facts = {
         "bbox": list(made.bbox), "today": made.today.isoformat(), "crs": plants.grid.crs,
         "transform": list(plants.grid.transform), "passes_read": plants.passes_read,
-        "newest_pass": plants.newest_pass.isoformat() if plants.newest_pass else None,
+        "newest_pass": plants.newest_pass.isoformat() if plants.newest_pass else None, "tile": plants.tile,
         "change": None if change is None else [change.now.isoformat(), change.before.isoformat(), change.median, change.squares],
         "soil": [soil.period, soil.west, soil.north, soil.step, soil.first_estimate, soil.centre, soil.year_low, soil.year_high],
     }
@@ -572,7 +653,7 @@ def _keep(key: tuple[float, ...], made: View) -> bool:
         part = path.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
         with open(part, "wb") as out:
             np.savez_compressed(out, ndvi=plants.ndvi, seen=plants.seen, hazy=plants.hazy, percent=soil.percent,
-                                facts=np.array(json.dumps(facts)))
+                                moved=np.zeros(0) if plants.moved is None else plants.moved, facts=np.array(json.dumps(facts)))
         part.replace(path)
     except OSError:
         logger.warning("satellite view: could not keep the view on disk; it will be made again", exc_info=True)
@@ -599,16 +680,19 @@ def _kept(key: tuple[float, ...], however_old: bool = False) -> Optional[View]:
         with np.load(path) as kept:
             facts = json.loads(str(kept["facts"]))
             ndvi, seen, from_haze, percent = kept["ndvi"], kept["seen"], kept["hazy"], kept["percent"]
+            moved = kept["moved"] if "moved" in kept.files and kept["moved"].size else None
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         logger.warning("satellite view: the kept view could not be read; making it again", exc_info=True)
         return None
     change = facts["change"]
+    if (change is not None and moved is None) or "tile" not in facts:
+        return None  # kept before 2026-12-23: how far the plants moved was known for the box around the photo only, and no tile
     plants = Plants(
         grid=Grid(facts["crs"], tuple(facts["transform"]), tuple(ndvi.shape)),  # type: ignore[arg-type]
         ndvi=ndvi, seen=seen, hazy=from_haze, passes_read=int(facts["passes_read"]),
         newest_pass=date.fromisoformat(facts["newest_pass"]) if facts.get("newest_pass") else None,
         change=None if change is None else Change(date.fromisoformat(change[0]), date.fromisoformat(change[1]),
-                                                  float(change[2]), int(change[3])))
+                                                  float(change[2]), int(change[3])), moved=moved, tile=facts["tile"])
     period, west, north, step, first, centre, low, high = facts["soil"]
     soil = Soil(period=period, percent=percent, west=west, north=north, step=step, first_estimate=bool(first),
                 centre=centre, year_low=low, year_high=high)
@@ -621,6 +705,11 @@ _making: dict[tuple[float, ...], threading.Lock] = {}  # one making of a box's v
 
 def _key(bbox: Sequence[float]) -> tuple[float, ...]:
     return tuple(round(float(v), 5) for v in bbox)
+
+
+def box_name(bbox: Sequence[float]) -> str:
+    """The name everything kept of one photo's box goes by."""
+    return repr(_key(bbox))
 
 
 def _held(key: tuple[float, ...]) -> Optional[View]:
@@ -734,8 +823,10 @@ def _make(key: tuple[float, ...], bbox: Sequence[float], today: date) -> tuple[V
     Returns (the view, whether it is now on the cache volume)."""
     plants = soil = None
     plants_missing = soil_missing = None
+    before = _kept(key, however_old=True)
+    tile = before.plants.tile if before and before.plants else None
     with ThreadPoolExecutor(max_workers=2) as pool:
-        plants_job = pool.submit(plants_view, bbox, today)
+        plants_job = pool.submit(plants_view, bbox, today, tile)
         soil_job = pool.submit(soil_view, bbox, today)
         try:
             plants = plants_job.result()
@@ -756,15 +847,15 @@ def _make(key: tuple[float, ...], bbox: Sequence[float], today: date) -> tuple[V
 # --- Made ahead, each night -----------------------------------------------------------------------------------
 
 
-def _newest_pass_since(bbox: Sequence[float], since: date, today: date) -> Optional[date]:
-    """The newest pass the search holds from `since` to today, clear or not; `since` itself when there is none
-    newer; None when the search could not be made."""
+def _newest_pass_since(bbox: Sequence[float], since: date, today: date, tile: Optional[str]) -> Optional[date]:
+    """The newest pass of the photo's tile the search holds from `since` to today, clear or not; `since` itself when there
+    is none newer; None when the search could not be made."""
     found = STACService("earth_search", use_pystac=False).search_imagery(
         bbox=list(bbox), datetime_range=f"{since.isoformat()}/{today.isoformat()}", max_cloud_cover=101.0, limit=250)
     if "error" in found:
         logger.warning("satellite view: scene search failed: %s", found["error"])
         return None
-    return max(_newest_day(found.get("items") or []) or since, since)
+    return max(newest_day(found.get("items") or [], tile) or since, since)
 
 
 def _soil_may_be_newer(soil: Soil, today: date) -> bool:
@@ -805,7 +896,7 @@ def refresh(bbox: Sequence[float], today: date) -> str:
             if made.plants is None or made.soil is None:
                 return NOT_WHOLE
             return MADE if on_disk else NOT_KEPT
-        newest = _newest_pass_since(bbox, old.plants.newest_pass, today)
+        newest = _newest_pass_since(bbox, old.plants.newest_pass, today, old.plants.tile)
         if newest is None:
             return NOT_CHECKED
         soil, did = old.soil, NOTHING_NEW
@@ -854,7 +945,7 @@ def _blocks(values: np.ndarray, side: int, how: str) -> np.ndarray:
         return np.nanmean(cut, axis=(1, 3)) if how == "mean" else np.nanmin(cut, axis=(1, 3))
 
 
-def _day_words(day: date, today: date) -> str:
+def day_words(day: date, today: date) -> str:
     return f"{day.day} {day:%b}" if day.year == today.year else f"{day.day} {day:%b %Y}"
 
 
@@ -872,62 +963,117 @@ def hexagon_sizes(area_m2: float, square_m: float) -> list[int]:
     return sizes
 
 
-def _inside(cell: int, bbox: Sequence[float]) -> Optional[tuple[dict[str, Any], float, tuple[float, float]]]:
-    """A hexagon cut to the photo's frame: (its outline, the share of it left, a point inside what is left), or
-    None when nothing is left. A hexagon's value is the mean of the measured ground under it, so it is not drawn
-    over ground outside the photo that was not measured."""
+def _inside(cell: int, bbox: Sequence[float], ground: Any = None) -> Optional[tuple[dict[str, Any], float, tuple[float, float]]]:
+    """A hexagon cut to the photo's frame, or to the photo's own shape when `ground` gives it (photo_shape): (its
+    outline, the share of it left, a point inside what is left), or None when nothing is left. A hexagon's value is the
+    mean of the measured ground under it, so it is not drawn over ground outside the photo that was not measured."""
     west, south, east, north = bbox
     corners = [(lng, lat) for lat, lng in h3_numbers.cell_to_boundary(cell)]
     middle_lat, middle_lon = h3_numbers.cell_to_latlng(cell)
-    share, at = 1.0, (middle_lon, middle_lat)
-    if not all(west <= x <= east and south <= y <= north for x, y in corners):
+    share, at, pieces = 1.0, (middle_lon, middle_lat), [[corners + corners[:1]]]
+    if ground is not None or not all(west <= x <= east and south <= y <= north for x, y in corners):
         whole = Polygon(corners)
-        left = whole.intersection(box(west, south, east, north))
-        if left.is_empty or not isinstance(left, Polygon):  # nothing, or only a point or a line of it
-            return None
-        share = float(left.area / whole.area)
-        corners = list(left.exterior.coords)[:-1]
-        if not (west <= middle_lon <= east and south <= middle_lat <= north):
-            point = left.representative_point()
-            at = (float(point.x), float(point.y))
-    ring = [[round(float(x), 7), round(float(y), 7)] for x, y in corners]
-    return {"type": "Polygon", "coordinates": [ring + [ring[0]]]}, share, (round(at[0], 7), round(at[1], 7))
+        frame = box(west, south, east, north) if ground is None else ground
+        if not frame.covers(whole):
+            left = whole.intersection(frame)
+            parts = [part for part in getattr(left, "geoms", [left]) if isinstance(part, Polygon) and part.area > 0]
+            if not parts:  # nothing, or only a point or a line of it
+                return None
+            share = float(sum(part.area for part in parts) / whole.area)
+            pieces = [[list(ring.coords) for ring in (part.exterior, *part.interiors)] for part in parts]
+            if not frame.covers(shapely.Point(at)):
+                point = max(parts, key=lambda part: part.area).representative_point()
+                at = (float(point.x), float(point.y))
+    rounded = [[[[round(float(x), 7), round(float(y), 7)] for x, y in ring] for ring in piece] for piece in pieces]
+    outline = {"type": "Polygon", "coordinates": rounded[0]} if len(rounded) == 1 else {"type": "MultiPolygon", "coordinates": rounded}
+    return outline, share, (round(at[0], 7), round(at[1], 7))
 
 
-def _placed(bbox: Sequence[float], size: int, lon: np.ndarray, lat: np.ndarray, square_at: Callable[[np.ndarray, np.ndarray], np.ndarray]
-            ) -> tuple[list[tuple[dict[str, Any], float, tuple[float, float]]], np.ndarray, np.ndarray]:
-    """The hexagons of one size that touch the photo's frame, and the squares each holds: (each hexagon's cut to
-    the frame, then for every pairing of a square with a hexagon the hexagon's place in that list and the
-    square's place among the given middles).
+@dataclass(frozen=True)
+class _Squares:
+    """The measured squares of a grid, ready to be laid under hexagons."""
 
-    A square belongs to the hexagon its middle (lon, lat) falls in. The hexagons come from the frame itself, not
-    from the squares, so none that touches the photo is missed; one that holds no square's middle (a sliver at the
-    frame's edge, or a hexagon between the middles of wide squares) borrows the square under it, which
-    square_at(lons, lats) names, -1 for none."""
+    shapes: shapely.STRtree  # in the grid's own coordinates
+    to_grid: Optional[Callable[[np.ndarray], np.ndarray]]  # longitudes and latitudes to those; None for a grid that is in them
+
+
+def _placed(bbox: Sequence[float], size: int, under: _Squares, ground: Any = None
+            ) -> tuple[list[tuple[dict[str, Any], float, tuple[float, float]]], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The hexagons of one size that touch the photo's frame, and the squares under each: (each hexagon's cut to the frame,
+    then for every pairing of a hexagon with a square under it the hexagon's place in that list, the square's place among the
+    given ones and how much ground they share, and last how much of each hexagon's ground was measured).
+
+    Every square counts by the ground it shares with the hexagon, the way a field's figure is made (_mixed). Until 2026-12-23 a
+    square counted whole for the hexagon its middle fell in: against the exact average, figures were up to 0.11 NDVI and 7 points
+    of slope off at one farm (reports/satellite_accuracy_2026-12-23, outside this repository)."""
     west, south, east, north = bbox
     pad = 2 * float(h3.average_hexagon_edge_length(size, unit="m")) / 111_000  # a hexagon's width, in degrees
     around = np.array(sorted(h3_numbers.geo_to_cells(box(west - pad, south - pad, east + pad, north + pad), size)), dtype=np.uint64)
-    cuts_around = [_inside(int(cell), bbox) for cell in around]
+    cuts_around = [_inside(int(cell), bbox, ground) for cell in around]
     touching = np.array([cut is not None for cut in cuts_around], dtype=bool)
     cells, cuts = around[touching], [cut for cut in cuts_around if cut is not None]
     nothing = np.zeros(0, dtype=np.int64)
     if not cuts:
-        return [], nothing, nothing
-    place_of = h3_numbers.latlng_to_cell
-    of_square = np.fromiter((place_of(y, x, size) for x, y in zip(lon.tolist(), lat.tolist())), dtype=np.uint64, count=lon.size)
-    place = np.searchsorted(cells, of_square).clip(max=cells.size - 1)
-    squares = np.nonzero(cells[place] == of_square)[0]
-    place = place[squares]
-    empty = np.setdiff1d(np.arange(cells.size), place)
-    if empty.size:
-        borrowed = square_at(np.array([cuts[i][2][0] for i in empty]), np.array([cuts[i][2][1] for i in empty]))
-        place = np.concatenate([place, empty[borrowed >= 0]])
-        squares = np.concatenate([squares, borrowed[borrowed >= 0]])
-    return cuts, place, squares
+        return [], nothing, nothing, nothing.astype(np.float64), nothing.astype(np.float64)
+    outlines = np.array([shape(outline) for outline, _, _ in cuts], dtype=object)
+    if under.to_grid is not None:
+        outlines = shapely.transform(outlines, under.to_grid)
+    place, squares = under.shapes.query(outlines, predicate="intersects")
+    ground_shared = shapely.area(shapely.intersection(outlines[place], under.shapes.geometries[squares]))
+    touching_only = ground_shared <= 0
+    place, squares, ground_shared = place[~touching_only], squares[~touching_only], ground_shared[~touching_only]
+    held = np.bincount(place, weights=ground_shared, minlength=len(cuts))
+    # one mostly over ground nothing measured has no figure
+    return cuts, place, squares, ground_shared, np.where(held >= HEX_MEASURED * shapely.area(outlines), held, 0)
 
 
-def plants_hexagons(plants: Plants, bbox: Sequence[float]) -> dict[str, Any]:
-    """The plants picture as hexagons inside the photo's frame: {"geojson", "sizes", "square_m", "main_day",
+def _squares_at(grid: Grid, side: int, rows: np.ndarray, cols: np.ndarray) -> _Squares:
+    """The squares at (rows, cols) of a grid joined side x side."""
+    a, _, c, _, e, f = grid.transform  # a north-up grid: the two turning terms are 0
+    wide, tall = a * side, e * side
+    shapes = shapely.box(c + cols * wide, f + (rows + 1) * tall, c + (cols + 1) * wide, f + rows * tall)
+    if grid.crs == "EPSG:4326":
+        return _Squares(shapely.STRtree(shapes), None)
+    to_grid = Transformer.from_crs("EPSG:4326", grid.crs, always_xy=True).transform
+    return _Squares(shapely.STRtree(shapes), lambda points: np.column_stack(to_grid(points[:, 0], points[:, 1])))
+
+
+def value_hexagons(values: np.ndarray, grid: Grid, bbox: Sequence[float], ground: Any, square_m: float,
+                   said: Callable[[float], dict[str, Any]]) -> dict[str, Any]:
+    """Any one measure over the photo as hexagons of the plants' sizes: {"geojson", "sizes", "square_m", "latitude"}.
+    values: one number a square of `grid`, nan where there is none. said(mean of a hexagon) gives its properties, with its
+    `figure`: what the map writes on it (_with_figure)."""
+    side = max(1, int(np.ceil(np.sqrt(np.isfinite(values).sum() / MAX_SQUARES))))
+    joined = _blocks(values, side, "mean")
+    rows, cols = np.nonzero(np.isfinite(joined))
+    drawn: dict[str, Any] = {"geojson": {"type": "FeatureCollection", "features": []}, "sizes": [], "square_m": square_m * side,
+                             "latitude": (bbox[1] + bbox[3]) / 2}
+    if rows.size == 0:
+        return drawn
+    under = _squares_at(grid, side, rows, cols)
+    values_of = joined[rows, cols].astype(np.float64)
+    drawn["sizes"] = sizes = hexagon_sizes(rows.size * (square_m * side) ** 2, SQUARE_M * side)
+    for size in sizes:
+        cuts, place, squares, shared, held = _placed(bbox, size, under, ground)
+        total = np.bincount(place, weights=values_of[squares] * shared, minlength=len(cuts))
+        for i, (outline, share, at) in enumerate(cuts):
+            if held[i]:
+                drawn["geojson"]["features"] += _with_figure({**said(float(total[i] / held[i])), "h3_resolution": size}, outline,
+                                                            at if size == sizes[-1] and share >= READING_NEEDS else None)
+    return drawn
+
+
+def _with_figure(properties: dict[str, Any], outline: dict[str, Any], at: Optional[Sequence[float]]) -> list[dict[str, Any]]:
+    """A hexagon and, with `at`, the point where the map writes its `figure` once there is room for it. A point of its own: a
+    hexagon cut by a tile's edge would be written on twice."""
+    figure = properties.pop("figure")
+    hexagon = {"type": "Feature", "properties": properties, "geometry": outline}
+    return [hexagon] if at is None else [hexagon, {
+        "type": "Feature", "properties": {**properties, "reading": figure}, "geometry": {"type": "Point", "coordinates": list(at)}}]
+
+
+def plants_hexagons(plants: Plants, bbox: Sequence[float], ground: Any = None) -> dict[str, Any]:
+    """The plants picture as hexagons inside the photo's frame, or its own shape (`ground`): {"geojson", "sizes", "square_m", "main_day",
     "latitude"}.
 
     Every size covers the whole frame wherever a pass saw the ground. A hexagon says the mean NDVI of the squares
@@ -946,36 +1092,25 @@ def plants_hexagons(plants: Plants, bbox: Sequence[float]) -> dict[str, Any]:
                              "main_day": main, "latitude": (bbox[1] + bbox[3]) / 2}
     if rows.size == 0:
         return drawn
-    a, _, c, _, e, f = plants.grid.transform  # a north-up grid: the two turning terms are 0
-    lon, lat = Transformer.from_crs(plants.grid.crs, "EPSG:4326", always_xy=True).transform(
-        a * (cols + 0.5) * side + c, e * (rows + 0.5) * side + f)
-    from_wgs84 = Transformer.from_crs("EPSG:4326", plants.grid.crs, always_xy=True)
-    index_of = np.full(ndvi.shape, -1, dtype=np.int64)
-    index_of[rows, cols] = np.arange(rows.size)
-
-    def square_at(lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
-        x, y = from_wgs84.transform(lons, lats)
-        col = np.floor((x - c) / (a * side)).astype(np.int64).clip(0, ndvi.shape[1] - 1)
-        row = np.floor((y - f) / (e * side)).astype(np.int64).clip(0, ndvi.shape[0] - 1)
-        return index_of[row, col]
-
+    under = _squares_at(plants.grid, side, rows, cols)
     values_of, days_of, hazes_of = ndvi[rows, cols].astype(np.float64), seen[rows, cols].astype(np.int64), haze[rows, cols].astype(np.float64)
     distinct = np.unique(days_of)
     drawn["sizes"] = sizes = hexagon_sizes(rows.size * square_m * square_m, square_m)
     features = drawn["geojson"]["features"]
     for size in sizes:
-        cuts, place, squares = _placed(bbox, size, lon, lat, square_at)
+        cuts, place, squares, shared, held = _placed(bbox, size, under, ground)
         values, days, hazes = values_of[squares], days_of[squares], hazes_of[squares]
-        held = np.bincount(place, minlength=len(cuts))
         with np.errstate(all="ignore"):
-            mean = np.bincount(place, weights=values, minlength=len(cuts)) / held
-        weakest = np.full(len(cuts), np.inf)
-        np.minimum.at(weakest, place, values)
-        votes = np.stack([np.bincount(place, weights=(days == day).astype(np.float64), minlength=len(cuts)) for day in distinct])
+            mean = np.bincount(place, weights=values * shared, minlength=len(cuts)) / held
+        most_shared, weakest = np.zeros(len(cuts)), np.full(len(cuts), np.inf)
+        np.maximum.at(most_shared, place, shared)
+        in_it = shared >= most_shared[place] / 2  # a square that only reaches in from the edge is not the hexagon's weakest
+        np.minimum.at(weakest, place[in_it], values[in_it])
+        votes = np.stack([np.bincount(place, weights=(days == day) * shared, minlength=len(cuts)) for day in distinct])
         most = distinct[np.argmax(votes, axis=0)]  # a tie goes to the older day
-        mixed = votes.max(axis=0) < held
-        through_haze = np.bincount(place, weights=hazes, minlength=len(cuts)) > 0
-        for i, (outline, _, _) in enumerate(cuts):
+        mixed = votes.max(axis=0) < MIXED_COVERS * held
+        through_haze = np.bincount(place, weights=hazes * shared, minlength=len(cuts)) > (1 - MIXED_COVERS) * held
+        for i, (outline, share, at) in enumerate(cuts):
             if held[i] == 0:  # no pass saw the ground under it
                 continue
             day = date.fromordinal(int(most[i]))
@@ -987,14 +1122,14 @@ def plants_hexagons(plants: Plants, bbox: Sequence[float]) -> dict[str, Any]:
             if size != sizes[-1]:
                 properties["weakest"] = round(float(weakest[i]), 2)
             properties.update({"seen_on": f"{day.day} {day:%b %Y}", "older": bool(older), "newer": bool(newer),
-                               "h3_resolution": size})
+                               "h3_resolution": size, "figure": f"{value:.2f}"})
             notes = (["Seen earlier than most of the photo"] if older else []) + (
                 ["Seen later than most of the photo"] if newer else []) + (
                 ["Parts of it were seen on other days"] if mixed[i] else []) + (
                 ["Seen through haze: may look less green than it is"] if through_haze[i] else [])
             if notes:
                 properties["note"] = "; ".join(notes)
-            features.append({"type": "Feature", "properties": properties, "geometry": outline})
+            features += _with_figure(properties, outline, at if size == sizes[-1] and share >= READING_NEEDS else None)
     return drawn
 
 
@@ -1016,7 +1151,7 @@ def soil_band(percent: float) -> tuple[str, str]:
     return f"{low:g}-{SOIL_BANDS[index + 1][0]:g}%", colour
 
 
-def soil_hexagons(soil: Soil, bbox: Sequence[float]) -> dict[str, Any]:
+def soil_hexagons(soil: Soil, bbox: Sequence[float], ground: Any = None) -> dict[str, Any]:
     """Soil moisture as hexagons inside the photo's frame: {"geojson", "sizes", "latitude"}. Each hexagon says the
     mean reading of the squares under it and the ten days it is for. With each comes a point carrying the same
     facts, which is where the map writes the reading (a hexagon cut by a tile's edge would otherwise be labelled
@@ -1025,28 +1160,19 @@ def soil_hexagons(soil: Soil, bbox: Sequence[float]) -> dict[str, Any]:
     drawn: dict[str, Any] = {"geojson": {"type": "FeatureCollection", "features": []}, "sizes": [], "latitude": (bbox[1] + bbox[3]) / 2}
     if rows.size == 0:
         return drawn
-    lon, lat = soil.west + (cols + 0.5) * soil.step, soil.north - (rows + 0.5) * soil.step
-    index_of = np.full(soil.percent.shape, -1, dtype=np.int64)
-    index_of[rows, cols] = np.arange(rows.size)
-
-    def square_at(lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
-        col = np.floor((lons - soil.west) / soil.step).astype(np.int64).clip(0, soil.percent.shape[1] - 1)
-        row = np.floor((soil.north - lats) / soil.step).astype(np.int64).clip(0, soil.percent.shape[0] - 1)
-        return index_of[row, col]
-
+    under = _squares_at(_soil_grid(soil), 1, rows, cols)
     values_of = soil.percent[rows, cols].astype(np.float64)
     words = period_words(soil.period)
     drawn["sizes"] = sizes = hexagon_sizes(rows.size * SOIL_SQUARE_M * SOIL_SQUARE_M, SOIL_SQUARE_M)
     features = drawn["geojson"]["features"]
     for size in sizes:
-        cuts, place, squares = _placed(bbox, size, lon, lat, square_at)
-        held = np.bincount(place, minlength=len(cuts))
+        cuts, place, squares, shared, held = _placed(bbox, size, under, ground)
         with np.errstate(all="ignore"):
-            mean = np.bincount(place, weights=values_of[squares], minlength=len(cuts)) / held
+            mean = np.bincount(place, weights=values_of[squares] * shared, minlength=len(cuts)) / held
         for i, (outline, share, at) in enumerate(cuts):
             if held[i] == 0:  # FAO's file holds no value under it
                 continue
-            value = round(float(mean[i]), 1)
+            value = round(float(mean[i]))  # whole, as it is written: a tenth kept here was rounded a second time by each reader
             properties: dict[str, Any] = {"moisture": value, "band": soil_band(value)[0], "period": words, "h3_resolution": size}
             if soil.first_estimate:
                 properties["note"] = "FAO's first estimate"
@@ -1064,6 +1190,20 @@ def soil_hexagons(soil: Soil, bbox: Sequence[float]) -> dict[str, Any]:
 # a few metres, not to the metre, so one or two squares can sit half on the neighbour without our knowing. With four
 # the middle value holds.
 FIELD_SQUARES = 4
+# And the day must have seen this much of the field. Until 2026-12-23 any four squares spoke for a field of any size: one of 120
+# squares was 0.08 on a card (a corner seen in August) and 0.53 in its own year line (another corner, 22 December). Measured with
+# real cloud edges over 27,957 fields at 5 places, the bar written first (typically 0.03 off, 90% within 0.06): with 60 to 70% of
+# the squares seen 90% were within 0.080, with 70 to 80% within 0.057, with 90% or more within 0.013.
+FIELD_MOST = 0.7
+# A field without that many has a mixed figure: every square it touches, counted by the part of the field in it, so the
+# figure holds some of the neighbours' land too and always says so. Measured 2026-12-23 with the outlines of 379 real
+# plots drawn three times larger over squares joined to 30 m, where the truth is known, 12,953 tries at 14 boxes in 11
+# districts, the bar written first (typically 0.03 off, 90% within 0.06). Plots of 100 to 150 m2 were typically 0.018 off,
+# 90% within 0.054; of 300 to 500 m2 0.009 and 0.026. No plot was smaller than 100 m2, and with 60 to 70% of the figure
+# on other land the bar was missed (90% within 0.064 to 0.071), so neither gets a figure.
+MIXED_FROM_M2 = 100.0
+MIXED_MOST_NEIGHBOURS = 0.6
+MIXED_COVERS = 0.95  # of the field's own ground that one day's sharp squares must hold for a mixed figure
 
 
 @dataclass(frozen=True)
@@ -1071,13 +1211,43 @@ class FieldSeen:
     """What the kept view holds for one field's outline."""
 
     whole: int  # 10 m squares lying wholly inside the field
-    squares: int  # of those, the ones seen sharp on the field's main day: what the figure is made of
-    ndvi: Optional[float]  # the middle of those squares; None when there are fewer than FIELD_SQUARES
+    squares: int  # of those, the ones the view holds sharp from one day: what its figure is made of
+    ndvi: Optional[float]  # the middle of those squares, or with fewer than FIELD_SQUARES of them the mixed figure
     day: Optional[date]  # the day most of the field's whole squares were seen
     older: bool  # that day is an older look than the photo's main one
     soil: Optional[float]  # soil moisture of the 100 m square under the field's middle
     period: Optional[str]  # the ten days that reading is for
     newer: bool = False  # that day is a newer look than the photo's main one
+    neighbours: Optional[float] = None  # the share of other land in a mixed figure; None when the figure is the field's own
+    too_small: bool = False  # too small, or so narrow that most of what the satellite sees there is other land
+    asked: bool = True  # the view holds a picture of the plants to read the field from
+
+
+def field_shares(outline: Any, grid: Grid) -> np.ndarray:
+    """Of each square of the grid, the share that lies inside the outline (0 to 1)."""
+    shares = np.zeros(grid.shape, dtype=np.float32)
+    around = _squares_around(outline, grid)
+    if around is not None:
+        rows, cols, squares = around
+        shapely.prepare(outline)
+        part = shapely.contains(outline, squares).astype(np.float64)
+        edge = (part == 0) & shapely.intersects(outline, squares)  # only these need cutting: few, of a whole photo
+        part[edge] = shapely.area(shapely.intersection(squares[edge], outline)) / shapely.area(squares[edge])
+        shares[rows, cols] = part
+    return shares
+
+
+def _squares_around(outline: Any, grid: Grid) -> Optional[tuple[slice, slice, np.ndarray]]:
+    """The grid's squares round an outline given in the grid's own coordinates, as (rows, columns, their shapes)."""
+    a, _, c, _, e, f = grid.transform  # a square is a wide and -e tall; (c, f) is the grid's top-left corner
+    minx, miny, maxx, maxy = outline.bounds
+    left, right = max(0, int((minx - c) // a)), min(grid.shape[1], int((maxx - c) // a) + 1)
+    top, bottom = max(0, int((f - maxy) // -e)), min(grid.shape[0], int((f - miny) // -e) + 1)
+    if left >= right or top >= bottom:
+        return None
+    cols, rows = np.meshgrid(np.arange(left, right), np.arange(top, bottom))
+    return (slice(top, bottom), slice(left, right),
+            shapely.box(c + cols * a, f + (rows + 1) * e, c + (cols + 1) * a, f + rows * e))
 
 
 def _whole_squares(outline: Any, grid: Grid) -> np.ndarray:
@@ -1085,24 +1255,72 @@ def _whole_squares(outline: Any, grid: Grid) -> np.ndarray:
     squares around the outline, not a rule of thumb (a square's middle well inside the line misses squares that lie
     wholly inside along a straight edge: 35 of 69 Cyampirita plots lost squares that way, measured 2026-11-23)."""
     inside = np.zeros(grid.shape, dtype=bool)
-    a, _, c, _, e, f = grid.transform  # a square is a wide and -e tall; (c, f) is the grid's top-left corner
-    minx, miny, maxx, maxy = outline.bounds
-    left, right = max(0, int((minx - c) // a)), min(grid.shape[1], int((maxx - c) // a) + 1)
-    top, bottom = max(0, int((f - maxy) // -e)), min(grid.shape[0], int((f - miny) // -e) + 1)
-    if left >= right or top >= bottom:
-        return inside
-    cols, rows = np.meshgrid(np.arange(left, right), np.arange(top, bottom))
-    squares = shapely.box(c + cols * a, f + (rows + 1) * e, c + (cols + 1) * a, f + rows * e)
-    shapely.prepare(outline)
-    inside[top:bottom, left:right] = shapely.contains(outline, squares)
+    around = _squares_around(outline, grid)
+    if around is not None:
+        rows, cols, squares = around
+        shapely.prepare(outline)
+        inside[rows, cols] = shapely.contains(outline, squares)
     return inside
 
 
-def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[..., Any]] = None) -> Optional[FieldSeen]:
+def _enough_seen(squares: Any, whole: int) -> Any:
+    """Whether a day that saw `squares` of a field's `whole` squares sharply gives the field a figure of its own."""
+    return (squares >= FIELD_SQUARES) & (squares >= FIELD_MOST * whole)
+
+
+def _other_land(part: np.ndarray) -> float:
+    """The share of a mixed figure that is other land's: `part` is how much of each square it is made of lies in the field."""
+    return float(1 - (part * part).sum() / part.sum())
+
+
+def _mixed(outline: Any, plants: Plants) -> Optional[tuple[int, float, float]]:
+    """(day, NDVI, share of other land in it) for a field with too few whole squares, from every square it touches,
+    each counted by the part of the field in it; None when no one day saw nearly all of the field sharply."""
+    shares = field_shares(outline, plants.grid)
+    sharp = (shares > 0) & (plants.seen > 0) & ~plants.hazy & np.isfinite(plants.ndvi)
+    if not sharp.any():
+        return None
+    days = np.unique(plants.seen[sharp])
+    main = int(max(days, key=lambda day: float(shares[sharp & (plants.seen == day)].sum())))
+    part = shares[sharp & (plants.seen == main)]
+    square_m2 = abs(plants.grid.transform[0] * plants.grid.transform[4])
+    if part.sum() * square_m2 < MIXED_COVERS * outline.area:
+        return None
+    ndvi = float((plants.ndvi[sharp & (plants.seen == main)] * part).sum() / part.sum())
+    return main, ndvi, _other_land(part)
+
+
+def field_through(outline: dict[str, Any], grid: Grid, stack: np.ndarray, to_grid: Callable[..., Any]) -> np.ndarray:
+    """One field's NDVI on each of many days, by the rules of its own figure (field_seen): stack is [day, row, column],
+    nan where that day saw nothing sharply; nan for a day that gives the field no figure."""
+    none = np.full(stack.shape[0], np.nan)
+    on_grid = shapely_transform(to_grid, make_valid(shape(outline)))
+    whole = _whole_squares(on_grid, grid)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a day that saw none of it
+        if whole.sum() >= FIELD_SQUARES:
+            inside = stack[:, whole]
+            return np.where(_enough_seen(np.isfinite(inside).sum(axis=1), inside.shape[1]), np.nanmedian(inside, axis=1), np.nan)
+        shares = field_shares(on_grid, grid)
+        touched = shares > 0
+        part = shares[touched]
+        if on_grid.area < MIXED_FROM_M2 or not part.size or _other_land(part) > MIXED_MOST_NEIGHBOURS:
+            return none
+        there = np.isfinite(stack[:, touched])
+        held = (there * part).sum(axis=1)
+        square_m2 = abs(grid.transform[0] * grid.transform[4])
+        return np.where(held * square_m2 >= MIXED_COVERS * on_grid.area,
+                        np.nansum(stack[:, touched] * part, axis=1) / held, np.nan)
+
+
+def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[..., Any]] = None,
+               newest: Optional[tuple[date, float]] = None) -> Optional[FieldSeen]:
     """The view's values for one field (a GeoJSON outline in latitude and longitude), or None when the outline
     cannot be read or the view holds nothing for it. No satellite is read: the squares come from the kept view.
     to_grid: longitude and latitude to the plants grid's coordinates, when the caller has it (of_fields, for
-    hundreds of plots)."""
+    hundreds of plots). newest: the field's newest day and figure in its kept year (satellite_season), which stands unless
+    the view has a newer one: the view keeps only each square's newest look, so a day that saw all of a field can be left with
+    half of it there."""
     try:
         outline = make_valid(shape(geometry))
     except Exception:  # noqa: BLE001 - a broken outline has no satellite figure; the field is still shown
@@ -1111,21 +1329,37 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
     if outline.is_empty:
         return None
     whole_squares, squares, ndvi, day, older, newer = 0, 0, None, None, False, False
+    neighbours, too_small = None, False
     plants = seen.plants
     if plants is not None:
         to_grid = to_grid or Transformer.from_crs("EPSG:4326", plants.grid.crs, always_xy=True).transform
-        inside = _whole_squares(shapely_transform(to_grid, outline), plants.grid)
+        on_grid = shapely_transform(to_grid, outline)
+        inside = _whole_squares(on_grid, plants.grid)
         whole_squares = int(inside.sum())
+        too_small = on_grid.area < MIXED_FROM_M2
+        main = 0
         sharp = inside & (plants.seen > 0) & ~plants.hazy & np.isfinite(plants.ndvi)
         if sharp.any():
             days, counts = np.unique(plants.seen[sharp], return_counts=True)
             main = int(days[int(np.argmax(counts))])
             on_day = sharp & (plants.seen == main)
-            squares, day = int(on_day.sum()), date.fromordinal(main)
+            squares = int(on_day.sum())
+            if _enough_seen(squares, whole_squares):
+                ndvi = float(np.median(plants.ndvi[on_day]))
+        if ndvi is None and whole_squares < FIELD_SQUARES and not too_small:
+            mixed = _mixed(on_grid, plants)
+            too_small = mixed is not None and mixed[2] > MIXED_MOST_NEIGHBOURS
+            if mixed is not None and not too_small:
+                main, ndvi, neighbours = mixed
+        if newest is not None and (ndvi is None or newest[0].toordinal() >= main):
+            main, ndvi, too_small, neighbours = newest[0].toordinal(), newest[1], False, None
+            if whole_squares < FIELD_SQUARES:
+                shares = field_shares(on_grid, plants.grid)
+                neighbours = _other_land(shares[shares > 0])
+        if main:
+            day = date.fromordinal(main)
             older = main <= plants.main_day.toordinal() - OLDER_AFTER_DAYS
             newer = main >= plants.main_day.toordinal() + OLDER_AFTER_DAYS
-            if squares >= FIELD_SQUARES:
-                ndvi = float(np.median(plants.ndvi[on_day]))
     soil, period = None, None
     if seen.soil is not None:
         middle = outline.representative_point()
@@ -1137,7 +1371,7 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
     if plants is None and soil is None:
         return None
     return FieldSeen(whole=whole_squares, squares=squares, ndvi=ndvi, day=day, older=older, soil=soil, period=period,
-                     newer=newer)
+                     newer=newer, neighbours=neighbours, too_small=too_small, asked=plants is not None)
 
 
 class FieldWords(NamedTuple):
@@ -1145,33 +1379,53 @@ class FieldWords(NamedTuple):
 
     ndvi: Optional[str]  # how green it is, the day of it and its own figure: "green plants on 19 Nov (satellite NDVI 0.52)"
     soil: Optional[str]  # the moisture of the 100 m square under its middle: "74% for 1-10 Dec"
+    # the first of them in the two parts a card has room for, "NDVI 0.52, green plants" over "19 Nov"; without a figure
+    # `note` says why there is none
+    value: Optional[str] = None
+    note: Optional[str] = None
+    mixed: bool = False  # the figure holds some of the neighbours' land too, and says so
+    figure: Optional[str] = None  # the NDVI alone, "0.52", and the soil's, "74%": what a map writes on the field
+    soil_figure: Optional[str] = None
+    # what each map of the land writes on it, by the map's kind (land_maps.words_of_fields)
+    on_map: Mapping[str, str] = MappingProxyType({})
 
 
 # Said wherever a field's soil moisture is: the square is far larger than most fields.
 SOIL_AROUND = f"The {SOIL_SQUARE_M} m around it, seen by satellite (FAO estimate)"
+MIXED_SAID = "mixed with its neighbours"
+TOO_SMALL = f"Too small or narrow for the satellite, which sees squares of {SQUARE_M} m"
+NOT_ALL_SEEN = "The satellite had no clear look at the whole field on one day"
 
 
 def field_words(field: FieldSeen, today: date) -> FieldWords:
-    """A field's figures as every surface says them. A field that holds too few whole squares has no figure of its own;
-    the satellite question says how many it takes."""
-    ndvi = None
+    """A field's figures as every surface says them. A figure that holds some of the neighbours' land says so wherever it
+    is said, and a field without one says why: nothing at all left a reader guessing (Roger, 2026-12-23)."""
+    ndvi, value, note, mixed = None, None, None, field.neighbours is not None
     cls = ndvi_classes.ndvi_class(field.ndvi)
     if field.ndvi is not None and cls is not None and field.day is not None:
-        ndvi = (f"{ndvi_classes.ground_label(cls).lower()} on {_day_words(field.day, today)} (satellite NDVI {field.ndvi:.2f})"
-                + (", seen earlier than most of the photo" if field.older else ", seen later than most of the photo" if field.newer else ""))
+        plants, day = ndvi_classes.ground_label(cls).lower(), day_words(field.day, today)
+        apart = ", seen earlier than most of the photo" if field.older else ", seen later than most of the photo" if field.newer else ""
+        neighbours = f", {MIXED_SAID}" if mixed else ""
+        ndvi = f"{plants} on {day} (satellite NDVI {field.ndvi:.2f}{neighbours}){apart}"
+        value, note = f"NDVI {field.ndvi:.2f}, {plants}", f"{day}{neighbours}{apart}"
+    elif field.asked:
+        note = TOO_SMALL if field.too_small else NOT_ALL_SEEN
     soil = (f"{field.soil:.0f}% for {period_words(field.period, today)}"
             if field.soil is not None and field.period is not None else None)
-    return FieldWords(ndvi, soil)
+    return FieldWords(ndvi, soil, value, note, mixed, f"{field.ndvi:.2f}" if value and field.ndvi is not None else None,
+                      f"{field.soil:.0f}%" if soil and field.soil is not None else None)
 
 
-_fields_said: dict[tuple[float, ...], tuple[float, dict[str, Optional[FieldWords]]]] = {}
+_fields_said: dict[tuple[float, ...], tuple[float, dict[tuple[str, Optional[tuple[date, float]]], Optional[FieldWords]]]] = {}
 
 
-def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dict[str, FieldWords]:
+def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]],
+              newest: Mapping[str, tuple[date, float]] = MappingProxyType({})) -> dict[str, FieldWords]:
     """key -> what is said of each field outline of the photo at bbox, from the view already kept.
     {} when no fresh view is kept: nothing is read from a satellite here, and nothing waits. What was said of an
     outline is remembered for as long as the same view is held (445 plots took 0.56 s in the local container,
-    2026-11-23, and a photo's cards ask on every open); keys must name the outline (field_health.key_of)."""
+    2026-11-23, and a photo's cards ask on every open); keys must name the outline (field_health.key_of). newest: each
+    field's newest figure in its kept year; every surface gives it through land_maps.words_of_fields."""
     key = _key(bbox)
     seen, stamp = _ready(key)
     if seen is None:
@@ -1188,14 +1442,15 @@ def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dic
                if seen.plants is not None else None)
     out: dict[str, FieldWords] = {}
     for name, geometry in outlines.items():
-        if name not in said:
+        asked = (name, newest.get(name))
+        if asked not in said:
             try:
-                field = field_seen(seen, geometry, to_grid)
-                said[name] = field_words(field, seen.today) if field is not None else None
+                field = field_seen(seen, geometry, to_grid, newest.get(name))
+                said[asked] = field_words(field, seen.today) if field is not None else None
             except Exception:  # noqa: BLE001 - one outline that cannot be worked out loses its own words, not every field's
                 logger.warning("satellite view: a field's figure could not be worked out", exc_info=True)
-                said[name] = None
-        words_of = said[name]
+                said[asked] = None
+        words_of = said[asked]
         if words_of is not None:
             out[name] = words_of
     return out
@@ -1219,15 +1474,18 @@ def _list(parts: Sequence[str]) -> str:
 
 
 def middle_ndvi(plants: Plants) -> float:
-    """The NDVI of a typical square of the photo: the median of every square with a clear look. The sentences and the map's
+    """The NDVI of a typical place of the photo: the median of the land with a clear look. The sentences and the map's
     key say this one number. It was said as "the middle square", which a reader looks for in the middle of the photo."""
-    return float(np.median(plants.ndvi[plants.seen > 0]))
+    return middle_of(np.where(plants.seen > 0, plants.ndvi, np.nan), plants.land)
 
 
 def soil_spread(soil: Soil) -> tuple[float, float, float]:
-    """(middle, lowest, highest) soil moisture across the photo's squares, in percent."""
-    values = soil.percent[np.isfinite(soil.percent)]
-    return float(np.median(values)), float(values.min()), float(values.max())
+    """(middle, lowest, highest) soil moisture across the photo's land, in percent."""
+    known = np.isfinite(soil.percent)
+    if soil.land is not None:  # a square the photo only touches says nothing of it
+        known &= soil.land >= min(SOIL_TOUCHES, float(soil.land[known].max()))
+    values = soil.percent[known]
+    return middle_of(soil.percent, soil.land), float(values.min()), float(values.max())
 
 
 def soil_spread_said(low: float, high: float) -> str:
@@ -1243,6 +1501,7 @@ def soil_year_place(soil: Soil) -> Optional[str]:
     return "low" if place < 1 / 3 else ("high" if place > 2 / 3 else "middle")
 
 
+SOIL_TOUCHES = 0.1  # of a 100 m square that must be the photo's land for its reading to be in the photo's range
 YEAR_PLACE_WORDS = {"low": "close to its driest of the past year",
                     "middle": "about halfway between its driest and its wettest of the past year",
                     "high": "close to its wettest of the past year"}
@@ -1276,10 +1535,8 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     weeks older or newer than the main one, haze.
     "short" is every share of the land and "number" as one line, in the same numbers."""
     known = plants.seen > 0
-    total = int(known.sum())
-    days, counts = np.unique(plants.seen[known], return_counts=True)
-    by_day = sorted(((date.fromordinal(int(d)), int(n) / plants.seen.size) for d, n in zip(days, counts)),
-                    key=lambda pair: pair[1], reverse=True)
+    shares_by_day = ((date.fromordinal(int(day)), plants.share(plants.seen == day)) for day in np.unique(plants.seen[known]))
+    by_day = sorted((pair for pair in shares_by_day if pair[1] > 0), key=lambda pair: pair[1], reverse=True)
     parts: dict[str, str] = {}
     land = THIS_LAND if plants.covered >= 0.999 else LAND_SEEN
     if land == THIS_LAND:
@@ -1288,33 +1545,33 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
         parts["covered"] = (f"The satellite (Sentinel-2) saw {_percent(plants.covered)} of this photo clearly, and did not see "
                             f"the rest in the last {LOOKBACKS[-1]} days.")
     if len(by_day) == 1:
-        shown = [_day_words(by_day[0][0], today)]
+        shown = [day_words(by_day[0][0], today)]
         parts["seen"] = f"Seen on {shown[0]}."
     else:
-        shown = [f"{_percent(share)} on {_day_words(day, today)}" for day, share in by_day[:4]]
+        shown = [f"{_percent(share)} on {day_words(day, today)}" for day, share in by_day[:4]]
         parts["seen"] = f"Seen: {_list(shown)}" + ("; the rest earlier." if len(by_day) > 4 else ".")
     main = plants.main_day
-    old = float(((plants.seen > 0) & (plants.seen <= main.toordinal() - OLDER_AFTER_DAYS)).mean())
+    old = plants.share(known & (plants.seen <= main.toordinal() - OLDER_AFTER_DAYS))
     if old >= 0.05:
         parts["older"] = _sentence(f"{_percent(old)} of the photo was last seen earlier and is drawn in grey: clouds hid it on "
-                                   f"{_day_words(main, today)}. Do not compare it with the rest.")
+                                   f"{day_words(main, today)}. Do not compare it with the rest.")
     # The main look can itself be the older one: at 5 of 11 other farming places (2026-11-23) a newer look, two weeks
     # or more after the main one, covered 6% to 40% of the box. It is drawn in grey like an older one, and the
     # words say why.
     later = plants.seen >= main.toordinal() + OLDER_AFTER_DAYS
-    if float(later.mean()) >= 0.05:
+    if plants.share(later) >= 0.05:
         newest = date.fromordinal(int(plants.seen[later].max()))
-        parts["newer"] = _sentence(f"{_percent(float(later.mean()))} of the photo was seen later (up to {_day_words(newest, today)}) "
+        parts["newer"] = _sentence(f"{_percent(plants.share(later))} of the photo was seen later (up to {day_words(newest, today)}) "
                                    f"and is drawn in grey: the newest pass saw only this part. Do not compare it with the rest, seen "
-                                   f"{_day_words(main, today)}.")
-    haze_share = float(plants.hazy.mean())
+                                   f"{day_words(main, today)}.")
+    haze_share = plants.share(plants.hazy)
     if haze_share >= 0.01:
         parts["haze"] = _sentence(f"{_percent(haze_share)} of the photo was seen only through haze and may look less green than it is.")
-    values = plants.ndvi[known]
     classes = []
     for i, cls in enumerate(ndvi_classes.NDVI_CLASSES):
         upper = ndvi_classes.NDVI_CLASSES[i + 1].min_ndvi if i + 1 < len(ndvi_classes.NDVI_CLASSES) else np.inf
-        share = float(((values >= cls.min_ndvi) & (values < upper)).sum() / total)
+        with np.errstate(invalid="ignore"):
+            share = plants.share(known & (plants.ndvi >= cls.min_ndvi) & (plants.ndvi < upper)) / plants.covered
         classes.append({"key": cls.key, "label": ndvi_classes.ground_label(cls), "share": share})
     share_of = {c["key"]: c["share"] for c in classes}
     green = share_of["moderate"] + share_of["dense"]
@@ -1325,7 +1582,7 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     if plants.change is not None:
         moved = plants.change.median
         direction = "steady" if abs(moved) < STEADY else ("rose" if moved > 0 else "fell")
-        now, before = _day_words(plants.change.now, today), _day_words(plants.change.before, today)
+        now, before = day_words(plants.change.now, today), day_words(plants.change.before, today)
         than = {"steady": "about as green as", "rose": "greener than", "fell": "less green than"}[direction]
         parts["change"] = f"The land seen on {now} is {than} on {before}."
         how = {"steady": f"stayed about the same ({moved:+.2f})", "rose": f"rose by {moved:.2f}",
@@ -1367,8 +1624,8 @@ def soil_facts(soil: Soil, today: date) -> dict[str, Any]:
     care = ("Soil moisture is a first estimate: read it as how wet the season is, not as an exact figure."
             if soil.first_estimate else "Read soil moisture as how wet the season is, not as an exact figure.")
     return {"sentences": list(parts.values()), "parts": parts, "short": short + ".", "care": care, "position": position,
-            "median": round(median, 1),
-            "low": round(low, 1), "high": round(high, 1)}
+            # whole percents, as the sentences and the map say them: kept to a tenth, 86.53 was 87% on the map and 86% on a card
+            "median": round(median), "low": round(low), "high": round(high)}
 
 
 _TOGETHER = {

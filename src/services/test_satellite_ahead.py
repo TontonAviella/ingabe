@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date
 from typing import Any
@@ -75,3 +76,40 @@ def test_a_night_that_left_no_photo_fresh_says_so_even_when_nothing_raised():
     # a new pass that could not be read leaves the older view fresh: that photo is served
     kept = ahead.make_ahead(photos, TODAY, refresh=lambda box, today: sv.KEPT_OLDER, clock=lambda: 0.0)
     assert kept["fresh"] == 2
+
+
+def test_the_layers_already_on_a_map_are_drawn_again_from_the_fresh_view_and_one_failure_does_not_stop_the_rest(monkeypatch):
+    """A map said 29 November beside field cards that said 22 December (2026-12-23): the night kept the views fresh and
+    drew nothing."""
+    asked = []
+
+    async def put(keys, land, **where):
+        asked.append((keys, land, where))
+        if where["map_id"] == "M2":
+            raise RuntimeError("tippecanoe failed")
+        return [ahead.satellite_layers.OnMap("Lnew", "Plants", "satellite_plants", False, None),
+                ahead.satellite_layers.OnMap("Lold", "Soil", "satellite_soil_moisture", True, None)]
+
+    async def s3():
+        return "s3"
+
+    async def stored(_s3, _bucket, metadata):
+        return metadata["cog_key"], f"link to {metadata['cog_key']}"
+
+    monkeypatch.setattr(ahead, "get_async_s3_client", s3)
+    monkeypatch.setattr(ahead, "get_bucket_name", lambda: "bucket")
+    monkeypatch.setattr(ahead.photo_context, "stored_photo", stored)
+    monkeypatch.setattr(ahead.land_maps, "ready", lambda bounds, today, key: f"what is kept of {key} on {today}")
+    monkeypatch.setattr(ahead.land_maps, "put", put)
+    rows = [(f"M{n}", f"P{n}", f"U{n}", f"Lphoto{n}", name, BOX, {"cog_key": f"{name}.tif"})
+            for n, name in ((1, "North"), (2, "South"), (3, "East"))]
+    assert asyncio.run(ahead.draw_again(rows, TODAY)) == {"maps": 3, "drawn": 2, "failed": ["M2"]}
+    # every map of the land that is there, and only what is there; drawn in the photo's own shape
+    assert asked[0] == (["plants", "growth", "leaf_water", "soil_moisture", "slope"], f"what is kept of North.tif on {TODAY}", {
+        "photo_layer_id": "Lphoto1", "photo_name": "North", "photo_key": "North.tif", "photo_url": "link to North.tif", "user_uuid": "U1",
+        "map_id": "M1", "project_id": "P1", "only_there": True})
+    assert [where["map_id"] for *_, where in asked] == ["M1", "M2", "M3"]
+    assert set(ahead.DRAWN_KINDS) == {one.kind for one in ahead.land_maps.MAPS}
+    sql = " ".join(ahead.DRAWN_SQL.split())
+    assert "photo.layer_id = ANY(m.layers)" in sql and "m.id = p.maps[array_upper(p.maps, 1)]" in sql
+    assert "m.soft_deleted_at IS NULL" in sql and "p.soft_deleted_at IS NULL" in sql

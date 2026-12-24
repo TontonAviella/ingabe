@@ -1,8 +1,10 @@
 import { apiFetch } from '@mundi/ee';
 import type { Map as MLMap } from 'maplibre-gl';
+import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FieldTaps, type FieldWork } from '@/components/FieldTaps';
+import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
 import { timing } from '@/components/MyCrop';
 import type { FieldPreparing, FieldTapState, KeptOutline, Tap } from '@/hooks/useFieldTaps';
 import { MayEdit } from '@/lib/mayEdit';
@@ -208,8 +210,10 @@ function fakeMap() {
     once: vi.fn(),
     isStyleLoaded: () => true,
     getSource: (id: string) => (sources.has(id) ? source(id) : undefined),
-    addSource: (id: string) => void sources.set(id, { type: 'FeatureCollection', features: [] }),
+    addSource: (id: string, { data }: { data: GeoJSON.FeatureCollection }) => void sources.set(id, data),
     addLayer: vi.fn(),
+    getLayer: () => true,
+    moveLayer: vi.fn(),
     getCanvas: () => canvas,
   };
   return {
@@ -248,6 +252,11 @@ function fakeMap() {
       under = id;
       for (const fn of handlers.get('click') ?? []) fn({ lngLat: { lng: 30.5, lat: -1.5 }, point: { x: 0, y: 0 } });
     },
+    /** The land that stays bright while the rest of the map is dark: the pieces cut out of the dark, none when all is light. */
+    bright: () => {
+      const [dark] = sources.get('field-taps-fill-spotlight')?.features ?? [];
+      return dark ? (dark.geometry as GeoJSON.MultiPolygon).coordinates[0].slice(1) : [];
+    },
     drawn: () => sources.get('field-taps') ?? { type: 'FeatureCollection', features: [] },
     /** The line of a kept field while it is moved. */
     lineMoved: () => sources.get('move-line')?.features ?? [],
@@ -264,7 +273,7 @@ function fakeMap() {
   };
 }
 
-/** The picked field's card as it reads: its name, then under each label its value and its note; null when none is picked. */
+/** The picked field's card as it reads: its name, the line about it, then under each label its value and its note; null when none is picked. */
 function card(): Record<string, string> | null {
   const facts = document.querySelector('dl');
   if (!facts) return null;
@@ -272,7 +281,9 @@ function card(): Record<string, string> | null {
     label.textContent,
     [...(label.nextElementSibling?.children ?? [])].map((part) => part.textContent).join(' | '),
   ]);
-  return { name: facts.parentElement?.querySelector('h3')?.textContent ?? '', ...Object.fromEntries(said) };
+  const title = facts.parentElement?.querySelector('h3');
+  const about = [...(title?.parentElement?.querySelectorAll('p') ?? [])].map((line) => line.textContent).join(' | ');
+  return { name: title?.textContent ?? '', about, ...Object.fromEntries(said) };
 }
 
 const photo = { id: LAYER, type: 'raster' } as MapLayer;
@@ -291,6 +302,36 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
     expect(byButton('Outline a field')).toBeNull();
+  });
+
+  it('is not said to be impossible in the drawer while nobody knows yet', async () => {
+    let answer!: (response: Response) => void;
+    fetchMock.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const { map } = fakeMap();
+    function FarmMap() {
+      const drawer = useMapDrawer();
+      return (
+        <MapDrawerProvider drawer={drawer}>
+          <MapDrawer drawer={drawer} />
+          <ToolSlot tool="fields">
+            <FieldTaps map={map} layers={[photo]} hiddenLayerIDs={[]} />
+          </ToolSlot>
+        </MapDrawerProvider>
+      );
+    }
+    mount(
+      <MemoryRouter>
+        <FarmMap />
+      </MemoryRouter>,
+    );
+    await vi.waitFor(() => expect(byText('Looking for your fields…')).not.toBeNull());
+    answer(new Response(JSON.stringify({ prepared: false, kept: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    // an empty drawer says itself that fields cannot be outlined here
+    await vi.waitFor(() => expect(document.querySelector('[data-tool="fields"]')?.textContent).toBe(''));
   });
 
   it('says how far the server is while it prepares the photo, and what happens when that fails', async () => {
@@ -448,7 +489,7 @@ describe('outlining a field by tapping it', () => {
     expect(has((server.kept[0] as KeptOutline & { moved: number[][] }).moved, 30.5, -0.8)).toBe(true);
     click(await findButton(/^1 field outlined · show$/));
     click(await findButton(/^Field 1\s?0\.42 ha$/));
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 1', Size: '0.42 ha | Line drawn by hand' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 1', about: '0.42 ha | Line drawn by hand' }));
   });
 
   it('keeps a drag wherever it is let go, ignores a press with no drag, and ends a drag when the button is let go off the map', async () => {
@@ -563,7 +604,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(labels()).toEqual(['Field 3', 'Field 7']));
 
     m.clickOn('b');
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 7', Size: '200 m² | Line drawn by hand' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 7', about: '200 m² | Line drawn by hand' }));
     const box = document.querySelector('input[aria-label="Ask Sage about Field 7"]') as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set as (v: string) => void;
     setValue.call(box, 'what is planted here?');
@@ -665,7 +706,11 @@ describe('outlining a field by tapping it', () => {
 
     // Close takes the dots off the map and returns to the field
     click(byButton('Close') as HTMLButtonElement);
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', about: '0.18 ha' }));
+    // the rest of the map is dark, and on the open field nothing lies on its own photo: no colour, no name
+    const open = server.kept[0];
+    expect(m.bright()).toEqual((open.geometry as GeoJSON.Polygon).coordinates.slice(0, 1));
+    expect(m.drawn().features.map((f) => f.properties)).toEqual([{ id: open.id, colour: '#ffffff', width: 3, fill: 0 }]);
     expect(m.cropDrawn()).toHaveLength(0);
     expect(tapping.at(-1)).toBe(null);
   });
@@ -682,7 +727,7 @@ describe('outlining a field by tapping it', () => {
     click(byButton(/^1 field outlined · show$/) as HTMLButtonElement);
     await vi.waitFor(() => expect(byButton(/^Field 3green cover 60% · plants being counted…0\.18 ha$/)).not.toBeNull());
     m.clickOn('a');
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'being counted…' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', about: '0.18 ha', Plants: 'being counted…' }));
     expect(byButton('Count my crop')).toBeNull();
     expect(byButton('Check the count')).toBeNull();
     // the panel asks again by itself until the count is there
@@ -719,7 +764,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     m.clickOn('a');
     await vi.waitFor(() => expect(byButton('Check the count')).not.toBeNull());
-    expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', Plants: 'about 700' });
+    expect(card()).toEqual({ name: 'Field 3', about: '0.18 ha', Plants: 'about 700' });
     click(byButton('Check the count') as HTMLButtonElement);
     const asks = 'The app ringed 3 plants in this part of Field 3. Is every ring on a plant, and every plant in a ring?';
     await vi.waitFor(() => expect(byText(asks)).not.toBeNull());
@@ -825,7 +870,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
     m.clickOn('a');
     // whole per cent: the test put a typical field within about 3 points
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha', 'Green cover': '62%' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', about: '0.18 ha', 'Green cover': '62%' }));
     const box = document.querySelector('input[aria-label="Ask Sage about Field 3"]') as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set as (v: string) => void;
     setValue.call(box, 'is it weedy?');
@@ -837,13 +882,15 @@ describe('outlining a field by tapping it', () => {
     // a field it was not measured on shows no figure, and says why
     m.clickOn('b');
     const why = 'Not measured for fields over 0.7 ha: it was tested on smaller fields.';
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', Size: '0.90 ha', 'Green cover': why }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', about: '0.90 ha', 'Green cover': why }));
   });
 
   it("shows what the satellite says of a field, in the server's own words, and nothing until a view is kept", async () => {
     const server = fakeServer(true);
     const seen = {
-      satellite_said: 'green plants on 19 Nov (NDVI 0.59)',
+      crops_said: 'beans and Irish potato',
+      satellite_said: 'NDVI 0.59, green plants',
+      satellite_note: '19 Nov, mixed with its neighbours',
       soil_said: '67% for 1-10 Nov',
       soil_note: 'The 100 m around it, seen by satellite (FAO estimate)',
     };
@@ -866,7 +913,14 @@ describe('outlining a field by tapping it', () => {
         area_ha: 0.2,
         corrections: 0,
         kept_at: 'then',
-        facts: { area_said: '0.20 ha', plants_said: null, checked_said: null, satellite_said: null, soil_said: null, soil_note: null },
+        facts: {
+          area_said: '0.20 ha',
+          plants_said: null,
+          checked_said: null,
+          satellite_said: null,
+          satellite_note: 'Too small',
+          soil_said: null,
+        },
       },
     );
     const m = fakeMap();
@@ -876,13 +930,13 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() =>
       expect(card()).toEqual({
         name: 'Field 5',
-        Size: '1.6 ha',
-        Satellite: 'green plants on 19 Nov (NDVI 0.59)',
+        about: 'Beans and Irish potato, 1.6 ha',
+        Satellite: 'NDVI 0.59, green plants | 19 Nov, mixed with its neighbours',
         'Soil moisture': '67% for 1-10 Nov | The 100 m around it, seen by satellite (FAO estimate)',
       }),
     );
     m.clickOn('b');
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 6', Size: '0.20 ha' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 6', about: '0.20 ha', Satellite: 'Too small' })); // why it has no figure
   });
 
   it('asks again while the server is still measuring green cover, and stops once it is done', async () => {
@@ -912,7 +966,7 @@ describe('outlining a field by tapping it', () => {
       mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
       await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
       m.clickOn('a');
-      await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha' })); // no figure yet
+      await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', about: '0.18 ha' })); // no figure yet
       await vi.advanceTimersByTimeAsync(3_100);
       await vi.waitFor(() => expect(card()?.['Green cover']).toBe('62%'));
       await vi.advanceTimersByTimeAsync(10_000);
@@ -929,7 +983,7 @@ describe('outlining a field by tapping it', () => {
     mount(<FieldTaps map={m.map} layers={[photo]} hiddenLayerIDs={[]} />);
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     m.clickOn('a');
-    await vi.waitFor(() => expect(card()?.Size).toBe('40 m²')); // not "0.00 ha"
+    await vi.waitFor(() => expect(card()?.about).toBe('40 m²')); // not "0.00 ha"
 
     click(byButton('Outline a field') as HTMLButtonElement);
     await vi.waitFor(() => expect(m.listening()).toBe(true));
@@ -1041,7 +1095,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(byButton(/^1 field outlined · show$/)).not.toBeNull());
     expect(byButton('Outline a field')).toBeNull();
     m.clickOn('a');
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', Size: '0.18 ha' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 4', about: '0.18 ha' }));
     for (const change of ['What grows here?', 'Move its line', 'Name it', 'Remove', 'Ask']) expect(byButton(change)).toBeNull();
     expect(document.querySelector('input')).toBeNull();
   });
@@ -1061,7 +1115,7 @@ describe('outlining a field by tapping it', () => {
       m.draw([right, -1.5], [east, -1.5]);
       await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
       click(byButton('Keep this line') as HTMLButtonElement);
-      await vi.waitFor(() => expect(card()?.Size).toBe('0.42 ha | Line drawn by hand'));
+      await vi.waitFor(() => expect(card()?.about).toBe('0.42 ha | Line drawn by hand'));
     };
     await vi.waitFor(() => expect(byButton(/^2 fields outlined · show$/)).not.toBeNull());
     await move(31.05);
@@ -1188,7 +1242,7 @@ describe('outlining a field by tapping it', () => {
     await vi.waitFor(() => expect(server.measured).toHaveLength(1));
     expect(server.measured[0].was).toEqual(square(1)); // the server weighs the new line against the old one, not against a tap
     click(byButton('Cancel') as HTMLButtonElement);
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.18 ha' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', about: '0.18 ha' }));
     expect(m.lineMoved()).toEqual([]);
     expect(outlines()).toHaveLength(1);
 
@@ -1213,7 +1267,7 @@ describe('outlining a field by tapping it', () => {
     m.draw([31, -1.5], [31.2, -1.5]);
     await vi.waitFor(() => expect((byButton('Keep this line') as HTMLButtonElement).disabled).toBe(false));
     click(byButton('Keep this line') as HTMLButtonElement);
-    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', Size: '0.42 ha | Line drawn by hand' }));
+    await vi.waitFor(() => expect(card()).toEqual({ name: 'Field 3', about: '0.42 ha | Line drawn by hand' }));
     const line = (outlines()[0].geometry as GeoJSON.Polygon).coordinates[0];
     expect(Math.max(...line.map((c) => c[0]))).toBeCloseTo(31.2, 6);
     expect(m.lineMoved()).toEqual([]);

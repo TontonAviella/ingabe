@@ -24,11 +24,14 @@ import {
   useNameField,
   useRemoveOutline,
 } from '@/hooks/useFieldTaps';
+import { useFieldYear } from '@/hooks/useFieldYear';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
-import { outlineFill, PICKED_COLOUR, useOutlines } from '@/hooks/useOutlines';
+import { LAND_COLOUR, OWN_FIELDS, outlineFill, PICKED_COLOUR, useOutlines } from '@/hooks/useOutlines';
+import { useSpotlight } from '@/hooks/useSpotlight';
 import type { HandLine } from '@/lib/handLine';
 import { hectares as ha } from '@/lib/hectares';
 import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/landButtons';
+import { landOnPhoto } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { showOutline } from '@/lib/showOutline';
@@ -37,7 +40,7 @@ import type { MapLayer } from '@/lib/types';
 import { CountCheck } from './CountCheck';
 import { FieldFlights } from './FieldFlights';
 import { FieldRecords } from './FieldRecords';
-import { LandCard, landFacts } from './LandCard';
+import { LandCard, landAbout, landFacts } from './LandCard';
 import { useInDrawer } from './MapDrawer';
 import { MoveLine } from './MoveLine';
 import { MyCrop } from './MyCrop';
@@ -47,9 +50,8 @@ import { LandRow } from './PlotList';
 // ("this part too" / "not this part"), goes back a step if a correction made it worse, and keeps it. Every outline,
 // area and limit comes from the server; this component draws them and sends taps.
 
-export const SOURCE = 'field-taps';
+export const SOURCE = OWN_FIELDS;
 const CHOICE_COLOURS = [PICKED_COLOUR, '#38bdf8', '#f472b6'];
-const KEPT_COLOUR = '#ffffff';
 const CHOICE_NAMES = ['A', 'B', 'C'];
 const FOLDED_KEY = 'ingabe.fieldTapsFolded';
 
@@ -112,16 +114,19 @@ const point = (at: [number, number], properties: Record<string, string>): GeoJSO
   properties,
 });
 
-/** The reader's kept fields, each with its name; the picked one stands out. */
-function keptOnLand(kept: KeptOutline[], selected: string | null): GeoJSON.Feature[] {
+/** The reader's kept fields, each with its name and, under it, its own figure on the map of the land that shows (`kind`); the open one is its line alone: its name is on its card, and nothing lies on
+ * its photo. */
+function keptOnLand(kept: KeptOutline[], selected: string | null, kind: string | null): GeoJSON.Feature[] {
   return kept.flatMap((k) => [
     {
       type: 'Feature' as const,
       geometry: k.geometry,
-      properties: { id: k.id, colour: k.id === selected ? PICKED_COLOUR : KEPT_COLOUR, width: k.id === selected ? 4 : 2 },
+      properties: { id: k.id, colour: LAND_COLOUR, ...(k.id === selected ? { width: 3, fill: 0 } : { width: 2 }) },
     },
     // "Field 1", never a bare number: Ingabe's own plots carry those, and Plot 1 is another piece of land
-    point(k.centre, { kind: 'label', label: k.name ?? `Field ${k.number}` }),
+    ...(k.id === selected
+      ? []
+      : [point(k.centre, { kind: 'label', label: k.name ?? `Field ${k.number}`, said: (kind && k.facts?.on_map?.[kind]) || '' })]),
   ]);
 }
 
@@ -271,14 +276,18 @@ export function FieldTaps({
   );
   const line = useLineMove({ map, on: mode === 'move', keep: firstTap, measure, say: setProblem });
   const { ring, area: ringArea, drop: dropLine } = line;
+  const landKind = landOnPhoto(layers, hiddenLayerIDs, photo?.id);
   const onLand: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
     features: [
-      ...keptOnLand(doing === 'line' ? kept.filter((k) => k.id !== selected?.id) : kept, selected?.id ?? null),
+      ...keptOnLand(doing === 'line' ? kept.filter((k) => k.id !== selected?.id) : kept, selected?.id ?? null, landKind),
       ...(step ? outlining(step, pick, ring, mode === 'move' ? line.shape : null) : []),
     ],
   };
   useOutlines(map, SOURCE, prepared && !(answerOnPhoto && mode === 'off' && !selected) ? onLand : null);
+  // a line that is being moved needs the land on both sides of it
+  const through = useFieldYear(photo?.id, selected?.geometry);
+  useSpotlight(map, selected && doing !== 'line' ? selected.geometry : null, outlineFill(SOURCE));
 
   const startAgain = useCallback(
     (next: Mode) => {
@@ -397,6 +406,8 @@ export function FieldTaps({
 
   if (plotPicked && inDrawer && !inUse) return null;
   if (layerId && state.data?.preparing) return <Preparing {...state.data.preparing} />;
+  // without it the drawer says that fields cannot be outlined here, while nobody knows yet
+  if (inDrawer && layerId && state.isPending) return <p className="m-0 px-1 text-[13px] text-fg-muted">Looking for your fields…</p>;
   if (!layerId || !prepared) return null;
 
   /** Leave the field being outlined without keeping it. */
@@ -495,13 +506,15 @@ export function FieldTaps({
           key={selected.id}
           name={selected.facts?.name ?? fieldName(selected)}
           called={`Field ${selected.number}`}
+          about={landAbout(selected.facts, sizeOf(selected))}
+          aboutNote={selected.by_hand ? 'Line drawn by hand' : null}
           known={landFacts(selected.facts, {
-            size: sizeOf(selected),
-            sizeNote: selected.by_hand ? 'Line drawn by hand' : null,
             countedByItself: state.data?.counts_by_itself,
             counting: state.data?.plants_counting,
             cover: selected.green_cover,
+            through,
           })}
+          through={through}
           crops={{
             options: state.data?.crop_options ?? [],
             most: state.data?.max_crops ?? 1,

@@ -1,8 +1,10 @@
 import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { FieldYear } from '@/components/FieldYear';
 import { Trouble } from '@/components/Trouble';
 import { useCardFocus } from '@/hooks/useCardFocus';
 import type { LandFacts } from '@/hooks/useFieldTaps';
+import type { FieldThrough } from '@/hooks/useFieldYear';
 import { PLAIN, STRONG } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
 import { type CropOption, CropPicker } from './CropPicker';
@@ -18,27 +20,30 @@ export interface LandFact {
   note?: string | null;
 }
 
-/** What is known of a piece of land, each thing on a line of its own; what is not known has none. */
+/** What it is, in one line under its name: "Beans, 520 m²". */
+export function landAbout(facts: LandFacts | undefined, size: string): string {
+  const crops = facts?.crops_said;
+  return crops ? `${crops[0].toUpperCase()}${crops.slice(1)}, ${size}` : size;
+}
+
+/** What is known of a piece of land, each thing on a line of its own; what is not known has none, or says why. */
 export function landFacts(
   facts: LandFacts | undefined,
   more: {
-    size: string;
-    sizeNote?: string | null;
     /** The photo is sharp enough that its plants are counted without anyone asking; `counting` while that goes on. */
     countedByItself?: boolean;
     counting?: boolean;
     cover?: { share: number | null; why_not: string | null };
+    through?: FieldThrough;
   },
 ): LandFact[] {
   return [
-    { label: 'Size', value: more.size, note: more.sizeNote },
     {
       label: 'Plants',
       // "about 700 plants" and "plants too small to count yet" stand beside the word Plants here
       value: facts?.plants_said?.replace(/^plants | plants$/, '') ?? (more.counting ? 'being counted…' : null),
-      note: more.countedByItself && facts?.plants_said && !facts.no_number ? 'Counted from the photo' : null,
+      note: facts?.plants_note ?? (more.countedByItself && facts?.plants_said && !facts.no_number ? 'Counted from the photo' : null),
     },
-    { label: 'Crop', value: facts?.crops_said },
     {
       label: 'Green cover',
       value: typeof more.cover?.share === 'number' ? `${Math.round(more.cover.share * 100)}%` : null,
@@ -46,15 +51,20 @@ export function landFacts(
     },
     { label: 'Health', value: facts?.health_said, note: facts?.health_note },
     { label: 'Warmth', value: facts?.temperature_said, note: facts?.temperature_note },
-    { label: 'Satellite', value: facts?.satellite_said },
+    { label: 'Satellite', value: facts?.satellite_said, note: facts?.satellite_note },
+    { label: 'Growth', value: more.through?.growth_said, note: more.through?.growth_note },
     { label: 'Soil moisture', value: facts?.soil_said, note: facts?.soil_note },
+    { label: 'Slope', value: more.through?.slope_said, note: more.through?.slope_note },
   ].filter((fact) => fact.value || fact.note);
 }
 
 export function LandCard({
   name,
   called,
+  about,
+  aboutNote,
   known,
+  through,
   crops,
   ownName,
   nameNote,
@@ -71,7 +81,12 @@ export function LandCard({
   name: string;
   /** What it is without that name: "Field 7", "Plot 12". */
   called: string;
+  /** What grows there and how large it is, under the name, and a note on that. */
+  about: string;
+  aboutNote?: string | null;
   known: LandFact[];
+  /** Its year from the satellite, once that is kept. */
+  through?: FieldThrough;
   /** What can be said to grow there; null where nothing can. */
   crops: { options: CropOption[]; most: number; named: string[] } | null;
   ownName: string | null;
@@ -131,10 +146,14 @@ export function LandCard({
           <ChevronLeft className="size-5" aria-hidden="true" /> All fields
         </button>
       )}
-      <h3 ref={heading} tabIndex={-1} className="m-0 text-[17px] leading-snug font-semibold">
-        {name}
-      </h3>
-      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[14px] leading-snug">
+      <div>
+        <h3 ref={heading} tabIndex={-1} className="m-0 text-[20px] leading-snug font-semibold">
+          {name}
+        </h3>
+        <p className="m-0 text-[14px] leading-snug text-fg-soft">{about}</p>
+        {aboutNote && <p className="m-0 text-[12px] leading-snug text-fg-muted">{aboutNote}</p>}
+      </div>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 text-[14px] leading-snug empty:hidden">
         {known.map(({ label, value, note }) => (
           <div key={label} className="contents">
             <dt className="text-fg-muted">{label}</dt>
@@ -145,6 +164,7 @@ export function LandCard({
           </div>
         ))}
       </dl>
+      {through?.year && <FieldYear year={through.year} />}
       {step === null && (
         <div className="flex flex-wrap gap-2">
           {onCrops && !!crops?.options.length && (

@@ -129,5 +129,14 @@ export function featureReading(properties: Record<string, unknown>): FeatureRead
   if (typeof properties.moisture === 'number' && text('period')) {
     return { value: `${Math.round(properties.moisture)}%`, label: 'Soil moisture', when: text('period'), said: ['moisture', 'period'] };
   }
+  // a map of the land (src/services/land_maps.py): the figure, what it is, and the days it is for
+  const said = text('land_said');
+  if (said && typeof properties.land_value === 'number')
+    return {
+      value: said,
+      label: text('land_label') ?? '',
+      when: text('land_when'),
+      said: ['land_value', 'land_said', 'land_label', 'land_when'],
+    };
   return null;
 }

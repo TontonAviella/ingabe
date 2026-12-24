@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional, Sequence
 
 from shapely.geometry import shape
@@ -181,10 +181,15 @@ class FieldFacts:
     # the field's same outline on the project's other flights of this place, oldest first, this photo's line among
     # them (field_flights); () when this photo is the only one of the place
     flights: tuple[dict[str, Any], ...] = ()
-    # from the satellite view kept for the photo (satellite_view.of_fields): the field's own NDVI where it holds enough
-    # whole 10 m squares ("green plants on 19 Nov (satellite NDVI 0.52)"), and the soil moisture of the 100 m square it sits in
+    # from the satellite view kept for the photo (satellite_view.of_fields): the field's NDVI, its own where it holds enough
+    # whole 10 m squares ("green plants on 19 Nov (satellite NDVI 0.52)") and else mixed with its neighbours, and the soil
+    # moisture of the 100 m square it sits in
     satellite_said: Optional[str] = None
+    satellite_value: Optional[str] = None  # the same in a card's two parts: "NDVI 0.52, green plants",
+    satellite_note: Optional[str] = None  # and its day, or why the field has no such figure
+    satellite_mixed: bool = False  # the figure holds some of the neighbours' land too
     soil_said: Optional[str] = None
+    on_map: dict[str, str] = field(default_factory=dict)  # its own figure on each map of the land, by the map's kind
 
     def shown(self) -> dict[str, Any]:
         return asdict(self)
@@ -193,16 +198,18 @@ class FieldFacts:
 def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
     """What a plot's or a field's card shows, in the words every surface uses. `crops`: the ids of the crops a person
     named in it."""
-    return {"name": facts.name, "more": known(facts), "area_said": facts.area_said, "plants_said": facts.plants_said,
+    per_m2 = facts.plants_per_m2 if facts.plants_said and not facts.no_number else None
+    return {"name": facts.name, "more": in_a_row(facts), "area_said": facts.area_said, "plants_said": facts.plants_said,
+            "plants_note": f"About {per_m2:.{0 if per_m2 >= 3 else 1}f} in each square metre" if per_m2 else None,
             "no_number": facts.no_number,
             "crops_said": facts.crops_said, "crops": list(crops), "checked_said": facts.checked_said,
             "health_said": facts.health_said,
             "health_note": field_health.health_note(facts.health_from) if facts.health_said else None,
             "temperature_said": facts.temperature_said,
             "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
-            "satellite_said": facts.satellite_said and facts.satellite_said.replace("(satellite NDVI", "(NDVI"),
+            "satellite_said": facts.satellite_value, "satellite_note": facts.satellite_note,
             "soil_said": facts.soil_said, "soil_note": satellite_view.SOIL_AROUND if facts.soil_said else None,
-            "flights": list(facts.flights), "records_said": list(facts.records_said)}
+            "on_map": facts.on_map, "flights": list(facts.flights), "records_said": list(facts.records_said)}
 
 
 def said(facts: FieldFacts) -> str:
@@ -212,8 +219,17 @@ def said(facts: FieldFacts) -> str:
 
 def known(facts: FieldFacts) -> str:
     """That line after the field's name and size."""
-    parts = [facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said, facts.temperature_said,
-             facts.satellite_said]
+    return _joined(facts, facts.satellite_said)
+
+
+def in_a_row(facts: FieldFacts) -> str:
+    """The same for a row of the list beside the map: "about 2,000 plants · NDVI 0.61, thick plants". The day of the figure and
+    whether neighbours are mixed into it are on the field's card, one tap away: on every row of a farm they hid the figures."""
+    return _joined(facts, facts.satellite_value)
+
+
+def _joined(facts: FieldFacts, satellite: Optional[str]) -> str:
+    parts = [facts.crops_said, facts.cover_said, facts.plants_said, facts.health_said, facts.temperature_said, satellite]
     return " · ".join(part for part in parts if part)
 
 
@@ -243,6 +259,8 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
            if flights and this_photo else None)
     return FieldFacts(
         satellite_said=satellite.ndvi if satellite else None, soil_said=satellite.soil if satellite else None,
+        satellite_value=satellite.value if satellite else None, satellite_note=satellite.note if satellite else None,
+        satellite_mixed=bool(satellite and satellite.mixed), on_map=dict(satellite.on_map) if satellite else {},
         flights=field_flights.with_this(own, flights or []),
         health_said=health.said if health else None, ndvi=health.ndvi if health else None,
         ndre=health.ndre if health else None, temperature_said=health.temperature_said if health else None,

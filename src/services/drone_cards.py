@@ -1190,12 +1190,12 @@ def _litres_a_day(water: place_readings.Water) -> str:
     return f"{water.mm_a_day:.1f} litres of water a day on each square metre"
 
 
-SATELLITE_ON_MAP = "Show it on the map"  # the first question for Sage on the satellite card: it puts the two layers on
+SATELLITE_ON_MAP = "Show it on the map"  # the first question for Sage on the satellite card: it puts plants on
 
 
 def _satellite(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     """What the satellite sees of the plants and the soil: the sentences are satellite_view's own, the ones Sage says when it
-    puts the two layers on the map; nothing is measured or worded again here. Words come first, then the figures; the
+    puts plants on the map; nothing is measured or worded again here. Words come first, then the figures; the
     index behind them (NDVI) is under "More about this answer"."""
     seen = here.satellite
     if seen is None:
@@ -1239,12 +1239,16 @@ def _satellite(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
                        + soil["parts"]["limits"].rstrip("."))
         if "first" in soil["parts"]:
             because.append(soil["parts"]["first"].rstrip("."))
-    with_figure = sum(1 for f in here.fields if f.satellite_said)
+    with_figure = sum(1 for f in here.fields if f.satellite_said and not f.satellite_mixed)
+    mixed = sum(1 for f in here.fields if f.satellite_mixed)
     if with_figure < len(here.fields):  # a plot is too small for one more often than not
         because.append((f"{with_figure or 'None'} of the {len(here.fields)} plots {'has' if with_figure < 2 else 'have'} a satellite "
                         f"figure of {'its' if with_figure < 2 else 'their'} own: " if len(here.fields) > 1 else
                         "The plot has no satellite figure of its own: ") +
                        f"it takes {satellite_view.FIELD_SQUARES} whole squares inside the plot")
+    if mixed:
+        because.append(("The plot's figure is" if len(here.fields) == 1 else f"The figure of {mixed} smaller plots is" if mixed > 1 else
+                        "The figure of 1 smaller plot is") + f" {satellite_view.MIXED_SAID}")
     because.append("Not checked on the ground")
     why = ("Greenness from the satellite rises as a crop fills in and falls when it thins, dries or is harvested. The "
            "soil's moisture shows whether that comes in a wet or a dry part of the year.")
@@ -1317,7 +1321,7 @@ def _plot_rows(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) 
     for p in sorted(plots.plots(), key=lambda p: -p["area_ha"]):
         known = facts.get(p["number"]) or field_facts.FieldFacts(p["number"], _plot_label(p), p["area_ha"], _ha(p["area_ha"]))
         counting = _running(here.count_job) and known.plants_said is None and p["area_ha"] <= plant_finder.MAX_PLOT_HA
-        more = [field_facts.known(known), "plants being counted…" if counting else ""]
+        more = [field_facts.in_a_row(known), "plants being counted…" if counting else ""]
         rows.append({
             "number": p["number"], "name": _plot_label(p), "share": round(p["area_ha"] / largest, 3) if largest else 0.0,
             "rate": None, "value": known.area_said, "more": " · ".join(part for part in more if part), "counting": counting,
@@ -2402,7 +2406,7 @@ def _asks(card_id: str, analysis: PhotoAnalysis, here: Here, items: list[dict[st
                    "which herbicide, if any, is safe for it?")],
         # worded so that Sage answers it from the satellite view with no model (sage_routing.build_project_fast_tool_call:
         # crop health on a farm's drone photo; naming NDVI would send it to the model instead, tested): the same
-        # sentences, and the two layers on the map
+        # sentences, and plants on the map (one map of the land shows at a time)
         "satellite": [(SATELLITE_ON_MAP, f"{ctx}: show crop health and soil moisture on this photo."), rain],
         "bare_ground": [("Was this land planted last season?", f"{ctx}: some land is bare now. Using satellite "
                          "greenness for the past seasons, was this land planted before, and when?")],

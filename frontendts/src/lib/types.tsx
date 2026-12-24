@@ -51,6 +51,9 @@ export interface MapLayerMetadata {
   };
   pointcloud_z_range?: [number, number];
   photo_inspection?: { photos?: number; on_ground?: number };
+  /** A map of a drone photo's land (lib/landMaps.ts): which one, and the photo's layer. */
+  analysis_kind?: string;
+  source_layer_id?: string;
 }
 
 export interface MapLayer {
@@ -131,6 +134,8 @@ export interface EphemeralUpdates {
   style_json: boolean;
   add_tile_layer?: TileLayerUpdate;
   add_geojson_layer?: GeoJsonLayerUpdate;
+  /** The map of this photo's land that Sage shows now, in place of the one before. */
+  show_land_map?: { photo: string; kind: string };
 }
 
 export interface EphemeralAction {

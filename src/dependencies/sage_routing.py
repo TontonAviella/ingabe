@@ -1476,21 +1476,30 @@ def build_project_fast_tool_call(text: str, project_industry: str | None) -> Fas
         return None
     crop_screening = fast.tool_name == RASTER_H3_CONTEXT_TOOL and fast.arguments.get("domain") == "agriculture"
     asks_greenness_or_soil_water = (
-        fast.tool_name in (RASTER_H3_CONTEXT_TOOL, RASTER_OBJECT_CANDIDATES_TOOL) and _PLANTS_OR_SOIL_WATER.search(text)
+        fast.tool_name in (RASTER_H3_CONTEXT_TOOL, RASTER_OBJECT_CANDIDATES_TOOL)
+        and (_PLANTS_OR_SOIL_WATER.search(text) or (_GREW.search(text) and _CROPS.search(text)))
     )
     if (crop_screening or asks_greenness_or_soil_water) and industry.available(SATELLITE_VIEW_TOOL, project_industry):
-        return FastToolCall(SATELLITE_VIEW_TOOL, {}, "fast:plants_and_soil_from_satellite")
+        asks = "soil_moisture" if _SOIL_WATER.search(text) else "growth" if _GREW.search(text) else None
+        shown = asks if asks and not _GREENNESS.search(text) else "plants"
+        return FastToolCall(SATELLITE_VIEW_TOOL, {"show": shown}, "fast:plants_and_soil_from_satellite")
     return fast
 
 
 # In a farm project these words about a drone photo ask for the satellite view even when the surface screening
 # would file the question under water or environment ("is the soil wet enough under this photo?") or the
 # object finder would take "show plant greenness" for a request to outline plants.
-_PLANTS_OR_SOIL_WATER = re.compile(
-    r"\b(ndvi|crop\s+health|plant\s+health|greenness|soil\s+moisture|moisture"
-    r"|soil\b[^.?!]*\b(wet|dry|moist)\w*|(wet|dry|moist)\w*\b[^.?!]*\bsoil)\b",
-    re.IGNORECASE,
-)
+_GREEN_WORDS = r"ndvi|crop\s+health|plant\s+health|greenness"
+_SOIL_WATER_WORDS = r"soil\s+moisture|moisture|soil\b[^.?!]*\b(wet|dry|moist)\w*|(wet|dry|moist)\w*\b[^.?!]*\bsoil"
+# Growth over time, not the crop's growing at all: "which crops grow badly here?" asks how the plants are, and "growth stage"
+# what the crop is doing.
+_GREW = re.compile(
+    r"\b(grew|grown)\b|\bgrowth\b(?!\s+stage)|\bgrow(?:ing)?\s+(?:the\s+)?(?:most|more|best|least|less|fast\w*|slow\w*)\b"
+    r"|\bdid\b[^.?!]*\bgrow\b|\bgrow(?:ing)?\b[^.?!]*\bsince\b", re.IGNORECASE)
+_CROPS = re.compile(r"\b(crops?|plants?|fields?|plots?)\b", re.IGNORECASE)
+_GREENNESS = re.compile(rf"\b({_GREEN_WORDS})\b", re.IGNORECASE)
+_SOIL_WATER = re.compile(rf"\b({_SOIL_WATER_WORDS})\b", re.IGNORECASE)
+_PLANTS_OR_SOIL_WATER = re.compile(rf"\b({_GREEN_WORDS}|{_SOIL_WATER_WORDS})\b", re.IGNORECASE)
 
 
 def _raster_object_max_area_m2(targets: list[str]) -> float:

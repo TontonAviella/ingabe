@@ -2005,8 +2005,8 @@ async def _maybe_run_fast_satellite_view_turn(
     conversation: Conversation,
     openai_messages: list[dict],
 ) -> bool:
-    """A question about the crops on a farm project's drone photo: the satellite view (plants and soil moisture)
-    is put on the map and told in the tool's own sentences, with no model call."""
+    """A question about the crops on a farm project's drone photo: the map it asks for (plants or soil moisture) is shown on
+    the photo and told in the tool's own sentences, with no model call."""
     user_text = extract_last_user_text(openai_messages)
     fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != SATELLITE_VIEW_TOOL:
@@ -2027,13 +2027,15 @@ async def _maybe_run_fast_satellite_view_turn(
     from src.tools.pyd import IngabeToolCallMetaArgs
     from src.tools.satellite_view import (
         ShowPlantsAndSoilFromSatelliteArgs,
+        one_field_named,
         reply as satellite_view_reply,
         show_plants_and_soil_from_satellite,
     )
 
     async with kue_ephemeral_action(conversation.id, "Reading the satellite over this photo...", layer_id=str(layer["layer_id"])):
         result = await show_plants_and_soil_from_satellite(
-            ShowPlantsAndSoilFromSatelliteArgs(layer_id=str(layer["layer_id"])),
+            ShowPlantsAndSoilFromSatelliteArgs(layer_id=str(layer["layer_id"]), **fast_call.arguments,  # type: ignore[arg-type]
+                                               **await one_field_named(user_text, str(layer["layer_id"]), layer["metadata"])),
             IngabeToolCallMetaArgs(
                 user_uuid=user_id,
                 conversation_id=conversation.id,

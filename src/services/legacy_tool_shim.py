@@ -2159,10 +2159,10 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
                     "paint": {
                         "fill-color": [
                             "interpolate", ["linear"], ["get", "ndvi"],
-                            nmin, "#d73027",
-                            nmid1, "#fc8d59",
-                            nmid2, "#fee08b",
-                            nmax, "#1a9850",
+                            nmin, ndvi_classes.NDVI_CLASSES[0].color,
+                            nmid1, ndvi_classes.NDVI_CLASSES[1].color,
+                            nmid2, ndvi_classes.NDVI_CLASSES[2].color,
+                            nmax, ndvi_classes.NDVI_CLASSES[3].color,
                         ],
                         "fill-opacity": 0.85,
                     },

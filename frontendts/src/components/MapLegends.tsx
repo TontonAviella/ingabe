@@ -10,6 +10,10 @@ import { PANEL_FONT } from '@/components/CardAnswer';
 //
 // Roger, 2026-11-23: the key (a white box headed "Legend" with two lists of thirteen swatches) looked immature;
 // everything must be professional and minimal, with few things asking for the eye.
+//
+// Roger, 2026-12-23, on a phone, where the key waited behind a button: "you can't see numbers and know what's the purpose in few
+// seconds". A map that has a figure for the farm says it at all times: what it is, the figure and what it means, the colours,
+// and what a person does with it (Headline).
 
 export interface LayerLegend {
   /** The whole key in words: what a screen reader reads, and the heading of a plain list. */
@@ -27,11 +31,14 @@ export interface LayerLegend {
     low_word: string;
     high_word: string;
     ticks?: Array<{ at: number; label: string }>;
-    mark?: { at: number; label: string; says: string };
+    /** `label` where the figure is not already said in large (`value`). */
+    mark?: { at: number; label?: string; says: string };
   };
   /** One reading, with a few words beside it. */
   value?: string;
   value_note?: string;
+  /** What a person does with this map, in a sentence: "Pale places are the least green: look there first." */
+  use?: string;
   /** Where the readings (`from` to `to`) sit in a range (`low` to `high`). */
   gauge?: { low: number; high: number; from: number; to: number; low_label: string; high_label: string; caption: string; says: string };
   notes?: Array<{ label: string; color?: string }>;
@@ -60,13 +67,37 @@ function visibleLegends(map: MLMap): LayerLegend[] {
 /** How far along a range a value lies, in percent, kept inside the range. */
 const along = (value: number, low: number, high: number) => (high > low ? Math.min(1, Math.max(0, (value - low) / (high - low))) * 100 : 0);
 
+/** The colours in their order, each saying its range to a pointer held over it. */
+function Strip({ legend, colors }: { legend: LayerLegend; colors: string[] }) {
+  return (
+    <span className="flex h-2 overflow-hidden rounded-full">
+      {colors.map((color, i) => (
+        // keyed by place: a strip's places are its order, and two may share a colour
+        <span key={i} className="flex-1" style={{ backgroundColor: color }} title={legend.items?.[i]?.label} />
+      ))}
+    </span>
+  );
+}
+
+/** The farm's figure in large with what it means beside it: what a person reads first. */
+function Figure({ legend, land = false }: { legend: LayerLegend; land?: boolean }) {
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span className="text-[22px] font-semibold leading-none text-fg tabular-nums">{legend.value}</span>
+      {legend.value_note && (
+        <span className="text-[12.5px] leading-snug text-fg-soft">{land ? `${legend.value_note}, whole farm` : legend.value_note}</span>
+      )}
+    </span>
+  );
+}
+
 function Scale({ legend }: { legend: LayerLegend & { scale: NonNullable<LayerLegend['scale']> } }) {
   const { colors, low, high, low_word, high_word, ticks = [], mark } = legend.scale;
   const at = mark ? along(mark.at, low, high) : 0;
   return (
     <>
-      <div className={`relative ${mark ? 'mt-5' : 'mt-2'}`}>
-        {mark && (
+      <div className={`relative ${mark?.label ? 'mt-5' : 'mt-2.5'}`}>
+        {mark?.label && (
           <span
             className="absolute -top-4 -translate-x-1/2 text-[10.5px] font-semibold leading-none text-fg tabular-nums"
             // the figure stays inside the card when the mark is near an end
@@ -76,12 +107,7 @@ function Scale({ legend }: { legend: LayerLegend & { scale: NonNullable<LayerLeg
             {mark.label}
           </span>
         )}
-        <div className="flex h-2 overflow-hidden rounded-full">
-          {colors.map((color, i) => (
-            // keyed by place: a strip's places are its order, and two may share a colour
-            <span key={i} className="flex-1" style={{ backgroundColor: color }} title={legend.items?.[i]?.label} />
-          ))}
-        </div>
+        <Strip legend={legend} colors={colors} />
         {mark && (
           <span
             aria-hidden="true"
@@ -131,7 +157,7 @@ function Gauge({ gauge, color }: { gauge: NonNullable<LayerLegend['gauge']>; col
 
 /** One layer's block. Each leaves the same room at the end of its first line, where the card's hide button sits
  * beside the first block: the days then line up under one another. */
-function Block({ legend }: { legend: LayerLegend }) {
+function Block({ legend, land }: { legend: LayerLegend; land: boolean }) {
   const rich = legend.scale || legend.value || legend.gauge;
   return (
     <section
@@ -142,14 +168,14 @@ function Block({ legend }: { legend: LayerLegend }) {
         <span className="text-[12px] font-semibold text-fg">{legend.name ?? legend.title}</span>
         {legend.when && <span className="shrink-0 text-fg-muted tabular-nums">{legend.when}</span>}
       </div>
-      {legend.scale && <Scale legend={{ ...legend, scale: legend.scale }} />}
       {legend.value && (
-        <div className="mt-1.5 flex items-baseline gap-1.5">
-          <span className="text-[18px] font-semibold leading-none text-fg tabular-nums">{legend.value}</span>
-          {legend.value_note && <span className="text-fg-muted">{legend.value_note}</span>}
+        <div className="mt-1.5">
+          <Figure legend={legend} land={land} />
         </div>
       )}
+      {legend.scale && <Scale legend={{ ...legend, scale: legend.scale }} />}
       {legend.gauge && <Gauge gauge={legend.gauge} color={legend.items?.[0]?.color ?? 'var(--color-kivu)'} />}
+      {legend.use && <p className="m-0 mt-2 text-[12.5px] leading-snug text-fg-soft">{legend.use}</p>}
       {!rich && (
         <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
           {(legend.items ?? []).map((item) => (
@@ -176,7 +202,38 @@ function Block({ legend }: { legend: LayerLegend }) {
   );
 }
 
-export function MapLegends({ map }: { map: MLMap | null }) {
+/** The key put away, for a map with a figure: the figure, its colours and what to do with it stay on the map; a tap opens the rest.
+ * `brief`: a phone with a sheet over the lower half, where the farm needs the room: one line. */
+function Headline({ legend, brief, land }: { legend: LayerLegend; brief: boolean; land: boolean }) {
+  const strip = legend.scale && <Strip legend={legend} colors={legend.scale.colors} />;
+  if (brief)
+    return (
+      <>
+        <span className="flex items-baseline gap-2">
+          {/* "Growth · NDVI": the first word is enough on one line */}
+          <span className="shrink-0 text-[12px] font-semibold text-fg">{(legend.name ?? legend.title).split(' · ')[0]}</span>
+          <span className="text-[17px] font-semibold leading-none text-fg tabular-nums">{legend.value}</span>
+          {legend.value_note && <span className="min-w-0 truncate text-[12px] text-fg-soft">{legend.value_note}</span>}
+        </span>
+        {strip}
+      </>
+    );
+  return (
+    <>
+      <span className="flex items-baseline justify-between gap-3">
+        <span className="text-[12px] font-semibold text-fg">{legend.name ?? legend.title}</span>
+        {legend.when && <span className="text-[11.5px] text-fg-muted tabular-nums">{legend.when}</span>}
+      </span>
+      <Figure legend={legend} land={land} />
+      {strip}
+      {legend.use && <span className="text-[12px] leading-snug text-fg-soft">{legend.use}</span>}
+    </>
+  );
+}
+
+/** `sheet`: a tool's sheet covers the lower half of a phone's screen. `land`: one field is open, and its own figures are on its
+ * card: the farm's then say that they are the farm's, and on a phone they leave the field the room. */
+export function MapLegends({ map, sheet = false, land = false }: { map: MLMap | null; sheet?: boolean; land?: boolean }) {
   const [legends, setLegends] = useState<LayerLegend[]>([]);
   // on a phone the map is small: the key waits behind its button until it is asked for
   const [open, setOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1024);
@@ -211,9 +268,30 @@ export function MapLegends({ map }: { map: MLMap | null }) {
     };
   }, [map]);
 
-  if (legends.length === 0) return null;
+  if (legends.length === 0 || (land && window.innerWidth < 1024)) return null;
   // Placed under the map's own column of buttons (zoom, north, outlines, hills, basemap: they end 214 px down) and in
   // line with it: 32 px higher, the last button lay over the card's corner and its hide button.
+
+  // under the map's name on a phone, where the column of buttons leaves no room beside it
+  const place = 'top-[5.25rem] left-3 max-w-[calc(100%-5.25rem)] lg:top-56 lg:right-2.5 lg:left-auto';
+  const first = legends.find((legend) => legend.value);
+  const brief = sheet && window.innerWidth < 1024;
+
+  if (!open && first) {
+    return (
+      <button
+        type="button"
+        aria-expanded={false}
+        aria-label={`Legend: ${first.title}. ${first.value} ${first.value_note ?? ''}. ${first.use ?? ''}`}
+        ref={takeFocus}
+        onClick={() => toggle(true)}
+        className={`absolute ${place} z-[1] flex ${brief ? 'w-72' : 'w-64'} cursor-pointer flex-col gap-1.5 rounded-[14px] border border-white/10 bg-panel/95 px-3 py-2.5 text-left shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
+        style={{ fontFamily: PANEL_FONT }}
+      >
+        <Headline legend={first} brief={brief} land={land} />
+      </button>
+    );
+  }
 
   if (!open) {
     return (
@@ -235,7 +313,7 @@ export function MapLegends({ map }: { map: MLMap | null }) {
     <div
       role="group"
       aria-label="Legend"
-      className="absolute top-56 right-2.5 z-[1] w-56 rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[11.5px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
+      className={`absolute ${place} z-[1] w-60 rounded-[14px] border border-white/10 bg-panel/95 p-3 text-[11.5px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
       style={{ fontFamily: PANEL_FONT }}
     >
       <button
@@ -251,7 +329,7 @@ export function MapLegends({ map }: { map: MLMap | null }) {
       </button>
       {legends.map((legend) => (
         // two layers may share a title (two photos seen the same day): what tells them apart is the whole key
-        <Block key={JSON.stringify(legend)} legend={legend} />
+        <Block key={JSON.stringify(legend)} legend={legend} land={land} />
       ))}
     </div>
   );

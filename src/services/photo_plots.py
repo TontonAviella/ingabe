@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from shapely.geometry import shape
 
-from src.services import drone_plots, field_taps, plot_corrections
+from src.services import drone_plots, drone_vision, field_facts, field_taps, plot_corrections
 
 logger = logging.getLogger(__name__)
 
@@ -58,3 +60,68 @@ async def current_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str,
     """The photo's plots, as the people of this layer left them; None while none were looked for yet."""
     found = found or await drone_plots.load_plots(s3, bucket, photo_key(metadata))
     return None if found is None else await plot_corrections.as_left(s3, bucket, photo_key(metadata), layer_id, found, cog_url)
+
+
+@dataclass(frozen=True)
+class Asked:
+    """One piece of land a question is about: a plot of the photo, or a field a person outlined."""
+
+    feature: Optional[dict[str, Any]]
+    plots: Optional[drone_plots.PlotSet] = None  # the set it is in
+    own: Optional[drone_plots.PlotSet] = None  # the fields people outlined, whichever was asked for
+    why_not: Optional[str] = None  # without a feature: what to say
+
+    @property
+    def name(self) -> str:
+        assert self.feature is not None
+        return field_facts.name_of(self.feature["properties"], field_facts.outlined(self.plots))
+
+
+async def asked_for(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any], cog_url: str, number: int,
+                    outlined_field: bool) -> Asked:
+    """Plot `number`, or the field of that number a person outlined: the same number can be two pieces of land."""
+    own = await outlined_plots(s3, bucket, layer_id, metadata, cog_url)
+    if outlined_field and own is None:
+        return Asked(None, why_not="The person has outlined no field on this photo; ask which plot they mean.")
+    plots = own if outlined_field else await current_plots(s3, bucket, layer_id, metadata, cog_url)
+    if plots is None:
+        return Asked(None, why_not="The plots of this photo are not found yet; open Answers on the map first.")
+    feature = next((f for f in plots.geojson["features"] if f["properties"]["number"] == number), None)
+    if feature is not None:
+        return Asked(feature, plots, own)
+    if outlined_field:
+        numbers = ", ".join(str(f["properties"]["number"]) for f in plots.geojson["features"][:20])
+        return Asked(None, plots, own, f"The person outlined no Field {number} on this photo (their fields: {numbers}).")
+    if number in plots.taken_off:
+        return Asked(None, plots, own, f"Plot {number} is taken off: a person said it is no field. It can be put back in Fields.")
+    last = max((p["number"] for p in plots.plots() if not p.get("field")), default=0)
+    return Asked(None, plots, own, f"No plot {number} on this photo " + (f"(plots 1-{last})." if last else "(it has no plot)."))
+
+
+# Names people give a field that a question about the whole farm also holds: "how healthy is the maize on this photo?" is not
+# about the one field called Maize. Such a name counts only beside "field" or "plot".
+_EVERYDAY = frozenset({"crop", "crops", "plant", "plants", "soil", "land", "farm", "photo", "map", "garden", "tree", "trees", "house",
+                       "home", "road", "river", "water", "green", "north", "south", "east", "west"})
+_CROP_WORDS = frozenset(word for crop in drone_vision.CROPS for word in crop.split("_")) | {"bean", "bananas", "potatoes", "corn"}
+
+
+def _names(text: str, own: str) -> bool:
+    """Whether these words name a piece of land by its own name."""
+    word = rf"(?<!\w){re.escape(own)}(?!\w)"
+    if set(re.findall(r"\w+", own.lower())) <= _EVERYDAY | _CROP_WORDS:
+        word = rf"\b(?:field|plot)\s+{word}|{word}\s+(?:field|plot)\b"
+    return re.search(word, text, re.IGNORECASE) is not None
+
+
+async def named_in(text: str, s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any], cog_url: str) -> Optional[tuple[int, bool]]:
+    """(its number, whether a person outlined it) of the one piece of land these words name by the farm's own name for it; None
+    when they name none, or more than one."""
+    def named(plots: Optional[drone_plots.PlotSet]) -> list[int]:
+        return [f["properties"]["number"] for f in (plots.geojson["features"] if plots else [])
+                if (own := field_facts.own_name(f["properties"])) and _names(text, own)]
+
+    fields = named(await outlined_plots(s3, bucket, layer_id, metadata, cog_url))
+    if fields:
+        return (fields[0], True) if len(fields) == 1 else None
+    plots = named(await current_plots(s3, bucket, layer_id, metadata, cog_url))
+    return (plots[0], False) if len(plots) == 1 else None

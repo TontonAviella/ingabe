@@ -189,6 +189,7 @@ function fakeMap() {
     addSource: (id: string, source: { data: GeoJSON.FeatureCollection }) => (sources[id] = source.data),
     getLayer: (id: string) => layers.has(id),
     addLayer: ({ id }: { id: string }) => layers.add(id),
+    moveLayer: vi.fn(),
     setFilter: vi.fn(),
     setPaintProperty: vi.fn(),
     setLayoutProperty: vi.fn(),
@@ -337,7 +338,7 @@ describe('the plots Ingabe found, in Fields', () => {
     click(await findButton('What grows here?'));
     click(await findButton('Beans'));
     click(await findButton('Save'));
-    await vi.waitFor(() => expect(byText('beans')).not.toBeNull());
+    await vi.waitFor(() => expect(byText('Beans, 0.20 ha')).not.toBeNull());
     expect(server.sent).toEqual([
       ['PATCH /api/layer/L1/plots/1', { name: 'Nursery' }],
       ['POST /api/layer/L1/plots/1/check', { crop: 'beans', also: [] }],

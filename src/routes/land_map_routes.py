@@ -1,0 +1,115 @@
+"""The satellite's maps of the land on a drone photo: which there are, putting one on the map, and one field through the
+year. An adapter only: the maps and their words live in src/services/land_maps.py, a field's year in satellite_season.py."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import date
+from typing import Any, cast
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from src.database.models import LAYER_TYPE_RASTER, MapLayer, MundiMap
+from src.dependencies.dag import edit_map, get_layer
+from src.dependencies.session import UserContext, verify_session_required
+from src.routes.field_tap_routes import OutlineIn
+from src.services import background_jobs, industry, land_maps, photo_context, satellite_view
+from src.structures import async_read_conn
+from src.utils import get_async_s3_client, get_bucket_name
+
+logger = logging.getLogger(__name__)
+
+
+async def _farm_photo(layer: MapLayer) -> list[float]:
+    """The photo's place, when it is a drone photo of a farm; 404 otherwise. Runs after the layer's own access check."""
+    async with async_read_conn("land_maps.industry") as conn:
+        project_industry = await industry.industry_of_layer(conn, str(layer.layer_id))
+    metadata = layer.metadata_dict or {}
+    if (not industry.available("land_maps", project_industry) or layer.type != LAYER_TYPE_RASTER
+            or not photo_context.is_photo_ready(metadata) or not photo_context.is_georeferenced(metadata, layer.bounds)):
+        raise HTTPException(404, "No satellite maps here: they are for drone photos of farms")
+    bounds = [float(v) for v in cast(list[float], layer.bounds)]
+    if satellite_view.too_wide(bounds):
+        raise HTTPException(404, "This photo is wider than one farm")
+    return bounds
+
+
+router = APIRouter()
+
+
+RETRY_MINUTES = 15  # a reading that failed is not started again by an open list sooner than this
+
+
+def _job(layer_id: str, key: str) -> str:
+    """One piece of work for the maps made from one reading; the view's is the one the question cards start too."""
+    work = land_maps.WORK_OF[key]
+    return photo_context.satellite_job_key(layer_id) if work == "view" else f"land-map:{layer_id}:{work}"
+
+
+def _start(layer_id: str, key: str, bounds: list[float], photo_key: str) -> None:
+    """Have what this map needs read, beside the request: minutes, for a photo the night has not reached yet."""
+    async def work(progress: Any) -> None:
+        await asyncio.to_thread(land_maps.make, bounds, date.today(), key, photo_key)
+        if not land_maps.is_read(await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key), key):
+            raise RuntimeError(f"nothing was kept for the {key} map")  # else the open list would start it again every time it asks
+
+    background_jobs.start(_job(layer_id, key), work)
+
+
+@router.get("/layer/{layer_id}/land-maps", operation_id="land_maps_of_photo")
+async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """Every map of the photo's land with its sentence: `ready`, or `making` while the satellites are read, or `cannot` with
+    the reason. Asking starts what is missing; ask again while one is making."""
+    bounds = await _farm_photo(layer)
+    photo_key = (layer.metadata_dict or {})["cog_key"]
+    listed = land_maps.listed(await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key))
+    for row in listed:
+        if row["ready"]:
+            continue
+        job = background_jobs.status(_job(str(layer.layer_id), row["key"]))
+        failed = job is not None and job.state == "failed"
+        if not row.get("cannot") and (job is None or (failed and time.time() - job.started > RETRY_MINUTES * 60)):
+            _start(str(layer.layer_id), row["key"], bounds, photo_key)
+        elif failed:
+            row["cannot"] = land_maps.BY_KEY[row["key"]].missing
+        row["making"] = not row.get("cannot")
+    return {"maps": listed}
+
+
+class ShowIn(BaseModel):
+    layer_id: str = Field(min_length=1, max_length=64, description="the drone photo's layer")
+    key: str = Field(min_length=1, max_length=32)
+
+
+@router.post("/maps/{map_id}/land-maps", operation_id="put_land_map_on_map")
+async def put_land_map_on_map(body: ShowIn, map_: MundiMap = Depends(edit_map),
+                              session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """Put one of these maps on the map, or give the layer that is there. 409 while it is still being made."""
+    if body.key not in land_maps.BY_KEY:
+        raise HTTPException(404, "No such map")
+    if body.layer_id not in (map_.layers or []):
+        raise HTTPException(404, "That photo is not on this map")
+    photo = await get_layer(body.layer_id, session)
+    bounds = await _farm_photo(photo)
+    photo_key, photo_url = await photo_context.stored_photo(await get_async_s3_client(), get_bucket_name(), photo.metadata_dict)
+    land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
+    if land_maps.BY_KEY[body.key].told(land) is None:
+        raise HTTPException(409, "This map is still being prepared")
+    made = await land_maps.put([body.key], land, photo_layer_id=str(photo.layer_id), photo_name=str(photo.name),
+                               photo_key=photo_key, photo_url=photo_url, user_uuid=session.get_user_id(),
+                               map_id=str(map_.id), project_id=str(map_.project_id))
+    if not made:
+        raise HTTPException(503, "This map could not be drawn just now. Try again in a minute.")
+    return {"layer_id": made[0].layer_id, "kind": made[0].kind}
+
+
+@router.post("/layer/{layer_id}/field-year", operation_id="field_through_the_year")
+async def field_through_the_year(outline: OutlineIn, layer: MapLayer = Depends(get_layer),
+                                 session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """One field through the year, and its slope, from what is kept: nothing is read from a satellite and nothing is written.
+    Both are null until the night, or the list of maps, has made them."""
+    bounds = await _farm_photo(layer)
+    return await asyncio.to_thread(land_maps.of_field, bounds, outline.model_dump())
