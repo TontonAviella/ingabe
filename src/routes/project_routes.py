@@ -174,8 +174,8 @@ async def list_user_projects(
             f"SELECT COUNT(*) FROM user_mundiai_projects p WHERE {listable} AND {_IN_INDUSTRY}", user_id, shown
         )
         others: list = []
-        # A partner company works in one industry: its people are never told about projects in the others.
-        if shown is not None and not await industry.locked_industry(conn, session.get_org_id()):
+        # Whoever is held to one industry is never told about projects in the others.
+        if shown is not None and not await industry.locked_industry(conn, user_id, session.get_org_id()):
             per_industry = await conn.fetch(
                 f"SELECT p.industry, COUNT(*) AS n FROM user_mundiai_projects p WHERE {listable} GROUP BY p.industry",
                 user_id,

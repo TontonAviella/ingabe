@@ -171,20 +171,98 @@ async def test_a_partner_companys_industry_beats_its_peoples_own_choice():
         await conn.execute("INSERT INTO organizations (id, name, slug, tier) VALUES ($1::uuid, 'Own Co', $2, 'internal')",
                            ingabe, f"own-{RUN_TAG}-{ingabe[:8]}")
         try:
-            assert await industry.locked_industry(conn, partner) is None  # no industry yet: its people choose
+            assert await industry.locked_industry(conn, user, partner) is None  # no industry yet: its people choose
             assert await industry.claim_company_industry(conn, partner, "agriculture")
             assert not await industry.claim_company_industry(conn, partner, "telecom")  # once
-            assert await industry.locked_industry(conn, partner) == "agriculture"
+            assert await industry.locked_industry(conn, user, partner) == "agriculture"
             assert await industry.current_industry_and_source(conn, user, partner) == ("agriculture", "company")
             assert await industry.industry_for_new_project(conn, user, partner) == "agriculture"
 
             assert not await industry.claim_company_industry(conn, ingabe, "agriculture")  # Ingabe is never locked
             await industry.save_company_industry(conn, ingabe, "agriculture")
-            assert await industry.locked_industry(conn, ingabe) is None
+            assert await industry.locked_industry(conn, user, ingabe) is None
             assert await industry.current_industry(conn, user, ingabe) == "telecom"
         finally:
             await conn.execute("DELETE FROM organizations WHERE id = ANY($1::uuid[])", [partner, ingabe])
             await conn.execute("DELETE FROM users WHERE internal_uuid = $1", user)
+
+
+@pytest.fixture
+async def someone(monkeypatch):
+    """Somebody who is in no company yet, one of Ingabe's own people, a partner company in agriculture; sign-in on."""
+    for name, value in {"AUTH_PROVIDER": "workos", "WORKOS_API_KEY": "sk_test", "WORKOS_CLIENT_ID": "client_x",
+                        "WORKOS_COOKIE_PASSWORD": "x" * 32, "PLATFORM_ADMIN_EMAILS": f"staff-{RUN_TAG}@example.test"}.items():
+        monkeypatch.setenv(name, value)
+    who = {k: str(uuid.uuid4()) for k in ("guest", "staff", "colleague")}
+    companies = {tier: str(uuid.uuid4()) for tier in ("partner", "internal")}
+    async with get_async_db_connection() as conn:
+        for name, user in who.items():
+            await conn.execute("INSERT INTO users (internal_uuid, email) VALUES ($1, $2)", user, f"{name}-{RUN_TAG}@example.test")
+        for tier, company in companies.items():
+            await conn.execute("INSERT INTO organizations (id, name, slug, tier, industry) VALUES ($1::uuid, 'Co', $2, $3, 'agriculture')",
+                               company, f"held-{tier}-{RUN_TAG}", tier)
+        await conn.execute("INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, 'member')",
+                           who["colleague"], companies["internal"])
+    yield who | companies
+    async with get_async_db_connection() as conn:
+        await conn.execute("DELETE FROM user_mundiai_projects WHERE owner_uuid::text = ANY($1::text[])", list(who.values()))
+        await conn.execute("DELETE FROM organizations WHERE id::text = ANY($1::text[])", list(companies.values()))
+        await conn.execute("DELETE FROM users WHERE internal_uuid = ANY($1::text[])", list(who.values()))
+
+
+@pytest.mark.anyio
+async def test_whoever_a_map_was_shared_with_works_in_its_industry_until_the_owner_opens_the_other(someone):
+    guest = someone["guest"]
+    async with get_async_db_connection() as conn:
+        assert await industry.locked_industry(conn, guest, None) is None  # no map yet: they choose
+        await industry.given(conn, guest, None)  # its project is gone: nothing is known of it, and nothing breaks
+        assert await industry.locked_industry(conn, guest, None) is None
+
+        await industry.given(conn, guest, "agriculture")
+        assert await industry.current_industry_and_source(conn, guest, None) == ("agriculture", "maps")
+        await industry.save_industry(conn, guest, "telecom")  # an old choice opens nothing
+        assert await industry.industry_for_new_project(conn, guest, None) == "agriculture"
+        await industry.given(conn, guest, "telecom")  # they were given a tower map as well: both are theirs to work in
+        assert await industry.locked_industry(conn, guest, None) is None
+
+        assert await industry.decide(conn, guest, ["agriculture"], "owner@example.test") == ["agriculture"]
+        await industry.given(conn, guest, "telecom")  # the owner's word stays
+        assert await industry.locked_industry(conn, guest, None) == "agriculture"
+        for wrong in ([], ["mining"]):
+            with pytest.raises(ValueError):
+                await industry.decide(conn, guest, wrong, "owner@example.test")
+        with pytest.raises(LookupError):
+            await industry.decide(conn, str(uuid.uuid4()), ["telecom"], "owner@example.test")
+
+
+@pytest.mark.anyio
+async def test_what_somebody_works_on_already_stays_open_when_they_are_given_a_map(someone):
+    async with get_async_db_connection() as conn:
+        await _project(conn, someone["guest"], "telecom", f"L{RUN_TAG}")
+        await industry.given(conn, someone["guest"], "agriculture")
+        assert await industry.locked_industry(conn, someone["guest"], None) is None
+
+
+@pytest.mark.anyio
+async def test_stepping_out_of_a_partner_company_opens_nothing(someone):
+    """"Yourself, in no team" in the Team menu: until 2026-12-24 it let a partner's people choose the other industry."""
+    guest = someone["guest"]
+    async with get_async_db_connection() as conn:
+        await conn.execute("INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, 'member')", guest, someone["partner"])
+        await industry.save_industry(conn, guest, "telecom")
+        for acting_for in (someone["partner"], None):
+            assert await industry.locked_industry(conn, guest, acting_for) == "agriculture"
+        assert await industry.access(conn, guest) == {"industries": ["agriculture"], "decides": "company"}
+
+
+@pytest.mark.anyio
+async def test_ingabes_own_people_are_held_to_nothing(someone):
+    async with get_async_db_connection() as conn:
+        for user in (someone["staff"], someone["colleague"]):
+            await industry.given(conn, user, "agriculture")
+            for acting_for in (someone["internal"], None):
+                assert await industry.locked_industry(conn, user, acting_for) is None
+            assert await industry.access(conn, user) == {"industries": ["agriculture", "telecom"], "decides": "ingabe"}
 
 
 @pytest.mark.anyio

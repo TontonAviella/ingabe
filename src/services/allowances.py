@@ -50,7 +50,8 @@ def _size(size: float) -> str:
     return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1, round(size / 1e6))} MB"
 
 
-async def _without_limit(conn: asyncpg.Connection, user_id: str) -> bool:
+async def is_ingabes_own(conn: asyncpg.Connection, user_id: str) -> bool:
+    """Whether this is one of Ingabe's own people (its company or its staff), or an app without sign-in: no limit counts."""
     if not workos_auth.enabled():
         return True
     person = await conn.fetchrow(
@@ -82,7 +83,7 @@ async def _questions_a_day(conn: asyncpg.Connection, user_id: str) -> Optional[i
         return None
     if row is not None and row["decided"]:
         return row["questions_a_day"]
-    return None if await _without_limit(conn, user_id) else usual_questions()
+    return None if await is_ingabes_own(conn, user_id) else usual_questions()
 
 
 async def people(conn: asyncpg.Connection) -> list[dict[str, Any]]:
@@ -132,7 +133,7 @@ async def check_upload(user_id: str, size: int, *, s3_key: Optional[str] = None)
     """Used when a file of `size` bytes (0: not known yet) does not fit in what is left of this person's room. A map that
     was given to them takes none of it. `s3_key`: where the file is, when it is there already."""
     async with async_conn("allowances.upload") as conn:
-        if await _without_limit(conn, user_id):
+        if await is_ingabes_own(conn, user_id):
             return
         used = await conn.fetchval(
             "SELECT coalesce(sum(size), 0)::bigint FROM (SELECT max(size_bytes) AS size FROM map_layers WHERE owner_uuid = $1::uuid "
