@@ -73,6 +73,7 @@ All notable changes to mundi.ai will be documented in this file.
 - Use 4-million-pixel direct FastSAM masks for building review and remove the low-precision color-only roof supplement; label candidate confidence as a heuristic screening score rather than a model probability.
 
 ### Fixed
+- A chat that was deleted is forgotten by every browser that had it open. Until now such a browser asked for it again and again and showed "Chat connection lost. Reconnecting…" (107 refused connections in a week, all for one chat); that notice is now only for a chat that is still there (`frontendts/src/lib/chatConnection.ts`).
 - On a phone the key of a satellite map no longer covers the farm when the map is switched on after the page has opened: the farm moves out from under it. Somebody who has zoomed in stays where they are.
 - Stop ends only one's own answer. It was kept per map, so with two people asking Sage on one map, one person's Stop could end the other's answer.
 - A note a person asks Sage to save goes on a page that person alone can read. It could land on a page the whole company reads.
