@@ -1379,7 +1379,8 @@ def select_fast_raster_layer(question: str, rows: list) -> dict | None:
 
     quoted = card_questions.photo_named(question)  # the page's own words: that photo and no other
     if quoted is not None:
-        named = [row for row in rows if str(row["name"] or "") == quoted]
+        # the only one on the map is meant also under the name it had before (the page keeps that a while)
+        named = [row for row in rows if str(row["name"] or "") == quoted] or (rows if len(rows) == 1 else [])
         return dict(named[0]) if len(named) == 1 else None
     # A name written out in the question decides: the longest, for "Murambi" stands in "Murambi June" too. Of two photos with one
     # name nobody can say which is meant.

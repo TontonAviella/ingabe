@@ -1579,6 +1579,8 @@ def test_a_photo_whose_name_stands_in_another_ones_is_not_taken_for_it():
     assert chosen("How green is Murambi June?", "Murambi", "Murambi June") == 1
     assert chosen("How many plants came up?", "Murambi", "Murambi June") is None
     assert chosen(ask.format("orthophoto.tif"), "orthophoto.tif", "orthophoto.tif") is None  # nobody can say which
+    assert chosen(ask.format("orthophoto.tif"), "Murambi") == 0  # renamed since, and the only one
+    assert chosen(ask.format("orthophoto.tif"), "Murambi", "Hill") is None
     assert chosen("how many plants came up on the farmland", "Farm", "Hill") is None  # "farm" is no word of it
 
 

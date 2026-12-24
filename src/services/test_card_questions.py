@@ -37,6 +37,8 @@ def test_every_wording_of_the_cards_own_questions_is_known():
     ("where is the crop weak", "weak_spots", None),
     ("where is the land bare", "bare_ground", None),
     ("which plot is the weakest", "plots_green", None),
+    ("which is the weakest plot", "plots_green", None),
+    ("where is the weakest field", "plots_green", None),
     ("which plots are weak", "plots_green", None),
     ("show me the crops", "crop_types", None),
     ("what should I check on the ground", "close_look", None),

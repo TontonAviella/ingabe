@@ -48,7 +48,7 @@ _NOT_OF_THIS_LAND = re.compile(
     r"\bwhat\s+(?:do|should|can)\s+(?:i|we)\s+do\b|\b(?:what|which)\s+(?:(?:kinds?|types?)\s+of\s+)?crops?\s+for\b|"
     r"^what(?:'?s|\s+is|\s+are)\s+(?!(?:the|my|our|this|these|growing|grown|planted|here)\b)", re.IGNORECASE)
 _WHICH_CROP = re.compile(r"\b(?:what|which)\s+(?:crops?|plants?)\b", re.IGNORECASE)
-_WHICH_PLOT = re.compile(r"\b(?:what|which)\s+(?:plots?|fields?)\b", re.IGNORECASE)
+_WHICH_PLOT = re.compile(r"\b(?:what|which|weakest)\s+(?:plots?|fields?)\b", re.IGNORECASE)
 _BY_CROP = re.compile(r"\b(?:each|every|per|by)\s+crops?\b", re.IGNORECASE)
 # What each card names. "Which crop is weak?" wants a crop and "which plot is bare?" a plot, and the cards of the weak and the
 # bare places name neither.
@@ -77,7 +77,7 @@ _SUBJECTS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
         ("crop_types", r"what(?:'s|\s+is|\s+are)?\s+(?:growing|grown|planted)|(?:what|which)\s+(?:(?:kinds?|types?)\s+of\s+)?crops?|crop\s+types?|"
                        r"(?:show|list)\s+(?:me\s+)?(?:(?:the|all|my|our)\s+)*crops",
          "growing grown planted"),
-        ("plots_green", r"(?:least|less)\s+green|pale(?:r|st)?|thinnest|(?:what|which)\s+(?:plots?|fields?)\s+(?:is|are|looks?)\s+(?:the\s+)?weak(?:er|est)?", "look looks looking crop crops plants"),
+        ("plots_green", r"(?:least|less)\s+green|pale(?:r|st)?|thinnest|(?:what|which)\s+(?:plots?|fields?)\s+(?:is|are|looks?)\s+(?:the\s+)?weak(?:er|est)?|weakest\s+(?:plots?|fields?)", "look looks looking crop crops plants"),
         ("weak_spots", r"weak(?:est)?(?:\s+(?:spots?|parts?|areas?|places?))?", "look looks looking part parts any crop crops plants"),
         ("bare_ground", r"(?:bare|empty|not\s+planted(?:\s+yet)?|not\s+yet\s+planted)(?:\s+(?:soil|ground|land|spots?|areas?))?", "how much"),
         ("close_look", r"(?:should|to)\s+(?:(?:someone|somebody|i|we)\s+)?check(?:\s+on\s+the\s+ground)?|stands\s+out", "up close"),
