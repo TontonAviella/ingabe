@@ -134,3 +134,36 @@ def test_an_archive_that_let_a_search_wait_is_left_out_for_a_while(monkeypatch):
     monkeypatch.setattr(sp, "_silent", {"near": now[0] + 60, "far": now[0] + 60})
     sp.search((29, -2, 30, -1), *days)
     assert asked.count("near") == 3  # both silent: asked all the same
+
+
+@pytest.mark.parametrize("nir, there", [
+    ("https://far/35/M/QT/2026/12/S2C_35MQT_20261222_0_L2A/B08.tif", "https://far/35/M/QT/2026/12/S2C_35MQT_20261222_0_L2A/B8A.tif"),
+    ("https://near/IMG_DATA/R10m/T35MQT_20261222T081301_B08_10m.tif?st=2026&sig=KEY",
+     "https://near/IMG_DATA/R20m/T35MQT_20261222T081301_B8A_20m.tif?st=2026&sig=KEY")])
+def test_the_bands_of_leaf_water_lie_beside_the_kept_addresses(nir, there):
+    """No kept list of passes holds them; looked at in both archives on 2026-12-24."""
+    assert sp.address({"nir": nir}, "nir08") == there and sp.address({"nir": nir}, "nir") == nir
+    assert sp.address({"nir": nir}, "swir16") == there.replace("B8A", "B11")
+    assert sp.address({"nir": "https://somewhere/else.tif"}, "nir08") is None and sp.address({}, "nir08") is None
+
+
+@pytest.mark.parametrize("side", [10, 20, 40])
+def test_a_band_of_20_m_squares_gives_the_same_numbers_from_both_archives_and_none_of_its_own(tmp_path, side):
+    rng = np.random.default_rng(3)
+    values = rng.integers(1, 6000, (300, 300)).astype(np.uint16)
+    files = {}
+    for name, place, data in (("far", "B8A", values), ("near", "R20m/T_B8A_20m", values + 1000)):
+        path = tmp_path / name / f"{place}.tif"
+        path.parent.mkdir(parents=True)
+        with rasterio.open(path, "w", driver="GTiff", width=300, height=300, count=1, dtype="uint16", crs=ZONE, nodata=0,
+                           transform=rasterio.Affine(20, 0, WEST, 0, -20, NORTH), tiled=True) as out:
+            out.write(data, 1)
+            if name == "far":
+                out.build_overviews([2, 4], Resampling.average)
+        files[name] = {"nir": str(tmp_path / name / ("B08.tif" if name == "far" else "R10m/T_B08_10m.tif"))}
+    grid = (ZONE, (float(side), 0.0, WEST + 400, 0.0, -float(side), NORTH - 800), (2000 // side, 1600 // side))
+    far = sp.band(sp.Pass(date(2026, 12, 22), "35MQT", "S2C", files["far"], {}), "nir08", grid)
+    near = sp.band(sp.Pass(date(2026, 12, 22), "35MQT", "S2C", {}, files["near"]), "nir08", grid)
+    own = values[40:140, 20:100].astype(np.float32)
+    right = {10: own.repeat(2, axis=0).repeat(2, axis=1), 20: own, 40: own.reshape(50, 2, 40, 2).mean(axis=(1, 3))}[side]
+    assert np.allclose(far, right, atol=0.01) and np.array_equal(far, near)

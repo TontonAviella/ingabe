@@ -45,7 +45,7 @@ def test_every_map_has_one_kind_of_layer_its_own_piece_of_work_and_the_colours_i
 def test_the_list_says_what_each_map_shows_here_or_would_show():
     before = {row["key"]: row for row in lm.listed(_land())}
     assert not any(row["ready"] for row in before.values()) and not any("cannot" in row for row in before.values())
-    assert before["growth"]["says"] == "How much greener it became"
+    assert before["growth"]["says"] == "How much greener the plants became"
     rows = {row["key"]: row for row in lm.listed(_land(view=_view(), season=_season(), slope=_slope()))}
     assert all(row["ready"] for row in rows.values())
     assert rows["growth"]["says"] == "How much greener it became, 29 November to 22 December"
@@ -86,7 +86,8 @@ def test_a_drawn_hexagon_carries_what_a_tap_on_it_says(key, said, label):
     legend = plan.legend(drawn["geojson"]["features"])
     assert legend["scale"]["colors"] == list(lm._COLOURS[key])
     # the key's figure is the map's own, with what it means and what to do with it; the hexagons say theirs the same way
-    assert legend["value"] == {"growth": "+0.25", "leaf_water": "0.25", "slope": "18%"}[key] and legend["value_note"] and legend["use"]
+    assert legend["value"] == {"growth": "+0.25", "leaf_water": "0.25", "slope": "18%"}[key] and legend["use"]
+    assert (legend["scene"], legend["word"]) == (key, {"growth": "Greener", "leaf_water": "Some water", "slope": "Steep slope"}[key])
     assert "mark" in legend["scale"] and any(f["properties"].get("reading") for f in drawn["geojson"]["features"])
 
 

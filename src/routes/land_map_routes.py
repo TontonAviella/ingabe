@@ -42,14 +42,16 @@ async def _farm_photo(layer: MapLayer) -> list[float]:
     return bounds
 
 
-async def _place(layer: MapLayer, key: str) -> Optional[land_maps.Land]:
+async def _place(layer: MapLayer, key: Optional[str] = None) -> Optional[land_maps.Land]:
     """The village, cell, sector or district this layer is a map of (tools/place_view.py), as the layer shows it; None for any other
-    layer. Its dates go by the layer, not by the place: what this map shows stays its newest, whoever asks about the place later."""
+    layer. Its dates go by the layer, not by the place: what this map shows stays its newest, whoever asks about the place later.
+    `key`: the map of it that is asked for."""
     metadata = layer.metadata_dict or {}
     names, days = admin_boundaries.unit_names(str(metadata.get("source_layer_id") or "")), metadata.get("place_days")
-    if not names or not days:
+    shows = land_maps.BY_KIND.get(str(metadata.get("analysis_kind")))
+    if not names or not days or shows is None:
         return None
-    if key != "plants" or not await _in_agriculture(layer):
+    if key not in (None, *land_maps.PLACE_KEYS) or not await _in_agriculture(layer):
         raise HTTPException(404, "No such map")
     unit = await admin_boundaries.resolve_admin_geometry(**names)
     if unit["status"] != "success":
@@ -57,7 +59,7 @@ async def _place(layer: MapLayer, key: str) -> Optional[land_maps.Land]:
 
     def as_drawn() -> land_maps.Land:
         place = place_land.of_unit(unit)
-        return land_maps.of_place(place_land.ready(place, date.today(), [date.fromisoformat(day) for day in days]), date.today())
+        return land_maps.of_place(place_land.ready(place, date.today(), shows.key, [date.fromisoformat(day) for day in days]), date.today())
 
     try:
         return await asyncio.to_thread(as_drawn)
@@ -90,7 +92,10 @@ def _start(layer_id: str, key: str, bounds: list[float], photo_key: str) -> None
 @router.get("/layer/{layer_id}/land-maps", operation_id="land_maps_of_photo")
 async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """Every map of the photo's land with its sentence: `ready`, or `making` while the satellites are read, or `cannot` with
-    the reason. Asking starts what is missing; ask again while one is making."""
+    the reason. Asking starts what is missing; ask again while one is making. Of a place of the country, asked for by one of its own
+    layers, the three it has."""
+    if (here := await _place(layer)) is not None:
+        return {"maps": await asyncio.to_thread(_listed_of_place, here)}
     bounds = await _farm_photo(layer)
     photo_key = (layer.metadata_dict or {})["cog_key"]
     listed = land_maps.listed(await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key))
@@ -105,6 +110,13 @@ async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: User
             row["cannot"] = land_maps.BY_KEY[row["key"]].missing
         row["making"] = not row.get("cannot")
     return {"maps": listed}
+
+
+def _listed_of_place(here: land_maps.Land) -> list[dict[str, Any]]:
+    assert here.place is not None
+    listed = land_maps.listed(here)
+    going = all(row["ready"] for row in listed) or place_land.start_reading_more(here.place, here.today)
+    return [row if row["ready"] else {**row, "making": True} if going else {**row, "cannot": land_maps.BY_KEY[row["key"]].missing} for row in listed]
 
 
 def _map_of(kind: str) -> str:
@@ -123,7 +135,7 @@ async def days_of_land_map(kind: str, layer: MapLayer = Depends(get_layer),
         listed = await asyncio.to_thread(land_days.listed, here, key)
         assert here.place is not None
         if listed.get("reading"):
-            listed["reading"] = place_land.start_reading_rest(here.place.place, date.today())
+            listed["reading"] = place_land.start_reading_more(here.place, date.today())
         return listed
     bounds = await _farm_photo(layer)
     land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), (layer.metadata_dict or {})["cog_key"])
@@ -157,7 +169,7 @@ async def land_map_on_a_day(kind: str, day: date, layer: MapLayer = Depends(get_
 
 
 class ShowIn(BaseModel):
-    layer_id: str = Field(min_length=1, max_length=64, description="the drone photo's layer")
+    layer_id: str = Field(min_length=1, max_length=64, description="the drone photo's layer, or a layer of the same place of the country")
     key: str = Field(min_length=1, max_length=32)
 
 
@@ -170,6 +182,8 @@ async def put_land_map_on_map(body: ShowIn, map_: MundiMap = Depends(edit_map),
     if body.layer_id not in (map_.layers or []):
         raise HTTPException(404, "That photo is not on this map")
     photo = await get_layer(body.layer_id, session)
+    if (here := await _place(photo, body.key)) is not None:
+        return await _put_of_place(here, body.key, str((photo.metadata_dict or {})["source_layer_id"]), map_, session)
     bounds = await _farm_photo(photo)
     photo_key, photo_url = await photo_context.stored_photo(await get_async_s3_client(), get_bucket_name(), photo.metadata_dict)
     land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
@@ -178,6 +192,20 @@ async def put_land_map_on_map(body: ShowIn, map_: MundiMap = Depends(edit_map),
     made = await land_maps.put([body.key], land, photo_layer_id=str(photo.layer_id), photo_name=str(photo.name),
                                photo_key=photo_key, photo_url=photo_url, user_uuid=session.get_user_id(),
                                map_id=str(map_.id), project_id=str(map_.project_id))
+    if not made:
+        raise HTTPException(503, "This map could not be drawn just now. Try again in a minute.")
+    return {"layer_id": made[0].layer_id, "kind": made[0].kind}
+
+
+async def _put_of_place(here: land_maps.Land, key: str, code: str, map_: MundiMap, session: UserContext) -> dict[str, Any]:
+    """One map of a village, a cell, a sector or a district on the map; what it is made from is read now where it is not kept."""
+    assert here.place is not None
+    try:
+        land = land_maps.of_place(await land_days.apart(place_land.with_measure, here.place, key, here.today), here.today)
+    except satellite_view.NoPicture as why:
+        raise HTTPException(503, str(why)) from why
+    made = await land_maps.put([key], land, photo_layer_id=code, photo_name=here.place.place.full_name, photo_key=None, photo_url=None,
+                               user_uuid=session.get_user_id(), map_id=str(map_.id), project_id=str(map_.project_id))
     if not made:
         raise HTTPException(503, "This map could not be drawn just now. Try again in a minute.")
     return {"layer_id": made[0].layer_id, "kind": made[0].kind}

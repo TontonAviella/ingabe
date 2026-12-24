@@ -118,7 +118,7 @@ def test_sage_can_be_given_this_tool():
 
 
 PLANTS_SHOWN = {"photo": "Lphoto", "kind": satellite_layers.PLANTS_KIND}
-ONE_TAP_AWAY = "Growth, leaf water, soil moisture and slope are one tap away in Layers."
+ONE_TAP_AWAY = "Growth, leaf water, soil moisture and slope are one tap away."
 
 
 @pytest.mark.anyio

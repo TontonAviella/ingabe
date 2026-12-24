@@ -135,9 +135,20 @@ let openNow = false;
 // Phones: how many pixels higher the map stands than with nothing over its lower half (useMapAboveSheet).
 let raised = 0;
 
+// Whether the key of a map of the land stands on this map (MapLegends): the farm is shown beside it, or below it on a phone.
+let keyed = false;
+export const keyOnMap = (on: boolean) => {
+  keyed = on;
+};
+const KEY_BESIDE_PX = 306; // a wide screen's key, with its edges
+/** A phone too short to hold the farm under the whole key: the key is one line there, with the other maps of the land under it. */
+export const shortPhone = () => window.innerWidth < WIDE_PX && window.innerHeight < 700;
+/** Where a phone's key ends under the map's name: whole, or one line once a sheet is open. */
+const underKey = (oneLine: boolean) => (oneLine ? 148 : shortPhone() ? 226 : 374);
+
 /** Phones: the open sheet, or the card of a thing on the map, covers the lower half; otherwise the question box is there. */
 const roomOnPhone = (covered: boolean) => ({
-  top: 70,
+  top: keyed ? underKey(covered) : 70,
   bottom: covered ? Math.round(window.innerHeight * 0.5) + 90 : 130,
   left: 20,
   right: 20,
@@ -146,7 +157,10 @@ const roomOnPhone = (covered: boolean) => ({
 const DOT_PX = 12; // a dot, whole, with its edge
 
 /** From the middle of a phone's map to the middle of the part above what covers it. */
-const halfUp = () => (roomOnPhone(true).bottom - roomOnPhone(false).bottom) / 2;
+const halfUp = () => {
+  const [open, whole] = [roomOnPhone(true), roomOnPhone(false)];
+  return (open.bottom - whole.bottom + whole.top - open.top) / 2;
+};
 
 /** Room to leave around what the map is moved to show, with the one drawer; null when the drawer is off (the
  * old panels then say their own room). Wide screens: the drawer is beside the map, and at the foot of the map is the
@@ -156,7 +170,7 @@ export function drawerPadding(covered = openNow): { top: number; bottom: number;
   if (!WANTED) return null;
   const phone = window.innerWidth < WIDE_PX;
   raised = phone && covered ? halfUp() : 0;
-  return phone ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: 60 };
+  return phone ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: keyed ? KEY_BESIDE_PX : 60 };
 }
 
 /** Phones: a tool's sheet, or the card of a thing tapped on the map (`over`: which), covers the lower half of the map. What was

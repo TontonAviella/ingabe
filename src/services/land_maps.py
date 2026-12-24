@@ -23,7 +23,7 @@ from pyproj import Transformer
 from shapely.geometry import box
 from shapely.ops import transform as shapely_transform
 
-from src.services import field_health, land_slope, ndvi_classes, photo_shape, place_land, satellite_season, satellite_view
+from src.services import field_health, land_slope, ndvi_classes, photo_shape, place_land, satellite_season, satellite_view, wapor_service
 from src.services import satellite_layers as layers
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,8 @@ class Land:
     season: Optional[satellite_season.Season]
     slope: Optional[land_slope.Slope]
     ground: Any = None  # the photo's own shape: everything is drawn inside it, and counted on it (seen_on)
-    place: Optional[place_land.Seen] = None  # the land of a village, cell, sector or district; its plants are read from this
+    # the land of a village, cell, sector or district: its plants, their water and its soil's are read from this
+    place: Optional[place_land.Seen] = None
 
     def seen_on(self, ground: Any) -> "Land":
         """This land once the photo's shape is known. The one way to give it: what is said of the view is counted on it too."""
@@ -63,11 +64,14 @@ class LandMap:
     key: str  # what the app and Sage call it by
     kind: str  # what its layer on a map is known by
     name: str
-    # its sentence before it is made, or when it cannot be: what a person would get
-    about: str
     told: Callable[[Land], Optional[Told]]  # None: not made yet, or nothing to show
     plan: Callable[[Land, str], layers.Plan]  # only asked for when `told` says something
     missing: str = "The satellite has not seen this land clearly enough yet."
+
+    @property
+    def about(self) -> str:
+        """Its sentence before it is made, or when it cannot be: what a person would get."""
+        return layers.MEASURES[self.kind].about
 
 
 def _on(day: date, today: date) -> str:
@@ -112,22 +116,40 @@ def month_words(day: date) -> str:
     return f"{day:%B %Y}"
 
 
-def _place_when(seen: place_land.Picture, today: date) -> str:
-    return month_words(seen.when) if seen.month else _on(seen.when, today)
+def _period_of(now: place_land.Picture) -> str:
+    return wapor_service.dekad_of(now.when)
 
 
-def _place_plants(seen: place_land.Seen, today: date) -> Optional[Told]:
-    now = seen.picture
+def _told_of_place(seen: place_land.Seen, key: str, today: date) -> Optional[Told]:
+    now = seen.pictures.get(key)
     if now is None:
         return None
-    when, name = _place_when(now, today), seen.place.full_name
+    name, during = seen.place.full_name, "in" if now.month else "on"
+    if key == "soil_moisture":
+        when = satellite_view.period_words(_period_of(now), today)
+        return Told(f"How wet the soil of {name} was, {when}", when, (
+            f"The soil of {name} reads {now.middle:.0f}% at a typical place for {when}: {layers.word_for(layers.SOIL_KIND, now.middle).lower()}. "
+            "At 0% plants wilt, at 100% the soil holds all the water it can.",
+            f"It is an estimate of the FAO from satellites, in squares of {satellite_view.SOIL_SQUARE_M} m" + (
+                "; the newest ten days are a first estimate that the FAO puts right later." if now.first_estimate else "."),
+            counted(seen.place)))
+    when = month_words(now.when) if now.month else _on(now.when, today)
+    seen_of_it = f"The satellite saw {_part(now.share)} of it" + (f", over {len(now.days)} clear days." if now.month and len(now.days) > 1 else ".")
+    if key == "leaf_water":
+        return Told(f"Water in the leaves of {name} {during} {when}", when, (
+            f"The leaf water index (NDMI) of {name} reads {_two(now.middle)} at a typical place {during} {when}: "
+            f"{layers.word_for(layers.WATER_KIND, now.middle).lower()} in the leaves.",
+            "A low value means dry leaves or few leaves: compare it with the plants map. It has not been checked against leaves on the ground.",
+            seen_of_it, counted(seen.place)))
     cls = ndvi_classes.ndvi_class(now.middle)
     assert cls is not None
-    facts = [f"{name} reads {now.middle:.2f} in greenness (NDVI) at a typical place {'in' if now.month else 'on'} {when}: "
-             f"{ndvi_classes.ground_label(cls).lower()}.",
-             f"The satellite saw {_part(now.share)} of it" + (f", over {len(now.days)} clear days." if now.month and len(now.days) > 1 else "."),
-             counted(seen.place)]
-    return Told(f"How green {name} was {'in' if now.month else 'on'} {when}", when, tuple(facts))
+    return Told(f"How green {name} was {during} {when}", when, (
+        f"{name} reads {now.middle:.2f} in greenness (NDVI) at a typical place {during} {when}: {ndvi_classes.ground_label(cls).lower()}.",
+        seen_of_it, counted(seen.place)))
+
+
+def _two(value: float) -> str:
+    return f"{value:.2f}".replace("-", "−")
 
 
 def counted(place: place_land.Place) -> str:
@@ -146,7 +168,7 @@ def _part(share: float) -> str:
 
 def _plants(land: Land) -> Optional[Told]:
     if land.place:
-        return _place_plants(land.place, land.today)
+        return _told_of_place(land.place, "plants", land.today)
     plants = land.view.plants if land.view else None
     if plants is None:
         return None
@@ -156,6 +178,8 @@ def _plants(land: Land) -> Optional[Told]:
 
 
 def _soil(land: Land) -> Optional[Told]:
+    if land.place:
+        return _told_of_place(land.place, "soil_moisture", land.today)
     soil = land.view.soil if land.view else None
     if soil is None or land.view is None:
         return None
@@ -181,6 +205,8 @@ def _growth(land: Land) -> Optional[Told]:
 
 
 def _water(land: Land) -> Optional[Told]:
+    if land.place:
+        return _told_of_place(land.place, "leaf_water", land.today)
     water = land.season.water if land.season else None
     if water is None:
         return None
@@ -202,14 +228,13 @@ def _slope(land: Land) -> Optional[Told]:
 
 
 def _value_plan(kind: str, name: str, stamp: str, values: np.ndarray, grid: satellite_view.Grid, land: Land, square_m: float,
-                shades: layers.Shades, when: Optional[str], said: Callable[[float], dict[str, Any]], meaning: str, use: str,
-                notes: Sequence[str] = (), index: str = "") -> Callable[[str], layers.Plan]:
+                when: Optional[str], said: Callable[[float], dict[str, Any]], notes: Sequence[str] = (), index: str = "") -> Callable[[str], layers.Plan]:
     middle = _shown(values, grid, land).middle
     return lambda photo: layers.Plan(
         kind, f"{name} - {photo}", f"{layers.DRAWING}:{stamp}",
         lambda: satellite_view.value_hexagons(values, grid, land.bbox, land.ground, square_m, said),
-        lambda _: layers.shades_legend(name, when, shades, notes, middle, said(middle)["figure"], meaning, use, index),
-        lambda layer_id, legend, bands: layers.shades_style(layer_id, legend, bands, shades))
+        lambda _: layers.shades_legend(kind, name, when, notes, middle, said(middle)["figure"], index),
+        lambda layer_id, legend, bands: layers.shades_style(layer_id, legend, bands, layers.MEASURES[kind].shades))
 
 
 def _reading(value: float, digits: int, said: str, label: str, when: Optional[str], figure: Optional[str] = None) -> dict[str, Any]:
@@ -234,82 +259,102 @@ def _growth_plan(land: Land, photo: str) -> layers.Plan:
     grown = satellite_season.growth(land.season)
     assert grown is not None
     when = _between(grown, land.today)
-    way = "greener" if _shown(grown.change, land.season.grid, land).middle >= 0 else "less green"
     return _value_plan(layers.GROWTH_KIND, "Growth", f"{grown.before}:{grown.now}", grown.change, land.season.grid, land, satellite_view.SQUARE_M,
-                       layers.GROWTH_SHADES, when,
-                       lambda v: _reading(v, 2, f"{'up' if v >= 0 else 'down'} {abs(v):.2f}", "NDVI", when, signed(v)),
-                       f"{way} since {satellite_view.day_words(grown.before, land.today)}",
-                       "Pale and brown places grew least: look there first.", index="NDVI")(photo)
+                       when, lambda v: _reading(v, 2, f"{'up' if v >= 0 else 'down'} {abs(v):.2f}", "NDVI", when, signed(v)), index="NDVI")(photo)
+
+
+def _water_reading(when: Optional[str]) -> Callable[[float], dict[str, Any]]:
+    return lambda v: _reading(v, 2, _two(v), "Leaf water (NDMI)", when)
 
 
 def _water_plan(land: Land, photo: str) -> layers.Plan:
+    if land.place:
+        return _place_plan(land, "leaf_water", photo)
     assert land.season is not None and land.season.water is not None
     water = land.season.water
     when = satellite_view.day_words(water.day, land.today)
     return _value_plan(layers.WATER_KIND, "Leaf water", str(water.day), water.ndmi, land.season.grid, land, satellite_view.SQUARE_M,
-                       layers.WATER_SHADES, when, lambda v: _reading(v, 2, f"{v:.2f}".replace("-", "−"), "Leaf water (NDMI)", when),
-                       "water in the leaves", "Pale places hold the least water in their leaves.", ["Seen in squares of 20 m"], "NDMI")(photo)
+                       when, _water_reading(when), ["Seen in squares of 20 m"], "NDMI")(photo)
 
 
 def _slope_plan(land: Land, photo: str) -> layers.Plan:
     assert land.slope is not None
     return _value_plan(layers.SLOPE_KIND, "Slope", "slope", land.slope.percent, land.slope.grid, land, land_slope.SQUARE_M,
-                       layers.SLOPE_SHADES, None, lambda v: _reading(v, 0, f"{v:.0f}%", "Slope", None),
-                       "the hillside's typical slope", "Dark places are steepest: rain can carry soil away there.",
-                       [f"From heights every {land_slope.SQUARE_M} m"])(photo)
+                       None, lambda v: _reading(v, 0, f"{v:.0f}%", "Slope", None), [f"From heights every {land_slope.SQUARE_M} m"])(photo)
 
 
 _PLACE_SQUARES = 160_000  # squares a place's hexagons are worked out from; more are first joined into wider ones
 _PLACE_MAXZOOM = {10: layers.PLANTS_MAXZOOM, 20: 14, 40: 12}  # by the side of its squares: a tile's step stays far under a hexagon's side
 
 
-def _place_plan(land: Land, name: str) -> layers.Plan:
-    assert land.place is not None and land.place.picture is not None
-    place, now = land.place.place, land.place.picture
-    when = satellite_view.day_words(now.when, land.today) if not now.month else f"{now.when:%b %Y}"
-    cls = ndvi_classes.ndvi_class(now.middle)
-    notes = [*([place.within] if place.within else []), f"Seen: {_part(now.share)} of it" + (f", the middle of {len(now.days)} clear days" if now.month and len(now.days) > 1 else ""),
-             "NDVI of all its land, forest and towns too" + ("; water left out" if _has_water(place) else "")]
+def _soil_reading(when: str) -> Callable[[float], dict[str, Any]]:
+    return lambda v: _reading(v, 0, f"{v:.0f}%", "Soil moisture", when)
+
+
+def _place_plan(land: Land, key: str, name: str) -> layers.Plan:
+    assert land.place is not None
+    place, now = land.place.place, land.place.pictures[key]
+    stamp, finest = f"{','.join(day.isoformat() for day in now.days)}:{now.share:.3f}", place.hexagon_side
+    if key == "soil_moisture":
+        when, stamp = satellite_view.period_words(_period_of(now), land.today), f"{stamp}:{'first' if now.first_estimate else 'final'}"
+        finest = max(finest, float(satellite_view.SOIL_SQUARE_M))
+        seen = f"{layers.FAO_SAYS[now.first_estimate]}, {satellite_view.SOIL_SQUARE_M} m squares"
+    else:
+        when = satellite_view.day_words(now.when, land.today) if not now.month else f"{now.when:%b %Y}"
+        seen = f"Seen: {_part(now.share)} of it" + (f", the middle of {len(now.days)} clear days" if now.month and len(now.days) > 1 else "")
+    called, index, said = {
+        "plants": ("Plants (NDVI)", "NDVI", lambda v: _reading(v, 2, f"{v:.2f}", "NDVI", when)),
+        "leaf_water": ("Leaf water", "NDMI", _water_reading(when)),
+        "soil_moisture": ("Soil moisture", "", _soil_reading(when)),
+    }[key]
+    one = BY_KEY[key]
+    notes = [*([place.within] if place.within else []), *([layers.SOIL_ENDS] if key == "soil_moisture" else []), seen,
+             "All its land, forest and towns too" + ("; water left out" if _has_water(place) else "")]
     return layers.Plan(
-        layers.PLANTS_KIND, f"Plants (NDVI) - {name}", f"{layers.DRAWING}:{','.join(day.isoformat() for day in now.days)}:{now.share:.3f}",
-        lambda: satellite_view.value_hexagons(now.ndvi, place.grid, land.bbox, place.outline, place.side, lambda v: _reading(
-            v, 2, f"{v:.2f}", "NDVI", when), place.hexagon_side, _PLACE_SQUARES),
+        one.kind, f"{called} - {name}", f"{layers.DRAWING}:{stamp}",
+        lambda: satellite_view.value_hexagons(now.values, place.grid, land.bbox, place.outline, place.side, said, finest, _PLACE_SQUARES),
         # the key leads with the place: nothing else on the map says whose figure it is
-        lambda _: {**layers.shades_legend(f"Plants in {place.name}", when, layers.PLANTS_SHADES, notes, now.middle, f"{now.middle:.2f}",
-                                          ndvi_classes.ground_label(cls).lower() if cls else "",
-                                          "Pale places are the least green: look there first.", "NDVI"), "name": place.name},
-        lambda layer_id, legend, bands: layers.shades_style(layer_id, legend, bands, layers.PLANTS_SHADES), _PLACE_MAXZOOM[place.side],
+        lambda _: {**layers.shades_legend(one.kind, f"{one.name} in {place.name}", when, notes, now.middle, said(now.middle)["figure"], index),
+                   "name": place.name},
+        lambda layer_id, legend, bands: layers.shades_style(layer_id, legend, bands, layers.MEASURES[one.kind].shades), _PLACE_MAXZOOM[place.side],
         more={"place_days": [day.isoformat() for day in now.days]})  # what its date button goes by (land_map_routes)
 
 
 def _plants_plan(land: Land, photo: str) -> layers.Plan:
     if land.place:
-        return _place_plan(land, photo)
+        return _place_plan(land, "plants", photo)
     assert land.view is not None and land.view.plants is not None
     return layers.plants_plan(land.view.plants, land.bbox, photo, land.ground)
 
 
 def _soil_plan(land: Land, photo: str) -> layers.Plan:
+    if land.place:
+        return _place_plan(land, "soil_moisture", photo)
     assert land.view is not None and land.view.soil is not None
     return layers.soil_plan(land.view.soil, land.bbox, photo, land.ground)
 
 
 MAPS: tuple[LandMap, ...] = (
-    LandMap("plants", layers.PLANTS_KIND, "Plants", "How green the plants are (NDVI)", _plants, _plants_plan),
-    LandMap("growth", layers.GROWTH_KIND, "Growth", "How much greener it became", _growth, _growth_plan,
+    LandMap("plants", layers.PLANTS_KIND, "Plants", _plants, _plants_plan),
+    LandMap("growth", layers.GROWTH_KIND, "Growth", _growth, _growth_plan,
             "The satellite needs two clear days, two weeks to two months apart, to show growth."),
-    LandMap("leaf_water", layers.WATER_KIND, "Leaf water", "Water in the leaves", _water, _water_plan),
-    LandMap("soil_moisture", layers.SOIL_KIND, "Soil moisture", "How wet the soil is", _soil, _soil_plan),
-    LandMap("slope", layers.SLOPE_KIND, "Slope", "How steep the hillside is", _slope, _slope_plan,
+    LandMap("leaf_water", layers.WATER_KIND, "Leaf water", _water, _water_plan),
+    LandMap("soil_moisture", layers.SOIL_KIND, "Soil moisture", _soil, _soil_plan),
+    LandMap("slope", layers.SLOPE_KIND, "Slope", _slope, _slope_plan,
             "The heights of this land could not be read just now."),
 )
 BY_KEY = {one.key: one for one in MAPS}
 BY_KIND = {one.kind: one for one in MAPS}
 
 
-_COLOURS = {"plants": [cls.color for cls in ndvi_classes.NDVI_CLASSES], "growth": layers.GROWTH_SHADES.colours,
-            "leaf_water": layers.WATER_SHADES.colours, "soil_moisture": [colour for _, colour in satellite_view.SOIL_BANDS],
-            "slope": layers.SLOPE_SHADES.colours}
+PLACE_KEYS = (place_land.PLANTS, place_land.LEAF_WATER, place_land.SOIL)  # what is drawn of a village, a cell, a sector or a district
+
+
+def maps_of(land: Land) -> tuple[LandMap, ...]:
+    return tuple(one for one in MAPS if one.key in PLACE_KEYS) if land.place else MAPS
+
+
+_COLOURS = {one.key: layers.MEASURES[one.kind].shades.colours for one in MAPS}
 
 
 def ready(bounds: Sequence[float], today: date, photo_key: Optional[str] = None) -> Land:
@@ -320,7 +365,7 @@ def ready(bounds: Sequence[float], today: date, photo_key: Optional[str] = None)
 
 
 def of_place(seen: place_land.Seen, today: date) -> Land:
-    """The land of a village, a cell, a sector or a district: its plants, from what was read of it."""
+    """The land of a village, a cell, a sector or a district, from what was read of it."""
     west, south, east, north = seen.place.outline.bounds
     return Land((west, south, east, north), today, None, None, None, seen.place.outline, seen)
 
@@ -353,15 +398,26 @@ def is_read(land: Land, key: str) -> bool:
 
 
 def listed(land: Land) -> list[dict[str, Any]]:
-    """The list a person taps: every map with its sentence, and whether it can be shown now."""
+    """The list a person taps: every map with its sentence, its reading as its own key says it, and whether it can be shown now."""
     out = []
-    for one in MAPS:
+    for one in maps_of(land):
         told = one.told(land)
         out.append({"key": one.key, "kind": one.kind, "name": one.name, "says": told.says if told else one.about, "ready": told is not None,
-                    "colours": list(_COLOURS[one.key]),
+                    "colours": list(_COLOURS[one.key]), **(_reads(one, land) if told else {}),
                     # read, and there is nothing to show: asking again would not change that
                     **({"cannot": one.missing} if told is None and is_read(land, one.key) else {})})
     return out
+
+
+def _reads(one: LandMap, land: Land) -> dict[str, Any]:
+    """The land's own reading on this map, taken from the key the map itself would have: {"word", "figure", "when", "at"}; `at`: how far
+    along the colours it lies, 0 to 1."""
+    key = one.plan(land, "").legend([])
+    scale, mark = key["scale"], key["scale"].get("mark")
+    if mark is None:
+        return {}
+    along = (mark["at"] - scale["low"]) / (scale["high"] - scale["low"])  # as the page places it on the strip
+    return {"word": key["word"], "figure": key["value"], "at": round(min(1.0, max(0.0, along)), 3), **({"when": key["when"]} if key.get("when") else {})}
 
 
 SLOPE_FROM = f"The hillside's, from heights {land_slope.SQUARE_M} m apart"
@@ -439,11 +495,18 @@ def words_of_fields(bounds: Sequence[float], outlines: dict[str, dict[str, Any]]
                 logger.warning("land maps: a field's slope could not be worked out", exc_info=True)
             known[key] = ((date.fromisoformat(line[-1][0]), line[-1][1]) if line else None,
                           {**({layers.GROWTH_KIND: signed(grew)} if grew is not None else {}),
-                           **({layers.SLOPE_KIND: f"{steep:.0f}%"} if steep is not None else {})})
+                           **({layers.SLOPE_KIND: f"{steep:.0f}%"} if steep is not None else {})},
+                          {**({layers.GROWTH_KIND: grew} if grew is not None else {}),
+                           **({layers.SLOPE_KIND: steep} if steep is not None else {})})
     newest = {key: known[key][0] for key in outlines if known[key][0]}
-    return {key: said._replace(on_map={**({layers.PLANTS_KIND: said.labelled} if said.labelled else {}),
-                                       **({layers.SOIL_KIND: said.soil_figure} if said.soil_figure else {}), **known[key][1]})
-            for key, said in satellite_view.of_fields(bbox, outlines, newest).items()}
+    out = {}
+    for key, said in satellite_view.of_fields(bbox, outlines, newest).items():
+        values = {**({layers.PLANTS_KIND: float(said.figure)} if said.figure else {}),
+                  **({layers.SOIL_KIND: float(said.soil_figure.rstrip("%"))} if said.soil_figure else {}), **known[key][2]}
+        out[key] = said._replace(on_map={**({layers.PLANTS_KIND: said.labelled} if said.labelled else {}),
+                                         **({layers.SOIL_KIND: said.soil_figure} if said.soil_figure else {}), **known[key][1]},
+                                 drawn={kind: layers.share_along(kind, value) for kind, value in values.items()})
+    return out
 
 
 def make_ahead(bounds: Sequence[float], today: date) -> str:

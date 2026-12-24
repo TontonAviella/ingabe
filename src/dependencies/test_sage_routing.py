@@ -1474,12 +1474,29 @@ def test_how_green_one_named_place_is_needs_no_model(asked, name, level, parents
     """Roger, 2026-12-24: "this has to work to all over the country to any type of farm that we ask or cell or districts"."""
     fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))
     assert fast is not None and fast.tool_name == PLACE_PLANTS_TOOL
-    assert fast.arguments == {"name": name, "level": level, "cell": None, "sector": None, "district": None, **parents, "months_back": months, "day": day}
+    assert fast.arguments == {"name": name, "level": level, "cell": None, "sector": None, "district": None, **parents, "show": "plants",
+                              "months_back": months, "day": day}
     away = build_project_fast_tool_call(asked, "telecom", date(2026, 12, 24))
     assert away is None or away.tool_name != PLACE_PLANTS_TOOL
 
 
+@pytest.mark.parametrize("asked, show, name, months, day", [
+    ("How wet is the soil in Mugesera sector?", "soil_moisture", "Mugesera", None, None),
+    ("Soil moisture of Karongi district last month", "soil_moisture", "Karongi", [1], None),
+    ("Is the soil dry in Kivumu cell in Karongi?", "soil_moisture", "Kivumu", None, None),
+    ("how dry was the soil in Kivumu cell in October", "soil_moisture", "Kivumu", None, "2026-10-15"),
+    ("How much water is in the leaves of Rongi sector?", "leaf_water", "Rongi", None, None),
+    ("leaf water Rugabano sector", "leaf_water", "Rugabano", None, None), ("NDMI of Huye district a year ago", "leaf_water", "Huye", [12], None)])
+def test_how_wet_the_soil_or_the_leaves_of_one_place_are_needs_no_model_either(asked, show, name, months, day):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))
+    assert fast is not None and fast.tool_name == PLACE_PLANTS_TOOL
+    assert (fast.arguments["show"], fast.arguments["name"], fast.arguments["months_back"], fast.arguments["day"]) == (show, name, months, day)
+
+
 @pytest.mark.parametrize("asked", [
+    # two measures, one crop's ground, another kind of soil question, or no soil named: "dry" alone may be the weather
+    "How green and how wet is the soil in Rongi sector?", "How wet is the maize soil in Rongi sector", "Soil moisture in Rongi sector and the rain",
+    "What is the soil type of Huye district?", "soil in Huye district", "Is Huye district dry?", "Is the soil in Kivumu cell wet enough for beans?",
     "How green is this cell?", "NDVI of the district", "How green is my cell?", "NDVI by sector in Huye",  # no place, or the parts of one
     "Compare the NDVI of Karongi and Huye", "Which cell in Ruganda sector is the greenest?", "NDVI of Kivumu cell and Nyarugenge cell",
     "NDVI of the maize in Kivumu cell", "How green is Kivumu cell and how much did it rain?", "Why is Kivumu cell less green?",

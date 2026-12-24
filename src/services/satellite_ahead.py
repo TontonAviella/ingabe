@@ -72,18 +72,18 @@ DRAWN_SQL = """
 DRAWN_KINDS = list(satellite_layers.KINDS)
 
 
-# The maps that have a layer of a place of the country (tools/place_view.py), and which place.
+# The maps that have layers of a place of the country (tools/place_view.py), which place, and of which kinds.
 PLACES_SQL = """
-    SELECT DISTINCT ON (l.metadata->>'source_layer_id', m.id)
-           l.metadata->>'source_layer_id', m.id, m.project_id, l.owner_uuid::text
+    SELECT l.metadata->>'source_layer_id', m.id, m.project_id, min(l.owner_uuid::text), array_agg(DISTINCT l.metadata->>'analysis_kind')
     FROM map_layers l
     JOIN user_mundiai_maps m ON l.layer_id = ANY(m.layers)
     JOIN user_mundiai_projects p ON p.id = m.project_id
-    WHERE l.metadata->>'analysis_kind' = %s
+    WHERE l.metadata->>'analysis_kind' = ANY(%s)
       AND l.metadata ? 'place_days'
       AND m.soft_deleted_at IS NULL
       AND p.soft_deleted_at IS NULL
       AND m.id = p.maps[array_upper(p.maps, 1)]
+    GROUP BY l.metadata->>'source_layer_id', m.id, m.project_id
     ORDER BY l.metadata->>'source_layer_id', m.id
 """
 
@@ -106,9 +106,11 @@ async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock
             if unit["status"] != "success":
                 raise LookupError(f"no such place: {unit['status']}")
             place = await asyncio.to_thread(place_land.of_unit, unit)
-            land = land_maps.of_place(await asyncio.to_thread(place_land.for_question, place, today), today)
-            for map_id, project_id, owner in maps:
-                layers = await land_maps.put(["plants"], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None,
+            shown = {land_maps.BY_KIND[kind].key for *_, kinds in maps for kind in kinds}
+            seen = await asyncio.to_thread(place_land.newest, place, today, [key for key in land_maps.PLACE_KEYS if key in shown])
+            land = land_maps.of_place(seen, today)
+            for map_id, project_id, owner, kinds in maps:
+                layers = await land_maps.put([land_maps.BY_KIND[kind].key for kind in kinds], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None,
                                              photo_url=None, user_uuid=owner, map_id=map_id, project_id=project_id, only_there=True)
                 drawn += sum(1 for layer in layers if not layer.reused)
         except Exception:  # noqa: BLE001 - one place must not end the night for the others

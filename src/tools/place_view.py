@@ -1,4 +1,5 @@
-"""Sage's tool for the plants of a village, a cell, a sector or a district, from the satellite.
+"""Sage's tool for the land of a village, a cell, a sector or a district, from the satellites: its plants, the water in their leaves
+or its soil moisture, the one the question asks for.
 
 The measuring is place_land's, the words and the map land_maps' and land_days', as for a farm: this handler finds the one place that
 is meant (admin_boundaries: a name several places share is asked about, never guessed), puts its map on the map and hands back the
@@ -25,7 +26,13 @@ logger = logging.getLogger(__name__)
 
 TOOL_NAME = "show_plants_of_a_place"
 WAIT_S = 45.0  # as long as somebody is left waiting for a place; the tool's own limit (120 s) would stop the reading with it
-_LOOKS = {10: "10 m squares", 20: "20 m squares", 40: "40 m squares"}
+Shown = Literal["plants", "leaf_water", "soil_moisture"]
+
+
+def _source(show: str, side: int) -> str:
+    if show == place_land.SOIL:
+        return f"Soil moisture: FAO WaPOR, {satellite_view.SOIL_SQUARE_M} m squares."
+    return f"{land_maps.BY_KEY[show].name}: Sentinel-2, {max(side, 20) if show == place_land.LEAF_WATER else side} m squares."
 
 
 class ShowPlantsOfAPlaceArgs(BaseModel):
@@ -35,6 +42,8 @@ class ShowPlantsOfAPlaceArgs(BaseModel):
     district: Optional[str] = Field(..., description="The district it lies in, when that is known. Pass null otherwise.")
     sector: Optional[str] = Field(..., description="The sector it lies in, when that is known. Pass null otherwise.")
     cell: Optional[str] = Field(..., description="The cell it lies in, when that is known. Pass null otherwise.")
+    show: Shown = Field(..., description="The map the question asks for: plants (greenness, NDVI, crop health), leaf_water (the water in the "
+                                         "leaves, NDMI), soil_moisture (how wet or dry the soil is).")
     months_back: Optional[list[int]] = Field(
         ..., description="When the question asks about an earlier time or a change over time: how many months back, each as a number. Last "
                          "month is [1], the last three months [3], last year [12]. Up to 13. Pass null when it asks how things are now.")
@@ -77,21 +86,21 @@ async def _read(unit: dict[str, Any], args: ShowPlantsOfAPlaceArgs, today: date)
     """(the place, what was seen of it, what that says or None, the comparison asked for). Raises satellite_view.NoPicture."""
     months = args.months_back or []
     place = await land_days.apart(place_land.of_unit, unit)
-    land, wanted = await land_days.apart(land_days.of_place, place, today, months, args.day)
-    told = land_maps.BY_KEY["plants"].told(land)
-    compared = await land_days.apart(land_days.compared, land, "plants", wanted, place.full_name, None, months) if told and wanted else None
+    land, wanted = await land_days.apart(land_days.of_place, place, today, months, args.day, args.show)
+    told = land_maps.BY_KEY[args.show].told(land)
+    compared = await land_days.apart(land_days.compared, land, args.show, wanted, place.full_name, None, months) if told and wanted else None
     return place, land, told, compared
 
 
 async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
-    """How green the plants of one village, cell, sector or district of Rwanda are (NDVI from the Sentinel-2 satellite), now or at any
-    time in the last 13 months: puts its map on the map and returns what it says. The size of the place decides the picture: one
-    clear day for a village, a cell or a sector, the clear days of a month together for a district. With `months_back` or `day` the
-    answer is `compared`: that time beside the newest picture, over the ground both saw, and the map shows the earlier one. All
-    land is counted, forest and towns too, not one crop; lakes are left out.
+    """The plants (NDVI), the water in their leaves (NDMI) or the soil moisture of one village, cell, sector or district of Rwanda, now or
+    at any time in the last 13 months, from satellites: puts the map `show` names on the map and returns what it says; the other two are
+    one tap away. The size of the place decides the picture: one clear day for a village, a cell or a sector, the clear days of a month
+    together for a district; soil moisture is for ten days. With `months_back` or `day` the answer is `compared`: that time beside the
+    newest picture, and the map shows the earlier one. All land is counted, forest and towns too, not one crop; lakes are left out.
 
     WHEN TO USE: "how green is Kivumu cell", "NDVI of Karongi district last month", "how did the plants of this sector change since
-    last year", crop health or greenness of one named place.
+    last year", "how wet is the soil in Mugesera sector", "do the plants of Huye have enough water", crop health of one named place.
     WHEN NOT TO USE: the farm on a drone photo (show_plants_and_soil_from_satellite); several districts beside each other or a list
     week by week (get_ndvi_stats); a person's own parcels (get_parcel_ndvi_stats).
     Say the returned sentences in plain words, keep their dates and add no numbers of your own. status "ambiguous": several places
@@ -103,7 +112,7 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
     level, code = unit["admin_level"], unit["code"]
     name = f"{unit['admin_name']} {level}"
     today = date.today()
-    reading, begun = f"place-view:{code}:{today}:{args.months_back}:{args.day}", time.monotonic()
+    reading, begun = f"place-view:{code}:{today}:{args.show}:{args.months_back}:{args.day}", time.monotonic()
     until, failed = _late.pop(reading, (0.0, ""))
     if begun < until:  # told once; the next question reads it again
         return {"status": "error", "place": name, "error": failed}
@@ -113,7 +122,7 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
             return await _read(unit, args, today)
         except Exception as why:
             if time.monotonic() - begun > WAIT_S:
-                logger.warning("the plants of %s could not be read, %.0f s after they were asked for", code, time.monotonic() - begun, exc_info=True)
+                logger.warning("the %s of %s could not be read, %.0f s after they were asked for", args.show, code, time.monotonic() - begun, exc_info=True)
                 for old in [key for key, (over, _) in _late.items() if over < time.monotonic()]:
                     _late.pop(old, None)
                 _late[reading] = (time.monotonic() + LATE_S, _why_not(name, why))
@@ -122,20 +131,20 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
     try:
         place, land, told, compared = await background_jobs.shared(reading, read, wait_s=WAIT_S)
     except background_jobs.StillRunning:
-        logger.info("the plants of %s are not read after %.0f s; the reading goes on", code, WAIT_S)
+        logger.info("the land of %s is not read after %.0f s; the reading goes on", code, WAIT_S)
         return still_reading(name)
     except Exception as why:  # noqa: BLE001 - told to the reader in plain words; the cause is in the log
         _late.pop(reading, None)  # this one hears it
         if not isinstance(why, satellite_view.NoPicture):
-            logger.exception("the plants of %s could not be read", code)
+            logger.exception("the %s of %s could not be read", args.show, code)
         return {"status": "error", "place": name, "error": _why_not(name, why)}
     if told is None:
         return {"status": "error", "place": name,
                 "error": f"The satellite has not seen enough of {name} without clouds in the last {place_land.MONTHS} months."}
-    place_land.start_reading_rest(place, today)  # the days its date button offers
+    place_land.start_reading_more(land.place, today)  # its two other maps, and the days its date button offers
 
     then = compared["shown"] if compared else None
-    layers = await land_maps.put(["plants"], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None, photo_url=None,
+    layers = await land_maps.put([args.show], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None, photo_url=None,
                                  user_uuid=meta.user_uuid, map_id=meta.map_id, project_id=meta.project_id)
     for layer in layers:
         async with kue_ephemeral_action(meta.conversation_id, f"Showing {name}", layer_id=layer.layer_id, update_style_json=not layer.reused,
@@ -143,10 +152,11 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
                                         show_land_map={"photo": code, "kind": layer.kind, **({"day": then["day"]} if then else {})}):
             await asyncio.sleep(0.2)
     return {
-        "status": "success", "place": name, "within": unit["within"], "showing": "Plants" if layers else None, "one_tap_away": [],
-        **({"compared": [{"key": "plants", **compared}], "map_shows": (then or compared["now"])["when"], "missing": []}
+        "status": "success", "place": name, "within": unit["within"], "showing": land_maps.BY_KEY[args.show].name if layers else None,
+        "one_tap_away": [one.name for one in land_maps.maps_of(land) if one.key != args.show],
+        **({"compared": [{"key": args.show, **compared}], "map_shows": (then or compared["now"])["when"], "missing": []}
            if compared else {"map": {"says": told.says, "facts": list(told.facts)}, "missing": []}),
         "layers": [{"layer_id": layer.layer_id, "name": layer.name, "kind": layer.kind, "already_on_map": layer.reused} for layer in layers],
-        "not_drawn": [] if layers else ["the plants map"],
-        "sources": [f"Plants: Sentinel-2, {_LOOKS[place.side]}."],
+        "not_drawn": [] if layers else [f"the {land_maps.BY_KEY[args.show].name.lower()} map"],
+        "sources": [_source(args.show, place.side)],
     }
