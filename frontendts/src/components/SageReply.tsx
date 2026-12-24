@@ -1,6 +1,5 @@
 import { apiFetch } from '@mundi/ee';
 import { ChevronDown, ChevronUp, LoaderCircle, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
@@ -176,7 +175,6 @@ export function SageReply({
   cancelling,
   onCancel,
   onDismissError,
-  actionIcon,
   centered = false,
   errorsElsewhere = false,
 }: {
@@ -192,7 +190,6 @@ export function SageReply({
   cancelling: boolean;
   onCancel: () => void;
   onDismissError: (id: string) => void;
-  actionIcon: (action: string) => ReactNode;
   /** The chats panel is hidden: centre on the whole map instead of the space left of the panel. */
   centered?: boolean;
   /** The errors are said somewhere else on the screen (the top of the map on a phone, where this card can be
@@ -276,17 +273,6 @@ export function SageReply({
         </div>
       ))}
 
-      {!streamingText && actions.length > 0 && (
-        <ol className="m-0 mx-4 mb-3 flex list-none flex-col gap-1.5 p-0">
-          {actions.map((action) => (
-            <li key={action.action_id} className="flex items-center text-[14px] text-fg-soft [&_svg]:text-caramel">
-              {actionIcon(action.action)}
-              <span>{action.action}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-
       {text && (
         <div className="relative">
           <div ref={body} className={`overflow-y-auto px-4 pb-3 ${expanded ? 'max-h-[60vh]' : 'max-h-[30vh]'}`}>
@@ -309,22 +295,29 @@ export function SageReply({
       )}
       {!streamingText && <Sources sources={sources} />}
       {!working && text && replyMessageId !== undefined && <AnswerRating mapId={mapId} messageId={replyMessageId} />}
-      {working && !text && actions.length === 0 && (
-        <div className="flex items-center gap-2 px-4 pb-3 text-[14px] text-fg-muted">
-          <LoaderCircle className="size-4 animate-spin text-caramel" /> Thinking…
-        </div>
-      )}
+      {working && !text && <SageWorking className="px-4 pb-3" />}
     </section>
   );
 }
 
 /** Whether Sage is at work on the chat's last question: an answer being written, a step in hand, or a question
- * still waiting. An error ends the wait: without it a failed turn would say 'Thinking…' for ever. */
+ * still waiting. An error ends the wait: without it a failed turn would say 'Sage is working…' for ever. */
 export function sageWorking(waiting: boolean | undefined, streamingText: string | undefined, actions: unknown[], errors: unknown[]) {
   return !!streamingText || actions.length > 0 || (!!waiting && errors.length === 0);
 }
 
-/** What Sage is doing now, at the end of the conversation (the one drawer): the step in hand on one line, then
+/** Sage is at work: one quiet line, the same for every question. Which tool it reads is not the reader's business (Roger,
+ * 2026-12-24: "we don't even want users to see tools that it is calling"). */
+export function SageWorking({ className = '' }: { className?: string }) {
+  return (
+    <p role="status" className={`m-0 flex items-center gap-2 text-[14px] text-fg-muted ${className}`}>
+      <LoaderCircle className="size-4 shrink-0 animate-spin text-caramel" aria-hidden="true" />
+      Sage is working…
+    </p>
+  );
+}
+
+/** What Sage is doing now, at the end of the conversation (the one drawer): that it is at work, then
  * the answer as it is written, or what went wrong. It shows nothing once the answer is in the conversation, so an
  * answer is on the screen once. */
 export function SageLive({
@@ -346,7 +339,6 @@ export function SageLive({
   const working = sageWorking(waiting, streamingText, actions, errors);
   const listed = errorsElsewhere ? [] : errors;
   if (!working && listed.length === 0) return null;
-  const step = actions[actions.length - 1]?.action;
   return (
     <div className="flex flex-col gap-2 px-0.5">
       {listed.map((error) => (
@@ -357,11 +349,8 @@ export function SageLive({
       {streamingText ? (
         <Answer text={streamingText} streaming />
       ) : working ? (
-        // the step is announced; the answer is not read out word by word as it is written
-        <p role="status" className="m-0 flex items-center gap-2 text-[14px] text-fg-muted">
-          <LoaderCircle className="size-4 shrink-0 animate-spin text-caramel" aria-hidden="true" />
-          {step ? step.replace(/\.{3}$/, '…') : 'Thinking…'}
-        </p>
+        // that it works is announced; the answer is not read out word by word as it is written
+        <SageWorking />
       ) : null}
     </div>
   );
@@ -421,14 +410,7 @@ export function SageAnswerHere({ sage, since }: { sage: SageLink; since: number 
           <Answer text={sage.streamingText} streaming />
         </div>
       ) : sage.errors.length === 0 ? (
-        <div className="flex flex-col gap-1.5 px-4 pb-3 text-[14px] text-fg-muted">
-          {sage.actions.map((action) => (
-            <span key={action.action_id}>{action.action}</span>
-          ))}
-          <span className="flex items-center gap-2">
-            <LoaderCircle className="size-4 animate-spin text-caramel" /> Thinking…
-          </span>
-        </div>
+        <SageWorking className="px-4 pb-3" />
       ) : null}
     </section>
   );

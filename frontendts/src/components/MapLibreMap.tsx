@@ -122,25 +122,10 @@ async function createAgriIndicesLayer(layerId: string, geojsonUrl: string) {
 }
 
 import { bbox } from '@turf/turf';
-import {
-  Activity,
-  ArrowUp,
-  Brain,
-  Database,
-  Eye,
-  EyeOff,
-  History,
-  Layers3,
-  PanelRightOpen,
-  Send,
-  SignalLow,
-  Square,
-  X,
-} from 'lucide-react';
+import { ArrowUp, Eye, EyeOff, History, Layers3, PanelRightOpen, SignalLow, Square, X } from 'lucide-react';
 import { AJAXError, type LayerSpecification, type MapGeoJSONFeature, type MapOptions, Map as MLMap, NavigationControl } from 'maplibre-gl';
 import type { ChatCompletionUserMessageParam } from 'openai/resources/chat/completions';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download } from 'react-bootstrap-icons';
 import { ReadyState } from 'react-use-websocket';
 import { toast } from 'sonner';
 import { AdminLevelsOverlay } from '@/components/AdminLevelsOverlay';
@@ -610,21 +595,6 @@ export default function MapLibreMap({
       toast.error("Couldn't change the background. Try again.");
     }
   }, []);
-
-  // Function to get the appropriate icon for an action
-  const getActionIcon = (action: string) => {
-    if (action.includes('thinking')) {
-      return <Brain className="animate-pulse w-4 h-4 mr-2" />;
-    } else if (action.includes('Downloading data from OpenStreetMap')) {
-      return <Download className="animate-pulse w-4 h-4 mr-2" />;
-    } else if (action.includes('SQL')) {
-      return <Database className="animate-pulse w-4 h-4 mr-2" />;
-    } else if (action.includes('Sending message')) {
-      return <Send className="animate-pulse w-4 h-4 mr-2" />;
-    } else {
-      return <Activity className="w-4 h-4 mr-2 animate-pulse" />;
-    }
-  };
 
   // State for changelog entries
   // State for changelog entries from map data
@@ -2136,7 +2106,6 @@ export default function MapLibreMap({
               cancelling={isCancelling}
               onCancel={() => setIsCancelling(true)}
               onDismissError={dismissError}
-              actionIcon={getActionIcon}
               centered={chatsHidden}
             />
           </div>

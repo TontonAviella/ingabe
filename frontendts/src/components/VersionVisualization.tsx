@@ -2,197 +2,49 @@
 
 import { apiFetch } from '@mundi/ee';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowLeft,
-  Brain,
-  Brush,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  CloudDownload,
-  Edit3,
-  MapPlus,
-  MessageCircle,
-  Minus,
-  PanelRightClose,
-  Plus,
-  Search,
-  SquareTerminal,
-  TextSearch,
-  Trash2,
-  Upload,
-  Wrench,
-  ZoomIn,
-} from 'lucide-react';
+import { ArrowLeft, ChevronRight, Edit3, MapPlus, MessageCircle, Minus, PanelRightClose, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import SyntaxHighlighter from 'react-syntax-highlighter';
-import { dark } from 'react-syntax-highlighter/dist/esm/styles/hljs';
 import remarkGfm from 'remark-gfm';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { ToolSlot, useInDrawer } from '@/components/MapDrawer';
-import { Answer, AnswerRating, Sources } from '@/components/SageReply';
+import { Answer, AnswerRating, SageWorking, Sources } from '@/components/SageReply';
 import { Trouble } from '@/components/Trouble';
 import type { AskSage } from '@/lib/cardAnswer';
 import { dayAndTime } from '@/lib/dates';
 import { splitSources } from '@/lib/sageReplyText';
-import {
-  Conversation,
-  EphemeralAction,
-  MapNode,
-  MapTreeResponse,
-  SanitizedMessage,
-  SanitizedToolCall,
-  SanitizedToolResponse,
-} from '@/lib/types';
+import { Conversation, EphemeralAction, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
 import { formatShortRelativeTime } from '../lib/utils';
 
-function iconForToolCall(toolCall: SanitizedToolCall) {
-  switch (toolCall.icon) {
-    case 'text-search':
-      return <TextSearch className="w-4 h-4" />;
-    case 'brush':
-      return <Brush className="w-4 h-4" />;
-    case 'wrench':
-      return <Wrench className="w-4 h-4" />;
-    case 'map-plus':
-      return <MapPlus className="w-4 h-4" />;
-    case 'cloud-download':
-      return <CloudDownload className="w-4 h-4" />;
-    case 'zoom-in':
-      return <ZoomIn className="w-4 h-4" />;
-    case 'square-terminal':
-      return <SquareTerminal className="w-4 h-4" />;
-  }
-}
-
-function isExpandable(toolCall: SanitizedToolCall) {
-  return toolCall.code || toolCall.table;
-}
-
+/** One message, as words. The steps Sage took to its answer are never shown: names of tools say nothing to a
+ * reader, and one that failed and was tried another way stood in red above a good answer (Roger, 2026-12-24). */
 function MessageItem({
   message,
-  msgIndex,
-  expandedToolCalls,
-  setExpandedToolCalls,
-  toolResponses,
   rateOnMap,
 }: {
   message: SanitizedMessage;
-  msgIndex: number;
-  expandedToolCalls: string[];
-  setExpandedToolCalls: (toolCalls: string[]) => void;
-  toolResponses: SanitizedToolResponse[];
   /** The map whose chat this is, when this answer is the one to ask "Was this answer right?" about. */
   rateOnMap?: string | null;
 }) {
-  const answer = message.role === 'assistant' && message.content ? splitSources(message.content) : null;
-  // Create lookup table from toolCall.id to toolStatus
-  const toolStatusLookup =
-    message.tool_calls?.reduce(
-      (acc, toolCall) => {
-        const toolResponse = toolResponses.find((response) => response.id === toolCall.id);
-        acc[toolCall.id] = toolResponse?.status || 'pending';
-        return acc;
-      },
-      {} as Record<string, string>,
-    ) || {};
-
-  const toolColorLookup: Record<string, string> = {
-    success: 'text-muted-foreground',
-    error: 'text-bad',
-    pending: 'text-gray-300',
-  };
-
-  const toolHoverColorLookup: Record<string, string> = {
-    success: 'hover:text-gray-100',
-    error: 'hover:text-bad',
-    pending: 'hover:text-gray-100',
-  };
-
+  if (!message.content) return null;
+  const answer = message.role === 'assistant' ? splitSources(message.content) : null;
   return (
-    <>
-      <div
-        key={msgIndex}
-        data-asked={message.role === 'user' ? '' : undefined}
-        className={`text-halfway-sm-xs ${message.role === 'user' ? 'rounded-[14px] bg-raised py-1.5 px-3 max-w-[85%] ml-auto' : 'px-0.5'}`}
-      >
-        <div className="flex-1 min-w-0 text-[14px] text-fg [&_pre]:max-w-80 [&_pre]:overflow-x-scroll [&_pre]:my-4 [&_pre]:bg-gray-900 [&_pre]:border-gray-500 [&_pre]:border [&_pre]:rounded">
-          {answer ? (
-            <>
-              <Answer text={answer.body} />
-              <Sources sources={answer.sources} inChat />
-            </>
-          ) : (
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
-          )}
-        </div>
-        {answer && rateOnMap && message.id != null && <AnswerRating mapId={rateOnMap} messageId={message.id} inChat />}
+    <div
+      data-asked={message.role === 'user' ? '' : undefined}
+      className={`text-halfway-sm-xs ${message.role === 'user' ? 'rounded-[14px] bg-raised py-1.5 px-3 max-w-[85%] ml-auto' : 'px-0.5'}`}
+    >
+      <div className="flex-1 min-w-0 text-[14px] text-fg [&_pre]:max-w-80 [&_pre]:overflow-x-scroll [&_pre]:my-4 [&_pre]:bg-gray-900 [&_pre]:border-gray-500 [&_pre]:border [&_pre]:rounded">
+        {answer ? (
+          <>
+            <Answer text={answer.body} />
+            <Sources sources={answer.sources} inChat />
+          </>
+        ) : (
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+        )}
       </div>
-      {message.tool_calls && message.tool_calls.length > 0 && (
-        <div>
-          {message.tool_calls.map((toolCall) => {
-            const status = toolStatusLookup[toolCall.id] ?? 'pending';
-            const open = expandedToolCalls.includes(toolCall.id);
-            const said = status === 'error' ? 'This step did not work' : status === 'pending' ? 'Under way' : 'Done';
-            const line = `flex items-center gap-2 text-[13px] ${toolColorLookup[status]} ${status === 'pending' ? 'animate-pulse' : ''}`;
-            return (
-              <div key={toolCall.id} className="space-y-1">
-                {isExpandable(toolCall) ? (
-                  <button
-                    type="button"
-                    className={`${line} min-h-11 cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-caramel sm:min-h-0 ${toolHoverColorLookup[status]}`}
-                    aria-expanded={open}
-                    onClick={() =>
-                      setExpandedToolCalls(
-                        open ? expandedToolCalls.filter((id) => id !== toolCall.id) : [...expandedToolCalls, toolCall.id],
-                      )
-                    }
-                    title={said}
-                  >
-                    {iconForToolCall(toolCall)}
-                    {toolCall.tagline}
-                    {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                  </button>
-                ) : (
-                  <div className={line} title={said}>
-                    {iconForToolCall(toolCall)}
-                    <span>{toolCall.tagline}</span>
-                  </div>
-                )}
-                {toolCall.code && open && (
-                  <div>
-                    <pre className="text-left bg-gray-800 rounded text-xs overflow-x-scroll">
-                      <SyntaxHighlighter
-                        language={toolCall.code.language}
-                        style={dark}
-                        className="rounded border-gray-500 border bg-slate-900!"
-                      >
-                        {toolCall.code.code}
-                      </SyntaxHighlighter>
-                    </pre>
-                  </div>
-                )}
-                {toolCall.table && open && (
-                  <div className="text-left bg-slate-900 border-gray-500 border rounded text-xs overflow-x-scroll">
-                    <table className="w-full border-collapse">
-                      <tbody>
-                        {Object.entries(toolCall.table).map(([key, value], index, array) => (
-                          <tr key={key} className={index < array.length - 1 ? 'border-b border-gray-600' : ''}>
-                            <td className="px-2 py-1 font-medium text-gray-300">{key}</td>
-                            <td className="px-2 py-1 text-white">{value}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
+      {answer && rateOnMap && message.id != null && <AnswerRating mapId={rateOnMap} messageId={message.id} inChat />}
+    </div>
   );
 }
 
@@ -267,7 +119,6 @@ export default function VersionVisualization({
       queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'project' && q.queryKey[2] === 'conversations' });
     },
   });
-  const [expandedToolCalls, setExpandedToolCalls] = useState<string[]>([]);
   const [expandedEditGroups, setExpandedEditGroups] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [changesOpen, setChangesOpen] = useState(false);
@@ -368,7 +219,7 @@ export default function VersionVisualization({
   const shown = (mapTree?.tree ?? []).flatMap((n) => getMessagesForMap(n.map_id));
   const last = shown[shown.length - 1];
   // not while Sage is at work, and not under words said on the way to a step ("Let me check…")
-  const rated = inDrawer && !busy && last?.role === 'assistant' && last.content && !last.tool_calls?.length ? last : undefined;
+  const rated = inDrawer && !busy && last?.role === 'assistant' && last.content && !last.has_tool_calls ? last : undefined;
   // The question just sent, until the conversation holds it (the map screen says when that is).
   const pending = inDrawer ? (pendingQuestion ?? null) : null;
 
@@ -423,20 +274,11 @@ export default function VersionVisualization({
 
   const nodeWithMessages = (node: MapNode) => {
     const messages = getMessagesForMap(node.map_id);
-    const toolResponses = messages.filter((msg) => msg.role === 'tool' && msg.tool_response).map((msg) => msg.tool_response!);
     return (
       <div key={node.map_id} className="flex flex-col gap-1.5">
         {node.diff_from_previous && editLine(node)}
         {messages.map((msg, msgIndex) => (
-          <MessageItem
-            key={`message-${node.map_id}-${msgIndex}`}
-            message={msg}
-            msgIndex={msgIndex}
-            expandedToolCalls={expandedToolCalls}
-            setExpandedToolCalls={setExpandedToolCalls}
-            toolResponses={toolResponses}
-            rateOnMap={rated && msg === rated ? currentMapId : null}
-          />
+          <MessageItem key={`message-${node.map_id}-${msgIndex}`} message={msg} rateOnMap={rated && msg === rated ? currentMapId : null} />
         ))}
       </div>
     );
@@ -581,13 +423,7 @@ export default function VersionVisualization({
           {pending}
         </div>
       )}
-      {inDrawer
-        ? live
-        : working && (
-            <div className="flex items-center gap-2 px-2.5 py-1.5 text-[13px] text-fg-muted">
-              <Brain className="size-4 animate-pulse text-caramel" /> Sage is working…
-            </div>
-          )}
+      {inDrawer ? live : working && <SageWorking className="px-2.5 py-1.5" />}
     </div>
   );
 

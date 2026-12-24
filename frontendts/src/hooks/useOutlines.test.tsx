@@ -8,13 +8,14 @@ import { mount, unmountAll } from '@/test/dom';
 function fakeMap() {
   let drawn: GeoJSON.FeatureCollection | undefined;
   let times = 0;
+  let loaded = true;
   const layers = ['field-taps-line'];
   const setData = (next: GeoJSON.FeatureCollection) => {
     times++;
     drawn = next;
   };
   const map = {
-    isStyleLoaded: () => true,
+    isStyleLoaded: () => loaded,
     getSource: () => drawn && { setData },
     addSource: (_: string, source: { data: GeoJSON.FeatureCollection }) => (drawn = source.data),
     addLayer: ({ id }: { id: string }) => layers.unshift(id), // under a field's line, as when the field came after it
@@ -24,7 +25,13 @@ function fakeMap() {
     on: vi.fn(),
     off: vi.fn(),
   };
-  return { map: map as unknown as MLMap, drawn: () => drawn?.features, times: () => times, top: () => layers[layers.length - 1] };
+  return {
+    map: map as unknown as MLMap,
+    drawn: () => drawn?.features,
+    times: () => times,
+    top: () => layers[layers.length - 1],
+    busy: () => (loaded = false),
+  };
 }
 
 const thing = (geometry: GeoJSON.Geometry): GeoJSON.Feature => ({ type: 'Feature', properties: { filename: 'a.jpg' }, geometry });
@@ -77,4 +84,24 @@ it('gives the map its outlines again only when they are others', async () => {
   act(again);
   expect(drawn()?.[0].properties).toEqual({ label: 'Plot 2' });
   expect(times()).toBe(first + 1);
+});
+
+// A figure and its date belong together: the date in the key changed first and the fields kept the figure of the day before
+// until the last picture of the map had come (the live site, 2026-12-24).
+it('writes a new figure on a field while the map still fetches its pictures', async () => {
+  const { map, drawn, busy } = fakeMap();
+  let said = '0.73';
+  let again: () => void = vi.fn();
+  function Field() {
+    const [, turn] = useState(0);
+    again = () => turn((n) => n + 1);
+    useOutlines(map, 'field-taps', { type: 'FeatureCollection', features: [{ ...DOT, properties: { said } }] });
+    return null;
+  }
+  mount(<Field />);
+  await vi.waitFor(() => expect(drawn()?.[0].properties).toEqual({ said: '0.73' }));
+  busy();
+  said = '0.09';
+  act(again);
+  expect(drawn()?.[0].properties).toEqual({ said: '0.09' });
 });

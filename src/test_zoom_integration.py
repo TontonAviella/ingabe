@@ -116,8 +116,7 @@ async def test_zoom_integration_with_real_openai(
             assert msg4["role"] == "assistant"
             assert msg4["content"] == "I'll zoom to downtown Seattle for you."
             assert msg4["has_tool_calls"]
-            assert len(msg4["tool_calls"]) == 1
-            assert msg4["tool_calls"][0]["id"] == "call_1"
+            assert "tool_calls" not in msg4  # which tool, with what inputs, stays on the server
 
             # Message 5: Zoom action (start)
             msg5 = recv_non_streaming(websocket)
