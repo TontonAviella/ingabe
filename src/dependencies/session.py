@@ -13,6 +13,7 @@ import asyncio
 import copy
 import logging
 import os
+import time
 import uuid
 from abc import ABC, abstractmethod
 from typing import Optional
@@ -192,7 +193,14 @@ async def provision_organization(conn, workos_org_id: str, name: str) -> str:
     return org_id
 
 
-async def resolve_workos_org(workos_org_id: str, user_uuid: str, role: str | None) -> str:
+# (user, organisation, their session, role) -> until when their membership row counts as written. The row was written again on
+# every request, each map square included: 150,000 times for its four rows by 2026-12-24, one waiting for the other. A person
+# taken out of a company loses their sessions with it (access_removal), so one who is let in again comes with a new one.
+_MEMBERSHIP_HOLDS_S = 300
+_memberships: dict[tuple[str, str, str | None, str], float] = {}
+
+
+async def resolve_workos_org(workos_org_id: str, user_uuid: str, role: str | None, session_id: str | None = None) -> str:
     """The internal organizations.id for a WorkOS org, creating the row the first time.
 
     The row (and the user's membership) is made on first sight, named from
@@ -200,7 +208,10 @@ async def resolve_workos_org(workos_org_id: str, user_uuid: str, role: str | Non
     """
     from src.structures import async_conn
 
+    role = role if role in _MEMBER_ROLES else "member"
     org_id = _workos_org_ids.get(workos_org_id)
+    if org_id is not None and _memberships.get((user_uuid, org_id, session_id, role), 0.0) > time.monotonic():
+        return org_id
     async with async_conn("workos_org_provision") as conn:
         if org_id is None:
             org_id = await conn.fetchval("SELECT id::text FROM organizations WHERE workos_org_id = $1", workos_org_id)
@@ -210,9 +221,13 @@ async def resolve_workos_org(workos_org_id: str, user_uuid: str, role: str | Non
         await conn.execute(
             "INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, $3) "
             "ON CONFLICT (user_id, org_id) DO UPDATE SET role = EXCLUDED.role",
-            user_uuid, org_id, role if role in _MEMBER_ROLES else "member",
+            user_uuid, org_id, role,
         )
     _workos_org_ids[workos_org_id] = org_id
+    now = time.monotonic()
+    for over in [key for key, until in _memberships.items() if until <= now]:
+        _memberships.pop(over, None)
+    _memberships[(user_uuid, org_id, session_id, role)] = now + _MEMBERSHIP_HOLDS_S
     return org_id
 
 
@@ -221,7 +236,7 @@ async def workos_context(ws_session) -> WorkOSUserContext:
     user_uuid = await _workos_user_uuid(ws_session.user_id, ws_session.email)
     org_id = None
     if ws_session.organization_id:
-        org_id = await resolve_workos_org(ws_session.organization_id, user_uuid, ws_session.role)
+        org_id = await resolve_workos_org(ws_session.organization_id, user_uuid, ws_session.role, ws_session.session_id)
     return WorkOSUserContext(user_uuid, ws_session.user_id, ws_session.email, org_id, ws_session.role,
                              ws_session.email_verified)
 

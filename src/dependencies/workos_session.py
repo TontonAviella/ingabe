@@ -32,6 +32,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Union
 
 from starlette.requests import HTTPConnection
@@ -42,7 +43,10 @@ from src.services import access_removal, workos_auth
 
 logger = logging.getLogger(__name__)
 
-_SHARE_SECONDS = 60
+_SHARE_SECONDS = 60  # what a refresh decided
+_CHECKED_SECONDS = 10  # that a cookie was good and needed nothing: as long as a removal may take to be seen (access_removal)
+# Threads of its own: a check is half a millisecond, but on the threads everybody shares it waited behind their long work.
+_THREADS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="sign-in")
 _Outcome = Union[Optional[workos_auth.WorkOSSession], workos_auth.SessionCheckUnavailable]
 _shared: dict[str, tuple[float, _Outcome]] = {}
 _locks: dict[str, asyncio.Lock] = {}
@@ -68,6 +72,9 @@ def _shared_outcome(key: str) -> tuple[bool, Optional[workos_auth.WorkOSSession]
     """(True, outcome) while a refresh outcome for this cookie is shared, else (False, None)."""
     hit = _shared.get(key)
     if hit is None or hit[0] <= time.monotonic():
+        # Let go of here, where the next check begins: _share clears what ran out together with its lock, and without the lock
+        # another request with this cookie would refresh it a second time while the first is still at it.
+        _shared.pop(key, None)
         return False, None
     outcome = hit[1]
     if isinstance(outcome, workos_auth.SessionCheckUnavailable):
@@ -75,12 +82,12 @@ def _shared_outcome(key: str) -> tuple[bool, Optional[workos_auth.WorkOSSession]
     return True, outcome
 
 
-def _share(key: str, outcome: _Outcome) -> None:
+def _share(key: str, outcome: _Outcome, seconds: float = _SHARE_SECONDS) -> None:
     now = time.monotonic()
     for k in [k for k, (exp, _) in _shared.items() if exp <= now]:
         _shared.pop(k, None)
         _locks.pop(k, None)
-    _shared[key] = (now + _SHARE_SECONDS, outcome)
+    _shared[key] = (now + seconds, outcome)
 
 
 async def load_session(cookie: str, refresh: bool = True) -> Optional[workos_auth.WorkOSSession]:
@@ -104,26 +111,29 @@ async def _check_cookie(cookie: str, refresh: bool = True) -> Optional[workos_au
     session, a sign-out, or "refreshed but not checkable yet" (with the new cookie).
     With ``refresh=False`` a shared outcome is still used, but an expired token raises
     workos_auth.RefreshNeeded instead of being refreshed.
+
+    A cookie that was good is not looked at again for some seconds. The squares of a map come by the dozen, and each stood
+    in line for a check of its own: one waited 1.5 s for 0.2 s of drawing (2026-12-24). Whether the person was cut off
+    meanwhile is asked on every request all the same (load_session).
     """
     key = hashlib.sha256(cookie.encode()).hexdigest()
     found, shared = _shared_outcome(key)
     if found:
         return shared
     if not refresh:
-        return await asyncio.to_thread(workos_auth.load, cookie, False)
+        return await asyncio.get_running_loop().run_in_executor(_THREADS, workos_auth.load, cookie, False)
     lock = _locks.setdefault(key, asyncio.Lock())
     async with lock:
         found, shared = _shared_outcome(key)
         if found:
             return shared
         try:
-            result = await asyncio.to_thread(workos_auth.load, cookie)
+            result = await asyncio.get_running_loop().run_in_executor(_THREADS, workos_auth.load, cookie)
         except workos_auth.SessionCheckUnavailable as e:
             if e.refreshed_cookie:
                 _share(key, e)
             raise
-        if result is None or result.refreshed_cookie:
-            _share(key, result)
+        _share(key, result, _SHARE_SECONDS if result is None or result.refreshed_cookie else _CHECKED_SECONDS)
     return result
 
 
