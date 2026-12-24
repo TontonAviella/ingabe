@@ -13,6 +13,7 @@ import {
   useCardPlace,
   useMapAboveSheet,
   useMapDrawer,
+  useRoomForKey,
 } from '@/components/MapDrawer';
 import { click, findButton, mount, unmountAll } from '@/test/dom';
 
@@ -305,6 +306,91 @@ describe('the map on a phone', () => {
     const map = fakeMap();
     show(map);
     expect(await after(map, 'Fields', 'Close the drawer', 'Low thing')).toBe(0);
+  });
+});
+
+// Roger, 2026-12-24: switched on after the page had opened, the key lay over the farm until one tapped "Whole farm"
+describe('a key that comes onto a map that stands already', () => {
+  const FARM: [number, number, number, number] = [0, -500, 300, -100]; // west, south, east, north
+  /** Longitude and latitude are pixels here: the farm is 300 by 400 of them, its top left corner at `left`, `top`. */
+  function plainMap(left: number, top: number) {
+    let arrive: (() => void) | null = null;
+    const map = {
+      fitBounds: vi.fn(),
+      isMoving: () => arrive !== null,
+      project: ([lon, lat]: [number, number]) => ({ x: left + lon, y: top - 100 - lat }),
+      getContainer: () => ({ clientWidth: window.innerWidth, clientHeight: window.innerHeight }),
+      getBearing: () => 0,
+      getPitch: () => 0,
+      once: (_: string, next: () => void) => {
+        arrive = next;
+      },
+      off: vi.fn(),
+    };
+    return {
+      map: map as unknown as MLMap,
+      fit: map.fitBounds,
+      start: () => map.once('', vi.fn()),
+      end: () => {
+        const next = arrive;
+        arrive = null;
+        next?.();
+      },
+    };
+  }
+  function Page({ map, box = FARM }: { map: MLMap; box?: typeof FARM | null }) {
+    const [key, setKey] = useState(false);
+    keyOnMap(key);
+    useRoomForKey({ current: map }, key, box);
+    return (
+      <button type="button" onClick={() => setKey(!key)}>
+        Switch the land map
+      </button>
+    );
+  }
+  beforeEach(() => screenOf(375, 812));
+  afterEach(() => keyOnMap(false));
+
+  it('moves the farm out from under it, once', async () => {
+    const { map, fit } = plainMap(30, 200);
+    mount(<Page map={map} />);
+    await press('Switch the land map');
+    await settled();
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(fit.mock.calls[0][0]).toEqual(FARM);
+    expect(fit.mock.calls[0][1].padding.top).toBe(374);
+    await press('Switch the land map'); // off again: nothing to make room for
+    await settled();
+    expect(fit).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a farm that is clear of it, and a reader who has gone closer', async () => {
+    screenOf(1280, 800);
+    const clear = plainMap(100, 100);
+    mount(<Page map={clear.map} />);
+    await press('Switch the land map');
+    await settled();
+    expect(clear.fit).not.toHaveBeenCalled();
+    unmountAll();
+    keyOnMap(false);
+    screenOf(375, 812);
+    const closer = plainMap(-200, 200);
+    mount(<Page map={closer.map} />);
+    await press('Switch the land map');
+    await settled();
+    expect(closer.fit).not.toHaveBeenCalled();
+  });
+
+  it('waits for a map that is on its way', async () => {
+    const { map, fit, start, end } = plainMap(30, 200);
+    mount(<Page map={map} />);
+    start();
+    await press('Switch the land map');
+    await settled();
+    expect(fit).not.toHaveBeenCalled();
+    end();
+    await settled();
+    expect(fit).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -211,3 +211,46 @@ async def test_sage_follows_the_person_on_which_plots_there_are(monkeypatch):
     monkeypatch.setattr(photo_plots, "current_plots", answers(none_left))
     assert await asked(3) == "Plot 3 is taken off: a person said it is no field. It can be put back in Fields."
     assert await asked(9) == "No plot 9 on this photo (it has no plot)."
+
+
+@pytest.mark.anyio
+async def test_a_card_is_answered_in_the_chat_with_what_the_page_needs_to_bring_it_up(monkeypatch):
+    """Roger, 2026-12-24: the chat brings the card up "instead of burning tokens looking for the same things"."""
+    from src.services import drone_cards, farm_records
+    from src.services.field_facts import FieldFacts
+
+    def answers(value):
+        async def answer(*_, **__):
+            return value
+        return answer
+
+    report = types.SimpleNamespace(kind=farm_records.SOIL_REPORT)
+    here = types.SimpleNamespace(fields=(FieldFacts(5, "Plot 5", 0.062, "620 m²", plants_said="about 3,400 plants"),), records=(report,))
+    asked = []
+
+    def card(card_id, analysis, given):
+        asked.append((card_id, analysis, given))
+        if card_id == "fertilizer":
+            raise KeyError(card_id)
+        return {"id": card_id, "status": "cant_tell" if card_id == "weeds" else "ready", "must_ask": False, "items": [], "look": None,
+                "what": "A finding. More of it.", "todo": "A step. Another.", "how_sure": {"label": "Low", "because": ["One reason"]}}
+
+    monkeypatch.setattr(tools, "_photo", answers(({"layer_id": "L1"}, None)))
+    monkeypatch.setattr(tools, "_context", answers(types.SimpleNamespace(here=here, analysis="analysis")))
+    monkeypatch.setattr(drone_cards, "answer_card", card)
+
+    async def told_of(card_id, land=None):
+        return await tools.answer_from_card("L1", card_id, land, types.SimpleNamespace())  # type: ignore[arg-type]
+
+    told = await told_of("plots_green")
+    assert told == ("**A finding.**\n\nMore of it.\n\n**Next:** A step.\n\n**How sure:** low. One reason.\n\nSources: drone photo",
+                    {"layer_id": "L1", "card_id": "plots_green", "plot": None})
+    assert asked == [("plots_green", "analysis", here)]
+    assert str((await told_of("soil") or [""])[0]).endswith("Sources: your lab report")
+    of_plot = await told_of("plant_count", "Plot 5")
+    assert of_plot is not None and of_plot[0].startswith("**Plot 5: about 3,400 plants, counted from the photo.**") and of_plot[1]["plot"] == 5
+    # no answer on this photo, no such card, no such plot, nothing known of that plot's crop: the model's
+    for card_id, land in (("weeds", None), ("fertilizer", None), ("plant_count", "Plot 6"), ("crop_types", "Plot 5")):
+        assert await told_of(card_id, land) is None
+    monkeypatch.setattr(tools, "_photo", answers((None, {"status": "error"})))  # not this person's photo
+    assert await told_of("plots_green") is None

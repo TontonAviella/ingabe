@@ -1,11 +1,12 @@
 import { apiFetch } from '@mundi/ee';
 import type { Map as MLMap } from 'maplibre-gl';
+import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DroneCards } from '@/components/DroneCards';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
 import { MayEdit } from '@/lib/mayEdit';
-import type { MapLayer } from '@/lib/types';
+import type { AnswerCard, MapLayer } from '@/lib/types';
 import { byButton, click, findButton, findText, mount, unmountAll } from '@/test/dom';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
@@ -112,7 +113,17 @@ function fakeMap() {
   };
 }
 
-function Screen({ map, onAnswerOnPhoto }: { map: MLMap; onAnswerOnPhoto?: (drawn: boolean) => void }) {
+function Screen({
+  map,
+  onAnswerOnPhoto,
+  asked,
+  onAskedTaken,
+}: {
+  map: MLMap;
+  onAnswerOnPhoto?: (drawn: boolean) => void;
+  asked?: AnswerCard;
+  onAskedTaken?: () => void;
+}) {
   const drawer = useMapDrawer();
   return (
     <MemoryRouter>
@@ -126,6 +137,8 @@ function Screen({ map, onAnswerOnPhoto }: { map: MLMap; onAnswerOnPhoto?: (drawn
             historyOpen={false}
             onAskSage={vi.fn()}
             onAnswerOnPhoto={onAnswerOnPhoto}
+            asked={asked}
+            onAskedTaken={onAskedTaken}
           />
         </ToolSlot>
       </MapDrawerProvider>
@@ -396,5 +409,56 @@ describe('what someone should check on the ground', () => {
     click(await findButton('All answers'));
     await vi.waitFor(() => expect(pins()).toHaveLength(0));
     expect(onPhoto).toHaveBeenLastCalledWith(false);
+  });
+});
+
+// Roger, 2026-12-24: a question in the chat that a card answers brings the card up, instead of a model looking for the same.
+describe('a card Sage answered from in the chat', () => {
+  beforeEach(() => localStorage.setItem('ingabe.oneDrawer.tool', 'sage'));
+  const ASKED: AnswerCard = { layer_id: 'L1', card_id: 'plots', plot: null };
+
+  /** The page: it holds the card until it is taken. */
+  function Page({ map, asked }: { map: MLMap; asked: AnswerCard }) {
+    const [card, setCard] = useState<AnswerCard | undefined>(asked);
+    return <Screen map={map} asked={card} onAskedTaken={() => setCard(undefined)} />;
+  }
+
+  it('is drawn on the photo while the chat stays open, and stands open in Answers', async () => {
+    const { map, drawn } = fakeMap();
+    mount(<Page map={map} asked={ASKED} />);
+    await vi.waitFor(() => expect(drawn()).toBe(1));
+    expect(document.querySelector('[data-tool=sage]')?.className).toContain('flex ');
+    click(await findButton('Answers'));
+    await findText('Ingabe found 1 plot in this photo.');
+  });
+
+  it('is not opened again once the reader has closed it', async () => {
+    const { map, drawn } = fakeMap();
+    mount(<Page map={map} asked={ASKED} />);
+    await vi.waitFor(() => expect(drawn()).toBe(1));
+    click(await findButton('Answers'));
+    click(await findButton(/All answers/));
+    await vi.waitFor(() => expect(drawn()).toBe(0));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(drawn()).toBe(0);
+  });
+
+  it('goes to the plot that was asked about', async () => {
+    const { map, drawn } = fakeMap();
+    const flyTo = vi.mocked(map.flyTo);
+    Object.assign(map, { getZoom: () => 17 });
+    Object.assign(PLOTS.features[0].properties ?? {}, { lon: 29.5115, lat: -2.2485 });
+    mount(<Page map={map} asked={{ ...ASKED, plot: 1 }} />);
+    await vi.waitFor(() => expect(drawn()).toBe(1));
+    await vi.waitFor(() => expect(flyTo).toHaveBeenCalledTimes(1));
+    expect(flyTo.mock.calls[0][0]).toMatchObject({ center: [29.5115, -2.2485] });
+  });
+
+  it('of a photo that is not on this map changes nothing', async () => {
+    const { map, drawn } = fakeMap();
+    mount(<Page map={map} asked={{ ...ASKED, layer_id: 'gone' }} />);
+    await findButton('Answers');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(drawn()).toBe(0);
   });
 });

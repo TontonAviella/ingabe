@@ -1,7 +1,8 @@
 """What people ask Sage about their photos, and the questions learned from it (Roger, 2026-10-25).
 
 A person can ask Sage their own question on a photo (the drone cards' panel, the tower photo screen). Each question is
-kept with the industry, the role (Telecom Towers) and who asked (asked_questions), and Sage's model reads it once:
+kept with the industry, the role (Telecom Towers) and who asked (asked_questions). One that a card of the farm photos answers
+whole is known by its words (card_questions); every other one Sage's model reads once:
 - the same as one of the industry's cards: counted for that card, nothing new to show;
 - the same as a question learned before: counted for it;
 - a question others could ask about their own photos: rewritten in general words (no names of people, companies,
@@ -20,6 +21,7 @@ import re
 from typing import Any, Optional
 
 from src.llm_defaults import thinking_kwargs
+from src.services.card_questions import asked as card_asked
 from src.services import card_memory, drone_cards, drone_vision, llm_cache, tower_cards
 from src.structures import async_conn
 
@@ -126,8 +128,9 @@ async def learn(asked_id: int) -> str:
             "WHERE c.industry = $1 GROUP BY c.id ORDER BY count(DISTINCT a.user_id) DESC, c.id LIMIT $2",
             row["industry"], _LEARNED_SHOWN_TO_MODEL)}
     cards = card_questions(row["industry"])
+    known = card_asked(row["question"]) if row["industry"] == "agriculture" else None
     try:
-        reading = await _read(row["industry"], row["question"], cards, learned)
+        reading = {"kind": "card", "id": known.card_id} if known else await _read(row["industry"], row["question"], cards, learned)
     except Exception:  # noqa: BLE001 - kept as failed; the person's own question was already sent to Sage
         logger.warning("asked question %s could not be read", asked_id, exc_info=True)
         status, card_id, common_id, new = "failed", None, None, None

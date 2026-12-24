@@ -1532,3 +1532,63 @@ def test_the_satellite_view_is_a_farm_tool_only():
     assert industry.available("show_plants_and_soil_from_satellite", "agriculture")
     assert not industry.available("show_plants_and_soil_from_satellite", "telecom")
     assert not industry.available("show_plants_and_soil_from_satellite", None)
+
+
+@pytest.mark.parametrize("text, arguments", [
+    ("How many plants came up?", {"card_id": "plant_count", "land": None}),
+    ("how big is plot 5", {"card_id": "field_outlines", "land": "Plot 5"}),
+    ("what is growing here?", {"card_id": "crop_types", "land": None}),
+])
+def test_a_question_a_card_answers_is_read_from_the_card(text, arguments):
+    from src.dependencies.sage_routing import PHOTO_CARD, build_project_fast_tool_call
+
+    call = build_project_fast_tool_call(text, "agriculture")
+    assert call is not None and (call.tool_name, call.arguments) == (PHOTO_CARD, arguments)
+    for other in ("telecom", None):  # towers have no plants, and an industry not found fails closed
+        assert build_project_fast_tool_call(text, other) is None
+
+
+def test_the_satellites_own_card_is_a_map_and_every_other_card_is_said():
+    """Every wording of the cards' own questions is answered without a model, or by the quick reader that had it before."""
+    from src.dependencies.sage_routing import PHOTO_CARD, SATELLITE_VIEW_TOOL, build_project_fast_tool_call
+    from src.services import drone_cards
+
+    for card_id, questions in drone_cards.wordings().items():
+        for question in questions:
+            call = build_project_fast_tool_call(question, "agriculture")
+            assert call is not None, question
+            if card_id == "satellite":
+                assert call.tool_name == SATELLITE_VIEW_TOOL and call.arguments["show"] == ("growth" if "weeks ago" in question else "plants")
+            else:
+                assert call.tool_name != PHOTO_CARD or call.arguments == {"card_id": card_id, "land": None}
+
+
+def test_a_photo_whose_name_stands_in_another_ones_is_not_taken_for_it():
+    from src.dependencies.sage_routing import select_fast_raster_layer
+
+    def chosen(question, *names):
+        layer = select_fast_raster_layer(question, [{"layer_id": n, "name": name} for n, name in enumerate(names)])
+        return layer and layer["layer_id"]
+
+    ask = 'About the drone photo "{}": How many plants came up?'
+    for names in (("Murambi", "Murambi June"), ("Farm May", "Farm May 2.tif")):
+        assert [chosen(ask.format(name), *names) for name in names] == [0, 1]
+        assert [chosen(ask.format(name), *reversed(names)) for name in names] == [1, 0]
+    for names in (("Hill", "Drone photo"), ("Hill", "Plants"), ("Karongi", "The drone photo")):  # the page's own words name no photo
+        assert chosen(ask.format(names[0]), *names) == 0 and chosen(ask.format(names[0]), *reversed(names)) == 1
+    assert chosen("How green is Murambi June?", "Murambi", "Murambi June") == 1
+    assert chosen("How many plants came up?", "Murambi", "Murambi June") is None
+    assert chosen(ask.format("orthophoto.tif"), "orthophoto.tif", "orthophoto.tif") is None  # nobody can say which
+    assert chosen(ask.format("orthophoto.tif"), "Murambi") == 0  # renamed since, and the only one
+    assert chosen(ask.format("orthophoto.tif"), "Murambi", "Hill") is None
+    assert chosen("how many plants came up on the farmland", "Farm", "Hill") is None  # "farm" is no word of it
+
+
+@pytest.mark.parametrize("text", ["show me the plots", "show my fields", "show all plots"])
+def test_the_plots_of_a_photo_are_no_place_called_plots(text):
+    from src.dependencies.sage_routing import PHOTO_CARD, build_project_fast_tool_call
+
+    call = build_project_fast_tool_call(text, "agriculture")
+    assert call is not None and call.tool_name == PHOTO_CARD and call.arguments["card_id"] == "field_outlines"
+    place = build_project_fast_tool_call("show me Kirehe", "agriculture")
+    assert place is not None and place.tool_name == "show_admin_boundary"

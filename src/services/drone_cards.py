@@ -474,6 +474,11 @@ def general_questions() -> dict[str, str]:
     return {card.id: card.question for card in _CARDS}
 
 
+def wordings() -> dict[str, tuple[str, ...]]:
+    """Every wording of each card's question (card id -> questions), for knowing one that is typed in the chat (card_questions)."""
+    return {card.id: (*card.questions, *card.with_records, *card.with_change) for card in _CARDS}
+
+
 def _asked_here(here: Here) -> list[_CardDef]:
     """The questions of this photo: all of them, without the close look where none can be taken."""
     return [card for card in _CARDS if card.id != "close_look" or (here.look is not None and here.look.state != "off")]
@@ -842,6 +847,14 @@ def _wording(definition: _CardDef, here: Here) -> str:
     if not here.seed:
         return words[0]
     return words[(here.seed + zlib.crc32(definition.id.encode())) % len(words)]
+
+
+def has_result(answer: dict[str, Any]) -> bool:
+    """Whether an answer says something of this photo, not only what it waits for or how to ask. "Partly ready" is both: soil and
+    water have their reading then or have none, and every other card in that state has no answer of its own yet."""
+    if answer["status"] in (PARTLY, WORKING):
+        return answer["id"] == "water" and bool(answer["facts"]) or answer["id"] == "soil" and len(answer["how_sure"]["because"]) > 1
+    return answer["status"] in (READY, LEARN)
 
 
 def _card(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:

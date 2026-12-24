@@ -88,3 +88,36 @@ async def test_an_unfinished_reading_of_a_question_is_not_used(monkeypatch):
     api.finish_reason = "stop"
     reading = await asked_questions._read("telecom", "What is up there?", {"equipment": "What is on the tower?"}, {})
     assert reading["id"] == "equipment"
+
+
+@pytest.mark.anyio
+async def test_a_question_a_card_answers_is_filed_without_asking_a_model(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    row, filed, read = {"industry": "agriculture", "question": "How many plants came up?"}, [], []
+
+    class Conn:
+        async def fetchrow(self, *_):
+            return row
+
+        async def fetch(self, *_):
+            return []
+
+        async def execute(self, _, *values):
+            filed.append(values)
+
+    @asynccontextmanager
+    async def conn(*_, **__):
+        yield Conn()
+
+    async def reading(industry, question, cards, learned):
+        read.append(question)
+        return {"kind": "skip", "id": "", "question": ""}
+
+    monkeypatch.setattr(asked_questions, "async_conn", conn)
+    monkeypatch.setattr(asked_questions, "_read", reading)
+    assert await asked_questions.learn(1) == "card" and filed[-1] == (1, "card", "plant_count", None) and read == []
+    row["question"] = "How many plants came up after the hail?"
+    assert await asked_questions.learn(2) == "skipped" and read == [row["question"]]
+    row.update(industry="telecom", question="How many plants came up?")
+    assert await asked_questions.learn(3) == "skipped" and len(read) == 2

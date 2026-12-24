@@ -24,3 +24,9 @@ def test_a_step_is_sent_without_its_tool_or_inputs():
 def test_what_a_tool_answered_is_not_sent():
     sent = _sent({"role": "tool", "tool_call_id": "call_1", "content": json.dumps({"status": "error", "error": "no such table"})})
     assert "no such table" not in sent and json.loads(sent)["content"] is None
+
+
+def test_a_reply_read_from_a_question_card_says_which_one():
+    card = {"layer_id": "L1", "card_id": "plant_count", "plot": 5}
+    assert json.loads(_sent({"role": "assistant", "content": "Plot 5.", "card": card}))["card"] == card
+    assert json.loads(_sent({"role": "assistant", "content": "Hello."}))["card"] is None

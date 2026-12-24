@@ -148,6 +148,7 @@ import {
   useCardPlace,
   useMapAboveSheet,
   useMapDrawer,
+  useRoomForKey,
 } from '@/components/MapDrawer';
 import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
@@ -194,6 +195,7 @@ import {
 import { fetchNextPictures } from '../lib/nextPictures';
 import { serverError } from '../lib/serverError';
 import type {
+  AnswerCard,
   Conversation,
   EphemeralAction,
   MapData,
@@ -236,6 +238,9 @@ interface MapLibreMapProps {
   layersSwitchedOff: string[];
   toggleLayerVisibility: (layerId: string) => void;
   land: LandChoice;
+  /** The question card Sage answered from last, a new one each time; and how one is asked for here. */
+  cardAsked: AnswerCard | null;
+  askCard: (card: AnswerCard | null) => void;
   mapRef: React.RefObject<MLMap | null>;
   replayEphemeralLayers?: () => void;
   activeActions: EphemeralAction[];
@@ -309,6 +314,8 @@ export default function MapLibreMap({
   layersSwitchedOff,
   toggleLayerVisibility,
   land,
+  cardAsked,
+  askCard,
   mapRef,
   replayEphemeralLayers,
   activeActions,
@@ -1497,11 +1504,20 @@ export default function MapLibreMap({
   }, [styleData, addError, mapId, project.id]); // Only re-run when actual style data changes
 
   // the farm is shown in the room the key of its maps leaves (drawerPadding)
-  const withKey = (mapData?.layers ?? NO_LAYERS).some((layer) => landLayer(layer) && !hiddenLayerIDs.includes(layer.id));
+  const landsShown = useMemo(
+    () => (mapData?.layers ?? NO_LAYERS).filter((layer) => landLayer(layer) && !hiddenLayerIDs.includes(layer.id)),
+    [mapData?.layers, hiddenLayerIDs],
+  );
+  const withKey = landsShown.length > 0;
   useEffect(() => {
     keyOnMap(withKey);
     return () => keyOnMap(false);
   }, [withKey]);
+  useRoomForKey(
+    mapRef,
+    withKey,
+    useMemo(() => openingBox(landsShown), [landsShown]),
+  );
 
   // Open on the farm when the map's style and its layers are both here (see openingView): once for each map, as adding a
   // point cloud makes the map anew.
@@ -1795,6 +1811,16 @@ export default function MapLibreMap({
   };
 
   /** The question box is done with: empty, and a phone puts its keyboard away. */
+  const cardTaken = useCallback(() => askCard(null), [askCard]);
+  const openAskedCard = (card: AnswerCard) => {
+    if (!(mapData?.layers ?? NO_LAYERS).some((layer) => layer.id === card.layer_id)) {
+      addError('The photo of this answer is no longer on the map.');
+      return;
+    }
+    if (hiddenLayerIDs.includes(card.layer_id)) toggleLayerVisibility(card.layer_id); // the answer is seen on its photo
+    askCard({ ...card });
+    if (oneDrawer) openTool('questions');
+  };
   const leaveAskBox = () => {
     setInputValue('');
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -1920,6 +1946,8 @@ export default function MapLibreMap({
               onAsks={setPhotoAsks}
               landDay={landDay}
               offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
+              asked={cardAsked}
+              onAskedTaken={cardTaken}
             />
           </ToolSlot>
           {!farmProject && (
@@ -2185,6 +2213,7 @@ export default function MapLibreMap({
             pendingQuestion={pendingText(pendingQuestion, held)}
             starters={sageStarters(farmProject, photoOnMap, photoAsks)}
             onAsk={(question) => void sendMessage(question)}
+            onCard={openAskedCard}
             live={
               <SageLive
                 waiting={sageLink.waiting}

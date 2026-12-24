@@ -17,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { HomeLink, RAIL, railItem, WIDE_PX } from '@/components/Rail';
 import { useMayEdit } from '@/lib/mayEdit';
+import type { Box } from '@/lib/openingView';
 
 // One drawer for the map's tools, so nothing lies on the photo.
 //
@@ -169,9 +170,49 @@ const halfUp = () => {
  * To be asked for only to move the map: it is then taken to stand in this room. */
 export function drawerPadding(covered = openNow): { top: number; bottom: number; left: number; right: number } | null {
   if (!WANTED) return null;
-  const phone = window.innerWidth < WIDE_PX;
-  raised = phone && covered ? halfUp() : 0;
-  return phone ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: keyed ? KEY_BESIDE_PX : 60 };
+  raised = window.innerWidth < WIDE_PX && covered ? halfUp() : 0;
+  return room(covered);
+}
+
+const room = (covered: boolean) =>
+  window.innerWidth < WIDE_PX ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: keyed ? KEY_BESIDE_PX : 60 };
+
+/** The key of a map of the land comes onto a map that stands already (one switched on in Layers, or shown by Sage): what the key is
+ * about, `box`, is moved out from under it when it is seen whole. A reader who has gone closer stays where they are. */
+export function useRoomForKey(map: RefObject<MLMap | null>, withKey: boolean, box: Box | null) {
+  const had = useRef(withKey);
+  const now = useRef(box);
+  now.current = box;
+  useEffect(() => {
+    const came = withKey && !had.current;
+    had.current = withKey;
+    const m = map.current;
+    if (!WANTED || !came || !m) return;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      if (m.isMoving()) {
+        m.once('moveend', wait);
+        return;
+      }
+      if (!now.current) return;
+      const [west, south, east, north] = now.current;
+      const [from, to] = [m.project([west, north]), m.project([east, south])];
+      const { clientWidth: wide, clientHeight: high } = m.getContainer();
+      const within = (free: { top: number; bottom: number; left: number; right: number }) =>
+        from.x >= free.left && from.y >= free.top && to.x <= wide - free.right && to.y <= high - free.bottom;
+      if (!within({ top: 0, bottom: 0, left: 0, right: 0 }) || within(room(openNow))) return;
+      m.fitBounds(now.current, { padding: drawerPadding() ?? 0, bearing: m.getBearing(), pitch: m.getPitch(), duration: 500 });
+    };
+    // as in useMapAboveSheet: a move under way arrives first
+    const wait = () => {
+      next = setTimeout(settle);
+    };
+    settle();
+    return () => {
+      clearTimeout(next);
+      m.off('moveend', wait);
+    };
+  }, [map, withKey]);
 }
 
 /** Phones: a tool's sheet, or the card of a thing tapped on the map (`over`: which), covers the lower half of the map. What was

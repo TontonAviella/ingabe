@@ -174,6 +174,13 @@ export interface MessageSendResponse {
   status: string;
 }
 
+/** The question card a reply of Sage was read from (AnswerCard in src/models/messages.py). */
+export interface AnswerCard {
+  layer_id: string;
+  card_id: string;
+  plot: number | null; // the plot it was asked of
+}
+
 export interface SanitizedMessage {
   id?: number; // the answer's id: what a 👍/👎 points at
   role: string;
@@ -182,6 +189,7 @@ export interface SanitizedMessage {
   map_id?: string; // Associates the message with a specific map version
   conversation_id?: number; // Associates the message with a specific conversation
   created_at?: string; // Timestamp from backend for proper ordering of messages
+  card?: AnswerCard | null;
 }
 
 export interface MessagesListResponse {

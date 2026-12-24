@@ -27,7 +27,16 @@ import { decodeGeoJsonLayerData, geoJsonFeatureCount } from '../lib/geojsonTrans
 import { parseMapResponse } from '../lib/mapResponse';
 import { getProjectViewLoadState, shouldRetryProjectQuery } from '../lib/projectViewLoadState';
 import { addSageGeoJsonLayer } from '../lib/sageGeoJsonLayer';
-import type { Conversation, EphemeralAction, GeoJsonLayerUpdate, MapProject, MapTreeResponse, TileLayerUpdate } from '../lib/types';
+import type {
+  AnswerCard,
+  Conversation,
+  EphemeralAction,
+  GeoJsonLayerUpdate,
+  MapProject,
+  MapTreeResponse,
+  SanitizedMessage,
+  TileLayerUpdate,
+} from '../lib/types';
 import { usePersistedState } from '../lib/usePersistedState';
 
 type UploadResponse = {
@@ -178,6 +187,8 @@ export default function ProjectView() {
   // Sage-created tile/geojson layers. Held in a ref so StyleBridge can replay
   // them after setStyle() wipes the map (basemap switch, style.json refetch).
   // No UI consumer reads this list, so a ref avoids needless re-renders.
+  const [cardAsked, setCardAsked] = useState<AnswerCard | null>(null);
+  const cardFrom = useRef<MessageEvent | null>(null);
   const showLandRef = useRef<LandChoice['show'] | null>(null); // for the socket's handler, which is set up before the layers are known
   const ephemeralLayersRef = useRef<Array<TileLayerUpdate | GeoJsonLayerUpdate>>([]);
 
@@ -631,6 +642,11 @@ export default function ProjectView() {
           // the Redis Pub/Sub streaming-done token arrives.
           if (!streamingTurnId.current) {
             setStreamingText('');
+          }
+          const { card } = update as SanitizedMessage;
+          if (card && cardFrom.current !== lastMessage) {
+            cardFrom.current = lastMessage; // once: this effect runs again when the map changes
+            setCardAsked(card); // the reply was read from a question card: it comes up on the photo with it
           }
           invalidateMapData();
         }
@@ -1292,6 +1308,8 @@ export default function ProjectView() {
           layersSwitchedOff={layersSwitchedOff}
           toggleLayerVisibility={toggleLayerVisibility}
           land={land}
+          cardAsked={cardAsked}
+          askCard={setCardAsked}
           mapRef={mapRef}
           replayEphemeralLayers={replayEphemeralLayers}
           activeActions={activeActions}
