@@ -11,7 +11,7 @@ The settings (Roger, 2026-10-25: a partner company works in one industry, and on
 - industry_access: the industries of somebody who acts for no company (Roger, 2026-12-24: whoever a map is shared with sees
   only that map's industry, until the owner opens the other one for them). The maps they were given say it (`given`), and
   the owner's word on the Sharing page (`decide`) comes before that. Whoever steps out of a partner company ("Yourself, in
-  no team") keeps its industry: leaving a team opens nothing.
+  no team") or is taken out of it keeps its industry: leaving a company opens nothing.
 - users.industry: the industry a user chose (asked at sign-in, switched from the Account menu). It counts only where the
   user may choose: in Ingabe's own company, in a partner company that has no industry yet, or with no company and more than
   one industry open to them.
@@ -350,21 +350,21 @@ async def locked_industry(conn: Any, user_id: Optional[str], org_id: Optional[st
 
 
 async def _open_to(conn: Any, user_id: Optional[str]) -> list[str]:
-    """The industries open to somebody who acts for no company, in INDUSTRIES order: what the owner of Ingabe decided; else
-    those of the maps they were given and of the companies they are in. All of them for Ingabe's own people, and for
-    somebody of whom none of this is known: they choose."""
+    """The industries open to somebody who acts for no company, in INDUSTRIES order: those of the companies they are in; for
+    who is in none, what the owner of Ingabe decided, else those of the maps they were given. All of them for Ingabe's own
+    people, and for somebody of whom none of this is known: they choose."""
     if not user_id or await allowances.is_ingabes_own(conn, user_id):
         return list(INDUSTRIES)
-    said = await conn.fetchrow("SELECT industries, decided_by IS NOT NULL AS decided FROM industry_access WHERE user_id = $1", user_id)
-    known = set(said["industries"]) if said else set()
-    if not (said and said["decided"]):
-        known |= {r["industry"] for r in await _companies(conn, user_id)}
+    known = await _of_their_companies(conn, user_id) or set(
+        await conn.fetchval("SELECT industries FROM industry_access WHERE user_id = $1", user_id) or [])
     return [name for name in INDUSTRIES if name in known] or list(INDUSTRIES)
 
 
-async def _companies(conn: Any, user_id: str) -> list[Any]:
-    return await conn.fetch("SELECT o.industry FROM user_organizations m JOIN organizations o ON o.id = m.org_id WHERE m.user_id = $1",
+async def _of_their_companies(conn: Any, user_id: str) -> Optional[set[str]]:
+    """The industries of the companies somebody is in (empty: theirs have none yet); None when they are in none."""
+    rows = await conn.fetch("SELECT o.industry FROM user_organizations m JOIN organizations o ON o.id = m.org_id WHERE m.user_id = $1",
                             user_id)
+    return {r["industry"] for r in rows if r["industry"] in INDUSTRIES} if rows else None
 
 
 async def given(conn: Any, user_id: str, map_industry: Optional[str]) -> None:
@@ -389,8 +389,8 @@ async def decide(conn: Any, user_id: str, industries: list[str], by: str) -> lis
         if not await conn.fetchval("SELECT 1 FROM users WHERE internal_uuid = $1", user_id):
             raise LookupError(user_id)
         now = await current_industry(conn, user_id, None)
-        if now:  # else the app would ask them which one, in the middle of their work
-            await conn.execute("UPDATE users SET industry = $2 WHERE internal_uuid = $1 AND industry IS NULL", user_id, now)
+        if now:  # else they would be asked which one, or find themselves in one they chose long ago
+            await save_industry(conn, user_id, now)
         await conn.execute(
             "INSERT INTO industry_access (user_id, industries, decided_by) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO UPDATE "
             "SET industries = EXCLUDED.industries, decided_by = EXCLUDED.decided_by, decided_at = now()", user_id, wanted, by)
@@ -402,9 +402,8 @@ async def access(conn: Any, user_id: str) -> dict[str, Any]:
     on the Companies page) or "owner" (decide)."""
     if await allowances.is_ingabes_own(conn, user_id):
         return {"industries": list(INDUSTRIES), "decides": "ingabe"}
-    companies = await _companies(conn, user_id)
-    if companies:
-        theirs = {c["industry"] for c in companies}
+    theirs = await _of_their_companies(conn, user_id)
+    if theirs is not None:
         return {"industries": [name for name in INDUSTRIES if name in theirs], "decides": "company"}
     return {"industries": await _open_to(conn, user_id), "decides": "owner"}
 

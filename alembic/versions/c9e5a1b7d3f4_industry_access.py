@@ -31,11 +31,12 @@ def upgrade() -> None:
     """)
     op.execute("""
         INSERT INTO industry_access (user_id, industries)
-        SELECT g.user_id, array_agg(DISTINCT p.industry)
-          FROM given_maps g JOIN user_mundiai_projects p ON p.id = g.copy_id
-         WHERE g.user_id IS NOT NULL AND p.industry IN ('agriculture', 'telecom')
-         GROUP BY g.user_id
-    """)
+        SELECT u.internal_uuid, array_agg(DISTINCT p.industry)
+          FROM users u JOIN user_mundiai_projects p ON p.owner_uuid::text = u.internal_uuid
+         WHERE p.industry IN ('agriculture', 'telecom')
+           AND EXISTS (SELECT 1 FROM given_maps g WHERE g.user_id = u.internal_uuid AND g.copy_id IS NOT NULL)
+         GROUP BY u.internal_uuid
+    """)  # their own projects count too (industry.given): nobody loses sight of what they work on
 
 
 def downgrade() -> None:

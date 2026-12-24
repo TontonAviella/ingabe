@@ -29,7 +29,7 @@ from typing import Any, Optional
 import asyncpg
 
 from src.database.pool import async_conn
-from src.services import workos_auth
+from src.services import industry, workos_auth
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,13 @@ async def remove_from_company(conn: asyncpg.Connection, organization_id: str, me
         raise LookupError("Not a member of this company")
     if target["user_id"] == by_user_id:
         raise NotAllowed("You cannot remove yourself")
+    leaving = await conn.fetchrow(
+        "SELECT u.internal_uuid AS user_id, o.id::text AS org_id FROM users u, organizations o "
+        "WHERE u.workos_user_id = $1 AND o.workos_org_id = $2", target["user_id"], organization_id)
+    if leaving is not None:  # they go on in the industry they worked in: leaving a company opens no other
+        held = await industry.locked_industry(conn, leaving["user_id"], leaving["org_id"])
+        if held:
+            await industry.given(conn, leaving["user_id"], held)
     removed = await asyncio.to_thread(workos_auth.remove_member, membership_id, organization_id)
     await conn.execute(
         "DELETE FROM user_organizations uo USING users u, organizations o "

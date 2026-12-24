@@ -91,6 +91,7 @@ async def test_a_colleague_gets_a_map_of_their_own_and_the_owners_stays_theirs_a
     assert await _visible_to(ids["colleague"], own) and not await _visible_to(ids["colleague"], project)
     assert await _visible_to(ids["owner"], project) and not await _visible_to(ids["owner"], own)
     async with get_async_db_connection() as conn:  # it acts for the organization both are in
+        assert await conn.fetchval("SELECT industries FROM industry_access WHERE user_id = $1", ids["colleague"]) == ["agriculture"]
         assert str(await conn.fetchval("SELECT partner_id FROM user_mundiai_projects WHERE id = $1", own)) == ids["org"]
         # the owner deletes theirs: the colleague's stays
         await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = now() WHERE id = $1", project)
@@ -313,6 +314,8 @@ async def test_an_invitation_to_a_deleted_map_waits_and_gives_nothing(team):
         await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = now() WHERE id = $1", project)
     assert await _sign_in(team, "outsider") == []
     async with get_async_db_connection() as conn:
+        # they came for a farm map: that is their industry, also before they have it
+        assert await conn.fetchval("SELECT industries FROM industry_access WHERE user_id = $1", team["ids"]["outsider"]) == ["agriculture"]
         await conn.execute("UPDATE user_mundiai_projects SET soft_deleted_at = NULL WHERE id = $1", project)
     assert len(await _sign_in(team, "outsider")) == 1  # put back: their next sign-in gives it
 

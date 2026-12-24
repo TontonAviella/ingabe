@@ -1,9 +1,12 @@
 """Industries stay apart: every capability is labelled, a project gets only its industry's tools, automation and
 cards, and Brain notes of one industry are invisible from another (row-level security on app.industry)."""
 
+import importlib.util
 import json
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -11,7 +14,8 @@ from src.database.pool import get_async_db_connection, set_request_industry
 from src.services import industry, tower_inspection
 
 RUN_TAG = uuid.uuid4().hex[:8]
-CATALOG = json.loads((Path(__file__).resolve().parents[2] / "evals" / "sage_routing" / "tool_catalog.json").read_text())
+ROOT = Path(__file__).resolve().parents[2]
+CATALOG = json.loads((ROOT / "evals" / "sage_routing" / "tool_catalog.json").read_text())
 AGRI_ONLY = {name for name, served in industry.CAPABILITIES.items() if served == industry.AGRICULTURE}
 TELECOM_ONLY = {name for name, served in industry.CAPABILITIES.items() if served == industry.TELECOM}
 
@@ -222,8 +226,9 @@ async def test_whoever_a_map_was_shared_with_works_in_its_industry_until_the_own
         assert await industry.current_industry_and_source(conn, guest, None) == ("agriculture", "maps")
         await industry.save_industry(conn, guest, "telecom")  # an old choice opens nothing
         assert await industry.industry_for_new_project(conn, guest, None) == "agriculture"
-        await industry.given(conn, guest, "telecom")  # they were given a tower map as well: both are theirs to work in
-        assert await industry.locked_industry(conn, guest, None) is None
+        # the owner opens both: they go on where they were, not in what they once chose
+        assert await industry.decide(conn, guest, ["telecom", "agriculture"], "owner@example.test") == ["agriculture", "telecom"]
+        assert await industry.current_industry_and_source(conn, guest, None) == ("agriculture", "you")
 
         assert await industry.decide(conn, guest, ["agriculture"], "owner@example.test") == ["agriculture"]
         await industry.given(conn, guest, "telecom")  # the owner's word stays
@@ -233,6 +238,40 @@ async def test_whoever_a_map_was_shared_with_works_in_its_industry_until_the_own
                 await industry.decide(conn, guest, wrong, "owner@example.test")
         with pytest.raises(LookupError):
             await industry.decide(conn, str(uuid.uuid4()), ["telecom"], "owner@example.test")
+
+
+@pytest.mark.anyio
+async def test_a_farm_map_and_a_tower_map_open_both(someone):
+    async with get_async_db_connection() as conn:
+        for kind in ("agriculture", "telecom", "agriculture"):
+            await industry.given(conn, someone["guest"], kind)
+        assert await industry.locked_industry(conn, someone["guest"], None) is None
+        assert await industry.access(conn, someone["guest"]) == {"industries": ["agriculture", "telecom"], "decides": "owner"}
+
+
+@pytest.mark.anyio
+async def test_the_table_starts_with_who_was_given_a_map_and_what_they_work_on(someone):
+    """The migration's own words, run again: a farm map given and a tower project of their own leave both open."""
+    spec = importlib.util.spec_from_file_location("industry_access", ROOT / "alembic/versions/c9e5a1b7d3f4_industry_access.py")
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    said = []
+    with patch.object(migration, "op", SimpleNamespace(execute=said.append)):
+        migration.upgrade()
+    [fill] = [sql for sql in said if "INSERT INTO industry_access" in sql]
+    guest, staff = someone["guest"], someone["staff"]
+    async with get_async_db_connection() as conn:
+        await _project(conn, staff, "agriculture", f"L{RUN_TAG}s")
+        copy = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", await _project(conn, guest, "agriculture", f"L{RUN_TAG}a"))
+        await _project(conn, guest, "telecom", f"L{RUN_TAG}t")
+        source = await conn.fetchval("SELECT id FROM user_mundiai_projects WHERE owner_uuid::text = $1", staff)
+        await conn.execute("INSERT INTO given_maps (project_id, email, given_by, user_id, copy_id, accepted_at) VALUES ($1, $2, $3, $4, $5, now())",
+                           source, f"guest-{RUN_TAG}@example.test", staff, guest, copy)
+        await conn.execute(fill.replace("GROUP BY", f"AND u.internal_uuid IN ('{guest}', '{staff}') GROUP BY"))
+        rows = {r["user_id"]: sorted(r["industries"]) for r in await conn.fetch(
+            "SELECT user_id, industries FROM industry_access WHERE user_id = ANY($1::text[])", [guest, staff])}
+    assert rows == {guest: ["agriculture", "telecom"]}  # staff gave a map and was given none
 
 
 @pytest.mark.anyio
@@ -250,6 +289,7 @@ async def test_stepping_out_of_a_partner_company_opens_nothing(someone):
     async with get_async_db_connection() as conn:
         await conn.execute("INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, 'member')", guest, someone["partner"])
         await industry.save_industry(conn, guest, "telecom")
+        await industry.given(conn, guest, "telecom")  # nor does a map: the owner's page says what holds
         for acting_for in (someone["partner"], None):
             assert await industry.locked_industry(conn, guest, acting_for) == "agriculture"
         assert await industry.access(conn, guest) == {"industries": ["agriculture"], "decides": "company"}

@@ -48,6 +48,9 @@ export function useIndustry() {
   });
 }
 
+/** The server said no, and why, in words for the person. */
+class Refused extends Error {}
+
 // One request per target industry at a time, shared by every caller (the tabs, a map that mounts twice): on 2026-10-22 opening a Telecom map sent the same switch twice within a second.
 const switching = new Map<IndustryKey, Promise<IndustryState>>();
 
@@ -67,7 +70,7 @@ export function switchIndustry(queryClient: QueryClient, wanted: IndustryKey): P
         // Refused (403: the company works in one industry; 409: a colleague chose first): load the industry again,
         // so the app shows the company's and a first-choice picker closes on it.
         if (res.status === 403 || res.status === 409) queryClient.invalidateQueries({ queryKey: INDUSTRY_KEY });
-        throw new Error((await res.json().catch(() => null))?.detail ?? 'Could not switch your industry');
+        throw new Refused((await res.json().catch(() => null))?.detail ?? 'Could not switch your industry');
       }
       const saved = (await res.json()) as IndustryState;
       queryClient.setQueryData(INDUSTRY_KEY, saved);
@@ -87,7 +90,9 @@ export function useSwitchIndustry() {
     (wanted: IndustryKey, label: string) => {
       setPending(wanted);
       switchIndustry(queryClient, wanted)
-        .catch(() => toast.error(`Could not switch to ${label}. Check your connection and try again.`))
+        .catch((why) =>
+          toast.error(why instanceof Refused ? why.message : `Could not switch to ${label}. Check your connection and try again.`),
+        )
         .finally(() => setPending(null));
     },
     [queryClient],

@@ -8,7 +8,7 @@ import pytest
 
 from src.database.pool import get_async_db_connection
 from src.dependencies import workos_session
-from src.services import access_removal, workos_auth
+from src.services import access_removal, industry, workos_auth
 
 RUN_TAG = uuid.uuid4().hex[:8]
 STAFF = f"staff-{RUN_TAG}@ingabe.rw"
@@ -92,7 +92,7 @@ async def test_removal_from_a_company_ends_sessions_and_deletes_the_app_membersh
         await conn.execute("INSERT INTO users (internal_uuid, workos_user_id, email) VALUES ($1, $2, $3)",
                            internal, user, member["email"])
         org_row = await conn.fetchval(
-            "INSERT INTO organizations (name, slug, workos_org_id) VALUES ($1, $1, $2) RETURNING id", f"Co {RUN_TAG}", org)
+            "INSERT INTO organizations (name, slug, workos_org_id, industry) VALUES ($1, $1, $2, 'agriculture') RETURNING id", f"Co {RUN_TAG}", org)
         await conn.execute("INSERT INTO user_organizations (user_id, org_id) VALUES ($1, $2)", internal, org_row)
     try:
         async with get_async_db_connection() as conn:
@@ -102,6 +102,7 @@ async def test_removal_from_a_company_ends_sessions_and_deletes_the_app_membersh
                 await access_removal.remove_from_company(conn, org, "om_unknown", f"user_{RUN_TAG}_staff", STAFF)
             out = await access_removal.remove_from_company(conn, org, member["id"], f"user_{RUN_TAG}_staff", STAFF)
             left = await conn.fetchval("SELECT count(*) FROM user_organizations WHERE user_id = $1", internal)
+            assert await industry.locked_industry(conn, internal, None) == "agriculture"  # leaving opens no other industry
         assert out["sessions_ended"] == 2 and removed_at_workos == [member["id"]] and left == 0
         assert await _signed_in_as(monkeypatch, user, f"session_{RUN_TAG}_a2") is None
         assert await _signed_in_as(monkeypatch, user, f"session_{RUN_TAG}_later") is not None  # not blocked
