@@ -23,6 +23,7 @@ leftover workers, ~170 MB each, filled the Dagster container's 2 GB and every jo
 
 from __future__ import annotations
 
+import importlib
 import multiprocessing
 import os
 import threading
@@ -41,6 +42,9 @@ WORKERS = 3
 WAIT_LIMIT_S = 180.0
 # How often a worker checks that the process that started it is still there.
 PARENT_CHECK_S = 2.0
+# What GDAL may keep of the files a worker read. Left alone it is 5% of the machine's memory for each: over 1 GB on the server, where
+# three such workers took a 2 GB container to its limit (2026-12-24). A window is read once, so little of it is ever used again.
+GDAL_CACHE_MB = "128"
 
 _pool: ProcessPoolExecutor | None = None
 _pool_lock = threading.Lock()
@@ -54,6 +58,7 @@ def _watch_parent(parent_pid: int) -> None:
 
 
 def _worker_start(parent_pid: int) -> None:
+    os.environ.setdefault("GDAL_CACHEMAX", GDAL_CACHE_MB)  # read by GDAL at its first use, which comes after this
     threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True, name="raster-parent-watch").start()
 
 
@@ -64,6 +69,19 @@ def _shutdown() -> None:
         pool, _pool = _pool, None
     if pool is not None:
         pool.shutdown(wait=True, cancel_futures=True)
+
+
+def fresh() -> None:
+    """Stop the workers at once, a wedged one too; the next call starts new ones. For a job that is alone in its process: whoever
+    else waits for a worker gets BrokenProcessPool."""
+    global _pool
+    with _pool_lock:
+        pool, _pool = _pool, None
+    if pool is not None:
+        workers = list((pool._processes or {}).values())
+        pool.shutdown(wait=False, cancel_futures=True)
+        for worker in workers:
+            worker.kill()
 
 
 def _executor() -> ProcessPoolExecutor:
@@ -82,6 +100,19 @@ def _executor() -> ProcessPoolExecutor:
             # messages never reach the workers and shutting down waits for ever.
             mp_util.Finalize(None, _shutdown, exitpriority=100)
         return _pool
+
+
+def _load(module: str) -> None:
+    importlib.import_module(module)
+    time.sleep(0.5)  # so that the next one goes to another worker
+
+
+def warm_up(module: str) -> None:
+    """Start the workers and have each load the code it will run. Left to the first question after a restart, that was 5 to 12 s
+    of its wait (2026-12-24)."""
+    pool = _executor()
+    for each in [pool.submit(_load, module) for _ in range(WORKERS)]:
+        each.result(timeout=WAIT_LIMIT_S)
 
 
 def run(fn: Callable[..., T], *args: Any) -> T:

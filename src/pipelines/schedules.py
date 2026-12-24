@@ -118,6 +118,18 @@ nightly_parcel_ndvi_schedule = ScheduleDefinition(
     default_status=DefaultScheduleStatus.RUNNING,
 )
 
+# ─── Which days the satellites saw the ground ─────────────────────────
+
+# 23:40 UTC is 01:40 in Kigali: after the maps are packed, and done before the satellite views of midnight UTC.
+nightly_clear_days_schedule = ScheduleDefinition(
+    name="nightly_clear_days",
+    cron_schedule="40 23 * * *",  # Every night at 11:40 PM UTC
+    job_name="nightly_clear_days_job",
+    execution_timezone="UTC",
+    description="Nightly: what each new satellite pass saw without clouds, and the newest land map → cache volume",
+    default_status=DefaultScheduleStatus.RUNNING,
+)
+
 # ─── Satellite views of drone photos, made ahead ───────────────────────
 
 # Midnight UTC is 02:00 in Kigali: before anyone is up, and two hours before the next job in the one run slot.

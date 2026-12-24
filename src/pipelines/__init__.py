@@ -141,6 +141,13 @@ else:
         tags={"category": "rwanda", "precompute": "true"},
     )
 
+    nightly_clear_days_job = define_asset_job(
+        name="nightly_clear_days_job",
+        description="Nightly: what each new satellite pass saw without clouds, and the newest land map → cache volume",
+        selection=AssetSelection.assets(rwanda_assets.nightly_clear_days),
+        tags={"category": "rwanda", "precompute": "true"},
+    )
+
     nightly_satellite_views_job = define_asset_job(
         name="nightly_satellite_views_job",
         description="Nightly satellite view of each farm drone photo, made ahead → cache volume",
@@ -181,6 +188,7 @@ else:
         weekly_phenology_job,
         nightly_cache_cleanup_job,
         nightly_parcel_ndvi_job,
+        nightly_clear_days_job,
         nightly_satellite_views_job,
         nightly_map_packing_job,
         daily_weather_ingest_job,
@@ -197,6 +205,7 @@ else:
         schedules.weekly_phenology_schedule,
         schedules.nightly_cache_cleanup_schedule,
         schedules.nightly_parcel_ndvi_schedule,
+        schedules.nightly_clear_days_schedule,
         schedules.nightly_satellite_views_schedule,
         schedules.nightly_map_packing_schedule,
         schedules.daily_weather_ingest_schedule,

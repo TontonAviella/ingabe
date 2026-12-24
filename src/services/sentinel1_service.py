@@ -33,57 +33,18 @@ from urllib.parse import urlparse
 import httpx
 import numpy as np
 
-from src.services import raster_process
+from src.services import planetary_store, raster_process
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 logger = logging.getLogger(__name__)
 
-_STAC_ENDPOINT = "https://planetarycomputer.microsoft.com/api/stac/v1"
+_STAC_ENDPOINT = f"{planetary_store.API}/stac/v1"
 _COLLECTION = "sentinel-1-rtc"
 # Window reads of a time series run this many at a time. One read takes ~2 s, and a
 # SAR-predicted NDVI read 20 to 100 of them one after another (2026-10-07: 47 s and
 # 205 s of an insurance report). Each read runs in a raster worker process
 # (raster_process), so as many as there are workers.
 _PARALLEL_READS = raster_process.WORKERS
-
-
-# Planetary Computer assets are read with a SAS token for their storage container.
-# planetary_computer.sign fetches it with no timeout and ten retries with growing
-# pauses, so one stalled token request held a reading thread for minutes
-# (2026-10-07); the token is fetched here, with a time limit, and reused until a
-# minute before it expires.
-_SAS_TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token"
-_SAS_TIMEOUT = httpx.Timeout(30.0, connect=20.0)  # connecting gets 20 s, as in gdal_http.GDAL_HTTP_TIMEOUTS
-_sas_tokens: Dict[Tuple[str, str], Tuple[str, datetime]] = {}
-_sas_lock = threading.Lock()  # held while fetching, so parallel reads share one request
-
-
-def _sas_token(account: str, container: str) -> str:
-    with _sas_lock:
-        cached = _sas_tokens.get((account, container))
-        if cached and (cached[1] - datetime.now(timezone.utc)).total_seconds() > 60:
-            return cached[0]
-        r = httpx.get(f"{_SAS_TOKEN_URL}/{account}/{container}", timeout=_SAS_TIMEOUT,
-                      headers={"User-Agent": "mundi.ai/1.0"})
-        r.raise_for_status()
-        body = r.json()
-        expiry = datetime.fromisoformat(body["msft:expiry"].replace("Z", "+00:00"))
-        _sas_tokens[(account, container)] = (body["token"], expiry)
-        return body["token"]
-
-
-def _sign_href(href: str) -> str:
-    """Sign a Planetary Computer blob URL for reading; other URLs are returned unchanged."""
-    parsed = urlparse(href)
-    if not parsed.netloc.endswith(".blob.core.windows.net") or "se=" in parsed.query:
-        return href
-    account = parsed.netloc.split(".")[0]
-    container = parsed.path.lstrip("/").split("/")[0]
-    try:
-        return f"{href}?{_sas_token(account, container)}"
-    except Exception as e:
-        logger.warning("Failed to sign URL %s: %s", href, e)
-        return href
 
 
 def _search_items(
@@ -152,7 +113,7 @@ def _read_band_window(
     Returns (array, transform, crs) or None on failure.
     """
     try:
-        kind, got = raster_process.run(_read_window_raw, _sign_href(href), bounds, max_pixels, GDAL_HTTP_TIMEOUTS)
+        kind, got = raster_process.run(_read_window_raw, planetary_store.signed(href), bounds, max_pixels, GDAL_HTTP_TIMEOUTS)
     except Exception as e:  # the worker died or never answered
         kind, got = "error", f"raster worker: {e!r}"
     if kind == "error":

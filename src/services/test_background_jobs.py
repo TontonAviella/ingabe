@@ -84,3 +84,13 @@ async def test_a_lock_that_is_lost_is_left_to_whoever_holds_it():
     async with background_jobs.holding(lock, 0.03, "a run"):
         await asyncio.sleep(0.1)
     assert lock.renewed == 1
+
+
+@pytest.mark.anyio
+async def test_work_that_ran_out_of_its_own_time_is_not_taken_for_still_running():
+    async def work():
+        raise TimeoutError("a worker did not answer")
+
+    with pytest.raises(TimeoutError) as why:
+        await background_jobs.shared("own", work, 5)
+    assert not isinstance(why.value, background_jobs.StillRunning)

@@ -26,8 +26,10 @@ A day counts by what was seen sharply, not by the satellite's own cloud map alon
 band) when the days are found, and no picture is offered that the haze took. Which days saw a place is kept; the two bands of the
 plants are read for the picture that is asked for.
 
-The 13 months of a place take a minute or more the first time, so a question reads the weeks it is about (for_question) and the
-rest is read behind it (read_rest). A day is only called the nearest to the one asked for when every day around that one was
+Which days those are is read from our own disk, where the night keeps what every pass over the country saw sharply (clear_days);
+the archives are asked for the last days, and for a pass that is not kept yet. Without the kept ones the 13 months of a place
+take a minute or more the first time, so a question reads the weeks it is about (for_question) and the rest is read behind it
+(read_rest). A day is only called the nearest to the one asked for when every day around that one was
 looked at.
 """
 
@@ -52,13 +54,12 @@ import shapely
 import shapely.geometry
 from dateutil.relativedelta import relativedelta
 from pyproj import Transformer
-from rasterio.enums import Resampling
-from rasterio.vrt import WarpedVRT
 from shapely.ops import transform as shapely_transform
 
 from src import worldcover
-from src.services import background_jobs, kept_files, raster_process, satellite_season
+from src.services import background_jobs, clear_days, kept_files, raster_process, satellite_season, sentinel_passes
 from src.services import satellite_view as sv
+from src.services.sentinel_passes import GridParts
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ AROUND_DAYS = 45  # each side of a day asked for: the nearest picture is looked 
 LATE_DAYS = 2  # the archive gets a pass hours to a day after it was flown: the last days are asked for again
 RECENT_DAYS = 14  # when the archive cannot be searched, days this new may be missing from what is kept: every picture says its day
 HEXAGONS = 10_000  # about how many of the smallest a place is drawn in: what a phone still draws at once
-DAYS_KIND, PICTURE_KIND, WATER_KIND = "place-days", "place-picture", "place-water"
+DAYS_KIND, PICTURE_KIND, WATER_KIND = "place-passes", "place-picture", "place-water"
 COVER_M = 10  # the squares of the land map
 KEEP_WATER_DAYS = 400  # a new land map comes once a year
 TOO_LARGE = "This place is larger than a district: ask for one of its districts."
@@ -117,13 +118,6 @@ class Place:
         return _key(self.outline, self.grid, np.packbits(self.land).tobytes())
 
 
-@dataclass(frozen=True)
-class Scene:
-    day: date
-    tile: str
-    hrefs: dict[str, str]
-
-
 Stretch = tuple[date, date]  # from its first day to its last, both in it
 
 
@@ -133,9 +127,10 @@ class Days:
     land)."""
 
     read: tuple[Stretch, ...]  # oldest first, none touching another
-    scenes: tuple[Scene, ...]
+    scenes: tuple[sentinel_passes.Pass, ...]
     seen: np.ndarray
     unread: tuple[date, ...]
+    half: tuple[Stretch, ...] = ()  # only one of the two archives answered for these: used now, and asked for again
 
     def of(self, days: Sequence[date]) -> np.ndarray:
         """The squares of the land that one of these days saw."""
@@ -230,35 +225,9 @@ def open_water(outline: Any, grid: sv.Grid) -> np.ndarray:
 
 # --- In a raster worker -------------------------------------------------------------------------------------------
 
-GridParts = tuple[str, tuple[float, ...], tuple[int, int]]
-
-
-def _laid(href: str, grid: GridParts, finer: int = 1, overview: Optional[int] = None) -> np.ndarray:
-    """One file on the place's grid, each square the file's nearest one; 0 where the file holds nothing."""
-    zone, transform, (rows, cols) = grid
-    affine = rasterio.Affine(*transform) * rasterio.Affine.scale(1 / finer)
-    options: dict[str, Any] = {} if overview is None else {"overview_level": overview}
-    with rasterio.open(href, **options) as src:
-        with WarpedVRT(src, crs=zone, transform=affine, width=cols * finer, height=rows * finer, resampling=Resampling.nearest,
-                       src_nodata=0, nodata=0) as laid:
-            return laid.read(1)
-
-
-def _folded(values: np.ndarray, by: int) -> np.ndarray:
-    rows, cols = values.shape
-    return values.reshape(rows // by, by, cols // by, by)
-
-
-def _band(href: str, grid: GridParts) -> np.ndarray:
-    """A 10 m band on the place's grid; 0 where any part of a square holds nothing."""
-    side = int(grid[1][0])
-    if side == 10:
-        return _laid(href, grid)
-    fine = _laid(href, grid, side // 20, overview=0)
-    if side == 20:
-        return fine
-    parts = _folded(fine, side // 20)
-    return np.where((parts > 0).all(axis=(1, 3)), parts.mean(axis=(1, 3), dtype=np.float32), 0)
+def _cover(href: str, grid: GridParts, finer: int) -> np.ndarray:
+    with rasterio.open(href) as src:
+        return sentinel_passes.laid(src, grid, finer)
 
 
 def _water(hrefs: Sequence[str], grid: GridParts, water: int, env: dict[str, str]) -> tuple[str, Any]:
@@ -267,46 +236,44 @@ def _water(hrefs: Sequence[str], grid: GridParts, water: int, env: dict[str, str
     try:
         finer = int(grid[1][0]) // COVER_M
         cover = np.zeros(1, dtype=np.uint8)
-        for laid in sv.in_threads([lambda href=href: _laid(href, grid, finer) for href in hrefs], env, len(hrefs)):
+        for laid in sv.in_threads([lambda href=href: _cover(href, grid, finer) for href in hrefs], env, len(hrefs)):
             cover = np.where(cover > 0, cover, laid)
-        return "water", np.packbits(_folded(cover == water, finer).mean(axis=(1, 3)) >= 0.5)
+        return "water", np.packbits(sentinel_passes.folded(cover == water, finer).mean(axis=(1, 3)) >= 0.5)
     except Exception as why:  # noqa: BLE001 - a worker returns what happened; the caller logs it
         return "error", f"{type(why).__name__}: {why}"
 
 
-def _saw(hrefs: dict[str, str], enough: float, grid: GridParts, land: np.ndarray) -> tuple[str, Any]:
-    """("seen", which squares of the land the scene saw sharply, packed), ("nothing", None) when that is less than `enough` of it, or
-    ("error", why). The class map's squares are 20 m: a wider one is ground only when all of it is."""
+def _saw(one: sentinel_passes.Pass, kept: Optional[str], enough: float, grid: GridParts, land: np.ndarray) -> tuple[str, Any]:
+    """("seen", which squares of the land the pass saw sharply, packed), ("nothing", None) when that is less than `enough` of it, or
+    ("error", why). From what is kept of the pass, or from its files where nothing is; ("damaged", None): what is kept cannot be read."""
+    def without_clouds(clear: np.ndarray, crs: Any, transform: rasterio.Affine) -> bool:
+        # looking for haze takes the larger file, and can only leave less
+        sharp = clear.astype(np.uint8) * sentinel_passes.SHARP
+        return bool(sentinel_passes.sharp_on(sharp, crs, transform, grid)[land].mean() >= enough)
+
     try:
-        side = int(grid[1][0])
-        finer = max(1, side // 20)
-        good = np.isin(_laid(hrefs["scl"], grid, finer), list(sv.SCL_UNUSABLE), invert=True)
-        if finer > 1:
-            good = np.asarray(_folded(good, finer).all(axis=(1, 3)))
-        if good[land].mean() < enough:  # looking for haze takes the larger file, and can only leave less
-            return "nothing", None
-        blue = _band(hrefs["blue"], grid)
-        good &= (blue > 0) & ~sv.hazy(blue, side)
-        return "seen", np.packbits(good[land])
-    except Exception as why:  # noqa: BLE001 - a worker returns what happened; the caller logs it
-        return "error", f"{type(why).__name__}: {why}"
+        seen = clear_days.squares(kept, grid) if kept else sentinel_passes.sharp_on(*sentinel_passes.seen(one, grid, without_clouds), grid)
+        return ("seen", np.packbits(seen[land])) if seen[land].mean() >= enough else ("nothing", None)
+    except Exception as why:  # noqa: BLE001 - a worker returns what happened; the caller logs it, or has the pass read from its files
+        return ("damaged", None) if kept else ("error", sentinel_passes.told(why))
 
 
-def _all_saw(scenes: Sequence[tuple[dict[str, str], float]], grid: GridParts, land: np.ndarray, env: dict[str, str]) -> list[tuple[str, Any]]:
-    return sv.in_threads([lambda hrefs=hrefs, enough=enough: _saw(hrefs, enough, grid, land) for hrefs, enough in scenes], env, AT_ONCE)
+def _all_saw(scenes: Sequence[tuple[sentinel_passes.Pass, Optional[str], float]], grid: GridParts, land: np.ndarray, env: dict[str, str]
+             ) -> list[tuple[str, Any]]:
+    return sv.in_threads([lambda one=one, kept=kept, enough=enough: _saw(one, kept, enough, grid, land) for one, kept, enough in scenes], env, AT_ONCE)
 
 
-def _all_looks(scenes: Sequence[tuple[dict[str, str], np.ndarray]], grid: GridParts, land: np.ndarray, env: dict[str, str]
+def _all_looks(scenes: Sequence[tuple[sentinel_passes.Pass, np.ndarray]], grid: GridParts, land: np.ndarray, env: dict[str, str]
                ) -> list[tuple[str, Any]]:
     """For each scene, given with the squares it saw sharply: ("ndvi", its NDVI on the squares of the land, nan where it was not seen
     sharply) or ("error", why)."""
-    def band(href: str) -> tuple[str, Any]:
+    def band(one: sentinel_passes.Pass, name: str) -> tuple[str, Any]:
         try:
-            return "band", _band(href, grid)[land]
+            return "band", sentinel_passes.band(one, name, grid)[land]
         except Exception as why:  # noqa: BLE001 - a worker returns what happened; the caller logs it
-            return "error", f"{type(why).__name__}: {why}"
+            return "error", sentinel_passes.told(why)
 
-    bands = sv.in_threads([lambda href=hrefs[name]: band(href) for hrefs, _ in scenes for name in ("red", "nir")], env, AT_ONCE)
+    bands = sv.in_threads([lambda one=one, name=name: band(one, name) for one, _ in scenes for name in ("red", "nir")], env, AT_ONCE)
     out: list[tuple[str, Any]] = []
     for (_, seen), (red_how, red), (nir_how, nir) in zip(scenes, bands[::2], bands[1::2]):
         if "error" in (red_how, nir_how):
@@ -349,20 +316,44 @@ def missing(read: Sequence[Stretch], wanted: Sequence[Stretch]) -> list[Stretch]
     return gaps[::-1]
 
 
+def _passes(place: Place, stretches: Sequence[Stretch]) -> tuple[list[sentinel_passes.Pass], tuple[Stretch, ...]]:
+    """(the passes over the place in these days, the days only one of the two archives answered for): from the list that is kept, and
+    for the days it does not have from the archives. Raises satellite_view.NoPicture when those could not be searched."""
+    bbox = shapely.bounds(place.outline).tolist()
+    found, rest = [], []
+    for since, until in stretches:
+        known, asked = clear_days.over(bbox, since, until)
+        found += known
+        rest += asked
+    with ThreadPoolExecutor(max_workers=max(1, len(rest))) as pool:
+        answers = list(pool.map(lambda stretch: sentinel_passes.search(bbox, *stretch), rest))
+    for more, _ in answers:
+        found += more
+    return found, tuple(stretch for stretch, (_, both) in zip(rest, answers) if not both)
+
+
 def _read_days(place: Place, stretches: Sequence[Stretch], workers: int = raster_process.WORKERS) -> Days:
     """What every pass in these days saw of the place, all of them side by side. Raises satellite_view.NoPicture when the archive
     could not be searched."""
-    bbox = shapely.bounds(place.outline).tolist()
-    with ThreadPoolExecutor(max_workers=max(1, len(stretches))) as pool:
-        items = list(pool.map(lambda stretch: satellite_season.search(bbox, *stretch), stretches))
-    found = [Scene(*one) for of_one in items for one in sv.scenes_of(of_one)]
+    found, half = _passes(place, stretches)
     of_day = Counter(scene.day for scene in found)
     # where a picture is one day, a day's only scene must see the place whole for that day to be one
     asked = [(scene, SCENE_FROM if place.by_month or of_day[scene.day] > 1 else WHOLE_DAY) for scene in found]
     piles = [asked[i::workers] for i in range(min(workers, len(asked)))]
+
+    def saw(pile: Sequence[tuple[sentinel_passes.Pass, float]]) -> list[tuple[str, Any]]:
+        jobs = [(scene if (path := clear_days.kept(scene)) else sentinel_passes.signed(scene), path, enough) for scene, enough in pile]
+        out = raster_process.run(_all_saw, jobs, _parts(place), place.land, sentinel_passes.READ_ENV)
+        damaged = [i for i, (how, _) in enumerate(out) if how == "damaged"]
+        for i in damaged:
+            clear_days.drop(pile[i][0], str(jobs[i][1]))
+        again = [(sentinel_passes.signed(pile[i][0]), None, pile[i][1]) for i in damaged]
+        for i, one in zip(damaged, raster_process.run(_all_saw, again, _parts(place), place.land, sentinel_passes.READ_ENV) if again else ()):
+            out[i] = one
+        return out
+
     with ThreadPoolExecutor(max_workers=max(1, len(piles))) as pool:
-        answers = list(pool.map(lambda pile: raster_process.run(_all_saw, [(scene.hrefs, enough) for scene, enough in pile], _parts(place),
-                                                                place.land, sv.READ_ENV), piles))
+        answers = list(pool.map(saw, piles))
     kept, unread = [], set()
     for pile, results in zip(piles, answers):
         for (scene, _), (how, got) in zip(pile, results):
@@ -374,7 +365,7 @@ def _read_days(place: Place, stretches: Sequence[Stretch], workers: int = raster
     kept.sort(key=lambda one: (one[0].day, one[0].tile))
     width = (int(place.land.sum()) + 7) // 8
     return Days(_merged(stretches), tuple(scene for scene, _ in kept),
-                np.stack([seen for _, seen in kept]) if kept else np.zeros((0, width), dtype=np.uint8), tuple(sorted(unread)))
+                np.stack([seen for _, seen in kept]) if kept else np.zeros((0, width), dtype=np.uint8), tuple(sorted(unread)), half)
 
 
 def _joined(one: Days, other: Days) -> Days:
@@ -385,7 +376,7 @@ def _joined(one: Days, other: Days) -> Days:
     rows.sort(key=lambda row: (row[0].day, row[0].tile))
     unread = {day for day in one.unread if not any(since <= day <= until for since, until in other.read)} | set(other.unread)
     return Days(_merged([*one.read, *other.read]), tuple(scene for scene, _ in rows),
-                np.stack([seen for _, seen in rows]) if rows else one.seen, tuple(sorted(unread)))
+                np.stack([seen for _, seen in rows]) if rows else one.seen, tuple(sorted(unread)), other.half)
 
 
 def kept_days(place: Place) -> Optional[Days]:
@@ -394,7 +385,7 @@ def kept_days(place: Place) -> Optional[Days]:
         return None
     facts, arrays = got
     return Days(tuple((date.fromisoformat(since), date.fromisoformat(until)) for since, until in facts["read"]),
-                tuple(Scene(date.fromisoformat(day), tile, hrefs) for day, tile, hrefs in facts["scenes"]), arrays["seen"],
+                tuple(sentinel_passes.Pass(date.fromisoformat(day), *one) for day, *one in facts["scenes"]), arrays["seen"],
                 tuple(date.fromisoformat(day) for day in facts["unread"]))
 
 
@@ -427,9 +418,9 @@ def days_of(place: Place, wanted: Sequence[Stretch], today: date, workers: int =
         have = _joined(have, got) if have else got
         settled = today - timedelta(days=LATE_DAYS)
         kept_files.keep(DAYS_KIND, place.key, {
-            "read": [[since.isoformat(), min(until, settled).isoformat()] for since, until in have.read if since <= settled],
+            "read": [[since.isoformat(), min(until, settled).isoformat()] for since, until in _merged(missing(_merged(have.half), have.read)) if since <= settled],
             "unread": [day.isoformat() for day in have.unread],
-            "scenes": [[scene.day.isoformat(), scene.tile, scene.hrefs] for scene in have.scenes]}, KEEP_DAYS, seen=have.seen)
+            "scenes": [[scene.day.isoformat(), scene.tile, scene.name, scene.far, scene.near] for scene in have.scenes]}, KEEP_DAYS, seen=have.seen)
         return have
 
 
@@ -496,8 +487,8 @@ def _read_picture(place: Place, days: Days, used: Sequence[date]) -> tuple[tuple
                   key=lambda i: (days.scenes[i].day, days.scenes[i].tile[:2] != zone, days.scenes[i].tile))
     piles = [rows[i::raster_process.WORKERS] for i in range(min(raster_process.WORKERS, len(rows)))]
     with ThreadPoolExecutor(max_workers=max(1, len(piles))) as pool:
-        answers = list(pool.map(lambda pile: raster_process.run(_all_looks, [(days.scenes[i].hrefs, days.seen[i]) for i in pile],
-                                                                _parts(place), place.land, sv.READ_ENV), piles))
+        answers = list(pool.map(lambda pile: raster_process.run(_all_looks, [(sentinel_passes.signed(days.scenes[i]), days.seen[i]) for i in pile],
+                                                                _parts(place), place.land, sentinel_passes.READ_ENV), piles))
     got = {i: one for pile, results in zip(piles, answers) for i, one in zip(pile, results)}
     looks: dict[date, np.ndarray] = {}
     failed: set[date] = set()
@@ -533,12 +524,12 @@ class Seen:
     whole: bool  # every day of the last months was looked at, not only those a question was about
 
 
-def _first(today: date) -> date:
+def first_day(today: date) -> date:
     return today.replace(day=1) - relativedelta(months=MONTHS)
 
 
 def _every_day(today: date) -> list[Stretch]:
-    return [(_first(today), today)]
+    return [(first_day(today), today)]
 
 
 def _around(place: Place, day: date, today: date) -> list[Stretch]:
@@ -546,7 +537,7 @@ def _around(place: Place, day: date, today: date) -> list[Stretch]:
     since, until = day - timedelta(days=AROUND_DAYS), day + timedelta(days=AROUND_DAYS)
     if place.by_month:
         since, until = day.replace(day=1) - relativedelta(months=1), day.replace(day=1) + relativedelta(months=2, days=-1)
-    since, until = max(since, _first(today)), min(until, today)
+    since, until = max(since, first_day(today)), min(until, today)
     return [(since, until)] if since <= until else []
 
 
@@ -591,7 +582,7 @@ def ready(place: Place, today: date, drawn: Sequence[date]) -> Seen:
 
 def _seen(place: Place, days: Days, there: Sequence[date], today: date, now: Optional[Picture]) -> Seen:
     settled = today - timedelta(days=LATE_DAYS + 1)  # the last days are never settled: they do not make a place unread
-    return Seen(place, days, tuple(there), now, not missing(days.read, [(_first(today), settled)]))
+    return Seen(place, days, tuple(there), now, not missing(days.read, [(first_day(today), settled)]))
 
 
 _BEHIND = ThreadPoolExecutor(max_workers=1, thread_name_prefix="place-rest")  # one place at a time, on threads nobody waits for
@@ -618,8 +609,8 @@ def read_rest(place: Place, today: date, workers: int = _WORKERS_BEHIND) -> None
     """Look at every day of the last months, a month at a time, newest first: who asks about the place meanwhile waits for one
     piece, not for all of them. Raises satellite_view.NoPicture."""
     end = today
-    while end >= _first(today):
-        start = max(end.replace(day=1), _first(today))
+    while end >= first_day(today):
+        start = max(end.replace(day=1), first_day(today))
         days_of(place, [(start, end)], today, workers)
         end = start - timedelta(days=1)
 

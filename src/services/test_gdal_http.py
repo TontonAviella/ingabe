@@ -71,7 +71,7 @@ def test_a_soil_point_read_gives_up(silent_server, monkeypatch):
 
 def test_a_sentinel1_window_read_gives_up(silent_server, monkeypatch):
     monkeypatch.setattr(sentinel1_service, "GDAL_HTTP_TIMEOUTS", SHORT)
-    monkeypatch.setattr(sentinel1_service, "_sign_href", lambda href: href)
+    monkeypatch.setattr(sentinel1_service.planetary_store, "signed", lambda href: href)
     started = time.monotonic()
     assert sentinel1_service._read_band_window(f"{silent_server}/vv.tif", (30.0, -2.0, 30.1, -1.9)) is None
     assert time.monotonic() - started < 20

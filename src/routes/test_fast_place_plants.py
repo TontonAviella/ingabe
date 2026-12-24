@@ -82,18 +82,30 @@ def test_the_reading_is_not_run_again_at_each_step_of_the_models_answer(turn):
     assert turn["ask"]("", [question, {"role": "system", "content": "The map holds no photo."}]) is True
 
 
-def test_a_reading_that_takes_too_long_is_left_to_the_model(turn, monkeypatch):
+def test_a_place_still_being_read_is_said_and_no_model_is_paid_for_it(turn, monkeypatch):
+    """Seen live on 24 December 2026: after 120 s the question went on to the model, which read the same place again."""
+    turn["result"] = place_view.still_reading("Kivumu cell")
+    assert turn["ask"]("How green is Kivumu cell?") is True
+    assert turn["saved"] == [turn["result"]["says"]] and "still reading" in turn["saved"][0]
+
     async def never(args, meta):
         await asyncio.sleep(5)
 
     monkeypatch.setattr(place_view, "show_plants_of_a_place", never)
     monkeypatch.setattr(message_routes, "_tool_timeout_seconds", lambda: 0.01)
-    assert turn["ask"]("How green is Kivumu cell?") is False and turn["saved"] == []
+    assert turn["ask"]("How green is Kivumu cell?") is True
+    assert turn["saved"][1] == turn["saved"][0]  # not the limit's own words, which are for a model
+
+
+def test_a_place_that_could_not_be_read_is_said_plainly(turn):
+    turn["result"] = {"status": "error", "place": "Kivumu cell", "error": "The satellite has not seen enough of Kivumu cell without clouds."}
+    assert turn["ask"]("How green is Kivumu cell?") is True
+    assert turn["saved"] == ["The satellite has not seen enough of Kivumu cell without clouds."]
 
 
 @pytest.mark.parametrize("text, result", [
     ("How green is Kivum cell?", {"status": "not_found", "error": "There is no Rwanda cell named 'Kivum'."}),
-    ("How green is Kivumu cell?", {"status": "error", "error": "The satellite's picture could not be made just now."}),
+    ("How green is Kivumu cell?", {"status": "error", "error": "Name one village, cell, sector or district."}),
     ("Why is Kivumu cell less green?", TOLD)])
 def test_what_the_code_cannot_settle_is_left_to_the_model(turn, text, result):
     turn["result"] = result

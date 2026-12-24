@@ -1805,6 +1805,40 @@ def rwanda_h3_admin_index(context: AssetExecutionContext) -> dict[str, Any]:
     return summary
 
 
+CLEAR_DAYS_S = 18 * 60  # a night's new passes take some two minutes; the rest goes to what is still missing of the 13 months
+
+
+@asset(
+    group_name="rwanda_precompute",
+    description="Nightly: what each new satellite pass saw without clouds, for the whole country, and the newest land map → cache volume",
+)
+@observed_dagster_asset(
+    asset_name="nightly_clear_days",
+    pipeline_family="satellite_clear_days",
+    source_category="satellite",
+    analysis_domain="agriculture",
+    evidence_kind="satellite_clear_days",
+)
+def nightly_clear_days(context: AssetExecutionContext) -> dict[str, Any]:
+    """Keep up with the satellites: a question about any village, cell, sector or district then reads which days were clear from our
+    own disk (src/services/clear_days.py) and leaves out its lakes with our own copy of the land map (src/worldcover.py). Runs at
+    23:40 UTC (01:40 in Kigali), before the maps of the places are drawn again. When the kept days fall behind, or the land map
+    cannot be fetched, the run fails, so that the alarm says so; questions then ask the archives, slower and just as right.
+    """
+    from src import worldcover
+    from src.services import clear_days, place_land
+
+    os.nice(15)
+    today = date.today()
+    night = clear_days.add(place_land.first_day(today), today, CLEAR_DAYS_S)
+    context.log.info("Clear days: %s", night)
+    fetched = worldcover.keep(year := worldcover.newest_year())
+    context.log.info("Land map of %d: fetched %s", year, fetched or "nothing, it is here")
+    if wrong := clear_days.behind(night, today):
+        raise RuntimeError(f"The kept clear days fall behind: {wrong}")
+    return {"status": "ok", **night, "land_map": year}
+
+
 @asset(
     group_name="rwanda_precompute",
     description="Nightly: the satellite view (plants and soil moisture) of each drone photo in farm projects, made ahead",

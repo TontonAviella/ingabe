@@ -9,6 +9,9 @@ handshake that cannot send the new cookie back.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import threading
+import time
 from http.cookies import SimpleCookie
 from types import SimpleNamespace
 
@@ -16,10 +19,10 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI, Request, Response, WebSocketException
 
-from src.dependencies import session as session_dep
+from src.dependencies import session as session_dep, workos_session
 from src.dependencies.session import WS_SESSION_REFRESH_NEEDED, verify_session_required, verify_websocket
 from src.dependencies.workos_session import WorkOSSessionMiddleware
-from src.services import workos_auth
+from src.services import access_removal, workos_auth
 from src.services._test_workos_fake import USER, fake_workos_fixture  # noqa: F401 - the fake_workos fixture
 
 KEPT = "kept"
@@ -138,6 +141,65 @@ async def test_the_websocket_uses_a_refresh_a_page_request_just_made(fake_workos
     assert (await verify_websocket(handshake)).user == USER["id"]
     assert fake_workos.refresh_calls == 1 and not handshake.accepted  # the route accepts, not the check
     assert (await verify_websocket(_Handshake(fake_workos.cookie(expired=False)))).user == USER["id"]
+
+
+@pytest.mark.anyio
+async def test_the_squares_of_a_map_share_one_check_and_a_cut_off_applies_at_once(fake_workos, monkeypatch):
+    """Seen live on 24 December 2026: a square that took 0.2 s to draw stood 1.5 s in a line of sign-in checks."""
+    checks, load = [], workos_auth.load
+    monkeypatch.setattr(workos_session, "_shared", {})
+    monkeypatch.setattr(workos_auth, "load", lambda *asked: checks.append(1) or load(*asked))
+    cookie = fake_workos.cookie(expired=False)
+    responses = await _get("/who", cookie, times=40)
+    assert [r.json()["user"] for r in responses] == [USER["id"]] * 40 and len(checks) == 1
+    assert {_cookie_sent(r) for r in responses} == {KEPT} and fake_workos.refresh_calls == 0
+    ((until, _),) = workos_session._shared.values()
+    assert until - time.monotonic() <= workos_session._CHECKED_SECONDS <= access_removal.REFRESH_SECONDS
+    monkeypatch.setattr(workos_session, "_shared", {key: (0.0, outcome) for key, (_, outcome) in workos_session._shared.items()})  # later
+    await _get("/who", cookie)
+    assert len(checks) == 2
+    monkeypatch.setattr(access_removal, "_blocked", {USER["id"]})
+    monkeypatch.setattr(access_removal, "_read_at", time.monotonic())
+    (resp,) = await _get("/private", cookie)
+    assert resp.status_code == 401 and _cookie_sent(resp) is None and len(checks) == 2
+
+
+@pytest.mark.anyio
+async def test_somebody_elses_request_does_not_let_a_cookie_be_refreshed_twice(fake_workos, monkeypatch):
+    """The refresh token is good for one use: whoever refreshes second is signed out."""
+    begun, go, load = threading.Event(), threading.Event(), workos_auth.load
+
+    def slow(*asked):
+        begun.set()
+        go.wait(10)
+        return load(*asked)
+
+    cookie = fake_workos.cookie()
+    key = hashlib.sha256(cookie.encode()).hexdigest()
+    monkeypatch.setattr(workos_auth, "load", slow)
+    monkeypatch.setattr(workos_session, "_shared", {key: (0.0, None)})  # it was good a while ago, and has run out
+    monkeypatch.setattr(workos_session, "_locks", {key: asyncio.Lock()})
+    first = asyncio.create_task(_get("/who", cookie))
+    await asyncio.to_thread(begun.wait, 10)
+    workos_session._share("somebody else's", None)
+    second = asyncio.create_task(_get("/who", cookie))
+    await asyncio.sleep(0.1)
+    go.set()
+    (one,), (other,) = await first, await second
+    assert one.json()["user"] == other.json()["user"] == USER["id"] and fake_workos.refresh_calls == 1
+    assert _cookie_sent(one) == _cookie_sent(other) not in (None, KEPT)
+
+
+@pytest.mark.anyio
+async def test_long_work_on_the_shared_threads_does_not_hold_up_a_sign_in(fake_workos):
+    go = threading.Event()
+    busy = [asyncio.create_task(asyncio.to_thread(go.wait, 20)) for _ in range(64)]
+    try:
+        (resp,) = await asyncio.wait_for(_get("/who", fake_workos.cookie(expired=False)), 5)
+        assert resp.json()["user"] == USER["id"]
+    finally:
+        go.set()
+        await asyncio.gather(*busy)
 
 
 # The renewed (or deleted) session cookie rides on whatever request renews it, a public basemap tile too: a CDN such as
