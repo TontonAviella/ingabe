@@ -102,7 +102,9 @@ async def test_removal_from_a_company_ends_sessions_and_deletes_the_app_membersh
                 await access_removal.remove_from_company(conn, org, "om_unknown", f"user_{RUN_TAG}_staff", STAFF)
             out = await access_removal.remove_from_company(conn, org, member["id"], f"user_{RUN_TAG}_staff", STAFF)
             left = await conn.fetchval("SELECT count(*) FROM user_organizations WHERE user_id = $1", internal)
-            assert await industry.locked_industry(conn, internal, None) == "agriculture"  # leaving opens no other industry
+            with monkeypatch.context() as signed_in:  # without sign-in everybody counts as Ingabe's own, who choose
+                signed_in.setattr(workos_auth, "enabled", lambda: True)
+                assert await industry.locked_industry(conn, internal, None) == "agriculture"  # leaving opens no other
         assert out["sessions_ended"] == 2 and removed_at_workos == [member["id"]] and left == 0
         assert await _signed_in_as(monkeypatch, user, f"session_{RUN_TAG}_a2") is None
         assert await _signed_in_as(monkeypatch, user, f"session_{RUN_TAG}_later") is not None  # not blocked
