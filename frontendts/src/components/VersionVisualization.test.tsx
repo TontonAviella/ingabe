@@ -34,14 +34,12 @@ const step: SanitizedMessage = {
   role: 'assistant',
   content: '',
   has_tool_calls: true,
-  tool_calls: [{ id: 'call_1', tagline: 'Read the weather forecast', icon: 'wrench', code: null }],
   created_at: at(2),
 };
 const stepDone: SanitizedMessage = {
   id: 3,
   role: 'tool',
   has_tool_calls: false,
-  tool_response: { id: 'call_1', status: 'success' },
   created_at: at(3),
 };
 const answered: SanitizedMessage = { id: 4, role: 'assistant', content: ANSWER, has_tool_calls: false, created_at: at(4) };
@@ -120,7 +118,7 @@ describe("Sage's side of the drawer, with no chat open", () => {
         live,
       }),
     );
-    await findText('Creating new conversation…');
+    await findText('Sage is working…');
     expect(allByText(STARTERS[0].label)).toHaveLength(1); // the reader's own line, not the button it was
     expect(byButton(STARTERS[0].label)).toBeNull();
     expect(byText('What do you want to know?')).toBeNull();
@@ -135,17 +133,16 @@ describe("Sage's side of the drawer, with no chat open", () => {
 });
 
 describe("Sage's side of the drawer, with a chat open", () => {
-  it('opens what is under a step from the keyboard too, and says whether it is open', async () => {
-    const [call] = step.tool_calls ?? [];
-    const withTable = { ...step, tool_calls: [{ ...call, table: { Days: '10' } }] };
-    inDrawer(panel({ mapTree: tree([asked, withTable, stepDone, answered]) }));
-    const line = await findButton('Read the weather forecast');
-    expect(line.getAttribute('aria-expanded')).toBe('false');
-    expect(byText('Days')).toBeNull();
-    click(line);
-    await findText('Days');
-    expect(line.getAttribute('aria-expanded')).toBe('true');
-    expect(line.title).toBe('Done');
+  // Roger, 2026-12-24: "we don't also like that red color that we keep seeing it from Sage responding and we don't even want
+  // users to see tools that it is calling".
+  it('shows no step Sage took, whether it worked or not, and nothing in red', async () => {
+    // as the server sent them before that day: the screen must not show them either
+    const failed = { ...step, tool_calls: [{ id: 'c', tagline: 'Read the weather forecast', icon: 'wrench', table: { Days: '10' } }] };
+    const failedDone = { ...stepDone, tool_response: { id: 'c', status: 'error' } };
+    inDrawer(panel({ mapTree: tree([asked, failed, failedDone, answered]) }));
+    await findText('About 42 mm is forecast for the next 10 days.');
+    for (const words of ['Read the weather forecast', 'Days']) expect(byText(words)).toBeNull();
+    expect(document.querySelector('[class*="text-bad"], [class*="border-bad"]')).toBeNull();
   });
 
   it('shows the answer once, in the conversation, with its sources as chips and the question of whether it was right', async () => {
@@ -153,7 +150,6 @@ describe("Sage's side of the drawer, with a chat open", () => {
     await findText('About 42 mm is forecast for the next 10 days.');
     expect(allByText('About 42 mm is forecast for the next 10 days.')).toHaveLength(1);
     expect(byText(QUESTION)).not.toBeNull();
-    expect(byText('Read the weather forecast')).not.toBeNull(); // the step, in plain words
     expect(byText('Open-Meteo')).not.toBeNull();
     expect(byText('CHIRPS')).not.toBeNull();
     expect(byText(/Sources: Open-Meteo/)).toBeNull(); // not also as a line of the answer
@@ -183,23 +179,25 @@ describe("Sage's side of the drawer, with a chat open", () => {
     expect(byText('Was this answer right?')).toBeNull();
   });
 
-  it('says what Sage is doing on one line at the end, and what went wrong', async () => {
+  it('says on one line at the end that Sage is at work, never with which tool, and what went wrong', async () => {
     const actions = [
       { action_id: 'a', action: 'Sending message to Sage...' },
       { action_id: 'b', action: 'Reading the weather forecast' },
     ];
     const live = <SageLive waiting actions={actions} errors={[]} onDismissError={nothing} />;
     inDrawer(panel({ mapTree: tree([asked]), busy: true, live }));
-    await findText('Reading the weather forecast');
-    expect(byText('Sending message to Sage…')).toBeNull(); // the step in hand, not a list
-    expect(byText('Sage is working…')).toBeNull(); // said once
+    await findText('Sage is working…');
+    expect(allByText('Sage is working…')).toHaveLength(1);
+    expect(byText('Reading the weather forecast')).toBeNull();
+    expect(byText('Sending message to Sage...')).toBeNull();
     unmountAll();
 
     const onDismissError = vi.fn();
     const failed = [{ id: 'e1', message: 'Sage could not be reached. Try again.', timestamp: new Date() }];
     inDrawer(panel({ mapTree: tree([asked]), live: <SageLive waiting actions={[]} errors={failed} onDismissError={onDismissError} /> }));
     await findText('Sage could not be reached. Try again.');
-    expect(byText('Thinking…')).toBeNull(); // an error ends the wait
+    expect(byText('Sage is working…')).toBeNull(); // an error ends the wait
+    expect(document.querySelector('[class*="-bad"]')).toBeNull();
     click(byButton('Dismiss') as HTMLButtonElement);
     expect(onDismissError).toHaveBeenCalledWith('e1');
   });

@@ -174,34 +174,14 @@ export interface MessageSendResponse {
   status: string;
 }
 
-export interface CodeBlock {
-  language: string;
-  code: string;
-}
-
-export interface SanitizedToolCall {
-  id: string;
-  tagline: string;
-  icon: 'text-search' | 'brush' | 'wrench' | 'map-plus' | 'cloud-download' | 'zoom-in' | 'square-terminal' | 'satellite' | 'map-pin';
-  code: CodeBlock | null;
-  table?: Record<string, string>;
-}
-
-export interface SanitizedToolResponse {
-  id: string;
-  status: 'success' | 'error';
-}
-
 export interface SanitizedMessage {
   id?: number; // the answer's id: what a 👍/👎 points at
   role: string;
   content?: string;
-  has_tool_calls: boolean;
-  tool_calls?: SanitizedToolCall[];
+  has_tool_calls: boolean; // words said on the way to a step, not the answer
   map_id?: string; // Associates the message with a specific map version
   conversation_id?: number; // Associates the message with a specific conversation
   created_at?: string; // Timestamp from backend for proper ordering of messages
-  tool_response?: SanitizedToolResponse;
 }
 
 export interface MessagesListResponse {

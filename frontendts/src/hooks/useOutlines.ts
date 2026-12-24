@@ -89,7 +89,9 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
         paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
       });
     };
-    if (map.isStyleLoaded()) apply();
+    // Outlines already drawn take their new words at once: a map that still fetches pictures is not "loaded", and a field
+    // went on showing the figure of one day under the date of another (the live site, 2026-12-24: up to 1.7 seconds).
+    if (map.getSource(name) || map.isStyleLoaded()) apply();
     else map.once('idle', apply);
     map.on('style.load', apply);
     return () => {

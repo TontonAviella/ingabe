@@ -923,11 +923,11 @@ describe('photo screen: asking Sage', () => {
     expect(sent.endsWith(' in the "Mast 12" inspection: Is the tower leaning?')).toBe(true);
     await vi.waitFor(() => expect(called('POST', `/api/towers/layer/${LAYER}/asked`)?.body).toEqual({ question: 'Is the tower leaning?' }));
     // The earlier answer is not this question's answer: Sage is still thinking.
-    await findText('Thinking…');
+    await findText('Sage is working…');
     expect(byText('An earlier answer.')).toBeNull();
 
     setSage({ waiting: false, reply: '**No lean seen.** The mast looks straight on this photo.', replyMessageId: 5 });
     await findText('No lean seen.');
-    expect(byText('Thinking…')).toBeNull();
+    expect(byText('Sage is working…')).toBeNull();
   });
 });
