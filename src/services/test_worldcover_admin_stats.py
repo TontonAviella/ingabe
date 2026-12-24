@@ -47,6 +47,7 @@ async def test_sage_reads_land_cover_for_a_district(stats):
     assert result["status"] == "success" and result["count"] == 2
     assert [r["class_name"] for r in result["data"]] == ["trees", "crops"]  # largest first
     assert result["source"].startswith("ESRI 10 m annual land use/land cover 2024")
+    assert "does not show that the land itself changed" in result["care"]
 
 
 @pytest.mark.anyio
@@ -97,11 +98,13 @@ def test_the_monthly_run_writes_land_cover_to_postgres(monkeypatch):
                       transform=from_bounds(WEST - 0.02, SOUTH - 0.02, EAST + 0.02, NORTH + 0.02, 400, 400)) as dst:
         dst.write(data, 1)
 
-    def fake_open():
+    def fake_open(year):
+        assert year == 2025  # one year for the whole run
         ds = memfile.open()
         return [(ds, rasterio.open(memfile.name))]
 
     monkeypatch.setattr(worldcover, "open_rwanda_datasets_warped", fake_open)
+    monkeypatch.setattr(worldcover, "newest_year", lambda: 2025)
     try:
         run = materialize([worldcover_zonal_stats], resources={"postgres": postgres})
         assert run.success
@@ -109,6 +112,8 @@ def test_the_monthly_run_writes_land_cover_to_postgres(monkeypatch):
             cur.execute("SELECT admin_level, class_name, round(area_hectares) FROM worldcover_admin_stats "
                         "WHERE admin_name = %s ORDER BY 1, 2", (name,))
             got = cur.fetchall()
+            cur.execute("SELECT DISTINCT lulc_year FROM worldcover_admin_stats WHERE admin_name = %s", (name,))
+            assert cur.fetchall() == [(2025,)]
         levels = {lvl for lvl, _, _ in got}
         assert levels == {"district", "sector", "cell"}
         by_class = {cls: ha for lvl, cls, ha in got if lvl == "district"}

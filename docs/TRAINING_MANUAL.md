@@ -321,7 +321,9 @@ Sentinel-1 radar sees through clouds:
 
 ## 14. Land Cover
 
-Land cover comes from the **ESRI / Impact Observatory 10 m annual land cover (2024)**, with the classes water, trees, flooded vegetation, crops, built area, bare ground, snow/ice, clouds and rangeland.
+Land cover comes from the **ESRI / Impact Observatory 10 m annual land cover**, with the classes water, trees, flooded vegetation, crops, built area, bare ground, snow/ice, clouds and rangeland. It moves to the newest year by itself; each layer and each answer says which year it is.
+
+Do not read a difference between two years as land that changed: from one year to the next the map changes the class of nearly one square in five, mostly crops for rangeland or back.
 
 - *"How much cropland is in Bugesera?"*
 - *"Add the land cover map for this area"* (all classes, or cropland only)

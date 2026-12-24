@@ -33,7 +33,8 @@ def cover(tmp_path, monkeypatch):
     monkeypatch.setattr(kept_files, "ROOT", tmp_path / "kept")
     monkeypatch.setattr(raster_process, "run", lambda work, *args: work(*args))
     files = [str(tmp_path / f"{zone}_cover.tif") for zone in ("36M", "35M")]
-    monkeypatch.setattr(pl.worldcover, "get_rwanda_tile_urls", lambda: files)
+    monkeypatch.setattr(pl.worldcover, "newest_year", lambda: 2024)
+    monkeypatch.setattr(pl.worldcover, "get_rwanda_tile_urls", lambda year: files)
 
     def lay(water=()) -> None:
         """`water`: a slice of the 10 m squares of the ground 4 km around the place's corner, which is square 200, 200."""
@@ -160,10 +161,10 @@ def test_a_place_that_is_a_lake_has_no_plants_to_measure(cover):
 def test_without_the_land_map_no_figure_is_made_and_once_read_it_is_kept(cover, monkeypatch):
     cover(LAKE)
     files = list(cover.files)
-    monkeypatch.setattr(pl.worldcover, "get_rwanda_tile_urls", lambda: [files[0], files[1] + ".gone"])
+    monkeypatch.setattr(pl.worldcover, "get_rwanda_tile_urls", lambda year: [files[0], files[1] + ".gone"])
     with pytest.raises(sv.NoPicture, match="Where the lakes are could not be read"):
         _small()
-    monkeypatch.setattr(pl.worldcover, "get_rwanda_tile_urls", lambda: files)
+    monkeypatch.setattr(pl.worldcover, "get_rwanda_tile_urls", lambda year: files)
     first = _small()
     monkeypatch.setattr(raster_process, "run", lambda *_: pytest.fail("read again"))
     assert (_small().land == first.land).all() and _small().key == first.key
@@ -171,7 +172,7 @@ def test_without_the_land_map_no_figure_is_made_and_once_read_it_is_kept(cover, 
 
 def test_what_was_kept_of_a_place_is_not_laid_on_other_squares_when_its_water_changes(cover, monkeypatch):
     before = _small()
-    monkeypatch.setattr(pl.worldcover, "LULC_YEAR", pl.worldcover.LULC_YEAR + 1)
+    monkeypatch.setattr(pl.worldcover, "newest_year", lambda: 2025)
     cover(LAKE)
     assert _small().key != before.key
 

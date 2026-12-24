@@ -1,21 +1,81 @@
 import logging
+import threading
+import time
+from datetime import date
+from email.utils import parsedate_to_datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
 import numpy as np
-from typing import List, Tuple, Optional
 
 logger = logging.getLogger(__name__)
 
 # ESRI / Impact Observatory 10m Annual Land Use Land Cover (9-class)
 # COG tiles on public AWS S3 — Sentinel-2 MGRS grid, UTM projection
 _LULC_BASE = "https://io-10m-annual-lulc.s3.us-west-2.amazonaws.com"
-_LULC_YEAR = 2024  # Latest available year
-LULC_YEAR = _LULC_YEAR  # the year of the land-cover map in use (stored with each statistic)
 
 # Rwanda spans MGRS zones 35M and 36M
 _RWANDA_MGRS_ZONES = ["35M", "36M"]
 
+# A map of each year is published some months after it; the app takes the newest by itself (newest_year).
+KNOWN_YEAR = 2024  # there for certain: what is used when nothing newer is found, or cannot be looked for
+YEAR_OF_OLD_LAYERS = 2024  # land cover layers made before they kept their year (24 December 2026) are of this one
+SETTLED_DAYS = 30  # the files of 2025 were a week old and not announced yet on 24 December 2026: a file this old is no longer changed
+_CHECK_S, _RETRY_S = 24 * 3600, 15 * 60  # how long an answer holds; how soon a check that failed is tried again
+
+# Measured in Rwanda, square by square, on 24 December 2026: 18.3% of the land had another class in 2024 than in 2023, and 18.3%
+# another in 2025 than in 2024, mostly crops for rangeland or the other way round. Ruhango's cropland went from 34% to 24% to 15%.
+CARE = ("The map is an estimate made from satellite pictures. From one year's map to the next nearly one square in five changes class, "
+        "mostly between crops and rangeland, so a difference between two years does not show that the land itself changed.")
+
+_found: Optional[Tuple[int, float]] = None  # (the newest year, until when that holds)
+_finding = threading.Lock()
+
+
+def source(year: int) -> str:
+    return f"ESRI 10 m annual land use/land cover {year}"
+
+
+def newest_year() -> int:
+    """The newest year whose map is there for all of Rwanda and has settled. Looked up once a day at most: up to a few seconds, so
+    never on the event loop. When the look-up fails, the year known before it."""
+    global _found
+    with _finding:
+        if _found and time.monotonic() < _found[1]:
+            return _found[0]
+        today = date.today()
+        try:
+            year = next((year for year in range(today.year - 1, KNOWN_YEAR, -1) if _is_settled(year, today)), KNOWN_YEAR)
+            _found = (year, time.monotonic() + _CHECK_S)
+        except (httpx.HTTPError, KeyError, ValueError):
+            logger.warning("land cover: the newest year could not be looked up; the one before is used", exc_info=True)
+            _found = (_found[0] if _found else KNOWN_YEAR, time.monotonic() + _RETRY_S)
+        return _found[0]
+
+
+def _is_settled(year: int, today: date) -> bool:
+    """Whether the files of every zone are there and were last changed SETTLED_DAYS ago or longer."""
+    for url in get_rwanda_tile_urls(year):
+        answer = httpx.head(url, timeout=5.0)
+        if answer.status_code in (403, 404):  # the bucket says "forbidden" of a file it does not have
+            return False
+        answer.raise_for_status()
+        if (today - parsedate_to_datetime(answer.headers["last-modified"]).date()).days < SETTLED_DAYS:
+            return False
+    return True
+
+
+def tile_url(metadata: Dict[str, Any]) -> str:
+    """Where the tiles of a land cover layer are asked for: of the year, the classes and the area it was made with."""
+    url = f"/api/worldcover/{{z}}/{{x}}/{{y}}.png?mode={metadata.get('worldcover_mode', 'all')}"
+    if metadata.get("worldcover_year"):
+        url += f"&year={metadata['worldcover_year']}"
+    url += "".join(f"&{level}={metadata[f'clip_{level}']}" for level in ("district", "sector", "cell") if metadata.get(f"clip_{level}"))
+    return url + (f"&bbox={','.join(str(v) for v in metadata['clip_bbox'][:4])}" if metadata.get("clip_bbox") else "")
+
 # ---------------------------------------------------------------------------
 # Land cover classes  (pixel value -> label)
-# ESRI 9-class v3 model (2017-2024)
+# ESRI 9-class v3 model
 # ---------------------------------------------------------------------------
 WORLDCOVER_CLASSES = {
     1: "Water",
@@ -87,18 +147,18 @@ def get_lut(mode: str) -> np.ndarray:
 # Tile URL resolution — ESRI MGRS-based COG tiles
 # ---------------------------------------------------------------------------
 
-def get_tile_urls(zones: List[str], year: int = _LULC_YEAR) -> List[str]:
+def get_tile_urls(zones: List[str], year: int) -> List[str]:
     """Return ESRI LULC COG URLs for the given MGRS zones and year."""
     return [f"{_LULC_BASE}/{zone}_{year}.tif" for zone in zones]
 
 
-def get_rwanda_tile_urls(year: int = _LULC_YEAR) -> List[str]:
+def get_rwanda_tile_urls(year: int) -> List[str]:
     """ESRI 10m LULC COG URLs for Rwanda (MGRS zones 35M and 36M)."""
     return get_tile_urls(_RWANDA_MGRS_ZONES, year)
 
 
-def open_rwanda_datasets_warped(year: int = _LULC_YEAR):
-    """Open Rwanda LULC COGs as WarpedVRT datasets in EPSG:4326.
+def open_rwanda_datasets_warped(year: int):
+    """Open Rwanda LULC COGs of one year as WarpedVRT datasets in EPSG:4326.
 
     The ESRI tiles are in UTM projection (EPSG:32735/32736).
     WarpedVRT reprojects them lazily to EPSG:4326 so that
@@ -148,6 +208,8 @@ def render_tile(
     z: int,
     mode: str = "all",
     clip_geometry: Optional[dict] = None,
+    *,
+    year: int,
 ) -> Optional[bytes]:
     """
     Render a single LULC XYZ tile as a colormapped RGBA PNG.
@@ -181,7 +243,7 @@ def render_tile(
     if east < rw or west > re or north < rs or south > rn:
         return None
 
-    tile_urls = get_rwanda_tile_urls()
+    tile_urls = get_rwanda_tile_urls(year)
     lut = get_lut(mode)
 
     # Open COGs via WarpedVRT (UTM → EPSG:4326, nearest-neighbour for
