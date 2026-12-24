@@ -26,9 +26,20 @@ function keep(key: string, value: unknown) {
 
 export interface LandChoice {
   shown: (photo: string) => string | null;
-  /** Show this map of the photo's land in place of the one before; null puts them away. */
-  show: (photo: string, kind: string | null) => void;
+  /** Show this map of the photo's land in place of the one before; null puts them away. It shows its newest day, or `day`. */
+  show: (photo: string, kind: string | null, day?: string | null) => void;
+  /** The day a person chose for the map that shows (ISO); null: the newest. Kept for this visit alone, so nobody comes back
+   * to figures of a day they have forgotten. */
+  day: (photo: string) => string | null;
+  /** One photo at a time is on an earlier day: choosing one puts the others back on their newest. */
+  choose: (photo: string, day: string | null) => void;
+  /** The earlier day that is drawn on this photo now; null: its newest. Behind `day` while a day is read or cannot be. */
+  drawn: (photo: string) => string | null;
+  drew: (photo: string, day: string | null) => void;
 }
+
+const onDay = (photo: string, day: string | null) => (before: Record<string, string | null>) =>
+  day ? { [photo]: day } : { ...before, [photo]: null };
 
 /** Which layers are not drawn. What a person switched on or off counts first and is kept on this device; before that
  * `shownAtFirst` decides. Of the maps of one photo's land one shows at a time (`land`). `byPerson` holds only the layers a
@@ -37,6 +48,8 @@ export interface LandChoice {
 export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true) {
   const [chosen, setChosen] = useState(() => read<boolean>(KEY));
   const [lands, setLands] = useState(() => read<string>(LAND_KEY));
+  const [days, setDays] = useState<Record<string, string | null>>({});
+  const [drawnDays, setDrawn] = useState<Record<string, string | null>>({});
   const isShown = useCallback(
     (layer: MapLayer) => {
       const land = landLayer(layer);
@@ -47,14 +60,30 @@ export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true)
   );
   const hidden = useMemo(() => layers.filter((layer) => !isShown(layer)).map((layer) => layer.id), [layers, isShown]);
   const byPerson = useMemo(() => layers.filter((layer) => chosen[layer.id] === false).map((layer) => layer.id), [layers, chosen]);
-  const show = useCallback((photo: string, kind: string | null) => {
+  const choose = useCallback((photo: string, day: string | null) => setDays(onDay(photo, day)), []);
+  const drew = useCallback(
+    (photo: string, day: string | null) => setDrawn((before) => ((before[photo] ?? null) === day ? before : { ...before, [photo]: day })),
+    [],
+  );
+  const show = useCallback((photo: string, kind: string | null, day: string | null = null) => {
+    setDays(onDay(photo, day));
     setLands((before) => {
       const next = { ...before, [photo]: kind ?? NO_LAND };
       keep(LAND_KEY, next);
       return next;
     });
   }, []);
-  const land = useMemo<LandChoice>(() => ({ shown: (photo) => landShown(layers, photo, lands[photo]), show }), [layers, lands, show]);
+  const land = useMemo<LandChoice>(
+    () => ({
+      shown: (photo) => landShown(layers, photo, lands[photo]),
+      show,
+      day: (photo) => days[photo] ?? null,
+      choose,
+      drawn: (photo) => drawnDays[photo] ?? null,
+      drew,
+    }),
+    [layers, lands, show, days, choose, drawnDays, drew],
+  );
   const toggle = useCallback(
     (layerId: string) => {
       const of = landLayer(layers.find((layer) => layer.id === layerId) ?? ({} as MapLayer));

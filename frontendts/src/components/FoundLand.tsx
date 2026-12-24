@@ -7,6 +7,7 @@ import { type DroneCardAnswer, type PlotListData, type PutRight, useCheckPlot, u
 import { useFieldYear } from '@/hooks/useFieldYear';
 import { useSpotlight } from '@/hooks/useSpotlight';
 import { TEXT_BUTTON } from '@/lib/landButtons';
+import { figureOn } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { LandCard, landAbout, landFacts } from './LandCard';
@@ -36,10 +37,15 @@ const besideItsLine = (plot: GeoJSON.Feature): GeoJSON.Feature[] =>
 
 /** The found plots as the land shows them in Fields: without the reader's own fields, which that panel draws itself, and
  * without the line that is being moved. `kind`: the map of the land that shows; each plot then carries its own figure on it. */
-export function onLand(found: DroneCardAnswer | null, moving: number | null, kind: string | null = null): DroneCardAnswer | null {
+export function onLand(
+  found: DroneCardAnswer | null,
+  moving: number | null,
+  kind: string | null = null,
+  days: Record<string, string> | null = null,
+): DroneCardAnswer | null {
   if (!found?.overlay) return found;
   const shown = new Set(notOwn(found).map((row) => row.number));
-  const figures = new Map(notOwn(found).map((row) => [row.number, kind && row.facts?.on_map?.[kind]]));
+  const figures = new Map(notOwn(found).map((row) => [row.number, figureOn(row.facts, kind, days)]));
   const { geojson } = found.overlay;
   const features = geojson.features
     .filter((f) => shown.has(f.properties?.number))

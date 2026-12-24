@@ -2,6 +2,9 @@ import { ChevronUp, Layers3 } from 'lucide-react';
 import type { Map as MLMap } from 'maplibre-gl';
 import { useEffect, useRef, useState } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
+import { DateButton, DateChoice } from '@/components/LandDates';
+import { Trouble, TroubleBox } from '@/components/Trouble';
+import { LAND_ON_A_DAY, type LandDay } from '@/hooks/useLandDay';
 
 // The map's key: one quiet card, a block for each layer on the map that declares one (layer metadata
 // "mundi:legend"). A block says more than which colour is which. A layer on a scale shows the scale as one strip
@@ -44,12 +47,15 @@ export interface LayerLegend {
   notes?: Array<{ label: string; color?: string }>;
 }
 
+/** A key, and the map source whose layer declares it. */
+type Shown = LayerLegend & { from?: string };
+
 const LEGEND_KEY = 'mundi:legend';
 
 /** Legends declared by visible map layers (layer metadata "mundi:legend"), without duplicates. */
-function visibleLegends(map: MLMap): LayerLegend[] {
+function visibleLegends(map: MLMap): Shown[] {
   const seen = new Set<string>();
-  const legends: LayerLegend[] = [];
+  const legends: Shown[] = [];
   for (const layer of map.getStyle()?.layers ?? []) {
     const legend = (layer.metadata as Record<string, unknown> | undefined)?.[LEGEND_KEY] as LayerLegend | undefined;
     // a block needs something to show: colours to list, or a scale or a reading of its own
@@ -59,7 +65,7 @@ function visibleLegends(map: MLMap): LayerLegend[] {
     const key = JSON.stringify(legend);
     if (seen.has(key)) continue;
     seen.add(key);
-    legends.push(legend);
+    legends.push({ ...legend, from: 'source' in layer ? String(layer.source) : undefined });
   }
   return legends;
 }
@@ -157,7 +163,22 @@ function Gauge({ gauge, color }: { gauge: NonNullable<LayerLegend['gauge']>; col
 
 /** One layer's block. Each leaves the same room at the end of its first line, where the card's hide button sits
  * beside the first block: the days then line up under one another. */
-function Block({ legend, land }: { legend: LayerLegend; land: boolean }) {
+function Block({
+  legend,
+  land,
+  dates,
+  choosing,
+  onChoosing,
+  onChosen,
+}: {
+  legend: LayerLegend;
+  land: boolean;
+  /** For the map of the land: the days it can show. */
+  dates: LandDay | null;
+  choosing: boolean;
+  onChoosing: (open: boolean) => void;
+  onChosen: () => void;
+}) {
   const rich = legend.scale || legend.value || legend.gauge;
   return (
     <section
@@ -166,8 +187,24 @@ function Block({ legend, land }: { legend: LayerLegend; land: boolean }) {
     >
       <div className="flex items-baseline justify-between gap-2 pr-6">
         <span className="text-[12px] font-semibold text-fg">{legend.name ?? legend.title}</span>
-        {legend.when && <span className="shrink-0 text-fg-muted tabular-nums">{legend.when}</span>}
+        {legend.when &&
+          (dates ? (
+            <DateButton
+              when={legend.when}
+              dates={dates}
+              open={choosing}
+              onPress={() => onChoosing(!choosing)}
+              className="min-h-8 lg:min-h-5"
+            />
+          ) : (
+            <span className="shrink-0 text-fg-muted tabular-nums">{legend.when}</span>
+          ))}
       </div>
+      {dates?.problem && (
+        <div className="mt-1.5">
+          <Trouble className="text-[12px]">{dates.problem}</Trouble>
+        </div>
+      )}
       {legend.value && (
         <div className="mt-1.5">
           <Figure legend={legend} land={land} />
@@ -175,7 +212,18 @@ function Block({ legend, land }: { legend: LayerLegend; land: boolean }) {
       )}
       {legend.scale && <Scale legend={{ ...legend, scale: legend.scale }} />}
       {legend.gauge && <Gauge gauge={legend.gauge} color={legend.items?.[0]?.color ?? 'var(--color-kivu)'} />}
-      {legend.use && <p className="m-0 mt-2 text-[12.5px] leading-snug text-fg-soft">{legend.use}</p>}
+      {/* the figure and its colours stay where they are while a day is chosen: only they change */}
+      {dates && choosing && <DateChoice dates={dates} onChosen={onChosen} />}
+      {legend.use && !(dates && choosing) && <p className="m-0 mt-2 text-[12.5px] leading-snug text-fg-soft">{legend.use}</p>}
+      {dates?.day && !choosing && (
+        <button
+          type="button"
+          className="mt-1 min-h-8 cursor-pointer text-[12px] font-semibold text-caramel hover:underline lg:min-h-6"
+          onClick={() => dates.choose(null)}
+        >
+          Back to the newest
+        </button>
+      )}
       {!rich && (
         <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
           {(legend.items ?? []).map((item) => (
@@ -204,7 +252,7 @@ function Block({ legend, land }: { legend: LayerLegend; land: boolean }) {
 
 /** The key put away, for a map with a figure: the figure, its colours and what to do with it stay on the map; a tap opens the rest.
  * `brief`: a phone with a sheet over the lower half, where the farm needs the room: one line. */
-function Headline({ legend, brief, land }: { legend: LayerLegend; brief: boolean; land: boolean }) {
+function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: boolean; land: boolean; dates: LandDay | null }) {
   const strip = legend.scale && <Strip legend={legend} colors={legend.scale.colors} />;
   if (brief)
     return (
@@ -213,7 +261,11 @@ function Headline({ legend, brief, land }: { legend: LayerLegend; brief: boolean
           {/* "Growth · NDVI": the first word is enough on one line */}
           <span className="shrink-0 text-[12px] font-semibold text-fg">{(legend.name ?? legend.title).split(' · ')[0]}</span>
           <span className="text-[17px] font-semibold leading-none text-fg tabular-nums">{legend.value}</span>
-          {legend.value_note && <span className="min-w-0 truncate text-[12px] text-fg-soft">{legend.value_note}</span>}
+          {dates?.day ? (
+            <span className="min-w-0 truncate text-[12px] font-semibold text-caramel">{legend.when}</span>
+          ) : (
+            legend.value_note && <span className="min-w-0 truncate text-[12px] text-fg-soft">{legend.value_note}</span>
+          )}
         </span>
         {strip}
       </>
@@ -222,7 +274,8 @@ function Headline({ legend, brief, land }: { legend: LayerLegend; brief: boolean
     <>
       <span className="flex items-baseline justify-between gap-3">
         <span className="text-[12px] font-semibold text-fg">{legend.name ?? legend.title}</span>
-        {legend.when && <span className="text-[11.5px] text-fg-muted tabular-nums">{legend.when}</span>}
+        {/* where there are days to choose from, the date is a button of its own over this one */}
+        {legend.when && !dates && <span className="text-[11.5px] text-fg-muted tabular-nums">{legend.when}</span>}
       </span>
       <Figure legend={legend} land={land} />
       {strip}
@@ -233,8 +286,23 @@ function Headline({ legend, brief, land }: { legend: LayerLegend; brief: boolean
 
 /** `sheet`: a tool's sheet covers the lower half of a phone's screen. `land`: one field is open, and its own figures are on its
  * card: the farm's then say that they are the farm's, and on a phone they leave the field the room. */
-export function MapLegends({ map, sheet = false, land = false }: { map: MLMap | null; sheet?: boolean; land?: boolean }) {
-  const [legends, setLegends] = useState<LayerLegend[]>([]);
+export function MapLegends({
+  map,
+  sheet = false,
+  land = false,
+  dates = null,
+}: {
+  map: MLMap | null;
+  sheet?: boolean;
+  land?: boolean;
+  /** The map of the land that shows, and the days it can show. */
+  dates?: LandDay | null;
+}) {
+  const [onMap, setLegends] = useState<Shown[]>([]);
+  // a chosen day speaks in place of the layer it covers
+  const covered = onMap.some((legend) => legend.from === LAND_ON_A_DAY);
+  const legends = covered ? onMap.filter((legend) => legend.from !== dates?.layerId) : onMap;
+  const [choosing, setChoosing] = useState(false);
   // on a phone the map is small: the key waits behind its button until it is asked for
   const [open, setOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1024);
   // Putting the key away or bringing it back swaps one button for another: the keyboard's place goes with it.
@@ -253,7 +321,8 @@ export function MapLegends({ map, sheet = false, land = false }: { map: MLMap | 
   useEffect(() => {
     if (!map) return;
     const update = () => {
-      if (!map.isStyleLoaded()) return;
+      // not isStyleLoaded: that waits for every tile, and the key would be behind the map a person sees
+      if (!map.getStyle()) return;
       setLegends((prev) => {
         const next = visibleLegends(map);
         return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
@@ -268,28 +337,55 @@ export function MapLegends({ map, sheet = false, land = false }: { map: MLMap | 
     };
   }, [map]);
 
-  if (legends.length === 0 || (land && window.innerWidth < 1024)) return null;
+  const narrow = window.innerWidth < 1024;
+  // an open field has a phone's room to itself, but figures of an earlier day never stand without their day
+  if (legends.length === 0 || (land && narrow && !dates?.day)) return null;
   // Placed under the map's own column of buttons (zoom, north, outlines, hills, basemap: they end 214 px down) and in
   // line with it: 32 px higher, the last button lay over the card's corner and its hide button.
 
   // under the map's name on a phone, where the column of buttons leaves no room beside it
   const place = 'top-[5.25rem] left-3 max-w-[calc(100%-5.25rem)] lg:top-56 lg:right-2.5 lg:left-auto';
   const first = legends.find((legend) => legend.value);
-  const brief = sheet && window.innerWidth < 1024;
+  const brief = (sheet || land) && narrow;
+  const datesOf = (legend: Shown) =>
+    dates && (dates.days?.days.length || dates.day) && (legend.from === dates.layerId || legend.from === LAND_ON_A_DAY) ? dates : null;
 
   if (!open && first) {
-    return (
+    const itsDates = datesOf(first);
+    const card = (
       <button
         type="button"
         aria-expanded={false}
         aria-label={`Legend: ${first.title}. ${first.value} ${first.value_note ?? ''}. ${first.use ?? ''}`}
         ref={takeFocus}
         onClick={() => toggle(true)}
-        className={`absolute ${place} z-[1] flex ${brief ? 'w-72' : 'w-64'} cursor-pointer flex-col gap-1.5 rounded-[14px] border border-white/10 bg-panel/95 px-3 py-2.5 text-left shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
+        className={`flex ${brief ? 'w-72' : 'w-64'} max-w-full cursor-pointer flex-col gap-1.5 rounded-[14px] border border-white/10 bg-panel/95 px-3 py-2.5 text-left shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
         style={{ fontFamily: PANEL_FONT }}
       >
-        <Headline legend={first} brief={brief} land={land} />
+        <Headline legend={first} brief={brief} land={land} dates={itsDates} />
       </button>
+    );
+    return (
+      <div className={`absolute ${place} z-[1]`} style={{ fontFamily: PANEL_FONT }}>
+        {card}
+        {itsDates && first.when && !brief && (
+          <DateButton
+            when={first.when}
+            dates={itsDates}
+            open={false}
+            onPress={() => {
+              setChoosing(true);
+              toggle(true);
+            }}
+            className="absolute top-0 right-0 min-h-10 px-3"
+          />
+        )}
+        {itsDates?.problem && (
+          <div className="mt-1.5 max-w-64">
+            <TroubleBox>{itsDates.problem}</TroubleBox>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -313,7 +409,7 @@ export function MapLegends({ map, sheet = false, land = false }: { map: MLMap | 
     <div
       role="group"
       aria-label="Legend"
-      className={`absolute ${place} z-[1] w-60 rounded-[14px] border border-white/10 bg-panel/95 p-3 text-[11.5px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
+      className={`absolute ${place} z-[1] w-64 rounded-[14px] border border-white/10 bg-panel/95 p-3 text-[11.5px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
       style={{ fontFamily: PANEL_FONT }}
     >
       <button
@@ -329,7 +425,20 @@ export function MapLegends({ map, sheet = false, land = false }: { map: MLMap | 
       </button>
       {legends.map((legend) => (
         // two layers may share a title (two photos seen the same day): what tells them apart is the whole key
-        <Block key={JSON.stringify(legend)} legend={legend} land={land} />
+        <Block
+          key={datesOf(legend) ? 'land' : JSON.stringify(legend)}
+          legend={legend}
+          land={land}
+          dates={datesOf(legend)}
+          choosing={choosing}
+          onChosen={() => {
+            if (!narrow) return;
+            // the open key covers a phone's farm: it folds up, its date and figure stay, and the farm of that day is seen
+            setChoosing(false);
+            toggle(false);
+          }}
+          onChoosing={setChoosing}
+        />
       ))}
     </div>
   );

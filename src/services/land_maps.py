@@ -180,7 +180,7 @@ def _reading(value: float, digits: int, said: str, label: str, when: Optional[st
             "figure": figure or said}
 
 
-def _signed(change: float) -> str:
+def signed(change: float) -> str:
     """A change as it is written on the map: +0.25, −0.08, and 0.00 without a sign."""
     size = f"{abs(change):.2f}"
     return size if size == "0.00" else f"{'+' if change > 0 else '−'}{size}"
@@ -198,7 +198,7 @@ def _growth_plan(land: Land, photo: str) -> layers.Plan:
     way = "greener" if _shown(grown.change, land.season.grid, land).middle >= 0 else "less green"
     return _value_plan(layers.GROWTH_KIND, "Growth", f"{grown.before}:{grown.now}", grown.change, land.season.grid, land, satellite_view.SQUARE_M,
                        layers.GROWTH_SHADES, when,
-                       lambda v: _reading(v, 2, f"{'up' if v >= 0 else 'down'} {abs(v):.2f}", "NDVI", when, _signed(v)),
+                       lambda v: _reading(v, 2, f"{'up' if v >= 0 else 'down'} {abs(v):.2f}", "NDVI", when, signed(v)),
                        f"{way} since {satellite_view.day_words(grown.before, land.today)}",
                        "Pale and brown places grew least: look there first.", index="NDVI")(photo)
 
@@ -208,7 +208,7 @@ def _water_plan(land: Land, photo: str) -> layers.Plan:
     water = land.season.water
     when = satellite_view.day_words(water.day, land.today)
     return _value_plan(layers.WATER_KIND, "Leaf water", str(water.day), water.ndmi, land.season.grid, land, satellite_view.SQUARE_M,
-                       layers.WATER_SHADES, when, lambda v: _reading(v, 2, f"{v:.2f}", "Leaf water (NDMI)", when),
+                       layers.WATER_SHADES, when, lambda v: _reading(v, 2, f"{v:.2f}".replace("-", "−"), "Leaf water (NDMI)", when),
                        "water in the leaves", "Pale places hold the least water in their leaves.", ["Seen in squares of 20 m"], "NDMI")(photo)
 
 
@@ -240,6 +240,7 @@ MAPS: tuple[LandMap, ...] = (
             "The heights of this land could not be read just now."),
 )
 BY_KEY = {one.key: one for one in MAPS}
+BY_KIND = {one.kind: one for one in MAPS}
 
 
 _COLOURS = {"plants": [cls.color for cls in ndvi_classes.NDVI_CLASSES], "growth": layers.GROWTH_SHADES.colours,
@@ -337,7 +338,7 @@ def of_field(bounds: Sequence[float], outline: dict[str, Any]) -> dict[str, Any]
     grown = satellite_season.growth(season) if season else None
     grew = satellite_season.growth_of(year or [], grown)
     return {"year": year if year and len(year) >= 2 else None,
-            "growth_said": _signed(grew) if grew is not None else None,
+            "growth_said": signed(grew) if grew is not None else None,
             "growth_note": f"In greenness (NDVI), {_between(grown, grown.now)}" if grown and grew is not None else None,
             "slope_said": f"{percent:.0f}%" if percent is not None else None, "slope_note": SLOPE_FROM if percent is not None else None}
 
@@ -367,10 +368,10 @@ def words_of_fields(bounds: Sequence[float], outlines: dict[str, dict[str, Any]]
             except Exception:  # noqa: BLE001 - one outline that cannot be read loses its own slope, not every field's figures
                 logger.warning("land maps: a field's slope could not be worked out", exc_info=True)
             known[key] = ((date.fromisoformat(line[-1][0]), line[-1][1]) if line else None,
-                          {**({layers.GROWTH_KIND: _signed(grew)} if grew is not None else {}),
+                          {**({layers.GROWTH_KIND: signed(grew)} if grew is not None else {}),
                            **({layers.SLOPE_KIND: f"{steep:.0f}%"} if steep is not None else {})})
     newest = {key: known[key][0] for key in outlines if known[key][0]}
-    return {key: said._replace(on_map={**({layers.PLANTS_KIND: said.figure} if said.figure else {}),
+    return {key: said._replace(on_map={**({layers.PLANTS_KIND: said.labelled} if said.labelled else {}),
                                        **({layers.SOIL_KIND: said.soil_figure} if said.soil_figure else {}), **known[key][1]})
             for key, said in satellite_view.of_fields(bbox, outlines, newest).items()}
 

@@ -342,6 +342,19 @@ def soil_plan(soil: satellite_view.Soil, bbox: Sequence[float], photo_name: str,
                 lambda _: soil_legend(soil), soil_style, SOIL_MAXZOOM, SOIL_PIXELS_ACROSS, {"period": soil.period})
 
 
+def _pictured(plan: Plan) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """(its hexagons, which size is drawn at which zoom, its key)."""
+    drawn = plan.draw()
+    return drawn, zoom_bands(drawn["sizes"], drawn["latitude"], plan.pixels_across), plan.legend(drawn["geojson"]["features"])
+
+
+def loose(plan: Plan, source: str) -> dict[str, Any]:
+    """The same layer for one person's screen, saved nowhere: {"geojson", "layers", "legend"}, its data under the name `source`."""
+    drawn, bands, legend = _pictured(plan)
+    layers = [{part: value for part, value in layer.items() if part != "source-layer"} for layer in plan.style(source, legend, bands)]
+    return {"geojson": drawn["geojson"], "layers": layers, "legend": legend}
+
+
 async def _already_on_map(map_id: str, photo_layer_id: str) -> dict[str, tuple[str, str, str, Optional[list[float]]]]:
     """kind -> (layer id, name, data stamp, bounds) for this photo's satellite layers on the map now."""
     async with get_async_read_connection() as conn:
@@ -376,9 +389,7 @@ async def put_on_map(plans: Sequence[Plan], *, photo_layer_id: str, user_uuid: s
             made.append(OnMap(old[0], old[1], plan.kind, True, old[3]))
             continue
         try:
-            drawn = await asyncio.to_thread(plan.draw)
-            bands = zoom_bands(drawn["sizes"], drawn["latitude"], plan.pixels_across)
-            legend = plan.legend(drawn["geojson"]["features"])
+            drawn, bands, legend = await asyncio.to_thread(_pictured, plan)
             saved = await save_analysis_layer(
                 feature_collection=drawn["geojson"], user_uuid=user_uuid, map_id=map_id, project_id=project_id,
                 layer_name=plan.name, maxzoom=plan.maxzoom, replaces=(old[0],) if old else (),

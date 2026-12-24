@@ -25,13 +25,14 @@ import {
   useRemoveOutline,
 } from '@/hooks/useFieldTaps';
 import { useFieldYear } from '@/hooks/useFieldYear';
+import type { LandDay } from '@/hooks/useLandDay';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
 import { LAND_COLOUR, OWN_FIELDS, outlineFill, PICKED_COLOUR, useOutlines } from '@/hooks/useOutlines';
 import { useSpotlight } from '@/hooks/useSpotlight';
 import type { HandLine } from '@/lib/handLine';
 import { hectares as ha } from '@/lib/hectares';
 import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/landButtons';
-import { landOnPhoto } from '@/lib/landMaps';
+import { figureOn, figuresOf, landOnPhoto } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { showOutline } from '@/lib/showOutline';
@@ -116,7 +117,12 @@ const point = (at: [number, number], properties: Record<string, string>): GeoJSO
 
 /** The reader's kept fields, each with its name and, under it, its own figure on the map of the land that shows (`kind`); the open one is its line alone: its name is on its card, and nothing lies on
  * its photo. */
-function keptOnLand(kept: KeptOutline[], selected: string | null, kind: string | null): GeoJSON.Feature[] {
+function keptOnLand(
+  kept: KeptOutline[],
+  selected: string | null,
+  kind: string | null,
+  days: Record<string, string> | null,
+): GeoJSON.Feature[] {
   return kept.flatMap((k) => [
     {
       type: 'Feature' as const,
@@ -126,7 +132,7 @@ function keptOnLand(kept: KeptOutline[], selected: string | null, kind: string |
     // "Field 1", never a bare number: Ingabe's own plots carry those, and Plot 1 is another piece of land
     ...(k.id === selected
       ? []
-      : [point(k.centre, { kind: 'label', label: k.name ?? `Field ${k.number}`, said: (kind && k.facts?.on_map?.[kind]) || '' })]),
+      : [point(k.centre, { kind: 'label', label: k.name ?? `Field ${k.number}`, said: figureOn(k.facts, kind, days) })]),
   ]);
 }
 
@@ -201,6 +207,7 @@ export function FieldTaps({
   answerOnPhoto = false,
   plotPicked = false,
   paused = false,
+  landDay = null,
 }: {
   map: MLMap | null;
   layers: MapLayer[];
@@ -219,6 +226,8 @@ export function FieldTaps({
   plotPicked?: boolean;
   /** That plot's line is being moved: a press on the map is for its line alone. */
   paused?: boolean;
+  /** The day a person chose for the map of the land, with its photo's fields on that day; null: their newest. */
+  landDay?: Pick<LandDay, 'photo' | 'fields'> | null;
 }) {
   const inDrawer = useInDrawer();
   const mayEdit = useMayEdit();
@@ -277,10 +286,11 @@ export function FieldTaps({
   const line = useLineMove({ map, on: mode === 'move', keep: firstTap, measure, say: setProblem });
   const { ring, area: ringArea, drop: dropLine } = line;
   const landKind = landOnPhoto(layers, hiddenLayerIDs, photo?.id);
+  const landFigures = figuresOf(landDay, photo?.id);
   const onLand: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
     features: [
-      ...keptOnLand(doing === 'line' ? kept.filter((k) => k.id !== selected?.id) : kept, selected?.id ?? null, landKind),
+      ...keptOnLand(doing === 'line' ? kept.filter((k) => k.id !== selected?.id) : kept, selected?.id ?? null, landKind, landFigures),
       ...(step ? outlining(step, pick, ring, mode === 'move' ? line.shape : null) : []),
     ],
   };

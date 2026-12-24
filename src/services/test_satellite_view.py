@@ -1073,6 +1073,8 @@ def test_a_field_under_an_older_look_says_so_and_one_across_two_looks_uses_one_d
     old = sv.field_seen(seen, _field(1203, 103, 60, 60))
     assert old is not None and old.ndvi == pytest.approx(0.30) and old.older is True
     assert sv.field_words(old, TODAY).ndvi == "green plants on 14 Oct (satellite NDVI 0.30), seen earlier than most of the photo"
+    # on the map the same: another moment's figure has its day beside it, under a key that says the photo's
+    assert (sv.field_words(old, TODAY).labelled, sv.field_words(old, TODAY).figure) == ("0.30 (14 Oct)", "0.30")
     # 8 columns of fresh look and 3 of old inside it: the figure is the fresh squares alone, never a mix of two
     # crop moments
     across = sv.field_seen(seen, _field(913, 103, 120, 60))

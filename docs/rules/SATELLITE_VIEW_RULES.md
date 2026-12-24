@@ -16,6 +16,20 @@ In farm projects a question about the crops on a drone photo is answered from th
 
 One map shows at a time and the others are one tap away (Roger, 2026-12-23: "how those four are going to appear on map at the same time"). A question puts the map it asks for on the photo (`photo_plots.asked_for`); a question about one field shows that field, with its own figures on its card and its year as a line (`FieldYear.tsx`), because a year is not a map. Roger on the picture of the four maps: "we loved this so much, it tell the story".
 
+## Another day than the newest
+
+Roger, 2026-12-24, on the date in the map's key: "what if someone can choose to change the dates and the numbers changes based on what's that date holds in satellites data with total accuracy". The date is a button (`LandDates.tsx`); `land_days` owns which days there are and what each shows.
+
+- **Only days with a picture are offered**: for plants, growth and leaf water the days of the kept year that saw the whole farm, for soil moisture every ten days of the last 13 months, for slope none. A cloudy day is not on the list and nothing is worked out between two days.
+- **A day is one person's look.** It is drawn on that screen alone from its own source, never saved on the map, and the next visit starts on the newest. The key says the day in the accent colour and what the newest reads.
+- **Figure, date and map change together.** The map's own layer gives way once the chosen day is drawn, never before.
+- **Sage answers an earlier time from the same days** (`land_days.compared`, `months_back` or `day` of her tool): both dates and both figures in one sentence, the word (greener, drier) decided by code, and alike when no further apart than 0.05 NDVI or 2 points of soil moisture. "Last month" is a month before the newest reading, so the soil is set beside the same ten days. A time before what is kept is said, never answered with another. Such questions cost no model where the words settle the time (`sage_routing._months_back`, `_day_named`); others go to the model.
+- **A field's newest figure has the field's own day** (`FieldWords.day`). Clouds hid 22 of 149 fields of one farm on its newest day (2026-12-24): each is compared and told by the day it was seen, and on the map its figure has that day beside it once it is another moment than the photo's (`OLDER_AFTER_DAYS`).
+- **Words of time that the code does not read for certain go to the model** (`sage_routing._ANOTHER_TIME`): "on October 23" or "in October last year" is never answered with today's map or a guessed day.
+- **One farm at a time is on an earlier day**, and its fields' figures go to that farm alone.
+- **Checked** on one farm by separate code against the satellites' own files, every day offered: 1,720 figures of fields, none different; 111 of the whole farm, 10 of them different by 0.01, because the app leaves out squares a cloud hid and a strip under one square wide at the photo's edge. Not checked on the ground.
+- A photo's shape is never prepared in place (`satellite_view._prepared`): three days of one farm drawn at once ended the whole process.
+
 ## How they are drawn
 
 H3 hexagons in up to three sizes that take over from one another as the map is zoomed in (Roger, 2026-11-23: 10 m squares under outlined 100 m squares could not be read). None is finer than the data, and all are cut to the photo's own shape, not to its frame. An older look is grey: in colour a month-old look read as a sick crop beside the fresh part.

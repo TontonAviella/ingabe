@@ -523,7 +523,7 @@ export default function ProjectView() {
           }
 
           if (action.updates?.show_land_map && action.status === 'active')
-            showLandRef.current?.(action.updates.show_land_map.photo, action.updates.show_land_map.kind);
+            showLandRef.current?.(action.updates.show_land_map.photo, action.updates.show_land_map.kind, action.updates.show_land_map.day);
 
           if (action.updates?.add_tile_layer && mapRef.current) {
             const tl = action.updates.add_tile_layer;

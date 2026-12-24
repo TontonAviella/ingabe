@@ -1,8 +1,8 @@
 import { apiFetch } from '@mundi/ee';
-import { useState } from 'react';
+import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LandMaps } from '@/components/LandMaps';
-import { useHiddenLayers } from '@/hooks/useHiddenLayers';
+import { type LandChoice, useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { MayEdit } from '@/lib/mayEdit';
 import type { MapData, MapLayer } from '@/lib/types';
 import { byButton, click, findButton, findBy, mount, unmountAll } from '@/test/dom';
@@ -34,12 +34,16 @@ const ROWS = [
 
 let sent: unknown[] = [];
 let hidden: string[] = [];
+let chooseDay: LandChoice['choose'];
+let drew: LandChoice['choose'];
 
 /** The list on a map that gets a layer when the server says it has it, as the app does. */
 function Screen({ start, mayEdit = true }: { start: MapLayer[]; mayEdit?: boolean }) {
   const [layers, setLayers] = useState(start);
   const shown = useHiddenLayers(layers);
   hidden = shown.hidden;
+  drew = shown.land.drew;
+  chooseDay = shown.land.choose;
   return (
     <MayEdit.Provider value={mayEdit}>
       <LandMaps
@@ -71,6 +75,18 @@ const pressed = (name: RegExp, want: boolean) =>
   findBy(() => (byButton(name)?.getAttribute('aria-pressed') === String(want) ? true : null), `${name} pressed: ${want}`);
 
 describe('the satellite’s maps of the land', () => {
+  it('does not say the newest day of a map that shows an earlier one', async () => {
+    mount(<Screen start={[photo, land('satellite_plants'), land('satellite_growth')]} />);
+    await findButton(/Plants here/);
+    act(() => chooseDay('photo', '2026-10-23'));
+    expect(byButton(/Plants here/)).not.toBeNull(); // chosen, not yet drawn: the newest still shows
+    act(() => drew('photo', '2026-10-23'));
+    await findButton(/^Plants.*An earlier date is on the map/);
+    expect(byButton(/Growth here/)).not.toBeNull();
+    act(() => drew('photo', null));
+    await findButton(/Plants here/);
+  });
+
   it('puts one on the map at a tap, in place of the one that showed', async () => {
     mount(<Screen start={[photo, land('satellite_plants')]} />);
     await pressed(/^Plants/, true);

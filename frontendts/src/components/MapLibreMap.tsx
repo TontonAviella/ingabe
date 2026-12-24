@@ -174,6 +174,7 @@ import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
+import { useLandDay } from '@/hooks/useLandDay';
 import { useOffline } from '@/hooks/useOffline';
 import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
 import { useSpotFigures } from '@/hooks/useSpotFigures';
@@ -223,6 +224,7 @@ const EMPTY_POINT_CLOUD_LAYERS: MapLayer[] = [];
 
 // SWAP_XY is created lazily via getDeckModules() since Matrix4 is dynamically imported.
 
+const NO_LAYERS: MapLayer[] = [];
 const CHATS_HIDDEN_KEY = 'ingabe.chatsHidden';
 const PANELS_HIDDEN_KEY = 'ingabe.panelsHidden';
 interface MapLibreMapProps {
@@ -1430,8 +1432,12 @@ export default function MapLibreMap({
   const openedRef = useRef<MLMap | null>(null); // the map that was put on its farm
 
   // The hidden layers, for code that must read them without running again when they change.
-  const hiddenLayerIDsRef = useRef(hiddenLayerIDs);
-  hiddenLayerIDsRef.current = hiddenLayerIDs;
+  // The map of the land that shows, on the day a person chose: drawn in place of its layer, which is then not.
+  const landDay = useLandDay(mapRef.current, mapData?.layers ?? NO_LAYERS, hiddenLayerIDs, land);
+  const landDayOver = landDay?.day ? landDay.layerId : null;
+  const notDrawn = useMemo(() => (landDayOver ? [...hiddenLayerIDs, landDayOver] : hiddenLayerIDs), [hiddenLayerIDs, landDayOver]);
+  const hiddenLayerIDsRef = useRef(notDrawn);
+  hiddenLayerIDsRef.current = notDrawn;
 
   // Apply the map style when styleData changes.
   // IMPORTANT: We inject paint overrides (choropleth, color, opacity) into the
@@ -1579,7 +1585,7 @@ export default function MapLibreMap({
       }
       for (const layer of layers ?? []) {
         if (!('source' in layer) || !layer.source) continue;
-        const visibility = isHiddenSource(layer.source, hiddenLayerIDs) ? 'none' : 'visible';
+        const visibility = isHiddenSource(layer.source, notDrawn) ? 'none' : 'visible';
         if ((layer.layout?.visibility ?? 'visible') === visibility) continue;
         try {
           map.setLayoutProperty(layer.id, 'visibility', visibility);
@@ -1596,7 +1602,7 @@ export default function MapLibreMap({
     return () => {
       map.off('style.load', applyVisibility);
     };
-  }, [hiddenLayerIDs]);
+  }, [notDrawn]);
 
   // Update the points source when pointer positions change
   useEffect(() => {
@@ -1895,7 +1901,13 @@ export default function MapLibreMap({
         )}
         {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
         <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
-          <MapLegends key={mapInstanceId} map={mapRef.current} sheet={Boolean(oneDrawer && drawer.active)} land={picked !== null} />
+          <MapLegends
+            key={mapInstanceId}
+            map={mapRef.current}
+            sheet={Boolean(oneDrawer && drawer.active)}
+            land={picked !== null}
+            dates={landDay}
+          />
           <ToolSlot tool="questions">
             <DroneCards
               key={`cards-${mapInstanceId}`}
@@ -1911,6 +1923,7 @@ export default function MapLibreMap({
               onPlotPicked={setPickedPlot}
               onPlotMoving={setMovingPlot}
               onAsks={setPhotoAsks}
+              landDay={landDay}
               offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
             />
           </ToolSlot>
@@ -1975,6 +1988,7 @@ export default function MapLibreMap({
             answerOnPhoto={answerOnPhoto}
             plotPicked={pickedPlot !== null}
             paused={movingPlot}
+            landDay={landDay}
           />
         </ToolSlot>
         <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
