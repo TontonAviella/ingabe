@@ -88,7 +88,7 @@ def test_a_plain_question_finds_its_card(text, card_id, land):
     # which plot, which crop for it, by crop, or what a word means
     "which plot is bare", "which plots are bare", "which plot is acid", "which plots have acid soil", "which crop for my field",
     "what crop for this land", "which crop for plot 5", "how many plants of each crop", "what is ph", "what is acid soil", "what is a weak spot",
-    "how many parcels", "x" * 3000, "plot" + " " * 900 + "5",
+    "how many parcels", pytest.param("x" * 3000, id="3,000 letters"), pytest.param("plot" + " " * 900 + "5", id="a plot 900 blanks from its number"),
     "about plot 5: how many plants are in plot 6",
     'About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?',
     "how many plants came up? " + "Tell me more about them. " * 9,
