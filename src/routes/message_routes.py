@@ -562,8 +562,11 @@ async def name_after_question(conversation_id: int, question: str) -> None:
     title = " ".join(card_questions.own_words(question).split())[:_TITLE_CHARS]
     if not title:
         return
-    async with async_conn("name_after_question") as conn:
-        await conn.execute("UPDATE conversations SET title = $1 WHERE id = $2 AND title = $3", title, conversation_id, PENDING_TITLE)
+    try:
+        async with async_conn("name_after_question") as conn:
+            await conn.execute("UPDATE conversations SET title = $1 WHERE id = $2 AND title = $3", title, conversation_id, PENDING_TITLE)
+    except Exception:  # noqa: BLE001 - the answer is given: a chat without a name still works, it reads "New chat"
+        logger.warning("Conversation %s was not named after its question", conversation_id, exc_info=True)
 
 
 def name_conversation_later(conversation_id: int) -> None:
@@ -2145,10 +2148,17 @@ async def _maybe_run_fast_satellite_view_turn(
 PHOTO_CARD_SECONDS = 20.0  # a card is read in under a second, and in about five when the photo's analysis is loaded anew
 
 
-def _asked_before(messages: list[dict]) -> str:
-    """The person's question before their last one."""
+def _card_before(messages: list[dict]) -> dict[str, Any] | None:
+    """The card of Sage's reply to the question before the last one: empty when it was read from none, None when nothing was asked
+    before. A map of the whole photo from the satellite counts as that photo's card."""
     asked = [n for n, message in enumerate(messages) if message.get("role") == "user"]
-    return extract_last_user_text(messages[:asked[-2] + 1]) if len(asked) > 1 else ""
+    if len(asked) < 2:
+        return None
+    card = next((message[ANSWER_CARD] for message in reversed(messages[asked[-2]:asked[-1]]) if message.get(ANSWER_CARD)), None)
+    if card:
+        return card
+    before = build_project_fast_tool_call(extract_last_user_text(messages[:asked[-2] + 1]), get_request_industry())
+    return {"card_id": card_questions.SATELLITE, "plot": None} if before and before.tool_name == SATELLITE_VIEW_TOOL else {}
 
 
 async def _maybe_run_fast_photo_card_turn(
@@ -2165,7 +2175,7 @@ async def _maybe_run_fast_photo_card_turn(
     fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != PHOTO_CARD:
         return False
-    if card_questions.may_mean_what_came_before(user_text, _asked_before(openai_messages)):
+    if card_questions.may_mean_what_came_before(user_text, _card_before(openai_messages)):
         return False
 
     started = asyncio.get_running_loop().time()
@@ -2173,6 +2183,9 @@ async def _maybe_run_fast_photo_card_turn(
     async with async_conn("sage.fast_photo_card", user_id=user_id, partner_id=partner_id) as conn:
         project_id = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", map_id)
         rows = await _map_rasters(conn, map_id) if project_id else []
+    # a card question holds plain words only: a photo called "Plants" is not named by them, only by the page
+    if len(rows) > 1 and card_questions.photo_named(user_text) is None:
+        return False
     layer = select_ready_fast_raster_layer(user_text, rows)
     if not layer:
         return False

@@ -58,8 +58,9 @@ def turn(monkeypatch):
     monkeypatch.setattr(message_routes, "get_request_industry", lambda: state["industry"])
     monkeypatch.setattr(drone_photo_tools, "answer_from_card", answer)
 
-    def ask(*questions: str) -> bool:
-        messages = [message for question in questions for message in ({"role": "assistant", "content": "Yes?"}, {"role": "user", "content": question})]
+    def ask(*said: str | dict) -> bool:
+        """Questions and, between them, Sage's replies."""
+        messages = [{"role": "user", "content": one} if isinstance(one, str) else {"role": "assistant", "content": "Yes.", **one} for one in said]
         return asyncio.run(message_routes._maybe_run_fast_photo_card_turn(
             map_id="Mmap", session=SimpleNamespace(get_org_id=lambda: None), user_id="11111111-1111-1111-1111-111111111111",  # type: ignore[arg-type]
             conversation=SimpleNamespace(id=7), openai_messages=messages))  # type: ignore[arg-type]
@@ -85,10 +86,18 @@ def test_what_a_card_does_not_answer_goes_to_the_model(turn):
     assert turn["ask"]("How many plants came up?") is False and turn["saved"] == turn["said"] == []
     turn["asked"].clear()
     assert turn["ask"]("Which plot has the most plants?") is False
-    assert turn["ask"]("How big is plot 5?", "how many plants are there?") is False  # there: in plot 5?
+    of_plot = {"card": {**CARD, "plot": 5}}
+    for last in (of_plot, {}):  # there: in plot 5, or wherever the model's reply was about
+        assert turn["ask"]("Tell me about it", last, "how many plants are there?") is False
+    assert turn["ask"]("How big is plot 5?", of_plot, "is it healthy?", {}, "how many plants?") is False
     turn["industry"] = "telecom"
     assert turn["ask"]("How many plants came up?") is False
     assert turn["asked"] == []
+
+
+def test_after_an_answer_of_the_whole_photo_the_next_one_is_read_too(turn):
+    assert turn["ask"]("How much water do the crops use?", {"card": {**CARD, "card_id": "water"}}, "how many plants are there?") is True
+    assert turn["ask"]("What does the satellite see over this photo?", {}, "how many plants are there?") is True
 
 
 def test_a_card_that_cannot_be_read_leaves_the_question_to_the_model(turn, monkeypatch):
@@ -109,4 +118,6 @@ def test_of_two_photos_the_one_named_is_read_and_none_is_guessed(turn):
     turn["photos"].append(_photo("L2", "Valley map"))
     assert turn["ask"]("How many plants came up?") is False and turn["asked"] == []
     assert turn["ask"]('About the drone photo "Valley map": How many plants came up?') is True
+    turn["photos"][0]["name"] = "Plants"
+    assert turn["ask"]("How many plants came up?") is False  # "plants" names no photo
     assert [asked[0] for asked in turn["asked"]] == ["L2"]

@@ -35,7 +35,10 @@ def test_every_wording_of_the_cards_own_questions_is_known():
     ("what’s planted in field 1", "crop_types", "Field 1"),
     ("which plots are the least green", "plots_green", None),
     ("where is the crop weak", "weak_spots", None),
-    ("which plots are bare", "bare_ground", None),
+    ("where is the land bare", "bare_ground", None),
+    ("which plot is the weakest", "plots_green", None),
+    ("which plots are weak", "plots_green", None),
+    ("show me the crops", "crop_types", None),
     ("what should I check on the ground", "close_look", None),
     ("how much water is the farm using", "water", None),
     ("what is the pH of the soil", "soil", None),
@@ -80,6 +83,9 @@ def test_a_plain_question_finds_its_card(text, card_id, land):
     # a cause or a remedy, or a second question
     "the plants look pale, what is it", "what do we do about weak crops", "what do I do, the crop is weak", "how many plants came up, and is that good",
     "is it weak?", "is it bare?", "how big is it?",
+    # which plot, which crop for it, by crop, or what a word means
+    "which plot is bare", "which plots are bare", "which plot is acid", "which plots have acid soil", "which crop for my field",
+    "what crop for this land", "which crop for plot 5", "how many plants of each crop", "what is ph", "what is acid soil", "what is a weak spot",
     "how many parcels", "x" * 3000, "plot" + " " * 900 + "5",
     "about plot 5: how many plants are in plot 6",
     'About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?',
@@ -90,35 +96,38 @@ def test_a_question_that_asks_more_or_something_else_is_left_to_the_model(text):
     assert cq.asked(text) is None
 
 
-@pytest.mark.parametrize("before, text", [
-    ("How big is plot 5?", "how many plants are there?"),
-    ("tell me about plot 5", "what is growing there"),
-    ("tell me about plot 5", "where is the crop weak"),
-    ("NDVI of Kivumu cell last month", "what is growing there?"),
-    ("Show soil moisture in Kivumu cell", "is the soil acid here"),
-    ("Show soil moisture in Kivumu cell", "how many plots are there"),
-    ("Which plot is the largest?", "what is growing there?"),
-    ('About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?', "how many plants are there"),
-])
-def test_a_question_right_after_one_of_a_plot_or_a_place_may_be_of_that(before, text):
-    assert cq.asked(text) is not None and cq.may_mean_what_came_before(text, before)
+_WHOLE, _ONE = {"card_id": "water", "plot": None}, {"card_id": "plant_count", "plot": 5}
+_PALE = {"card_id": "plots_green", "plot": None}
 
 
-@pytest.mark.parametrize("before, text", [
-    ("", "how many plants are there?"),
-    ("How much water do the crops use?", "how many plants are there?"),  # itself of the whole photo
-    ("What fertilizer does this soil need?", "what is growing here"),
-    ("How big is plot 5?", "how many plants in plot 6?"),
-    ("How big is plot 5?", "how many plots are there?"),  # says itself that it is of them all
-    ("How big is plot 5?", 'About the drone photo "Hill": How many plants came up?'),
+@pytest.mark.parametrize("before, text, leans", [
+    (None, "how many plants are there?", False),
+    (_ONE, "how many plants are there?", True),
+    (_ONE, "what is growing there", True),
+    (_ONE, "How many plants came up?", True),
+    ({}, "what crops are growing?", True),  # her last reply was the model's: of a plot, a place, or anything
+    ({}, "how many plots are there", True),
+    (_WHOLE, "how many plants are there?", False),
+    (_WHOLE, "what is growing here", False),
+    (_PALE, "how many plants are there?", True),  # in the pale plots?
+    (_PALE, "how many plants came up", False),
+    ({}, "what is growing on my farm", False),  # says itself what it is of
+    (_ONE, "how many plants are in the photo", False),
+    (_ONE, "how many plants in plot 6?", False),
+    (_ONE, 'About the drone photo "Hill": How many plants came up?', False),
 ])
-def test_a_question_that_says_what_it_is_of_or_follows_one_of_the_photo_is_read(before, text):
-    assert cq.asked(text) is not None and not cq.may_mean_what_came_before(text, before)
+def test_a_question_after_an_answer_about_something_else_may_be_of_that(before, text, leans):
+    assert cq.asked(text) is not None and cq.may_mean_what_came_before(text, before) is leans
+
+
+def test_the_page_names_the_photo():
+    assert cq.photo_named('About the drone photo "Hill": How many plants came up?') == "Hill"
+    assert cq.photo_named('About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): how big is it') == "Hill"
+    assert cq.photo_named("How many plants came up on Hill?") is None
 
 
 def test_no_text_makes_the_reading_slow():
     started = time.perf_counter()
-    cq.may_mean_what_came_before("how many plants are there?", "plot" + " " * 200_000)
     for hostile in ("plot" + " " * 200_000, "," * 200 + "x", "please " * 28 + "x", 'About the drone photo "' + "a" * 900, "hi " * 300, "\n" * 990 + "x"):
         cq.asked(hostile)
     assert time.perf_counter() - started < 0.5

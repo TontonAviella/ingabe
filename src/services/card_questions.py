@@ -35,23 +35,32 @@ _POLITE = re.compile(
     r"^\W*(?:(?:hi|hello|hey|please|sage|ingabe|ok|okay)\b\W*)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
     r"(?:(?:i|we)\s+(?:want|need|would\s+like|'?d\s+like)\s+to\s+(?:know|see)\s+)?", re.IGNORECASE)
 # What the page writes before a question about the photo, or about the piece of land whose card is open (DroneCards, FieldTaps).
-_ABOUT = re.compile(r'^About (?:the drone photo "[^"]*"|(?P<land>(?:Plot|Field) \d+), a (?:plot|field) [^"]*"[^"]*" \([^()]*\)):\s*')
+_ABOUT = re.compile(r'^About (?:the drone photo "(?P<photo>[^"]*)"|(?P<land>(?:Plot|Field) \d+), a (?:plot|field) [^"]*"(?P<on>[^"]*)" \([^()]*\)):\s*')
 _LAND = re.compile(r"\b(?P<kind>plot|field)\s{0,3}(?:no\.?|nr\.?|number|#)?\s{0,3}(?P<number>\d{1,5})\b", re.IGNORECASE)
 _AT_LAND = re.compile(rf"(?:\b(?:in|on|for|of)\s+)?(?:\b(?:the|my)\s+)?{_LAND.pattern}(?:\s{{0,3}},)?", re.IGNORECASE)
-_PLACE = re.compile(r"\b(?:villages?|cells?|sectors?|districts?|provinces?|umudugudu|akagari|umurenge|akarere)\b", re.IGNORECASE)
+_OF_ALL = re.compile(r"\b(?:farm|photo|picture|image)\b", re.IGNORECASE)  # says itself that it is of the whole
+_NAMES_PLOTS = ("plots_green", "weak_spots", "bare_ground", "close_look", "plot_problems", "plot_stage", "weeds", "history")
 _POINTS_BACK = re.compile(r"\b(?:there|it|its|it's|that|those|these|them|they)\b", re.IGNORECASE)
 _THANKS = re.compile(r"[\s,.!?]*(?:\b(?:please|thanks|thank\s+you|sage)\b[\s,.!?]*)*$", re.IGNORECASE)
 _RIGHT_NOW = re.compile(r"\bright\s+now\b", re.IGNORECASE)
-# "Which crop is weak?" wants a crop, and the card of the weak places names none; "what do we do about ..." wants a remedy.
-_ASKS_A_CROP = re.compile(r"\b(?:what|which)\s+(?:crops?|plants?)\b", re.IGNORECASE)
-_ASKS_WHAT_TO_DO = re.compile(r"\bwhat\s+(?:do|should|can)\s+(?:i|we)\s+do\b", re.IGNORECASE)
+# A remedy, what to plant ("which crop for my field"), or what a word means ("what is pH"): no card says that.
+_NOT_OF_THIS_LAND = re.compile(
+    r"\bwhat\s+(?:do|should|can)\s+(?:i|we)\s+do\b|\b(?:what|which)\s+(?:(?:kinds?|types?)\s+of\s+)?crops?\s+for\b|"
+    r"^what(?:'?s|\s+is|\s+are)\s+(?!(?:the|my|our|this|these|growing|grown|planted|here)\b)", re.IGNORECASE)
+_WHICH_CROP = re.compile(r"\b(?:what|which)\s+(?:crops?|plants?)\b", re.IGNORECASE)
+_WHICH_PLOT = re.compile(r"\b(?:what|which)\s+(?:plots?|fields?)\b", re.IGNORECASE)
+_BY_CROP = re.compile(r"\b(?:each|every|per|by)\s+crops?\b", re.IGNORECASE)
+# What each card names. "Which crop is weak?" wants a crop and "which plot is bare?" a plot, and the cards of the weak and the
+# bare places name neither.
+_NAMES = {"crop_types": (_WHICH_PLOT,), "plots_green": (_WHICH_CROP,), LAND: (_WHICH_CROP,), "plant_count": (_WHICH_CROP, _WHICH_PLOT, _BY_CROP)}
+_NAMES_NEITHER = (_WHICH_CROP, _WHICH_PLOT)
 _THIS_LAND = re.compile(r"\b(?:this|that|the\s+same)\s+(?:plot|field)\b", re.IGNORECASE)
 _WORD = re.compile(r"[^\W_]+(?:'[a-z]+)?|\S")
 
 # All a question may hold beside its card's subject. None of them says of what time, which part, which crop or how much more is
 # asked, and none begins a second question: a comma inside it is one sign of that, so no punctuation is here.
 _PLAIN = frozenset("""show me us give tell see find get i we do does have has there here my our this these those all every each whole entire total
-    a an the of in on at for from what whats what's which where is are photo photos picture image drone map
+    a an the of in on at from what whats what's which where is are photo photos picture image drone map
     farm farmland land field fields plot plots now currently current today""".split())
 _OF_IT = frozenset("it it's its".split())  # plain too once the question names its plot
 _WHOSE = r"(?:(?:the|all|my|our|each|every|these|those|of|crop)\s+)*"
@@ -65,9 +74,10 @@ _SUBJECTS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
         (LAND, rf"how\s+many\s+(?:{_WHOSE}|separate\s+|different\s+){_PIECES}(?:\s+are\s+there)?(?:\W+and\s+how\s+big(?:\s+are\s+they|\s+is\s+each)?)?|"
                rf"how\s+(?:big|large)\s+(?:are|is)\s+(?:{_WHOSE}{_PIECES}|(?:each|every)\s+(?:plot|field))|"
                rf"(?:plot|field)\s+sizes|sizes?\s+of\s+{_WHOSE}{_PIECES}|(?:show|list)\s+(?:me\s+)?{_WHOSE}{_PIECES}|where\s+are\s+{_WHOSE}{_PIECES}", ""),
-        ("crop_types", r"what(?:'s|\s+is|\s+are)?\s+(?:growing|grown|planted)|(?:what|which)\s+(?:(?:kinds?|types?)\s+of\s+)?crops?|crop\s+types?",
+        ("crop_types", r"what(?:'s|\s+is|\s+are)?\s+(?:growing|grown|planted)|(?:what|which)\s+(?:(?:kinds?|types?)\s+of\s+)?crops?|crop\s+types?|"
+                       r"(?:show|list)\s+(?:me\s+)?(?:(?:the|all|my|our)\s+)*crops",
          "growing grown planted"),
-        ("plots_green", r"(?:least|less)\s+green|pale(?:r|st)?|thinnest", "look looks looking crop crops plants"),
+        ("plots_green", r"(?:least|less)\s+green|pale(?:r|st)?|thinnest|(?:what|which)\s+(?:plots?|fields?)\s+(?:is|are|looks?)\s+(?:the\s+)?weak(?:er|est)?", "look looks looking crop crops plants"),
         ("weak_spots", r"weak(?:est)?(?:\s+(?:spots?|parts?|areas?|places?))?", "look looks looking part parts any crop crops plants"),
         ("bare_ground", r"(?:bare|empty|not\s+planted(?:\s+yet)?|not\s+yet\s+planted)(?:\s+(?:soil|ground|land|spots?|areas?))?", "how much"),
         ("close_look", r"(?:should|to)\s+(?:(?:someone|somebody|i|we)\s+)?check(?:\s+on\s+the\s+ground)?|stands\s+out", "up close"),
@@ -93,7 +103,7 @@ def _spoken(text: str) -> tuple[str, ...]:
     return tuple(word for word in _words(text) if word[0].isalnum())
 
 
-_OWN_WORDING = {_spoken(question): card_id for card_id, questions in drone_cards.wordings().items() for question in questions}
+_OWN_WORDING = {_spoken(_RIGHT_NOW.sub("now", question)): card_id for card_id, questions in drone_cards.wordings().items() for question in questions}
 
 
 def _only(text: str, subject: re.Pattern[str], beside: frozenset[str] = frozenset()) -> bool:
@@ -111,11 +121,11 @@ def asked(text: str) -> Optional[CardAsked]:
     if len(question) > _LONGEST:
         return None
     question = _RIGHT_NOW.sub("now", _THANKS.sub("", question))
-    if not question or _ASKS_WHAT_TO_DO.search(question):
-        return None
     of_one = about is not None and about["land"] is not None
     if not of_one and (own := _OWN_WORDING.get(_spoken(question))) is not None:
         return CardAsked(own)
+    if not question or _NOT_OF_THIS_LAND.search(question):
+        return None
     named = {f"{'Field' if found['kind'].lower() == 'field' else 'Plot'} {int(found['number'])}" for found in _LAND.finditer(question)}
     if about is not None and of_one:
         named.add(about["land"])
@@ -126,25 +136,27 @@ def asked(text: str) -> Optional[CardAsked]:
         question = _AT_LAND.sub(" ", question)
         cards = [card_id for card_id, subject in _OF_LAND.items() if _only(question, subject, _SUBJECTS[card_id][1] | _OF_IT)]
         return CardAsked(cards[0], named.pop()) if len(cards) == 1 else None
-    cards = [card_id for card_id, (subject, beside) in _SUBJECTS.items() if _only(question, subject, beside)]
-    if len(cards) != 1 or (cards[0] != "crop_types" and _ASKS_A_CROP.search(question)):
-        return None
-    return CardAsked(cards[0])
+    cards = [card_id for card_id, (subject, beside) in _SUBJECTS.items() if _only(question, subject, beside)
+             and not any(other.search(question) for other in _NAMES.get(card_id, _NAMES_NEITHER))]
+    return CardAsked(cards[0]) if len(cards) == 1 else None
 
 
-def may_mean_what_came_before(text: str, before: str) -> bool:
-    """"How many plants are there?" is of the whole photo, but right after a question about Plot 5 or Kivumu cell (`before`) it may be
-    of that: the model has read the conversation, these words alone have not. After a question a card answered of the whole
-    photo it is of the whole photo again."""
-    card, before = asked(text), before[:_LONGEST_ABOUT]
-    if card is None or card.land is not None or not before.strip() or _ABOUT.match(text):
+def may_mean_what_came_before(text: str, before: Optional[dict[str, Any]]) -> bool:
+    """"How many plants are there?" is of the whole photo, but after an answer about Plot 5 or Kivumu cell it may be of that: the
+    model has read the conversation, these words alone have not. What Sage last answered decides, not how it was asked:
+    `before` is the card of her last reply, empty when it was read from none, None when nothing was asked before."""
+    card = asked(text)
+    if before is None or card is None or card.land is not None or _ABOUT.match(text) or _OF_ALL.search(text):
         return False
-    earlier = asked(before)
-    if earlier is not None and earlier.land is None:
-        return False
-    if _LAND.search(before):
-        return card.card_id != LAND  # "how many plots are there?" says itself that it is of them all
-    return bool(_PLACE.search(before) or _POINTS_BACK.search(text))
+    if not before or before.get("plot") is not None:
+        return True
+    return before.get("card_id") in _NAMES_PLOTS and bool(_POINTS_BACK.search(text))
+
+
+def photo_named(text: str) -> Optional[str]:
+    """The drone photo a question from the page names, as the page wrote it."""
+    about = _ABOUT.match(text)
+    return about["photo"] or about["on"] if about else None
 
 
 def own_words(text: str) -> str:

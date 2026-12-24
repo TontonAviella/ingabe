@@ -1574,6 +1574,9 @@ def test_a_photo_whose_name_stands_in_another_ones_is_not_taken_for_it():
     for names in (("Murambi", "Murambi June"), ("Farm May", "Farm May 2.tif")):
         assert [chosen(ask.format(name), *names) for name in names] == [0, 1]
         assert [chosen(ask.format(name), *reversed(names)) for name in names] == [1, 0]
+    for names in (("Hill", "Drone photo"), ("Hill", "Plants"), ("Karongi", "The drone photo")):  # the page's own words name no photo
+        assert chosen(ask.format(names[0]), *names) == 0 and chosen(ask.format(names[0]), *reversed(names)) == 1
+    assert chosen("How green is Murambi June?", "Murambi", "Murambi June") == 1
     assert chosen("How many plants came up?", "Murambi", "Murambi June") is None
     assert chosen(ask.format("orthophoto.tif"), "orthophoto.tif", "orthophoto.tif") is None  # nobody can say which
     assert chosen("how many plants came up on the farmland", "Farm", "Hill") is None  # "farm" is no word of it
