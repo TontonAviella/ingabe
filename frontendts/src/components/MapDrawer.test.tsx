@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   drawerPadding,
+  keyOnMap,
   MapDrawer,
   MapDrawerProvider,
   type Tool as MapTool,
@@ -271,6 +272,32 @@ describe('the map on a phone', () => {
     map.up = 0;
     expect(drawerPadding()?.bottom).toBe(496); // the farm is shown in what the sheet leaves free
     expect(await after(map, 'Close the drawer')).toBe(-183);
+  });
+
+  // Roger, 2026-12-24: the key of a map of the land is a drawing now, and the farm must be seen with it, not under it
+  it('leaves the key of the land its room, whole or as one line, beside the farm on a wide screen and above it on a phone', () => {
+    const room = () => [drawerPadding(false), drawerPadding(true)].map((one) => [one?.top, one?.right]);
+    const without = room();
+    keyOnMap(true);
+    expect(room()).toEqual([
+      [374, 20],
+      [148, 20],
+    ]);
+    screenOf(375, 667); // too short for the farm under the whole key: one line and the other maps
+    expect(room()).toEqual([
+      [226, 20],
+      [148, 20],
+    ]);
+    screenOf(1280, 800);
+    expect(room()[0]).toEqual([60, 306]);
+    screenOf(844, 390); // held sideways 4 px of height were left for the farm, and none with a sheet open
+    for (const open of [false, true]) {
+      const { top = 0, bottom = 0, left = 0, right = 0 } = drawerPadding(open) ?? {};
+      expect([390 - top - bottom >= 80, 844 - left - right >= 400, left]).toEqual([true, true, 280]);
+    }
+    keyOnMap(false);
+    screenOf(375, 812);
+    expect(room()).toEqual(without);
   });
 
   it('is left alone beside the drawer of a wide screen', async () => {

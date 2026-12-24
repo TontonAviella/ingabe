@@ -190,6 +190,7 @@ class FieldFacts:
     satellite_mixed: bool = False  # the figure holds some of the neighbours' land too
     soil_said: Optional[str] = None
     on_map: dict[str, str] = field(default_factory=dict)  # its own figure on each map of the land, by the map's kind
+    drawn: dict[str, float] = field(default_factory=dict)  # and how far along that map's strip it lies, 0 to 1
     outline: Optional[str] = None  # what its outline is known by (field_health.key_of): its figure on an earlier day (land_days)
 
     def shown(self) -> dict[str, Any]:
@@ -210,7 +211,7 @@ def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
             "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
             "satellite_said": facts.satellite_value, "satellite_note": facts.satellite_note,
             "soil_said": facts.soil_said, "soil_note": satellite_view.SOIL_AROUND if facts.soil_said else None,
-            "on_map": facts.on_map, "outline": facts.outline, "flights": list(facts.flights), "records_said": list(facts.records_said)}
+            "on_map": facts.on_map, "drawn": facts.drawn, "outline": facts.outline, "flights": list(facts.flights), "records_said": list(facts.records_said)}
 
 
 def said(facts: FieldFacts) -> str:
@@ -261,7 +262,8 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
     return FieldFacts(
         satellite_said=satellite.ndvi if satellite else None, soil_said=satellite.soil if satellite else None,
         satellite_value=satellite.value if satellite else None, satellite_note=satellite.note if satellite else None,
-        satellite_mixed=bool(satellite and satellite.mixed), on_map=dict(satellite.on_map) if satellite else {}, outline=outline,
+        satellite_mixed=bool(satellite and satellite.mixed), on_map=dict(satellite.on_map) if satellite else {},
+        drawn=dict(satellite.drawn) if satellite else {}, outline=outline,
         flights=field_flights.with_this(own, flights or []),
         health_said=health.said if health else None, ndvi=health.ndvi if health else None,
         ndre=health.ndre if health else None, temperature_said=health.temperature_said if health else None,

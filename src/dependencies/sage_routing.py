@@ -1585,11 +1585,22 @@ def _day_named(text: str, today: date) -> tuple[date | None, str]:
 
 _PLACE_NAMED = re.compile(r"\b(?P<name>[a-z][a-z'-]*)\s+(?P<level>village|cell|sector|district)\b", re.IGNORECASE)
 _HOW_GREEN = re.compile(rf"\b({_GREEN_WORDS}|green)\b", re.IGNORECASE)
+_LEAF_WATER = re.compile(r"\b(ndmi|leaf\s+water|water\s+(?:is\s+)?in\s+(?:the\s+|their\s+)?leaves|water\s+content\s+of\s+(?:the\s+)?leaves)\b", re.IGNORECASE)
+_HOW_WET = re.compile(r"\b(soil\s+(?:moisture|water|wetness)|moisture\s+(?:of|in)\s+(?:the\s+)?soil|(?:how\s+)?(?:wet|dry|moist)|soils?)\b", re.IGNORECASE)
+_DRYING = re.compile(r"\bdid\b.*\b(?:dry|wet)\b", re.IGNORECASE)  # "did the soil dry": a change, and no time to compare with
+_SOIL_WORD, _WETNESS = re.compile(r"\bsoils?\b", re.IGNORECASE), re.compile(r"\b(moisture|water|wetness|wet|dry|moist)\b", re.IGNORECASE)
+
+
+def _measure_asked(text: str) -> tuple[str, str] | None:
+    """(which map of a place a question asks for, the question without the words that say so); None when it names none of them, or two."""
+    asked = [(show, words) for show, words, there in (("leaf_water", _LEAF_WATER, True), ("soil_moisture", _HOW_WET, bool(_SOIL_WORD.search(text) and _WETNESS.search(text) and not _DRYING.search(text))),
+                                                      ("plants", _HOW_GREEN, True)) if there and words.search(text)]
+    return (asked[0][0], asked[0][1].sub(" ", text)) if len(asked) == 1 else None
 # All a question may hold beside the place, the time and the greenness. One more word can change what is asked ("the maize of",
 # "which part of", "compare it with", "and the rain"), and then the model reads it.
 _PLAIN_WORDS = frozenset("""show me us give tell put see can could you please may i we want to the a what whats what's is are was were how did do does
     have has it its look looks like for of in on at over during from by with map maps right now today currently current latest newest satellite layer colours
-    level index plants plant in""".split())
+    level index plants plant in much there hold holds""".split())
 # They ask for two times: plain only beside the time to compare with ("how has it changed" names none).
 _CHANGE_WORDS = frozenset(("change", "changed", "changing"))
 
@@ -1599,10 +1610,12 @@ _NO_NAMES = frozenset("""this that these those my our your his her their each ev
 
 
 def _plants_of_a_place(text: str, today: date) -> dict[str, object] | None:
-    """The arguments of show_plants_of_a_place for a question that asks how green one named place is, now or at a time that is
-    plain, and nothing more: "NDVI of Kivumu cell in Karongi last month". None for any other."""
-    if not _HOW_GREEN.search(text):
+    """The arguments of show_plants_of_a_place for a question that asks how green one named place is, how wet its soil or how much water its
+    leaves hold, now or at a time that is plain, and nothing more: "NDVI of Kivumu cell in Karongi last month". None for any other."""
+    asked = _measure_asked(text)
+    if asked is None:
         return None
+    show, text = asked
     months, rest = _months_back(text)
     day, rest = _day_named(rest, today)
     if (months and day) or _ANOTHER_TIME.search(rest):
@@ -1610,7 +1623,7 @@ def _plants_of_a_place(text: str, today: date) -> dict[str, object] | None:
     named = {found["level"].lower(): found["name"] for found in _PLACE_NAMED.finditer(rest)}
     if len(named) != len(_PLACE_NAMED.findall(rest)):
         return None  # two of one kind
-    rest = _PLACE_NAMED.sub(" ", _HOW_GREEN.sub(" ", rest))
+    rest = _PLACE_NAMED.sub(" ", rest)
     words = re.findall(r"[a-z'-]+|\d+", rest.lower())
     districts = [word for word in words if word in _DISTRICTS_LOWER]
     if districts and (len(districts) > 1 or "district" in named):
@@ -1624,7 +1637,7 @@ def _plants_of_a_place(text: str, today: date) -> dict[str, object] | None:
         return None  # "this cell", "in the district"
     level = min(named, key=_ADMIN_SIZE_ORDER.index)
     return {"name": named.pop(level), "level": level, **{parent: named.get(parent) for parent in _ADMIN_PARENT_LEVELS},
-            "months_back": months or None, "day": day.isoformat() if day else None}
+            "show": show, "months_back": months or None, "day": day.isoformat() if day else None}
 
 
 def _raster_object_max_area_m2(targets: list[str]) -> float:

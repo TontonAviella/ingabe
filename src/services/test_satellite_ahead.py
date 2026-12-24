@@ -118,7 +118,7 @@ def test_the_layers_already_on_a_map_are_drawn_again_from_the_fresh_view_and_one
 
 def test_a_place_on_a_map_moves_on_with_the_satellite_too(monkeypatch):
     """Farms were drawn again each night and places were not: a cell's map would have stayed on the day it was first asked for."""
-    read, put_with = [], []
+    read, put_with, unread = [], [], []
 
     async def unit(**names):
         return {"status": "not_found"} if names["cell"] == "Gone" else {
@@ -128,9 +128,9 @@ def test_a_place_on_a_map_moves_on_with_the_satellite_too(monkeypatch):
         def __init__(self, unit):
             self.full_name = f"{unit['admin_name']} cell in {unit['within']['sector']}, {unit['within']['district']}"
 
-    def for_question(place, today):
-        read.append(place.full_name)
-        return place
+    def newest(place, today, measures):
+        read.append((place.full_name, measures))
+        return place, unread
 
     async def put(keys, land, **where):
         put_with.append((keys, land, where))
@@ -138,16 +138,23 @@ def test_a_place_on_a_map_moves_on_with_the_satellite_too(monkeypatch):
 
     monkeypatch.setattr(ahead.admin_boundaries, "resolve_admin_geometry", unit)
     monkeypatch.setattr(ahead.place_land, "of_unit", Place)
-    monkeypatch.setattr(ahead.place_land, "for_question", for_question)
+    monkeypatch.setattr(ahead.place_land, "newest", newest)
     monkeypatch.setattr(ahead.land_maps, "of_place", lambda seen, today: seen.full_name)
     monkeypatch.setattr(ahead.land_maps, "put", put)
     cell = "cell:Karongi:Ruganda:"
-    rows = [(cell + "Gone", "M0", "P0", "U0"), (cell + "Kivumu", "M1", "P1", "U1"), (cell + "Kivumu", "M2", "P2", "U2")]
+    plants, soil = "satellite_plants", "satellite_soil_moisture"
+    rows = [(cell + "Gone", "M0", "P0", "U0", [plants]), (cell + "Kivumu", "M1", "P1", "U1", [plants]), (cell + "Kivumu", "M2", "P2", "U2", [soil, plants])]
     assert asyncio.run(ahead.draw_places_again(rows, TODAY)) == {"places": 2, "drawn": 1, "failed": [cell + "Gone"], "not_reached": 0}
-    assert read == ["Kivumu cell in Ruganda, Karongi"]  # read once, shown on two maps
+    assert read == [("Kivumu cell in Ruganda, Karongi", ["plants", "soil_moisture"])]  # read once, what either map shows of it
+    assert put_with[1][0] == ["soil_moisture", "plants"]  # and each map gets the ones that are on it
     assert put_with[0] == (["plants"], "Kivumu cell in Ruganda, Karongi", {
         "photo_layer_id": cell + "Kivumu", "photo_name": "Kivumu cell in Ruganda, Karongi", "photo_key": None, "photo_url": None, "user_uuid": "U1",
         "map_id": "M1", "project_id": "P1", "only_there": True})
+    unread.append("soil_moisture")  # the plants are drawn all the same, and the night says what it could not read
+    put_with.clear()
+    assert asyncio.run(ahead.draw_places_again(rows[1:], TODAY)) == {"places": 1, "drawn": 1, "failed": [cell + "Kivumu"], "not_reached": 0}
+    assert len(put_with) == 2
+    unread.clear()
     late = iter((0.0, 0.0, 99.0, 99.0))
     assert asyncio.run(ahead.draw_places_again(rows[1:], TODAY, clock=lambda: next(late), budget_s=10))["not_reached"] == 0
     late = iter((0.0, 99.0))

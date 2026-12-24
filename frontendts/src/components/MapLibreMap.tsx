@@ -140,6 +140,7 @@ import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import LayerList from '@/components/LayerList';
 import {
   drawerPadding,
+  keyOnMap,
   MapDrawer,
   MapDrawerProvider,
   ToolSlot,
@@ -166,7 +167,7 @@ import { useSpotFigures } from '@/hooks/useSpotFigures';
 import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhoto, inspectionPhotoUrl } from '@/lib/inspectionPhoto';
-import { onlyPlaces } from '@/lib/landMaps';
+import { landLayer, onlyPlaces } from '@/lib/landMaps';
 import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
@@ -1387,7 +1388,14 @@ export default function MapLibreMap({
     const [name, says] = ofAFarm ? ['Whole farm', 'Show the whole farm'] : ['Whole map', 'Show everything on the map'];
     const whole = new MapButton({ icon: WHOLE, name, says }, () => {
       const box = openingBox(layersNow.current ?? []);
-      if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, bearing: 0, pitch: map.getPitch(), duration: 700 });
+      if (box)
+        map.fitBounds(box, {
+          padding: panelPadding(),
+          maxZoom: OPENING_MAX_ZOOM,
+          bearing: 0,
+          pitch: map.getPitch(),
+          duration: 700,
+        });
     });
     map.addControl(whole, 'top-right');
     return () => {
@@ -1488,17 +1496,31 @@ export default function MapLibreMap({
     }
   }, [styleData, addError, mapId, project.id]); // Only re-run when actual style data changes
 
+  // the farm is shown in the room the key of its maps leaves (drawerPadding)
+  const withKey = (mapData?.layers ?? NO_LAYERS).some((layer) => landLayer(layer) && !hiddenLayerIDs.includes(layer.id));
+  useEffect(() => {
+    keyOnMap(withKey);
+    return () => keyOnMap(false);
+  }, [withKey]);
+
   // Open on the farm when the map's style and its layers are both here (see openingView): once for each map, as adding a
   // point cloud makes the map anew.
   useEffect(() => {
     const map = localMapRef.current;
     if (!map || !styleData || !mapData || openedRef.current === map) return;
     openedRef.current = map;
+    keyOnMap(withKey);
     const box = openingBox(mapData.layers ?? []);
     const view = { pitch: styleData.pitch || 0, bearing: styleData.bearing || 0 };
-    if (box) map.fitBounds(box, { padding: panelPadding(), maxZoom: OPENING_MAX_ZOOM, animate: false, ...view });
+    if (box)
+      map.fitBounds(box, {
+        padding: panelPadding(),
+        maxZoom: OPENING_MAX_ZOOM,
+        animate: false,
+        ...view,
+      });
     else if (styleData.center && styleData.zoom !== undefined) map.jumpTo({ center: styleData.center, zoom: styleData.zoom, ...view });
-  }, [styleData, mapData]);
+  }, [styleData, mapData, withKey]);
 
   // Load legend symbols separately — depends on mapData but should NOT
   // trigger a full setStyle() call (which wipes paint overrides).
@@ -1879,6 +1901,7 @@ export default function MapLibreMap({
             sheet={Boolean(oneDrawer && drawer.active)}
             land={picked !== null}
             dates={landDay}
+            lands={mapData ? { map: mapData, land, onAdded: invalidateMapData } : null}
           />
           <ToolSlot tool="questions">
             <DroneCards

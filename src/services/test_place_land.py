@@ -57,8 +57,9 @@ def archive(tmp_path, monkeypatch):
     scenes: list[dict] = []
     asked: list[tuple[date, date]] = []
 
-    def scene(day: str, ndvi, cloud=None, haze=None, tile="35MQT", zone=ZONE, west=WEST - 2000, north=NORTH + 2000, size=800) -> None:
-        """One scene: ndvi everywhere (or by an array of its 10 m squares), class map 4 but 9 under `cloud`, blue 2,000 under `haze`."""
+    def scene(day: str, ndvi, cloud=None, haze=None, tile="35MQT", zone=ZONE, west=WEST - 2000, north=NORTH + 2000, size=800, water=None) -> None:
+        """One scene: ndvi everywhere (or by an array of its 10 m squares), class map 4 but 9 under `cloud`, blue 2,000 under `haze`.
+        water: its leaf water (NDMI), everywhere or by an array of its 20 m squares; the two bands of it lie beside the others."""
         folder = tmp_path / f"{tile}-{day}"
         folder.mkdir()
         value = np.broadcast_to(np.asarray(ndvi, dtype=np.float64), (size, size))
@@ -70,15 +71,20 @@ def archive(tmp_path, monkeypatch):
         classes = np.full((size // 2, size // 2), 4)
         if cloud is not None:
             classes[cloud] = 9
-        for name, data, step in (("red", red.round(), 10), ("nir", nir.round(), 10), ("blue", blue, 10), ("scl", classes, 20)):
+        bands = [("B04", red.round(), 10), ("B08", nir.round(), 10), ("B02", blue, 10), ("SCL", classes, 20)]
+        if water is not None:
+            wet = np.broadcast_to(np.asarray(water, dtype=np.float64), (size // 2, size // 2))
+            short = np.full((size // 2, size // 2), 1000.0)
+            bands += [("B11", short, 20), ("B8A", (short * (1 + wet) / (1 - wet)).round(), 20)]
+        for name, data, step in bands:
             with rasterio.open(folder / f"{name}.tif", "w", driver="GTiff", width=data.shape[1], height=data.shape[0], count=1,
-                               dtype="uint8" if name == "scl" else "uint16", crs=zone, transform=rasterio.Affine(step, 0, west, 0, -step, north),
+                               dtype="uint8" if name == "SCL" else "uint16", crs=zone, transform=rasterio.Affine(step, 0, west, 0, -step, north),
                                tiled=True) as out:
-                out.write(data.astype("uint8" if name == "scl" else "uint16"), 1)
-                if name != "scl":
+                out.write(data.astype("uint8" if name == "SCL" else "uint16"), 1)
+                if name != "SCL":
                     out.build_overviews([2, 4], Resampling.average)
         scenes.append({"id": f"S2A_{tile}_{day}", "datetime": f"{day}T08:00:00Z",
-                       "assets": {name: {"href": str(folder / f"{name}.tif")} for name in ("red", "nir", "blue", "scl")}})
+                       "assets": {name: {"href": str(folder / f"{band}.tif")} for name, band in sentinel_passes.NAMES.items()}})
 
     def search(bbox, since, until):
         asked.append((since, until))
@@ -135,8 +141,8 @@ def test_a_lake_inside_the_border_is_not_counted_as_bare_land(archive, cover):
     place = _small()
     assert place.land.sum() == 6000 and place.water == pytest.approx(0.4) and place.km2 == pytest.approx(1.0, rel=0.02)
     seen = pl.for_question(place, TODAY)
-    assert seen.picture is not None and seen.picture.share == 1.0  # all of its land
-    assert seen.picture.middle == pytest.approx(0.6, abs=0.001) and np.nanmin(seen.picture.ndvi) > 0.59
+    assert "plants" in seen.pictures and seen.pictures["plants"].share == 1.0  # all of its land
+    assert seen.pictures["plants"].middle == pytest.approx(0.6, abs=0.001) and np.nanmin(seen.pictures["plants"].values) > 0.59
     land = land_maps.of_place(seen, TODAY)
     told = land_maps.BY_KEY["plants"].told(land)
     assert told is not None and told.facts[-1] == (
@@ -144,7 +150,7 @@ def test_a_lake_inside_the_border_is_not_counted_as_bare_land(archive, cover):
     plan = land_maps.BY_KEY["plants"].plan(land, "Nursery")
     hexagons = [one["properties"] for one in plan.draw()["geojson"]["features"]]
     assert hexagons and all(one["land_value"] > 0.59 for one in hexagons)
-    assert plan.legend([])["notes"][-1] == {"label": "NDVI of all its land, forest and towns too; water left out"}
+    assert plan.legend([])["notes"][-1] == {"label": "All its land, forest and towns too; water left out"}
 
 
 def test_a_wide_square_is_water_when_half_of_it_is(cover):
@@ -189,7 +195,7 @@ def test_a_day_is_that_days_own_reading_and_a_cloudy_one_is_not_offered(archive)
     assert pl.offered(place, days) == [date(2026, 12, 22), date(2026, 10, 23)]
     now, before = (pl.picture(place, days, day) for day in pl.offered(place, days))
     assert (round(now.middle, 3), round(before.middle, 3), now.share, now.when) == (0.6, 0.2, 1.0, date(2026, 12, 22))
-    assert np.isfinite(now.ndvi).sum() == place.land.sum()  # nothing outside the place
+    assert np.isfinite(now.values).sum() == place.land.sum()  # nothing outside the place
 
 
 def test_a_day_the_cloud_map_calls_clear_is_not_offered_when_haze_hid_it(archive):
@@ -215,8 +221,8 @@ def test_a_districts_picture_is_the_middle_of_the_months_clear_looks_square_by_s
     assert pl.offered(place, days) == [date(2026, 11, 1)]  # December has seen half of it
     seen = pl.picture(place, days, date(2026, 11, 1))
     assert (seen.month, seen.when, len(seen.days), seen.share) == (True, date(2026, 11, 1), 3, 1.0)
-    assert seen.ndvi[0, 0] == pytest.approx(0.35, abs=0.001)  # two looks: 0.3 and 0.4
-    assert seen.ndvi[0, 40] == pytest.approx(0.4, abs=0.001)  # three
+    assert seen.values[0, 0] == pytest.approx(0.35, abs=0.001)  # two looks: 0.3 and 0.4
+    assert seen.values[0, 40] == pytest.approx(0.4, abs=0.001)  # three
 
 
 def test_a_wide_square_is_the_average_of_the_ground_it_covers_wherever_the_tile_begins(archive):
@@ -226,7 +232,7 @@ def test_a_wide_square_is_the_average_of_the_ground_it_covers_wherever_the_tile_
     place = _district()
     seen = pl.picture(place, pl.days_of(place, [(date(2026, 11, 1), TODAY)], TODAY), date(2026, 11, 1))
     red, nir = np.full(4, 1000.0), (1000 * (1 + down[202:206, 0]) / (1 - down[202:206, 0])).round()
-    assert seen.ndvi[0, 0] == pytest.approx(float((nir.mean() - red.mean()) / (nir.mean() + red.mean())), abs=0.0005)
+    assert seen.values[0, 0] == pytest.approx(float((nir.mean() - red.mean()) / (nir.mean() + red.mean())), abs=0.0005)
 
 
 def test_a_place_on_the_seam_of_two_map_zones_is_whole(archive):
@@ -254,7 +260,7 @@ def test_only_what_is_missing_is_read_and_the_same_figure_comes_back(archive, mo
     assert pl.offered(place, days) == [date(2026, 12, 2), date(2026, 10, 23)]
     monkeypatch.setattr(pl, "_all_looks", None)  # nothing is read again
     again = pl.picture(place, days, date(2026, 12, 2))
-    assert np.array_equal(again.ndvi, first.ndvi, equal_nan=True)
+    assert np.array_equal(again.values, first.values, equal_nan=True)
 
 
 def test_a_question_reads_the_weeks_it_is_about_and_the_rest_later(archive):
@@ -263,14 +269,14 @@ def test_a_question_reads_the_weeks_it_is_about_and_the_rest_later(archive):
     place = _small()
     now = pl.for_question(place, TODAY)
     assert archive.asked == [(date(2026, 11, 1), TODAY)]
-    assert now.offered == (date(2026, 12, 22),) and not now.whole and now.picture is not None and round(now.picture.middle, 2) == 0.6
+    assert now.offered == (date(2026, 12, 22),) and not now.whole and "plants" in now.pictures and round(now.pictures["plants"].middle, 2) == 0.6
     ago = pl.for_question(place, TODAY, [date(2025, 12, 22)])
     assert set(archive.asked[1:]) == {(date(2026, 12, 23), TODAY), (date(2025, 11, 7), date(2026, 2, 5))}
     assert ago.offered == (date(2026, 12, 22), date(2025, 12, 30)) and not ago.whole  # June is not looked at yet, and not said to be
     pl.read_rest(place, TODAY)
-    kept = pl.ready(place, TODAY, [date(2026, 12, 22)])
+    kept = pl.ready(place, TODAY, "plants", [date(2026, 12, 22)])
     assert kept.whole and kept.offered == (date(2026, 12, 22), date(2026, 6, 10), date(2025, 12, 30))
-    assert kept.picture is not None and kept.picture.middle == now.picture.middle
+    assert "plants" in kept.pictures and kept.pictures["plants"].middle == now.pictures["plants"].middle
 
 
 def test_the_nearest_day_is_only_named_when_every_day_around_the_one_asked_for_was_looked_at(archive):
@@ -298,11 +304,11 @@ def test_what_is_kept_is_shown_without_asking_a_satellite(archive, monkeypatch):
     pl.for_question(place, TODAY)
     monkeypatch.setattr(raster_process, "run", None)
     monkeypatch.setattr(satellite_season, "search", None)
-    kept = pl.ready(place, TODAY, [date(2026, 12, 22)])
-    assert kept.offered == (date(2026, 12, 22),) and kept.picture is not None
+    kept = pl.ready(place, TODAY, "plants", [date(2026, 12, 22)])
+    assert kept.offered == (date(2026, 12, 22),) and "plants" in kept.pictures
     # what was kept has gone: the map still knows the day it was drawn on, and offers no other until they are read again
-    gone = pl.ready(elsewhere, TODAY, [date(2026, 12, 22)])
-    assert (gone.offered, gone.picture, gone.whole) == ((date(2026, 12, 22),), None, False)
+    gone = pl.ready(elsewhere, TODAY, "plants", [date(2026, 12, 22)])
+    assert (gone.offered, dict(gone.pictures), gone.whole) == ((date(2026, 12, 22),), {}, False)
 
 
 @pytest.mark.parametrize("read, wanted, gaps", [
@@ -317,7 +323,7 @@ def test_only_the_days_that_were_not_looked_at_are_missing(read, wanted, gaps):
 
 def test_a_pass_that_could_not_be_read_is_tried_again_and_never_taken_for_cloud(archive, tmp_path):
     archive("2026-12-22", 0.6)
-    blue, aside = tmp_path / "35MQT-2026-12-22" / "blue.tif", tmp_path / "aside.tif"
+    blue, aside = tmp_path / "35MQT-2026-12-22" / "B02.tif", tmp_path / "aside.tif"
     blue.rename(aside)
     place = _small()
     days = pl.days_of(place, [(date(2026, 12, 1), TODAY)], TODAY)
@@ -337,7 +343,7 @@ def test_a_picture_is_read_again_when_more_of_its_day_was_seen(archive):
     archive("2026-12-23", 0.3, tile="35MRT")
     after = pl.picture(place, pl.days_of(place, [(month, TODAY)], TODAY), month)
     assert before.days == after.days == (date(2026, 12, 23),)
-    assert 0.7 < before.share < 0.85 and after.share == 1.0 and round(float(np.nanmin(after.ndvi)), 2) == 0.3
+    assert 0.7 < before.share < 0.85 and after.share == 1.0 and round(float(np.nanmin(after.values)), 2) == 0.3
 
 
 def test_what_is_kept_is_told_when_the_archive_cannot_be_searched_for_the_last_days(archive, monkeypatch):
@@ -351,7 +357,7 @@ def test_what_is_kept_is_told_when_the_archive_cannot_be_searched_for_the_last_d
     monkeypatch.setattr(satellite_season, "search", down)
     monkeypatch.setattr(sentinel_passes, "_near_items", down)
     later = pl.for_question(place, date(2026, 12, 26))
-    assert later.offered == (date(2026, 12, 20),) and later.picture is not None
+    assert later.offered == (date(2026, 12, 20),) and "plants" in later.pictures
     with pytest.raises(sv.NoPicture):  # weeks without a look are not passed over
         pl.for_question(place, date(2027, 1, 20))
     with pytest.raises(sv.NoPicture):
@@ -439,7 +445,7 @@ def test_two_pictures_are_compared_over_the_ground_both_saw(archive):
     before, now = (pl.picture(place, days, month) for month in (date(2026, 10, 1), date(2026, 12, 1)))
     moved = pl.change(place, before, now)
     assert moved is not None and moved.share == pytest.approx(0.6, abs=0.01) and moved.now == pytest.approx(moved.before, abs=1e-4)
-    apart = pl.Picture(now.days, False, np.where(np.isfinite(now.ndvi), np.nan, 0.5).astype(np.float32), 0.4)
+    apart = pl.Picture(now.days, False, np.where(np.isfinite(now.values), np.nan, 0.5).astype(np.float32), 0.4)
     assert pl.change(place, apart, now) is None
 
 
@@ -449,7 +455,7 @@ def test_a_day_the_clouds_ruled_out_is_not_read_further(archive, tmp_path):
     clouds[:, 100:120] = True
     archive("2026-12-17", 0.5, cloud=clouds)
     archive("2026-12-22", 0.6)
-    (tmp_path / "35MQT-2026-12-17" / "blue.tif").unlink()
+    (tmp_path / "35MQT-2026-12-17" / "B02.tif").unlink()
     days = pl.days_of(_small(), [(date(2026, 12, 1), TODAY)], TODAY)
     assert days.unread == () and [scene.day.day for scene in days.scenes] == [22]
     archive("2026-12-17", 0.5, tile="36MRT", zone=OTHER, west=WEST - 2000 - 667_000)  # with a second scene the two may see it together
@@ -462,7 +468,7 @@ def test_the_pictures_of_a_comparison_are_read_with_the_newest(archive, monkeypa
         archive(day, value)
     place = _small()
     seen = pl.for_question(place, TODAY, [date(2026, 11, 22)])
-    assert seen.picture is not None and seen.picture.middle == pytest.approx(0.6, abs=1e-3)
+    assert "plants" in seen.pictures and seen.pictures["plants"].middle == pytest.approx(0.6, abs=1e-3)
     monkeypatch.setattr(raster_process, "run", None)  # what follows reads nothing
     assert pl.picture(place, seen.days, date(2026, 11, 23)).middle == pytest.approx(0.4, abs=1e-3)
 
@@ -470,12 +476,178 @@ def test_the_pictures_of_a_comparison_are_read_with_the_newest(archive, monkeypa
 def test_a_picture_to_compare_with_that_cannot_be_read_does_not_take_the_newest_away(archive, tmp_path):
     for day, value in (("2026-11-23", 0.4), ("2026-12-22", 0.6)):
         archive(day, value)
-    (tmp_path / "35MQT-2026-11-23" / "red.tif").unlink()
+    (tmp_path / "35MQT-2026-11-23" / "B04.tif").unlink()
     seen = pl.for_question(_small(), TODAY, [date(2026, 11, 22)])
-    assert seen.picture is not None and seen.offered == (date(2026, 12, 22), date(2026, 11, 23))
+    assert "plants" in seen.pictures and seen.offered == (date(2026, 12, 22), date(2026, 11, 23))
 
 
 def test_the_reader_is_a_function_a_worker_can_be_sent():
     import pickle
 
     assert pickle.loads(pickle.dumps(pl._all_looks)) is pl._all_looks and Path(pl.__file__).exists()
+
+
+# --- The water in the leaves, and the soil --------------------------------------------------------------------------------
+
+
+def test_leaf_water_is_read_of_the_same_days_through_the_same_clouds_on_the_same_land(archive, cover, monkeypatch):
+    """One map would else count ground another leaves out, and the three would not be of one place."""
+    cover(LAKE)
+    cloud = np.zeros((400, 400), dtype=bool)
+    cloud[100:110, 140:150] = True  # the north-east corner of the place: 200 m by 200 m
+    water = np.full((400, 400), 0.28)
+    water[:, :120] = -0.5  # the lake
+    water[100:110, 140:150] = 0.9  # what a cloud reads
+    archive("2026-12-22", 0.6, cloud=cloud, water=water)
+    place = _small()
+    seen = pl.for_question(place, TODAY)
+    both = pl.with_measure(seen, pl.LEAF_WATER, TODAY)
+    plants, leaves = both.pictures["plants"], both.pictures["leaf_water"]
+    assert np.array_equal(np.isfinite(plants.values), np.isfinite(leaves.values)) and plants.share == leaves.share < 1
+    assert leaves.days == plants.days and leaves.middle == pytest.approx(0.28, abs=0.001) and np.nanmin(leaves.values) > 0.27
+    # kept, and found again without a satellite; the plants' picture is the same one it was
+    monkeypatch.setattr(pl, "_all_looks", None)
+    again = pl.with_measure(seen, pl.LEAF_WATER, TODAY).pictures
+    assert np.array_equal(again["leaf_water"].values, leaves.values, equal_nan=True) and again["plants"] is seen.pictures["plants"]
+    shown = pl.ready(place, TODAY, "plants", [date(2026, 12, 22)])
+    assert set(shown.pictures) == {"plants", "leaf_water"} and shown.pictures["leaf_water"].middle == leaves.middle
+
+
+def test_a_districts_leaf_water_is_the_middle_of_the_months_clear_looks_too(archive):
+    for day, water in (("2026-12-02", 0.1), ("2026-12-12", 0.2), ("2026-12-22", 0.4)):
+        archive(day, 0.6, water=water)
+    seen = pl.for_question(_district(), TODAY, (), pl.LEAF_WATER)  # asked for by itself: its plants need not be read
+    assert set(seen.pictures) == {"leaf_water"} and seen.pictures["leaf_water"].month
+    assert seen.pictures["leaf_water"].middle == pytest.approx(0.2, abs=0.001) and len(seen.pictures["leaf_water"].days) == 3
+
+
+@pytest.fixture
+def fao(monkeypatch):
+    """FAO's soil moisture around the place, 90% over the western 400 m, where the lake is, and 60% elsewhere."""
+    asked: list = []
+
+    def soil_of(bbox, today, period=None):
+        asked.append((today, period))
+        west, south, east, north = bbox
+        step = 0.0009765625
+        left, top = west - 5 * step, north + 5 * step
+        percent = np.full((40, 40), 60.04, dtype=np.float32)
+        lon, _ = Transformer.from_crs(ZONE, "EPSG:4326", always_xy=True).transform(WEST + 400, NORTH - 500)
+        percent[:, :int((lon - left) / step)] = 90.0
+        return sv.Soil(period or "2026-12-D2", percent, left, top, step, period is None, None, None, None)
+
+    monkeypatch.setattr(sv, "soil_of", soil_of)
+    return asked
+
+
+def test_the_soil_of_a_place_is_that_of_its_land_and_not_of_its_lake(fao, cover):
+    """Read with the lake, a sector on its shore was 91% wet, and 88% without (2026-12-24)."""
+    cover(LAKE)
+    place = _small()
+    now = pl.soil(place, TODAY)
+    assert (now.days, now.month, now.first_estimate, now.share) == ((date(2026, 12, 11),), False, True, 1.0)
+    assert np.array_equal(np.isfinite(now.values), place.land)  # each square of the land, and nothing of the lake
+    wet = np.nanmean(now.values > 80)
+    assert now.middle == pytest.approx(60.0, abs=0.051) and wet < 0.17  # FAO's squares of 100 m reach over the shore by one at most
+
+
+def test_the_soil_is_asked_for_again_each_day_and_what_is_kept_is_told_when_fao_cannot_be_reached(fao, monkeypatch):
+    place = _small()
+    first = pl.soil(place, TODAY)
+    assert np.array_equal(pl.soil(place, TODAY).values, first.values, equal_nan=True) and len(fao) == 1
+    pl.soil(place, date(2026, 12, 25))  # FAO puts its first estimate right, and publishes new ones
+    assert len(fao) == 2
+    ago = pl.soil(place, TODAY, date(2026, 10, 15))
+    assert ago.when == date(2026, 10, 11) and not ago.first_estimate and fao[-1][1] == "2026-10-D2"
+    pl.soil(place, date(2026, 12, 25), date(2026, 10, 15))  # final: it does not change any more
+    assert len(fao) == 3
+
+    def gone(*_):
+        raise sv.NoPicture("FAO's soil moisture could not be read just now.")
+
+    monkeypatch.setattr(sv, "soil_of", gone)
+    assert pl.soil(place, date(2026, 12, 27)).when == date(2026, 12, 11)
+    with pytest.raises(sv.NoPicture):  # but not for ever
+        pl.soil(place, date(2026, 12, 25) + pl.timedelta(days=pl.RECENT_DAYS + 1))
+    with pytest.raises(sv.NoPicture):
+        pl.soil(pl.place("Elsewhere", _outline(500, 500)), TODAY)
+
+
+def test_one_measure_that_cannot_be_read_ahead_keeps_no_other_waiting(archive, fao, monkeypatch):
+    archive("2026-12-22", 0.6)  # without the two bands of leaf water
+    place = _small()
+    seen = pl.for_question(place, TODAY)
+    with pytest.raises(sv.NoPicture):
+        pl._read_more(seen, TODAY)
+    there = pl.ready(place, TODAY, "plants", [date(2026, 12, 22)])
+    assert set(there.pictures) == {"plants", "soil_moisture"} and there.whole  # the soil, and the rest of the year, came all the same
+    # of a layer of the soil, the ten days it was drawn of stay its newest
+    monkeypatch.setattr(pl, "_newest_kept", lambda _: ("2027-01-D1", TODAY))
+    assert pl.ready(place, TODAY, "soil_moisture", [date(2026, 12, 11)]).pictures["soil_moisture"].when == date(2026, 12, 11)
+
+
+def test_a_reading_that_finds_nothing_to_show_is_a_failed_one_and_not_begun_again_at_once(archive, fao):
+    """The open list asks every few seconds: with no clear day in thirteen months each time began the whole search again (2026-12-24)."""
+    place = _small()
+    seen = pl.for_question(place, TODAY, (), "soil_moisture")  # the soil's layer, and not one picture of its plants
+    of_the_soil = pl.ready(place, TODAY, "soil_moisture", list(seen.pictures["soil_moisture"].days))
+    with pytest.raises(sv.NoPicture, match="no picture of its plants and leaf_water"):
+        pl._read_more(of_the_soil, TODAY)
+    archive("2026-12-24", 0.6, water=0.28)
+    pl._read_more(of_the_soil, date(2026, 12, 25))  # the next day there is one, and then it is no failure
+
+
+def test_a_month_that_lacks_a_day_is_found_by_the_layer_drawn_from_it(archive, tmp_path):
+    """It was kept nowhere, so its own layer never found it: the list of a district said "making" for ever (2026-12-24)."""
+    for day, ndvi in (("2026-12-02", 0.4), ("2026-12-12", 0.5), ("2026-12-22", 0.6)):
+        archive(day, ndvi)
+    place = _district()
+    days = pl.days_of(place, [(date(2026, 12, 1), TODAY)], TODAY)
+    for name in ("B04", "B08"):
+        (tmp_path / "35MQT-2026-12-12" / f"{name}.tif").write_bytes(b"")
+    drawn = pl.picture(place, days, date(2026, 12, 1))
+    assert drawn.days == (date(2026, 12, 2), date(2026, 12, 22))
+    again = pl._picture(place, days, date(2026, 12, 1), "plants", None, drawn.days)
+    assert again is not None and again.middle == drawn.middle
+    assert pl._picture(place, days, date(2026, 12, 1), "plants", None) is None  # the whole month is still read again when somebody asks
+
+
+def test_a_layer_whose_kept_reading_is_gone_has_it_read_again(archive, fao, monkeypatch):
+    archive("2026-11-29", 0.5, water=0.2)
+    archive("2026-12-22", 0.6, water=0.3)
+    place = _small()
+    layer = pl.ready(place, TODAY, "plants", [date(2026, 11, 29)])  # nothing is kept of it, and the satellites have passed since
+    assert not layer.pictures
+    pl._read_more(layer, TODAY)
+    again = pl.ready(place, TODAY, "plants", [date(2026, 11, 29)])
+    assert set(again.pictures) == {"plants", "leaf_water", "soil_moisture"}
+    assert (again.pictures["plants"].when, again.pictures["leaf_water"].when) == (date(2026, 11, 29),) * 2  # of the layer's own day
+
+
+def test_what_could_not_be_read_is_named_beside_what_could(archive, fao):
+    """A night in which the archive was away moved the soil on and said nothing of the plants (2026-12-24)."""
+    seen, unread = pl.newest(_small(), TODAY, ["soil_moisture"])
+    assert (set(seen.pictures), unread) == ({"soil_moisture"}, [])
+    archive("2026-12-22", 0.6)  # without the two bands of leaf water
+    seen, unread = pl.newest(_small(), TODAY, ["plants", "leaf_water", "soil_moisture"])
+    assert (set(seen.pictures), unread) == ({"plants", "soil_moisture"}, ["leaf_water"])
+    with pytest.raises(sv.NoPicture):
+        pl.newest(_small(), TODAY, ["leaf_water"])
+
+
+@pytest.mark.parametrize("key, figure, level, when", [("plants", "0.60", "Thick plants", "22 Dec"), ("leaf_water", "0.28", "Some water", "22 Dec"),
+                                                      ("soil_moisture", "60%", "Moist soil", "11-20 Dec")])
+def test_each_of_a_places_maps_leads_with_the_place_and_its_level(archive, fao, key, figure, level, when):
+    archive("2026-12-22", 0.6, water=0.28)
+    seen, _ = pl.newest(_small(), TODAY, land_maps.PLACE_KEYS)
+    land = land_maps.of_place(seen, TODAY)
+    plan = land_maps.BY_KEY[key].plan(land, "Nursery")
+    drawn = plan.draw()
+    legend = plan.legend(drawn["geojson"]["features"])
+    assert (legend["name"], legend["value"], legend["word"], legend["scene"]) == ("Nursery", figure, level, key) and legend["when"].startswith(when)
+    figures = [f["properties"]["reading"] for f in drawn["geojson"]["features"] if "reading" in f["properties"]]
+    assert max(set(figures), key=figures.count) == figure  # its typical hexagon says what the key says
+    told = land_maps.BY_KEY[key].told(land)
+    assert told is not None and figure in told.facts[0] and level.split()[0].lower() in told.facts[0]
+    assert [(row["key"], row["ready"]) for row in land_maps.listed(land)] == [(one, True) for one in land_maps.PLACE_KEYS]
+    assert plan.more == {"place_days": [seen.pictures[key].when.isoformat()]}

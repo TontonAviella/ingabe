@@ -69,6 +69,8 @@ export interface LandFacts {
   soil_note?: string | null;
   /** Its own figure on each map of the land, by the map's kind (lib/landMaps.ts): "0.61", "+0.37". */
   on_map?: Record<string, string>;
+  /** And how far along that map's strip it lies, 0 to 1: where its small drawing stands. */
+  drawn?: Record<string, number>;
   /** What its outline is known by, to find its figure on an earlier day (hooks/useLandDay.ts). */
   outline?: string | null;
   records_said?: string[];

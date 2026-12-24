@@ -39,6 +39,9 @@ from src.services import satellite_view as sv
 logger = logging.getLogger(__name__)
 
 NAMES = {"red": "B04", "nir": "B08", "blue": "B02", "scl": "SCL"}
+# The two bands of the water in the leaves, 20 m wide in both archives. No list that is kept holds their addresses: each lies beside
+# the pass's other files (address).
+BESIDE = {"nir08": "B8A", "swir16": "B11"}
 OFFSET = 1000  # of the near archive's reflectances, since processing baseline 4 (January 2022)
 CLASS_M = 20  # the squares of the scene's class map, and the finest a haze is looked for in
 UNSEEN, HAZY, SHARP = 0, 1, 2  # how a pass saw a square: under cloud or not at all, through haze, or sharply
@@ -222,10 +225,11 @@ def _as_far(raw: np.ndarray, by: int) -> np.ndarray:
     return ((2 * total + there) // np.maximum(2 * there, 1)).astype(np.uint16)
 
 
-def _read_band(href: str, near: bool, square_m: int, grid: GridParts, wider: int, rows: Optional[np.ndarray] = None
+def _read_band(href: str, near: bool, square_m: int, grid: GridParts, wider: int, rows: Optional[np.ndarray] = None, own_m: int = 10
                ) -> tuple[np.ndarray, Any, rasterio.Affine]:
-    """A band around the grid in the file's own squares of 10 or 20 m: (its numbers as the far archive writes them, zone, transform)."""
-    options: dict[str, Any] = {"overview_level": 0} if square_m == CLASS_M and not near else {}  # the far one's own average of its 10 m squares
+    """A band around the grid in the file's own squares of 10 or 20 m: (its numbers as the far archive writes them, zone, transform).
+    own_m: how wide the band's squares are."""
+    options: dict[str, Any] = {"overview_level": 0} if square_m > own_m and not near else {}  # the far one's own average of its 10 m squares
     with rasterio.open(href, **options) as src:
         by = round(square_m / src.transform.a)
         part, crs = _window(src, square_m, grid, wider), src.crs
@@ -235,22 +239,34 @@ def _read_band(href: str, near: bool, square_m: int, grid: GridParts, wider: int
     return _in_strips(href, options, part, by, (lambda raw: _as_far(raw, by)) if near else (lambda raw: raw), rows), crs, where
 
 
+def address(files: dict[str, str], name: str) -> Optional[str]:
+    """Where one archive has a band of a pass; None where that is not known."""
+    if name not in BESIDE:
+        return files.get(name)
+    path, mark, key = files.get("nir", "").partition("?")  # a near address ends in its key, which is good for its whole folder
+    beside = re.sub(r"/B08\.tif$", f"/{BESIDE[name]}.tif", path) if path.endswith("/B08.tif") else re.sub(
+        r"/R10m/([^/]+)_B08_10m\.tif$", rf"/R20m/\1_{BESIDE[name]}_20m.tif", path)
+    return beside + mark + key if beside != path else None
+
+
 def _from_either(one: Pass, name: str, read: Callable[[str, bool], Any], near_first: bool = True) -> Any:
     """What read(address, whether it is the near archive's) gives of the first archive that can be read."""
     last: Optional[Exception] = None
     for files, near in sorted(((one.near, True), (one.far, False)), key=lambda way: way[1] != near_first):
-        if name in files:
+        href = address(files, name)
+        if href is not None:
             try:
-                return read(files[name], near)
+                return read(href, near)
             except Exception as why:  # noqa: BLE001 - the other archive is asked; the last one's reason is raised
                 last = why
     raise last or FileNotFoundError(f"no archive has {name} of {one.name}")
 
 
 def band(one: Pass, name: str, grid: GridParts) -> np.ndarray:
-    """A band on the grid, in the numbers the far archive writes; 0 where any part of a square holds nothing."""
-    side = int(grid[1][0])
-    values, crs, transform = _from_either(one, name, lambda href, near: _read_band(href, near, min(side, CLASS_M), grid, 1))
+    """A band on the grid, in the numbers the far archive writes; 0 where any part of a square holds nothing. A band of 20 m squares
+    gives the four 10 m ones of each the same number."""
+    side, own_m = int(grid[1][0]), CLASS_M if name in BESIDE else 10
+    values, crs, transform = _from_either(one, name, lambda href, near: _read_band(href, near, max(own_m, min(side, CLASS_M)), grid, 1, own_m=own_m))
     if side <= CLASS_M:
         return _lay(values, crs, transform, grid)
     parts = folded(_lay(values, crs, transform, grid, side // CLASS_M), side // CLASS_M)

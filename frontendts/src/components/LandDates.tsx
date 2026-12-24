@@ -40,7 +40,7 @@ export function DateButton({
       aria-expanded={open}
       aria-label={`${when}. Choose another date`}
       onClick={onPress}
-      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md text-[11.5px] tabular-nums hover:text-fg ${dates.day ? 'font-semibold text-caramel' : 'text-fg-muted'} ${className}`}
+      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md text-[11.5px] tabular-nums hover:text-fg ${dates.day ? 'font-semibold text-caramel' : 'font-medium text-fg-soft'} ${className}`}
     >
       {dates.reading ? (
         <Loader2 className="size-3 animate-spin" aria-hidden="true" />

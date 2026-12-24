@@ -1876,7 +1876,7 @@ def nightly_satellite_views(
     years = satellite_ahead.make_ahead(photos, date.today(), refresh=land_maps.make_ahead)
     context.log.info("Satellite views ahead, each photo's year and slope: %s", years)
     of_farms = postgres.execute_query(satellite_ahead.DRAWN_SQL, (satellite_ahead.DRAWN_KINDS,))
-    of_places = postgres.execute_query(satellite_ahead.PLACES_SQL, (land_maps.BY_KEY["plants"].kind,))
+    of_places = postgres.execute_query(satellite_ahead.PLACES_SQL, ([land_maps.BY_KEY[key].kind for key in land_maps.PLACE_KEYS],))
 
     async def draw() -> tuple[dict[str, Any], dict[str, Any]]:  # in one loop: both save through the same connections
         return await satellite_ahead.draw_again(of_farms, date.today()), await satellite_ahead.draw_places_again(of_places, date.today())

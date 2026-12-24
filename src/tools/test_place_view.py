@@ -49,18 +49,18 @@ def world(monkeypatch):
         state["names"] = names
         return {**state["found"], "geometry": OUTLINE}
 
-    def for_question(place, today, asked=()):
+    def for_question(place, today, asked=(), measure="plants"):
         if isinstance(state["read"], Exception):
             raise state["read"]
         state["asked"].append(list(asked))
         there = tuple(state["read"])
-        return pl.Seen(place, pl.Days((), (), np.zeros((0, 1), dtype=np.uint8), ()), there, picture(place, None, there[0]) if there else None, False)
+        return pl.Seen(place, pl.Days((), (), np.zeros((0, 1), dtype=np.uint8), ()), there, {measure: picture(place, None, there[0], measure)} if there else {}, False)
 
-    def picture(place, days, day):
+    def picture(place, days, day, measure="plants"):
         return pl.Picture((day,), False, np.where(place.land, state["read"][day], np.nan).astype(np.float32), 1.0)
 
     async def put(keys, land, **where):
-        state["put"] = where
+        state["put"], state["put_keys"] = where, keys
         return [satellite_layers.OnMap("Lnew", "Plants (NDVI) - Kivumu cell", satellite_layers.PLANTS_KIND, False, None)] if state["drawn"] else []
 
     @asynccontextmanager
@@ -81,14 +81,14 @@ def world(monkeypatch):
     monkeypatch.setattr(tool.admin_boundaries, "resolve_admin_geometry", geometry)
     monkeypatch.setattr(pl, "for_question", for_question)
     monkeypatch.setattr(pl, "picture", picture)
-    monkeypatch.setattr(pl, "start_reading_rest", lambda place, today: state["rest"].append(place.name) or True)
+    monkeypatch.setattr(pl, "start_reading_more", lambda seen, today: state["rest"].append(seen.place.name) or True)
     monkeypatch.setattr(land_maps, "put", put)
     monkeypatch.setattr(tool, "kue_ephemeral_action", action)
     return state
 
 
 async def _ask(**asked: Any) -> dict[str, Any]:
-    plain = {"name": "Kivumu", "level": "cell", "district": None, "sector": None, "cell": None, "months_back": None, "day": None}
+    plain = {"name": "Kivumu", "level": "cell", "district": None, "sector": None, "cell": None, "show": "plants", "months_back": None, "day": None}
     return await tool.show_plants_of_a_place(tool.ShowPlantsOfAPlaceArgs(**{**plain, **asked}), META)
 
 
@@ -106,7 +106,38 @@ async def test_a_cell_is_read_on_its_newest_clear_day_and_put_on_the_map(world):
     assert world["rest"] == ["Kivumu cell"]  # its earlier days are read behind the answer
     said = reply(result)
     assert said.startswith("**Kivumu cell in Ruganda, Karongi reads 0.62 in greenness (NDVI) at a typical place on 22 December")
-    assert "Sources: Sentinel-2, 10 m squares" in said and "one tap away" not in said
+    assert "Sources: Sentinel-2, 10 m squares" in said and "Leaf water and soil moisture are one tap away." in said
+
+
+@pytest.mark.anyio
+async def test_the_map_the_question_asks_for_is_the_one_that_shows(world):
+    """One map at a time: the other two are one tap away, and are read behind the answer."""
+    world["read"] = {day: value / 2 for day, value in READ.items()}
+    result = await _ask(show="leaf_water")
+    assert world["put_keys"] == ["leaf_water"] and world["rest"] == ["Kivumu cell"]
+    assert (result["showing"], result["one_tap_away"], result["sources"]) == (
+        "Leaf water", ["Plants", "Soil moisture"], ["Leaf water: Sentinel-2, 20 m squares."])
+    said = reply(result)
+    assert said.startswith("**The leaf water index (NDMI) of Kivumu cell in Ruganda, Karongi reads 0.31 at a typical place on 22 December: much water")
+    assert "Plants and soil moisture are one tap away." in said
+    then = await _ask(show="leaf_water", months_back=[1])
+    assert then["compared"][0]["key"] == "leaf_water" and "read 0.26 on 29 Nov and reads 0.31 on 22 Dec" in then["compared"][0]["sentences"][0]
+
+
+@pytest.mark.anyio
+async def test_the_soil_of_a_place_is_told_with_its_ten_days_and_what_its_scale_means(world, monkeypatch):
+    def soil(place, today, day=None):
+        return pl.Picture((date(2026, 11, 11) if day else date(2026, 12, 11),), False, np.where(place.land, 70.0 if day else 88.0, np.nan).astype(np.float32), 1.0, day is None)
+
+    monkeypatch.setattr(pl, "soil", soil)
+    monkeypatch.setattr(pl, "for_question", lambda place, today, asked=(), measure="plants": pl.Seen(
+        place, pl.NO_DAYS, (), {measure: soil(place, today)}, False))
+    said = reply(await _ask(show="soil_moisture"))
+    assert said.startswith("**The soil of Kivumu cell in Ruganda, Karongi reads 88% at a typical place for 11-20 Dec") and "wet soil" in said
+    assert "At 0% plants wilt" in said and "first estimate" in said and "Sources: FAO WaPOR, 100 m squares" in said
+    result = await _ask(show="soil_moisture", months_back=[1])
+    assert "drier" not in result["compared"][0]["sentences"][0] and "70%" in result["compared"][0]["sentences"][0]
+    assert world["told"][-1][2]["day"] == "2026-11-11"  # a month before the newest ten days
 
 
 @pytest.mark.anyio
@@ -184,10 +215,10 @@ def test_a_layer_keeps_the_day_it_was_drawn_on_as_its_newest(monkeypatch, tmp_pa
     place = pl.place("Kivumu cell", shapely.geometry.shape(OUTLINE))
     monkeypatch.setattr(pl, "kept_days", lambda _: pl.Days(((date(2025, 11, 1), date(2026, 12, 29)),), (), np.zeros((0, 1), dtype=np.uint8), ()))
     monkeypatch.setattr(pl, "offered", lambda *_: [date(2026, 12, 29), *READ])
-    monkeypatch.setattr(pl, "_picture", lambda place, days, when, read_it, drawn=(): pl.Picture(tuple(drawn), False, np.where(
+    monkeypatch.setattr(pl, "_picture", lambda place, days, when, measure, read_it, drawn=(): pl.Picture(tuple(drawn), False, np.where(
         place.land, 0.62, np.nan).astype(np.float32), 1.0))
     today = date(2026, 12, 30)
-    land = land_maps.of_place(pl.ready(place, today, [date(2026, 12, 22)]), today)
+    land = land_maps.of_place(pl.ready(place, today, "plants", [date(2026, 12, 22)]), today)
     listed = land_days.listed(land, "plants")
     assert listed["newest"] == "22 Dec" and [one["day"] for one in listed["days"]] == ["2026-11-29", "2025-12-24"]
     assert "reading" not in listed  # the last days are never settled: they do not make it unread

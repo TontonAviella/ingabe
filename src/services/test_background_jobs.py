@@ -12,6 +12,18 @@ from src.services import background_jobs
 
 
 @pytest.mark.asyncio
+async def test_a_job_that_cannot_start_leaves_none_behind():
+    """Asked for from a thread it was written down as running, and nothing ran: the list said "making" until the app was started again
+    (2026-12-24)."""
+    async def work(_):
+        return None
+
+    with pytest.raises(RuntimeError):
+        await asyncio.to_thread(background_jobs.start, "from a thread", work)
+    assert background_jobs.status("from a thread") is None
+
+
+@pytest.mark.asyncio
 async def test_shared_work_runs_once_and_everybody_gets_what_came_of_it():
     runs, go = [], asyncio.Event()
 

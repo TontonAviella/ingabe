@@ -55,7 +55,7 @@ SOIL_KIND = "satellite_soil_moisture"
 GROWTH_KIND, WATER_KIND, SLOPE_KIND = "satellite_growth", "satellite_leaf_water", "land_slope"
 KINDS = (PLANTS_KIND, GROWTH_KIND, WATER_KIND, SOIL_KIND, SLOPE_KIND)  # the maps of a photo's land: one shows at a time
 # Part of each layer's stamp: a layer drawn another way, or whose key or hexagons say something else, is made again, not reused
-DRAWING = "hexagons-5"
+DRAWING = "hexagons-6"
 # Tiles are cut to this zoom and stretched beyond it. A tile's grid is 4,096 steps wide: 0.3 m at zoom 15, against
 # a smallest plants hexagon 9 m on a side; 1.2 m at zoom 13, against a smallest soil hexagon 66 m on a side.
 PLANTS_MAXZOOM = 15
@@ -73,8 +73,7 @@ FIGURE_PIXELS_ACROSS = 26
 OLDER_LIGHT, OLDER_DARK = "#f3f4f6", "#4b5563"  # an older look: grey, from NDVI 0 to 0.8
 OLDER_IN_LEGEND = "#9ca3af"
 FIGURE_EDGE = "rgba(11,9,8,0.75)"  # around the figures on the ground, soft
-SOIL_INK = "#0b1f3a"  # the outline, and around the figures
-SOIL_LINE = "#a9d6ff"  # soil moisture's pale blue: the glow under the outline, and its band in the legend
+SOIL_INK = "#1c232a"  # around soil moisture's figures
 LABEL_FONT = ["Open Sans Semibold"]  # the font the app's own map labels use
 
 
@@ -151,8 +150,7 @@ def plants_legend(plants: satellite_view.Plants, hexagons: Optional[Sequence[dic
             "ticks": [{"at": cls.min_ndvi, "label": f"{cls.min_ndvi:g}"} for cls in ndvi_classes.NDVI_CLASSES[2:]],
             "mark": {"at": middle, "says": f"A typical square of this photo reads {middle:.2f}."},
         },
-        "value": f"{middle:.2f}", "value_note": ndvi_classes.ground_label(cls).lower() if (cls := ndvi_classes.ndvi_class(middle)) else "",
-        "use": "Pale places are the least green: look there first.",
+        **_read(PLANTS_KIND, middle, f"{middle:.2f}"),
     })
     if hexagons is not None:
         older = any(feature["properties"].get("older") for feature in hexagons)
@@ -180,37 +178,25 @@ def plants_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str
 
 
 def soil_legend(soil: satellite_view.Soil) -> dict[str, Any]:
-    """Soil moisture's key: one figure (the photo's typical square), the spread across the photo, and, when the year
-    before is known, a gauge of where that spread sits in the year's range. The same numbers the sentences say
-    (satellite_view.soil_facts)."""
+    """Soil moisture's key: the photo's typical square on a strip from dry to wet, the spread across the photo and, when the year
+    before is known, where that lies in it. The same numbers the sentences say (satellite_view.soil_facts)."""
     when = satellite_view.period_words(soil.period)
-    title = f"Soil moisture, {when} (FAO estimate from {satellite_view.SOIL_SQUARE_M} m readings)"
-    source = f"FAO estimate, {satellite_view.SOIL_SQUARE_M} m squares"
-    if soil.first_estimate:
-        title += ", first estimate"
-        source = f"FAO's first estimate, {satellite_view.SOIL_SQUARE_M} m squares"
+    estimate = FAO_SAYS[soil.first_estimate]
     middle, low, high = satellite_view.soil_spread(soil)
     spread = f"{low:.0f}-{high:.0f}% across the photo" if round(low) != round(high) else "the same across the photo"
-    legend: dict[str, Any] = {
-        "title": title, "items": [{"label": f"{middle:.0f}%, {spread}", "color": SOIL_LINE}],
-        "name": "Soil moisture", "when": when, "value": f"{middle:.0f}%", "value_note": spread,
-        "notes": [{"label": source}],
-    }
+    title = f"Soil moisture, {when} (FAO estimate from {satellite_view.SOIL_SQUARE_M} m readings)" + (", first estimate" if soil.first_estimate else "")
     place = satellite_view.soil_year_place(soil)
-    if place is not None and soil.year_low is not None and soil.year_high is not None:
-        legend["gauge"] = {
-            # to a tenth, not to the figure shown: a year that ran over less than a point would otherwise have no width
-            "low": round(float(soil.year_low), 1), "high": round(float(soil.year_high), 1),
-            "from": round(low, 1), "to": round(high, 1),
-            "low_label": f"{soil.year_low:.0f}%", "high_label": f"{soil.year_high:.0f}%", "caption": "over the year before",
-            "says": f"{satellite_view.YEAR_PLACE_WORDS[place].capitalize()}.",
-        }
-        legend["use"] = f"The soil is {satellite_view.YEAR_PLACE_WORDS[place]}."
-    return legend
+    where = [f"{satellite_view.YEAR_PLACE_WORDS[place]}."] if place is not None else []
+    notes = [SOIL_ENDS, *(f"{words[0].upper()}{words[1:]}" for words in (*where, spread)), f"{estimate}, {satellite_view.SOIL_SQUARE_M} m squares"]
+    return {**shades_legend(SOIL_KIND, "Soil moisture", when, notes, middle, f"{middle:.0f}%"), "title": title}
+
+
+FAO_SAYS = {True: "FAO's first estimate", False: "FAO estimate"}
+SOIL_ENDS = "At 0% plants wilt; at 100% the soil holds all the water it can."  # satellite_view.SOIL_BANDS says whose definition that is
 
 
 def soil_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Calm blues, darker where wetter, with each hexagon's figure on it. Until 2026-12-23 an outline over the plants; one map
+    """From sand to slate, darker where wetter, with each hexagon's figure on it. Until 2026-12-23 an outline over the plants; one map
     of the land shows at a time now, so soil moisture has the ground to itself."""
     colour: list[Any] = ["step", ["coalesce", ["get", "moisture"], 0], satellite_view.SOIL_BANDS[0][1]]
     for low, shade in satellite_view.SOIL_BANDS[1:]:
@@ -272,9 +258,65 @@ class Shades:
 
 
 PLANTS_SHADES = Shades(tuple(low for low, _ in ndvi_classes.NDVI_SHADES[1:]), tuple(shade for _, shade in ndvi_classes.NDVI_SHADES), "bare", "dense")
+SOIL_SHADES = Shades(tuple(low for low, _ in satellite_view.SOIL_BANDS[1:]), tuple(shade for _, shade in satellite_view.SOIL_BANDS), "dry", "wet", "%")
 GROWTH_SHADES = Shades((-0.1, 0.1, 0.2, 0.3, 0.4), ("#b98a5e", "#e8dfc8", "#c5c78c", "#8ca86a", "#5a8952", "#2c6540"), "less", "more")
 WATER_SHADES = Shades((0.1, 0.2, 0.3, 0.4), ("#e0d8c2", "#b7c9cf", "#86aebf", "#4f8aa6", "#265f80"), "less", "more")
 SLOPE_SHADES = Shades((8, 16, 24, 32), ("#e4dccb", "#cdb99a", "#b18f68", "#8a6443", "#5f3f29"), "flat", "steep", "%")
+
+# The levels of a measure: (the value one begins at, what a reading in it is called, its name on the strip). A person picks up the
+# level before a figure (Roger, 2026-12-24: "emphasize the stage or level ... to user eyes to pick up on it very quickly"). They
+# change where a colour does, so the words never say another thing than the map. The plants' are ndvi_classes'.
+Levels = tuple[tuple[float, str, str], ...]
+
+
+@dataclass(frozen=True)
+class Measure:
+    """What one map of the land shows. `scene`: which drawing the page makes of it (land_maps.LandMap.key; LandScene.tsx). `about`: what
+    it measures, the line under its figure and in the list of maps."""
+
+    scene: str
+    about: str
+    shades: Shades
+    levels: Levels
+
+
+MEASURES = {
+    PLANTS_KIND: Measure("plants", "How much of the ground green plants cover", PLANTS_SHADES, tuple(
+        (cls.min_ndvi, label, label.split()[0]) for cls in ndvi_classes.NDVI_CLASSES for label in [ndvi_classes.ground_label(cls)])),
+    GROWTH_KIND: Measure("growth", "How much greener the plants became", GROWTH_SHADES, (
+        (-math.inf, "Less green", "Less"), (-0.1, "About the same", "Same"), (0.1, "Greener", "Greener"), (0.3, "Much greener", "Much greener"))),
+    WATER_KIND: Measure("leaf_water", "How much water the leaves hold", WATER_SHADES, (
+        (-math.inf, "Little water", "Little"), (0.1, "Some water", "Some"), (0.3, "Much water", "Much"))),
+    SOIL_KIND: Measure("soil_moisture", "How wet the soil is around the roots", SOIL_SHADES, (
+        (-math.inf, "Very dry soil", "Very dry"), (20, "Dry soil", "Dry"), (40, "Moist soil", "Moist"), (80, "Wet soil", "Wet"))),
+    SLOPE_KIND: Measure("slope", "How steep the ground is", SLOPE_SHADES, (
+        (-math.inf, "Gentle slope", "Gentle"), (8, "Sloping land", "Sloping"), (16, "Steep slope", "Steep"), (32, "Very steep slope", "Very steep"))),
+}
+
+
+def share_along(kind: str, value: float) -> float:
+    """How far along its map's strip a reading lies, 0 to 1: where the page's small drawing of it stands."""
+    shades = MEASURES[kind].shades
+    return round(min(1.0, max(0.0, _along(shades, value) / len(shades.colours))), 3)
+
+
+def _level(kind: str, value: float) -> int:
+    levels = MEASURES[kind].levels
+    return next((i for i in reversed(range(len(levels))) if value >= levels[i][0]), 0)
+
+
+def word_for(kind: str, value: float) -> str:
+    """What this reading is called: "Thick plants"."""
+    return MEASURES[kind].levels[_level(kind, value)][1]
+
+
+def _read(kind: str, value: Optional[float], figure: str) -> dict[str, Any]:
+    """How a key says its land's own reading: the drawing it stands in, the levels along it ("to": where each ends, as a share of the
+    strip) and which is this land's, the word, the figure, and what is measured. Without a reading, what is measured alone."""
+    one = MEASURES[kind]
+    levels = [{"name": name, "to": end} for (_, _, name), end in zip(one.levels, [*(share_along(kind, low) for low, *_ in one.levels[1:]), 1.0])]
+    return {"scene": one.scene, "levels": levels, "use": f"{one.about}.",
+            **({"level": _level(kind, value), "word": word_for(kind, value), "value": figure} if value is not None else {})}
 
 
 def _along(shades: Shades, value: float) -> float:
@@ -289,10 +331,11 @@ def _along(shades: Shades, value: float) -> float:
     return min(float(len(shades.colours)), len(cuts) + (value - cuts[-1]) / (cuts[-1] - cuts[-2]))
 
 
-def shades_legend(name: str, when: Optional[str], shades: Shades, notes: Sequence[str] = (), middle: Optional[float] = None,
-                  figure: str = "", meaning: str = "", use: str = "", index: str = "") -> dict[str, Any]:
-    """The key of one measure: its figure for this land (`middle`, written as `figure`) with what it means, the colours with the
-    numbers where they change, and what a person does with it. `index`: the measure's own name, for who knows it (NDVI)."""
+def shades_legend(kind: str, name: str, when: Optional[str], notes: Sequence[str] = (), middle: Optional[float] = None, figure: str = "",
+                  index: str = "") -> dict[str, Any]:
+    """The key of one measure: its figure for this land (`middle`, written as `figure`) with the word for it, and the colours with the
+    numbers where they change. `index`: the measure's own name, for who knows it (NDVI)."""
+    shades = MEASURES[kind].shades
     cuts, unit = shades.cuts, shades.unit
     said = [f"Below {cuts[0]:g}{unit}", *(f"{low:g} to {high:g}{unit}" for low, high in zip(cuts, cuts[1:])), f"{cuts[-1]:g}{unit} and above"]
     return {"title": f"{name}, {when}" if when else name, "name": f"{name} · {index}" if index else name, **({"when": when} if when else {}),
@@ -302,7 +345,7 @@ def shades_legend(name: str, when: Optional[str], shades: Shades, notes: Sequenc
                       "ticks": [{"at": i + 1, "label": f"{cut:g}{unit}"} for i, cut in enumerate(cuts) if 0 < i < len(cuts) - 1],
                       **({"mark": {"at": round(_along(shades, middle), 2), "says": f"A typical place here reads {figure}."}}
                          if middle is not None else {})},
-            **({"value": figure, "value_note": meaning} if figure else {}), **({"use": use} if use else {}),
+            **_read(kind, middle, figure),
             **({"notes": [{"label": note} for note in notes]} if notes else {})}
 
 
@@ -393,7 +436,7 @@ async def put_on_map(plans: Sequence[Plan], *, photo_layer_id: str, user_uuid: s
             drawn, bands, legend = await asyncio.to_thread(_pictured, plan)
             saved = await save_analysis_layer(
                 feature_collection=drawn["geojson"], user_uuid=user_uuid, map_id=map_id, project_id=project_id,
-                layer_name=plan.name, maxzoom=plan.maxzoom, replaces=(old[0],) if old else (),
+                layer_name=plan.name, maxzoom=plan.maxzoom, drawn_at=bands, replaces=(old[0],) if old else (),
                 style_for=lambda layer_id, plan=plan, legend=legend, bands=bands: plan.style(layer_id, legend, bands),  # type: ignore[misc]
                 metadata={"source": "satellite_view", "analysis_kind": plan.kind, "source_layer_id": photo_layer_id,
                           "data_stamp": plan.stamp, "h3_resolutions": drawn["sizes"], "zoom_resolution_map": bands,

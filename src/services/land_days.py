@@ -42,7 +42,7 @@ _NOTE = {"plants": _CLOUDS, "leaf_water": _CLOUDS, "growth": f"How much greener 
 
 
 def _note(land: Land, key: str) -> str:
-    if land.place and key == "plants":
+    if land.place and key != place_land.SOIL:
         return (f"Each month is the middle of its clear days. Months that saw less than {place_land.WHOLE_MONTH:.0%} are left out."
                 if land.place.place.by_month else "Days when clouds or haze hid part of it are left out.")
     return _NOTE[key]
@@ -54,8 +54,10 @@ class NotThatDay(ValueError):
 
 def newest(land: Land, key: str) -> Optional[date]:
     """The day the map shows until a person chooses another: for soil moisture the first of its ten days."""
-    if key == "plants" and land.place:
-        return land.place.offered[0] if land.place.offered else None
+    if land.place:
+        soil = land.place.pictures.get(place_land.SOIL)
+        there = (soil.when,) if key == place_land.SOIL and soil else land.place.offered if key != place_land.SOIL else ()
+        return there[0] if there else None
     if key == "plants":
         return land.view.plants.main_day if land.view and land.view.plants else None
     if key == "soil_moisture":
@@ -70,7 +72,7 @@ def earlier(land: Land, key: str) -> list[date]:
     last = newest(land, key)
     if last is None:
         return []
-    if key == "plants" and land.place:
+    if land.place and key != place_land.SOIL:
         return list(land.place.offered[1:])
     if key == "soil_moisture":
         period, days = wapor_service.dekad_of(last), []
@@ -85,7 +87,7 @@ def earlier(land: Land, key: str) -> list[date]:
 
 
 def _said(land: Land, key: str, day: date) -> str:
-    if key == "plants" and land.place and land.place.place.by_month:
+    if _by_month(land, key):
         return land_maps.month_words(day)
     return (satellite_view.period_words(wapor_service.dekad_of(day), land.today) if key == "soil_moisture"
             else satellite_view.day_words(day, land.today))
@@ -110,7 +112,7 @@ def listed(land: Land, key: str) -> dict[str, Any]:
     return {"newest": _said(land, key, last) if last else None, "quick": quick, "note": _note(land, key),
             "days": [{"day": day.isoformat(), "when": _said(land, key, day)} for day in days],
             **({"months": True} if _by_month(land, key) else {}),
-            **({"reading": True} if land.place and not land.place.whole else {})}  # more of them come: the rest is still looked at
+            **({"reading": True} if land.place and key != place_land.SOIL and not land.place.whole else {})}  # more of them come: the rest is still looked at
 
 
 _read: TTLCache = TTLCache(maxsize=256, ttl=6 * 3600)  # (box, what, day) -> that day's leaf water or soil moisture
@@ -158,9 +160,10 @@ def on(land: Land, key: str, day: date) -> Land:
     could not be read."""
     if day not in earlier(land, key):
         raise NotThatDay(f"{key} has no picture of {day}")
-    if key == "plants" and land.place:
+    if land.place:
         there = land.place
-        return replace(land, place=replace(there, picture=_once((there.place.key, key, day), lambda: place_land.picture(there.place, there.days, day))))
+        return replace(land, place=there.showing(key, _once((there.place.key, key, day), lambda: (
+            place_land.soil(there.place, land.today, day) if key == place_land.SOIL else place_land.picture(there.place, there.days, day, key)))))
     if key == "soil_moisture":
         period = wapor_service.dekad_of(day)
         soil = _once((land.bbox, key, period), lambda: satellite_view.soil_on(land.bbox, period, land.today))
@@ -245,21 +248,22 @@ def _itself_from_then(last: date, today: date, months: Sequence[int]) -> Optiona
     return None if back is None else "last month" if back == 1 else f"{back} months ago"
 
 
-def of_place(place: place_land.Place, today: date, months_back: Sequence[int] = (), day: Optional[date] = None) -> tuple[Land, list[date]]:
+def of_place(place: place_land.Place, today: date, months_back: Sequence[int] = (), day: Optional[date] = None,
+             key: str = place_land.PLANTS) -> tuple[Land, list[date]]:
     """A place as a question about it needs it, and the days the question asks for: so many months before its newest picture, or a
     day it names. Seconds, half a minute the first time. Raises satellite_view.NoPicture."""
     # its newest picture is not known before it is read: the weeks so long before today are most of what the answer needs
     first = [today - relativedelta(months=months) for months in months_back if months > 0] + ([day] if day else [])
-    land = land_maps.of_place(place_land.for_question(place, today, first), today)
-    wanted = [then for months in months_back if months > 0 and (then := months_before(land, "plants", months))] + ([day] if day else [])
-    if wanted and land.place and land.place.offered:
-        land = land_maps.of_place(place_land.for_question(place, today, wanted), today)
+    land = land_maps.of_place(place_land.for_question(place, today, first, key), today)
+    wanted = [then for months in months_back if months > 0 and (then := months_before(land, key, months))] + ([day] if day else [])
+    if wanted and land.place and land.place.offered and key != place_land.SOIL:
+        land = land_maps.of_place(place_land.for_question(place, today, wanted, key), today)
     return land, wanted
 
 
 def _by_month(land: Land, key: str) -> bool:
-    """Whether this map's pictures are months: a district's plants."""
-    return key == "plants" and land.place is not None and land.place.place.by_month
+    """Whether this map's pictures are months: a district's plants, and the water in their leaves."""
+    return key != place_land.SOIL and land.place is not None and land.place.place.by_month
 
 
 def _day_for(land: Land, key: str, asked: date) -> Optional[date]:
@@ -267,7 +271,7 @@ def _day_for(land: Land, key: str, asked: date) -> Optional[date]:
     last, days = newest(land, key), earlier(land, key)
     if last is None or not days or asked >= last:
         return None
-    if (days[-1] - asked).days > _FAR_DAYS and (land.place is None or land.place.whole):
+    if (days[-1] - asked).days > _FAR_DAYS and (land.place is None or land.place.whole or key == place_land.SOIL):
         return None  # of a place whose months were not all looked at, an older picture may well exist: the nearest known is shown
     if key == "soil_moisture":  # the ten days that hold it
         return next((day for day in days if day <= asked), days[-1])
@@ -275,14 +279,14 @@ def _day_for(land: Land, key: str, asked: date) -> Optional[date]:
     return near if near != last else None
 
 
-def _moved(land: Land, there: Land, was: str, now: str) -> tuple[Optional[float], Optional[str]]:
-    """(how far a place's plants moved between two of its pictures, what to say of the ground that is counted on). Only the ground both
-    saw counts: clouds sit on the hills, and a picture without its hills is no change of the plants."""
-    assert land.place and land.place.picture and there.place and there.place.picture
-    moved = place_land.change(land.place.place, there.place.picture, land.place.picture)
+def _moved(land: Land, there: Land, key: str, was: str, now: str) -> tuple[Optional[float], Optional[str]]:
+    """(how far a place moved between two of its pictures, what to say of the ground that is counted on). Only the ground both saw
+    counts: clouds sit on the hills, and a picture without its hills is no change of the plants."""
+    assert land.place and there.place
+    moved = place_land.change(land.place.place, there.place.pictures[key], land.place.pictures[key])
     if moved is None:
         return None, "Clouds hid different parts of it, so the two figures are not of the same ground."
-    before, after = f"{moved.before:.2f}", f"{moved.now:.2f}"
+    before, after = (f"{value:.2f}".replace("-", "−") for value in (moved.before, moved.now))
     return moved.now - moved.before, (f"On the ground seen both times ({moved.share:.0%} of it) it went from {before} to {after}."
                                       if (before, after) != (was, now) else None)
 
@@ -346,7 +350,7 @@ def compared(land: Land, key: str, asked: Sequence[date], whose: str = "The whol
             sentences.append(f"{whose} changed by {was} from {_said(land, key, grown.before)} to {when}, and by {now} from "
                              f"{_said(land, key, now_grown.before)} to {now_when}.")
         else:
-            apart, ground = _moved(land, there, was, now) if land.place and key == "plants" else (_number(now) - _number(was), None)
+            apart, ground = _moved(land, there, key, was, now) if land.place and key != place_land.SOIL else (_number(now) - _number(was), None)
             more, less, alike = _NOW_IT_IS[key]
             word = None if apart is None else alike if abs(apart) <= _ALIKE[key] + 1e-9 else more if apart > 0 else less
             sentences.append(f"{whose} read {was} {during} {when} and reads {now} {during} {now_when}" + (f": {word}." if word else "."))

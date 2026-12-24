@@ -279,7 +279,10 @@ function card(): Record<string, string> | null {
   if (!facts) return null;
   const said = [...facts.querySelectorAll('dt')].map((label) => [
     label.textContent,
-    [...(label.nextElementSibling?.children ?? [])].map((part) => part.textContent).join(' | '),
+    // beside its words a line may carry a small drawing of its reading
+    [...(label.nextElementSibling?.firstElementChild?.children ?? [])]
+      .map((part) => part.textContent)
+      .join(' | '),
   ]);
   const title = facts.parentElement?.querySelector('h3');
   const about = [...(title?.parentElement?.querySelectorAll('p') ?? [])].map((line) => line.textContent).join(' | ');

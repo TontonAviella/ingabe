@@ -82,6 +82,7 @@ def _build_tippecanoe_pmtiles_command(
     input_path: str,
     maxzoom: int | None = None,
     places: bool = False,
+    lines: bool = False,
 ) -> list[str]:
     command = [
         "tippecanoe",
@@ -89,6 +90,8 @@ def _build_tippecanoe_pmtiles_command(
         output_path,
         "-q",
     ]
+    if lines:  # one feature a line can be read by all processors at once; nothing here reads the statistics of the attributes
+        command.extend(["-P", "--no-tile-stats"])
     normalized_maxzoom = _normalize_tippecanoe_maxzoom(maxzoom)
     if normalized_maxzoom is None:
         command.append("-zg")
@@ -107,6 +110,13 @@ def _build_tippecanoe_pmtiles_command(
     return command
 
 
+async def _tiles_of_lines(lines_path: str, output_path: str, maxzoom: int | None) -> None:
+    """The PMTiles of shapes this app drew itself (process_vector_layer_common, `lines_path`)."""
+    code, said = await _tippecanoe(lines_path, output_path, maxzoom, places=False, lines=True)
+    if code != 0:
+        raise Exception(f"tippecanoe command failed with exit code {code}: {said}")
+
+
 async def _make_tiles(input_path: str, output_path: str, maxzoom: int | None = None) -> None:
     """The PMTiles of a FlatGeobuf file in EPSG:4326, written to `output_path`; a layer of places keeps them where they are."""
     info = await asyncio.to_thread(pyogrio.read_info, input_path)
@@ -118,8 +128,8 @@ async def _make_tiles(input_path: str, output_path: str, maxzoom: int | None = N
         raise Exception(f"tippecanoe command failed with exit code {code}: {said}")
 
 
-async def _tippecanoe(input_path: str, output_path: str, maxzoom: int | None, places: bool) -> tuple[int | None, str]:
-    command = _build_tippecanoe_pmtiles_command(output_path=output_path, input_path=input_path, maxzoom=maxzoom, places=places)
+async def _tippecanoe(input_path: str, output_path: str, maxzoom: int | None, places: bool, lines: bool = False) -> tuple[int | None, str]:
+    command = _build_tippecanoe_pmtiles_command(output_path=output_path, input_path=input_path, maxzoom=maxzoom, places=places, lines=lines)
     process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     _, stderr = await process.communicate()
     return process.returncode, (stderr or b"").decode("utf-8", errors="ignore")
@@ -133,8 +143,10 @@ async def generate_pmtiles_from_ogr_source(
     project_id: str | None = None,
     dataset_layer: str | None = None,
     tippecanoe_maxzoom: int | None = None,
+    lines_path: str | None = None,
 ) -> str:
-    """Generate PMTiles from any OGR-compatible source and store in S3.
+    """Generate PMTiles from any OGR-compatible source, or straight from `lines_path`
+    (process_vector_layer_common), and store in S3.
 
     Returns the S3 key of the uploaded PMTiles file.
     """
@@ -143,28 +155,31 @@ async def generate_pmtiles_from_ogr_source(
     with tempfile.TemporaryDirectory() as temp_dir:
         # Create local output PMTiles file
         local_output_file = os.path.join(temp_dir, f"layer_{layer_id}.pmtiles")
-        # Reproject to EPSG:4326 and convert to FlatGeobuf
-        reprojected_file = os.path.join(temp_dir, "reprojected.fgb")
+        if lines_path:
+            await _tiles_of_lines(lines_path, local_output_file, tippecanoe_maxzoom)
+        else:
+            # Reproject to EPSG:4326 and convert to FlatGeobuf
+            reprojected_file = os.path.join(temp_dir, "reprojected.fgb")
 
-        ogr_cmd = _build_flatgeobuf_reproject_command(
-            output_path=reprojected_file,
-            ogr_source=ogr_source,
-            dataset_layer=dataset_layer,
-        )
-
-        process = await asyncio.create_subprocess_exec(
-            *ogr_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await process.communicate()
-
-        if process.returncode != 0:
-            raise Exception(
-                "Failed to reproject geospatial data. Please check that the source contains valid geometry."
+            ogr_cmd = _build_flatgeobuf_reproject_command(
+                output_path=reprojected_file,
+                ogr_source=ogr_source,
+                dataset_layer=dataset_layer,
             )
 
-        await _make_tiles(reprojected_file, local_output_file, tippecanoe_maxzoom)
+            process = await asyncio.create_subprocess_exec(
+                *ogr_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await process.communicate()
+
+            if process.returncode != 0:
+                raise Exception(
+                    "Failed to reproject geospatial data. Please check that the source contains valid geometry."
+                )
+
+            await _make_tiles(reprojected_file, local_output_file, tippecanoe_maxzoom)
 
         # Upload the PMTiles file to S3 with user_id and project_id in path if available
         if user_id and project_id:
@@ -330,6 +345,7 @@ async def process_vector_layer_common(
     project_id: str,
     dataset_layer: str | None = None,
     tippecanoe_maxzoom: int | None = None,
+    lines_path: str | None = None,
 ) -> VectorProcessingResult:
     """Unified processing pipeline for vector layers from any source.
 
@@ -342,6 +358,9 @@ async def process_vector_layer_common(
         user_id: User ID for ownership.
         project_id: Project ID for organization.
         dataset_layer: Optional sublayer name.
+        lines_path: The same shapes as this app drew them: GeoJSON in EPSG:4326, one feature a line, each
+            with the zooms it is for ("tippecanoe"). The tiles are then made straight from it, at the same time as the
+            table: somebody waits for a map that is drawn on request.
 
     Returns:
         :class:`VectorProcessingResult` ready for database insertion.
@@ -360,7 +379,7 @@ async def process_vector_layer_common(
     metadata_updates.source = "remote" if not ogr_source.startswith("/") else "upload"
     metadata_updates.layer_name = layer_name
 
-    if feature_count and feature_count > 0:
+    async def make_table() -> None:
         try:
             geoparquet = await generate_geoparquet_from_ogr_source(
                 layer_id=layer_id,
@@ -381,26 +400,35 @@ async def process_vector_layer_common(
             metadata_updates.analytics_format = "pending"
             metadata_updates.geoanalytics_primary = False
 
-    # Generate PMTiles for vector layers with features
-    pmtiles_key: Optional[str] = None
-    if feature_count and feature_count > 0:
+    async def make_tiles() -> Optional[str]:
         try:
-            pmtiles_key = await generate_pmtiles_from_ogr_source(
+            key = await generate_pmtiles_from_ogr_source(
                 layer_id,
                 ogr_source,
-                feature_count,
+                feature_count or 0,
                 user_id,
                 project_id,
                 dataset_layer=dataset_layer,
                 tippecanoe_maxzoom=tippecanoe_maxzoom,
+                lines_path=lines_path,
             )
-            metadata_updates.pmtiles_key = pmtiles_key
+            metadata_updates.pmtiles_key = key
             metadata_updates.pmtiles_maxzoom = _normalize_tippecanoe_maxzoom(
                 tippecanoe_maxzoom
             )
+            return key
         except Exception as e:
             logger.warning("PMTiles generation failed for %s: %s", ogr_source, e)
-            # Continue without PMTiles - not critical
+            return None  # Continue without PMTiles - not critical
+
+    # The table and the PMTiles of vector layers with features. Somebody's upload may be large: one after the other
+    pmtiles_key: Optional[str] = None
+    if feature_count and feature_count > 0:
+        if lines_path:
+            _, pmtiles_key = await asyncio.gather(make_table(), make_tiles())
+        else:
+            await make_table()
+            pmtiles_key = await make_tiles()
 
     # Generate MapLibre style for vector layers
     maplibre_style: Optional[List[dict]] = None

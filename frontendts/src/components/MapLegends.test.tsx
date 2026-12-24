@@ -144,7 +144,7 @@ describe("the map's key", () => {
       when: '29 Nov to 22 Dec',
       value: '+0.25',
       value_note: 'greener since 29 Nov',
-      use: 'Pale and brown places grew least: look there first.',
+      use: 'How much greener the plants became.',
       scale: { ...PLANTS.scale!, mark: { at: 0.46, says: 'A typical place here reads +0.25.' } },
     };
     const text = () => document.body.textContent ?? '';
@@ -163,7 +163,7 @@ describe("the map's key", () => {
       mount(<MapLegends map={mapWith([GROWTH])} sheet />);
       await findText('+0.25');
       expect(text()).toContain('greener since 29 Nov');
-      expect(text()).not.toContain('look there first');
+      expect(text()).not.toContain('How much greener');
       unmountAll();
       const host = mount(<MapLegends map={mapWith([GROWTH])} sheet land />);
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -178,7 +178,7 @@ describe("the map's key", () => {
 
   // Roger, 2026-12-24: "what if someone can choose to change the dates and the numbers changes"
   describe('of a map of the land', () => {
-    const FIGURE: LayerLegend = { ...PLANTS, value: '0.63', value_note: 'thick plants', use: 'Look at the pale places first.' };
+    const FIGURE: LayerLegend = { ...PLANTS, value: '0.63', value_note: 'thick plants', use: 'How much of the ground green plants cover.' };
     const choose = vi.fn();
     const DATES: LandDay = {
       layerId: 'Lplants',
@@ -261,6 +261,72 @@ describe("the map's key", () => {
       mount(<MapLegends map={onMap('Lother')} dates={DATES} />);
       await findText('19 Nov 2026');
       expect(document.querySelector('button[aria-label*="Choose another date"]')).toBeNull();
+    });
+  });
+
+  // Roger, 2026-12-24: "it capture the whole story ... you can teach even child", and then "emphasize to show the stage or level"
+  describe('of a map with its land drawn', () => {
+    const DRAWN: LayerLegend = {
+      ...PLANTS,
+      scene: 'plants',
+      levels: [
+        { name: 'Bare', to: 0.125 },
+        { name: 'Thin', to: 0.375 },
+        { name: 'Green', to: 0.75 },
+        { name: 'Thick', to: 1 },
+      ],
+      level: 3,
+      word: 'Thick plants',
+      value: '0.63',
+      use: 'How much of the ground green plants cover.',
+      scale: { ...PLANTS.scale!, mark: { at: 0.63, says: 'A typical square of this photo reads 0.63.' } },
+    };
+    const text = () => document.body.textContent ?? '';
+
+    it.each([390, 1280])('leads with the drawing, the level by name, its word, its figure and what is measured (%i px)', async (width) => {
+      window.innerWidth = width;
+      mount(<MapLegends map={mapWith([DRAWN])} />);
+      await findText('Thick plants');
+      expect(document.querySelector('[data-testid="scene-plants"]')).not.toBeNull();
+      for (const said of ['0.63', '19 Nov 2026', 'How much of the ground green plants cover.']) expect(text()).toContain(said);
+      // the level the land is at stands out among the others, and takes its own part of the strip
+      const levels = ['Bare', 'Thin', 'Green', 'Thick'].map((name) => byText(name) as HTMLElement);
+      expect(levels.map((level) => level.className.includes('font-semibold'))).toEqual([false, false, false, true]);
+      expect(levels.map((level) => percent(level, 'width'))).toEqual([12.5, 25, 37.5, 25]);
+    });
+
+    it('says all of it in the name of its button, for who does not see the drawing', async () => {
+      window.innerWidth = 390;
+      mount(<MapLegends map={mapWith([DRAWN])} />);
+      await findButton(
+        'Legend: Plants from the satellite (NDVI), seen 19 Nov 2026. Thick plants, 0.63. How much of the ground green plants cover.',
+      );
+    });
+
+    it('is one line with a small drawing while a sheet covers half the phone', async () => {
+      window.innerWidth = 390;
+      mount(<MapLegends map={mapWith([DRAWN])} sheet />);
+      await findText('Thick plants');
+      expect(document.querySelector('[data-testid="scene-plants"]')).toBeNull();
+      expect(text()).not.toContain('How much of the ground');
+    });
+
+    it('is one line on a phone too short for the farm under it, and says its day', async () => {
+      window.innerWidth = 375;
+      const tall = window.innerHeight;
+      window.innerHeight = 667;
+      mount(<MapLegends map={mapWith([DRAWN])} />);
+      await findText('Thick plants');
+      window.innerHeight = tall;
+      expect(document.querySelector('[data-testid="scene-plants"]')).toBeNull();
+      expect(text()).toContain('Plants, 19 Nov 2026');
+    });
+
+    it('draws a land without a figure too, and lights no level', async () => {
+      const none = { level: undefined, word: undefined, value: undefined };
+      mount(<MapLegends map={mapWith([{ ...DRAWN, ...none, scale: { ...DRAWN.scale!, mark: undefined } }])} />);
+      await findText('Thick');
+      expect(byText('Thick')?.className).not.toContain('font-semibold');
     });
   });
 

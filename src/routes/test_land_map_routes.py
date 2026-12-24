@@ -215,19 +215,20 @@ def cell(world, monkeypatch):
         return {"status": "success", "admin_level": "cell", "admin_name": "Kivumu",
                 "within": {"sector": "Ruganda", "district": "Karongi"}, "geometry": {"type": "Polygon", "coordinates": [[[29.52, -2.03], [29.54, -2.03], [29.54, -2.01], [29.52, -2.01], [29.52, -2.03]]]}}
 
-    def ready(place, today, drawn):
+    def ready(place, today, key, drawn):
         world["drawn"] = list(drawn)
         return pl.Seen(place, pl.Days((), (), np.zeros((0, 1), dtype=np.uint8), ()), (date(2026, 12, 22), date(2026, 11, 29)),
-                       picture(place, None, drawn[0]), False)
+                       {key: picture(place, None, drawn[0], key)}, False)
 
-    def picture(place, days, day):
+    def picture(place, days, day, measure="plants", drawn=()):
         return pl.Picture((day,), False, np.where(place.land, 0.62 if day.month == 12 else 0.52, np.nan).astype(np.float32), 1.0)
 
     monkeypatch.setattr(routes.admin_boundaries, "resolve_admin_geometry", geometry)
     monkeypatch.setattr(pl, "open_water", lambda outline, grid: np.zeros(grid.shape, dtype=bool))
     monkeypatch.setattr(pl, "ready", ready)
     monkeypatch.setattr(pl, "picture", picture)
-    monkeypatch.setattr(pl, "start_reading_rest", lambda place, today: world.setdefault("rest", []).append(place.name) or True)
+    world["start_reading_more"] = pl.start_reading_more
+    monkeypatch.setattr(pl, "start_reading_more", lambda seen, today: world.setdefault("rest", []).append(seen.place.name) or world.get("making", True))
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
     return world
 
@@ -256,3 +257,61 @@ async def test_a_place_has_no_other_map_and_none_outside_agriculture(cell):
     cell["industry"] = "telecom"
     with pytest.raises(HTTPException):
         await routes.days_of_land_map("satellite_plants", _map_of_a_cell(), SESSION)
+
+
+@pytest.mark.anyio
+async def test_a_places_other_maps_are_listed_by_its_own_layer_and_read_behind_the_list(cell):
+    """Until 2026-12-24 a place had its plants alone."""
+    rows = (await routes.land_maps_of_photo(_map_of_a_cell(), SESSION))["maps"]
+    assert [(row["key"], row["ready"], row.get("making")) for row in rows] == [
+        ("plants", True, None), ("leaf_water", False, True), ("soil_moisture", False, True)]
+    assert rows[0]["word"] == "Thick plants" and cell["rest"] == ["Kivumu cell"]
+    cell["making"] = False  # the reading failed a moment ago and is not begun again yet
+    rows = (await routes.land_maps_of_photo(_map_of_a_cell(), SESSION))["maps"]
+    assert [bool(row.get("cannot")) for row in rows] == [False, True, True]
+
+
+@pytest.mark.anyio
+async def test_the_list_of_a_place_really_begins_the_reading(cell, monkeypatch):
+    """With the reading replaced by a stand-in nobody saw that the list asked for it from a thread, where nothing can begin (2026-12-24)."""
+    from src.services import place_land as pl
+
+    begun = []
+    monkeypatch.setattr(pl, "start_reading_more", cell["start_reading_more"])
+    monkeypatch.setattr(pl, "_read_more", lambda seen, today: begun.append(seen.place.name))
+    rows = (await routes.land_maps_of_photo(_map_of_a_cell(), SESSION))["maps"]
+    assert [row.get("making") for row in rows] == [None, True, True]
+    for _ in range(100):
+        if begun and not [name for name in background_jobs._jobs if name.startswith("place-land:")]:
+            break
+        await asyncio.sleep(0.01)
+    assert begun == ["Kivumu cell"]
+
+
+@pytest.mark.anyio
+async def test_a_places_other_map_is_read_when_it_is_asked_for_and_put_beside_its_first(cell, monkeypatch):
+    from src.services import place_land as pl
+
+    async def layer(layer_id, session):
+        return _map_of_a_cell()
+
+    monkeypatch.setattr(routes, "get_layer", layer)
+    map_ = SimpleNamespace(id="M1", project_id="P1", layers=["Lcell"])
+    asked = []
+
+    def with_measure(seen, key, today):
+        asked.append(key)
+        if key == "soil_moisture":
+            raise satellite_view.NoPicture("FAO's soil moisture could not be read just now.")
+        return seen.showing(key, seen.pictures["plants"])
+
+    monkeypatch.setattr(pl, "with_measure", with_measure)
+    put = await routes.put_land_map_on_map(routes.ShowIn(layer_id="Lcell", key="leaf_water"), map_, SESSION)
+    assert put["layer_id"] == "Lnew" and asked == ["leaf_water"]
+    keys, where = cell["put"][-1]
+    assert keys == ["leaf_water"] and (where["photo_layer_id"], where["photo_name"]) == ("cell:Karongi:Ruganda:Kivumu", "Kivumu cell in Ruganda, Karongi")
+    with pytest.raises(HTTPException, match="FAO's soil moisture") as refused:
+        await routes.put_land_map_on_map(routes.ShowIn(layer_id="Lcell", key="soil_moisture"), map_, SESSION)
+    assert refused.value.status_code == 503
+    with pytest.raises(HTTPException, match="No such map"):  # a place has no slope and no growth map
+        await routes.put_land_map_on_map(routes.ShowIn(layer_id="Lcell", key="slope"), map_, SESSION)

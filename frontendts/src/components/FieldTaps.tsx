@@ -514,6 +514,7 @@ export function FieldTaps({
       {selected && !doing && (
         <LandCard
           key={selected.id}
+          photo={photo?.id}
           name={selected.facts?.name ?? fieldName(selected)}
           called={`Field ${selected.number}`}
           about={landAbout(selected.facts, sizeOf(selected))}

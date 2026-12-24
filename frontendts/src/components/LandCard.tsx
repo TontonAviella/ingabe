@@ -1,10 +1,12 @@
 import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { FieldYear } from '@/components/FieldYear';
+import { isLandKey, LandGlyph } from '@/components/LandScene';
 import { Trouble } from '@/components/Trouble';
 import { useCardFocus } from '@/hooks/useCardFocus';
 import type { LandFacts } from '@/hooks/useFieldTaps';
 import type { FieldThrough } from '@/hooks/useFieldYear';
+import { useLandRows } from '@/hooks/useLandMaps';
 import { PLAIN, STRONG } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
 import { type CropOption, CropPicker } from './CropPicker';
@@ -18,6 +20,8 @@ export interface LandFact {
   label: string;
   value?: string | null;
   note?: string | null;
+  /** The map of the land it is this land's own figure of, and how far along its strip that lies: drawn beside it. */
+  drawn?: { kind: string; at: number };
 }
 
 /** What it is, in one line under its name: "Beans, 520 m²". */
@@ -37,6 +41,7 @@ export function landFacts(
     through?: FieldThrough;
   },
 ): LandFact[] {
+  const drawn = (kind: string) => (facts?.drawn?.[kind] === undefined ? undefined : { kind, at: facts.drawn[kind] });
   return [
     {
       label: 'Plants',
@@ -51,14 +56,15 @@ export function landFacts(
     },
     { label: 'Health', value: facts?.health_said, note: facts?.health_note },
     { label: 'Warmth', value: facts?.temperature_said, note: facts?.temperature_note },
-    { label: 'Satellite', value: facts?.satellite_said, note: facts?.satellite_note },
-    { label: 'Growth', value: more.through?.growth_said, note: more.through?.growth_note },
-    { label: 'Soil moisture', value: facts?.soil_said, note: facts?.soil_note },
-    { label: 'Slope', value: more.through?.slope_said, note: more.through?.slope_note },
+    { label: 'Satellite', value: facts?.satellite_said, note: facts?.satellite_note, drawn: drawn('satellite_plants') },
+    { label: 'Growth', value: more.through?.growth_said, note: more.through?.growth_note, drawn: drawn('satellite_growth') },
+    { label: 'Soil moisture', value: facts?.soil_said, note: facts?.soil_note, drawn: drawn('satellite_soil_moisture') },
+    { label: 'Slope', value: more.through?.slope_said, note: more.through?.slope_note, drawn: drawn('land_slope') },
   ].filter((fact) => fact.value || fact.note);
 }
 
 export function LandCard({
+  photo,
   name,
   called,
   about,
@@ -77,6 +83,8 @@ export function LandCard({
   onAsk,
   children,
 }: {
+  /** The drone photo it lies on: its land's maps say in which colours its readings are drawn. */
+  photo: string | null | undefined;
   /** "Nursery · field 7": the farm's own name for it and the number it always keeps. */
   name: string;
   /** What it is without that name: "Field 7", "Plot 12". */
@@ -106,6 +114,7 @@ export function LandCard({
   children?: ReactNode;
 }) {
   const inDrawer = useInDrawer();
+  const maps = useLandRows(photo);
   const [step, setStep] = useState<'crops' | 'name' | 'off' | null>(null);
   // A step takes the place of the buttons: whoever works with keys, or hears the page, is taken into it, and back to its
   // button when it closes.
@@ -154,15 +163,23 @@ export function LandCard({
         {aboutNote && <p className="m-0 text-[12px] leading-snug text-fg-muted">{aboutNote}</p>}
       </div>
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 text-[14px] leading-snug empty:hidden">
-        {known.map(({ label, value, note }) => (
-          <div key={label} className="contents">
-            <dt className="text-fg-muted">{label}</dt>
-            <dd className="m-0">
-              {value && <span className="font-semibold">{value}</span>}
-              {note && <span className="block text-[12px] text-fg-muted">{note}</span>}
-            </dd>
-          </div>
-        ))}
+        {known.map(({ label, value, note, drawn }) => {
+          const map = drawn && maps?.find((row) => row.kind === drawn.kind);
+          return (
+            <div key={label} className="contents">
+              <dt className="text-fg-muted">{label}</dt>
+              <dd className="m-0 flex items-start justify-between gap-3">
+                <span className="min-w-0">
+                  {value && <span className="font-semibold">{value}</span>}
+                  {note && <span className="block text-[12px] text-fg-muted">{note}</span>}
+                </span>
+                {value && drawn && map && isLandKey(map.key) && (
+                  <LandGlyph of={map.key} colours={map.colours} at={drawn.at} className="-my-0.5 size-9" />
+                )}
+              </dd>
+            </div>
+          );
+        })}
       </dl>
       {through?.year && <FieldYear year={through.year} />}
       {step === null && (

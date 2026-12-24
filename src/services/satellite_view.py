@@ -114,10 +114,12 @@ SOIL_LAYER = "L2-RSM-D"
 SOIL_SQUARE_M = 100
 SOIL_TRIES = 8  # ten-day periods looked back for the newest published file
 SOIL_YEAR_STEPS = 36  # ten-day periods in the year the newest reading is placed in
-# Soil moisture is drawn in number bands, lightest to darkest blue. They say nothing about "dry" or "wet":
-# no cut has been tested against the ground.
+# Soil moisture is drawn in equal steps of FAO's own scale, from sand to slate: at 0% the soil is so dry that plants wilt (wilting
+# point), at 100% it holds all the water it can (field capacity): the WaPOR team's own definition of relative soil moisture
+# (https://bitbucket.org/cioapps/wapor-et-look/wiki/WaPOR_data_components_and_methodology/RSM). "Dry" and "wet" go by that scale;
+# nothing was tested against the ground here. Not the blues of leaf water: two maps of one farm must not look like one.
 SOIL_BANDS: tuple[tuple[float, str], ...] = (
-    (0.0, "#e0d8c2"), (45.0, "#b7c9cf"), (55.0, "#86aebf"), (65.0, "#4f8aa6"), (75.0, "#265f80"),
+    (0.0, "#dcc7a0"), (20.0, "#bfa37a"), (40.0, "#94785a"), (60.0, "#66594e"), (80.0, "#3f4c58"),
 )
 
 READ_ENV = {
@@ -611,6 +613,12 @@ def soil_on(bbox: Sequence[float], period: str, today: date) -> Soil:
         logger.warning("satellite view: soil moisture for %s could not be read: %s", period, got or kind)
         raise NoPicture("FAO's soil moisture file could not be read just now.")
     return _soil(period, got, today)
+
+
+def soil_of(bbox: Sequence[float], today: date, period: Optional[str] = None) -> Soil:
+    """FAO's soil moisture over bbox in one ten-day period, or in the newest it has published, without its place in the year: that takes
+    thirty-seven files. Raises NoPicture."""
+    return soil_on(bbox, period, today) if period else _soil(*_newest_soil(bbox, today), today)
 
 
 def _soil(period: str, got: tuple[np.ndarray, float, float, float], today: date) -> Soil:
@@ -1537,6 +1545,8 @@ class FieldWords(NamedTuple):
     day: Optional[date] = None  # of the NDVI: its own newest clear day, which clouds can make older than the photo's
     # the figure as the plants map writes it: with its day where that is not the map's (FieldSeen.older, newer)
     labelled: Optional[str] = None
+    # how far along each map's strip its own figure lies, 0 to 1, by the map's kind: where the small drawing of it stands
+    drawn: Mapping[str, float] = MappingProxyType({})
 
 
 # Said wherever a field's soil moisture is: the square is far larger than most fields.

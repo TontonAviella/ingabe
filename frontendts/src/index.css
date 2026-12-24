@@ -42,6 +42,18 @@
    border-line, bg-caramel); never type a hex value for interface colour. Data scales (crops,
    vegetation, rain) keep their own values where they are drawn. Tailwind's grey scales are the basalt
    ramp and its blue/green scales stay caramel, so older classes match without editing each one. */
+/* The level a map of the land is at comes towards the eye (LandScene). */
+@theme {
+  --animate-step-forward: step-forward 450ms cubic-bezier(0.16, 1, 0.3, 1) both;
+
+  @keyframes step-forward {
+    from {
+      transform: scale(0.62);
+      opacity: 0.35;
+    }
+  }
+}
+
 @theme {
   --color-canvas: #0d0f12;
   --color-panel: #15181d;

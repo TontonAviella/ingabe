@@ -184,6 +184,7 @@ export function FoundLand({
       ) : (
         <LandCard
           key={number}
+          photo={layerId}
           name={plot.name}
           called={called}
           about={landAbout(plot.facts, plot.value)}

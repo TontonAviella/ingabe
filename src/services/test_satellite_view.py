@@ -588,9 +588,9 @@ def test_a_kept_file_that_is_not_a_view_is_made_again(tmp_path, monkeypatch):
 
 
 def test_soil_bands_are_number_ranges_with_no_dry_or_wet_words():
-    assert sv.soil_band(-0.4)[0] == "Below 45%"  # a reading just under zero still has a band
+    assert sv.soil_band(-0.4)[0] == "Below 20%"  # a reading just under zero still has a band
     assert [sv.soil_band(v)[0] for v in (10, 45, 54.9, 65, 75, 100)] == [
-        "Below 45%", "45-55%", "45-55%", "65-75%", "75% and above", "75% and above"]
+        "Below 20%", "40-60%", "40-60%", "60-80%", "60-80%", "80% and above"]
     assert sv.period_words("2026-11-D1", TODAY) == "1-10 Nov"
     assert sv.period_words("2026-02-D3", TODAY) == "21-28 Feb"
     assert sv.period_words("2025-12-D3", TODAY) == "21-31 Dec 2025"

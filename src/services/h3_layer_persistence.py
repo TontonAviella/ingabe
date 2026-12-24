@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from src.services.h3_risk_classes import legend, maplibre_color_expression
 from src.database.models import LAYER_TYPE_VECTOR
@@ -54,6 +55,7 @@ async def save_analysis_layer(
     metadata: dict[str, Any],
     style_for: Callable[[str], list[dict[str, Any]]],
     replaces: Sequence[str] = (),
+    drawn_at: Sequence[dict[str, Any]] = (),
 ) -> SavedLayer:
     """Save a result drawn as polygons as a real layer of the map, with its own style.
 
@@ -61,7 +63,8 @@ async def save_analysis_layer(
     while GeoParquet is cached for downstream analytics and reuse. ``metadata`` is added to what the vector
     pipeline records; ``style_for(layer_id)`` gives the MapLibre layers. ``replaces`` are layers this one
     takes the place of on the map (an older picture of the same thing): they leave the map's list in the
-    same step, and their rows stay.
+    same step, and their rows stay. ``drawn_at``: which size of hexagon the style draws at which zoom
+    ([{"h3_resolution", "minzoom", "maxzoom"}]); each then goes into the tiles of its own zooms only.
     """
     features = feature_collection.get("features")
     if not isinstance(features, list) or not features:
@@ -74,6 +77,11 @@ async def save_analysis_layer(
         geojson_path = os.path.join(temp_dir, f"{layer_id}.geojson")
         with open(geojson_path, "w", encoding="utf-8") as f:
             json.dump(feature_collection, f, separators=(",", ":"))
+        lines_path = None
+        if drawn_at:
+            lines_path = os.path.join(temp_dir, f"{layer_id}.geojsonl")
+            with open(lines_path, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(one, separators=(",", ":")) + "\n" for one in _for_own_zooms(features, drawn_at, maxzoom))
 
         processed = await process_vector_layer_common(
             layer_id,
@@ -82,6 +90,7 @@ async def save_analysis_layer(
             user_uuid,
             project_id,
             tippecanoe_maxzoom=maxzoom,
+            lines_path=lines_path,
         )
 
     if not processed.pmtiles_key:
@@ -168,6 +177,20 @@ async def save_analysis_layer(
         feature_count=len(features),
         geometry_type=processed.geometry_type,
     )
+
+
+def _for_own_zooms(features: Iterable[dict[str, Any]], drawn_at: Sequence[dict[str, Any]], maxzoom: int) -> Iterator[dict[str, Any]]:
+    """The hexagons, each with the tiles it goes into: those of the zooms its size is drawn at, and one zoom on either side,
+    because the map shows the tile above or below until the right one has come. Without this every size lies in every tile."""
+    zooms = {
+        band["h3_resolution"]: {
+            "minzoom": min(max(math.floor(band["minzoom"]) - 1, 0), maxzoom),
+            "maxzoom": min(math.ceil(band["maxzoom"]), maxzoom),
+        }
+        for band in drawn_at
+    }
+    for one in features:
+        yield {**one, "tippecanoe": zooms[one["properties"]["h3_resolution"]]}
 
 
 async def persist_h3_layer(
