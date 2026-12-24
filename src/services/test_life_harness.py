@@ -58,6 +58,21 @@ def test_h2_blocks_missing_required_arguments():
     assert error["missing_required_args"] == ["field_name", "risk"]
 
 
+def test_h2_takes_null_for_an_input_that_may_be_null_and_for_no_other():
+    """2026-12-24, live: Sage asked for the map of a whole farm (plot_number null) and was told an input was missing."""
+    from src.dependencies.pydantic_tools import get_pydantic_tool_calls
+    from src.dependencies.sage_turn_request import build_sage_tools_payload
+
+    tools = build_sage_tools_payload(get_pydantic_tool_calls(), {})
+    name = "show_plants_and_soil_from_satellite"
+    whole_farm = {"layer_id": "L1", "show": "growth", "plot_number": None, "outlined_field": False}
+    assert validate_life_harness_tool_args(name, whole_farm, tools) is None
+    refused = validate_life_harness_tool_args(name, {**whole_farm, "layer_id": None}, tools)
+    assert refused is not None and refused["missing_required_args"] == ["layer_id"]
+    left_out = validate_life_harness_tool_args(name, {k: v for k, v in whole_farm.items() if k != "plot_number"}, tools)
+    assert left_out is not None and left_out["missing_required_args"] == ["plot_number"]
+
+
 def test_h2_allows_empty_string_when_schema_requires_key_presence():
     error = validate_life_harness_tool_args(
         "report_field_status",
