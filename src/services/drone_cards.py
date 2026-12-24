@@ -849,6 +849,14 @@ def _wording(definition: _CardDef, here: Here) -> str:
     return words[(here.seed + zlib.crc32(definition.id.encode())) % len(words)]
 
 
+def has_result(answer: dict[str, Any]) -> bool:
+    """Whether an answer says something of this photo, not only what it waits for or how to ask. "Partly ready" is both: soil and
+    water have their reading then or have none, and every other card in that state has no answer of its own yet."""
+    if answer["status"] in (PARTLY, WORKING):
+        return answer["id"] == "water" and bool(answer["facts"]) or answer["id"] == "soil" and len(answer["how_sure"]["because"]) > 1
+    return answer["status"] in (READY, LEARN)
+
+
 def _card(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     definition = _CARD_BY_ID[card_id]
     status = _status(card_id, analysis, here)

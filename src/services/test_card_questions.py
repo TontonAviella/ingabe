@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -38,6 +39,9 @@ def test_every_wording_of_the_cards_own_questions_is_known():
     ("what should I check on the ground", "close_look", None),
     ("how much water is the farm using", "water", None),
     ("what is the pH of the soil", "soil", None),
+    ("what crops are growing right now?", "crop_types", None),
+    ("How many plants came up, please? Thanks Sage.", "plant_count", None),
+    ("in plot 5, how many plants are there", "plant_count", "Plot 5"),
     ('About the drone photo "Hill (May)": How many plants came up?', "plant_count", None),
     ('About Plot 5, a plot Ingabe found on the drone photo "Hill" (not a field I outlined; 640 m², centred at latitude -1.9, longitude 29.4): '
      "how many plants are in this plot?", "plant_count", "Plot 5"),
@@ -67,6 +71,16 @@ def test_a_plain_question_finds_its_card(text, card_id, land):
     "how many parcels are there",
     "where are the weeds in plot 5",
     "delete plot 5",
+    # what to plant, what is right, and what was: the card says what stands there on the day of the photo
+    "what crop do I plant now", "which crop do I plant in plot 5", "what soil pH is right for these crops", "is the plant density right",
+    "which crops were grown here", "what crops did we have here", "how many plants did we have here", "how many plants were there",
+    # another count, another thing
+    "how many plots have crops", "how many plots have plants", "how many plants are not planted", "how many plots are bare",
+    "which crop is weak", "which crop is the least green", "do we have a lab report",
+    # a cause or a remedy, or a second question
+    "the plants look pale, what is it", "what do we do about weak crops", "what do I do, the crop is weak", "how many plants came up, and is that good",
+    "is it weak?", "is it bare?", "how big is it?",
+    "how many parcels", "x" * 3000, "plot" + " " * 900 + "5",
     "about plot 5: how many plants are in plot 6",
     'About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?',
     "how many plants came up? " + "Tell me more about them. " * 9,
@@ -76,18 +90,48 @@ def test_a_question_that_asks_more_or_something_else_is_left_to_the_model(text):
     assert cq.asked(text) is None
 
 
-def test_a_question_right_after_one_of_a_plot_may_be_of_that_plot():
-    before = "How big is plot 5?"
-    assert cq.may_mean_the_land_before("how many plants are there?", before)
-    assert cq.may_mean_the_land_before("what is growing there", before)
-    assert not cq.may_mean_the_land_before("how many plants are there?", "How much water do the crops use?")
-    assert not cq.may_mean_the_land_before("how many plants in plot 6?", before)
-    assert not cq.may_mean_the_land_before("how many plots are there?", before)  # says itself that it is of them all
-    assert not cq.may_mean_the_land_before('About the drone photo "Hill": How many plants came up?', before)
+@pytest.mark.parametrize("before, text", [
+    ("How big is plot 5?", "how many plants are there?"),
+    ("tell me about plot 5", "what is growing there"),
+    ("tell me about plot 5", "where is the crop weak"),
+    ("NDVI of Kivumu cell last month", "what is growing there?"),
+    ("Show soil moisture in Kivumu cell", "is the soil acid here"),
+    ("Show soil moisture in Kivumu cell", "how many plots are there"),
+    ("Which plot is the largest?", "what is growing there?"),
+    ('About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?', "how many plants are there"),
+])
+def test_a_question_right_after_one_of_a_plot_or_a_place_may_be_of_that(before, text):
+    assert cq.asked(text) is not None and cq.may_mean_what_came_before(text, before)
+
+
+@pytest.mark.parametrize("before, text", [
+    ("", "how many plants are there?"),
+    ("How much water do the crops use?", "how many plants are there?"),  # itself of the whole photo
+    ("What fertilizer does this soil need?", "what is growing here"),
+    ("How big is plot 5?", "how many plants in plot 6?"),
+    ("How big is plot 5?", "how many plots are there?"),  # says itself that it is of them all
+    ("How big is plot 5?", 'About the drone photo "Hill": How many plants came up?'),
+])
+def test_a_question_that_says_what_it_is_of_or_follows_one_of_the_photo_is_read(before, text):
+    assert cq.asked(text) is not None and not cq.may_mean_what_came_before(text, before)
+
+
+def test_no_text_makes_the_reading_slow():
+    started = time.perf_counter()
+    cq.may_mean_what_came_before("how many plants are there?", "plot" + " " * 200_000)
+    for hostile in ("plot" + " " * 200_000, "," * 200 + "x", "please " * 28 + "x", 'About the drone photo "' + "a" * 900, "hi " * 300, "\n" * 990 + "x"):
+        cq.asked(hostile)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_chat_is_called_by_the_persons_own_words():
+    assert cq.own_words("How many plants?") == "How many plants?"
+    assert cq.own_words('About the drone photo "Hill": How many plants came up?') == "How many plants came up?"
+    assert cq.own_words('About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): how big is it') == "Plot 5: how big is it"
 
 
 def _answer(**over: Any) -> dict[str, Any]:
-    return {"id": "plant_count", "status": "ready", "must_ask": False, "items": [], "look": None,
+    return {"id": "plant_count", "status": "ready", "must_ask": False, "items": [], "look": None, "facts": [],
             "what": "The 13 plots counted hold about 1,400 to 6,900 plants each: 7 to 9 a square metre in most of them. 7 other plots have no number yet.",
             "todo": "Compare this with the seeds you sowed. Plot 5 has the fewest: look there first. It can be gaps. Tap a row to go there.",
             "how_sure": {"label": "Medium", "because": ["A reason so long that it does not fit in a line of the chat, " * 4,
@@ -119,7 +163,16 @@ def test_what_to_check_on_the_ground_and_the_places_to_go_are_listed():
     assert said is not None and said.count("- **Plot ") == 3
 
 
-@pytest.mark.parametrize("over", [{"status": "cant_tell"}, {"status": "needs_flight"}, {"status": "needs_camera"}, {"status": "to_build"}, {"must_ask": True}])
+def test_the_water_and_the_soil_are_told_when_they_were_read():
+    water = _answer(id="water", status="partly", facts=[{"label": "Water used", "value": "1.2 mm a day"}])
+    soil = _answer(id="soil", status="working", how_sure={"label": "Low", "because": ["A computer model", "Acidity (pH): 5.3"]})
+    history = _answer(id="history")
+    assert [(cq.told(card) or "").split("Sources: ")[-1] for card in (water, soil, history)] == ["WaPOR (FAO)", "iSDAsoil", "your harvest records"]
+
+
+@pytest.mark.parametrize("over", [{"status": "cant_tell"}, {"status": "needs_flight"}, {"status": "needs_camera"}, {"status": "to_build"}, {"must_ask": True},
+                                  {"status": "partly"}, {"status": "working"}, {"id": "water", "status": "partly"},
+                                  {"id": "soil", "status": "partly", "how_sure": {"label": "Low", "because": ["A computer model"]}}])
 def test_a_card_without_an_answer_is_left_to_the_model(over):
     assert cq.told(_answer(**over)) is None
 

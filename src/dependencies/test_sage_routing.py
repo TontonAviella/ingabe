@@ -1561,3 +1561,29 @@ def test_the_satellites_own_card_is_a_map_and_every_other_card_is_said():
                 assert call.tool_name == SATELLITE_VIEW_TOOL and call.arguments["show"] == ("growth" if "weeks ago" in question else "plants")
             else:
                 assert call.tool_name != PHOTO_CARD or call.arguments == {"card_id": card_id, "land": None}
+
+
+def test_a_photo_whose_name_stands_in_another_ones_is_not_taken_for_it():
+    from src.dependencies.sage_routing import select_fast_raster_layer
+
+    def chosen(question, *names):
+        layer = select_fast_raster_layer(question, [{"layer_id": n, "name": name} for n, name in enumerate(names)])
+        return layer and layer["layer_id"]
+
+    ask = 'About the drone photo "{}": How many plants came up?'
+    for names in (("Murambi", "Murambi June"), ("Farm May", "Farm May 2.tif")):
+        assert [chosen(ask.format(name), *names) for name in names] == [0, 1]
+        assert [chosen(ask.format(name), *reversed(names)) for name in names] == [1, 0]
+    assert chosen("How many plants came up?", "Murambi", "Murambi June") is None
+    assert chosen(ask.format("orthophoto.tif"), "orthophoto.tif", "orthophoto.tif") is None  # nobody can say which
+    assert chosen("how many plants came up on the farmland", "Farm", "Hill") is None  # "farm" is no word of it
+
+
+@pytest.mark.parametrize("text", ["show me the plots", "show my fields", "show all plots"])
+def test_the_plots_of_a_photo_are_no_place_called_plots(text):
+    from src.dependencies.sage_routing import PHOTO_CARD, build_project_fast_tool_call
+
+    call = build_project_fast_tool_call(text, "agriculture")
+    assert call is not None and call.tool_name == PHOTO_CARD and call.arguments["card_id"] == "field_outlines"
+    place = build_project_fast_tool_call("show me Kirehe", "agriculture")
+    assert place is not None and place.tool_name == "show_admin_boundary"

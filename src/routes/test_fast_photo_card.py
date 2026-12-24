@@ -91,6 +91,20 @@ def test_what_a_card_does_not_answer_goes_to_the_model(turn):
     assert turn["asked"] == []
 
 
+def test_a_card_that_cannot_be_read_leaves_the_question_to_the_model(turn, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise OSError("the storage did not answer")
+
+    async def never(*args, **kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(message_routes, "PHOTO_CARD_SECONDS", 0.01)
+    for reading in (broken, never):
+        monkeypatch.setattr(drone_photo_tools, "answer_from_card", reading)
+        assert turn["ask"]("How many plants came up?") is False
+    assert turn["saved"] == turn["said"] == []
+
+
 def test_of_two_photos_the_one_named_is_read_and_none_is_guessed(turn):
     turn["photos"].append(_photo("L2", "Valley map"))
     assert turn["ask"]("How many plants came up?") is False and turn["asked"] == []

@@ -1651,3 +1651,19 @@ def test_there_is_no_close_look_question_where_none_can_be_taken(photo, look):
     assert "close_look" not in drone_cards.statuses(analysis, here)
     with pytest.raises(KeyError):
         drone_cards.answer_card("close_look", analysis, here)
+
+
+def test_a_card_that_only_waits_or_tells_how_to_ask_has_no_result(photo, monkeypatch):
+    """Sage would have said "Ingabe has not looked for the plots in this photo yet" as her answer (review, 2026-12-24)."""
+    from src.services import card_questions
+
+    monkeypatch.setattr(wapor_service, "query_et", lambda *a, **k: {"status": "error", "error": "no data"})
+    monkeypatch.setattr(isdasoil_service, "query_soil_point", lambda *a, **k: {"status": "error", "error": "no data"})
+    analysis, nothing = _analysis(photo), drone_cards.Here(photos=1)
+    of_the_photo_alone = {"weak_spots", "bare_ground", "learn_camera"}
+    for card_id in drone_cards.wordings():
+        try:
+            told = card_questions.told(drone_cards.answer_card(card_id, analysis, nothing))
+        except KeyError:  # a question this photo has not
+            told = None
+        assert (told is not None) == (card_id in of_the_photo_alone), (card_id, told)

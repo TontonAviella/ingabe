@@ -13,8 +13,8 @@ from src.routes import message_routes
 QUESTION = "What should I do this week?"
 
 
-def _ask(client, websocket_url_for_map, questions: list[str]) -> tuple[list[dict], list[dict]]:
-    """What the model was sent for these questions of one conversation, and the messages kept."""
+def _ask(client, websocket_url_for_map, questions: list[str]) -> tuple[list[dict], list[dict], str]:
+    """What the model was sent for these questions of one conversation, the messages kept, and what the chat is called."""
     made = client.post("/api/maps/create", json={"title": f"Quick {uuid.uuid4()}", "link_accessible": True}).json()
     sent: list[dict] = []
 
@@ -34,13 +34,14 @@ def _ask(client, websocket_url_for_map, questions: list[str]) -> tuple[list[dict
                     message = recv_non_streaming(websocket)
                     if message.get("role") == "assistant" and not message.get("has_tool_calls"):
                         break
-    return sent, client.get(f"/api/conversations/{conversation}/messages").json()
+    chat = next(c for c in client.get(f"/api/conversations?project_id={made['project_id']}").json() if c["id"] == conversation)
+    return sent, client.get(f"/api/conversations/{conversation}/messages").json(), chat["title"]
 
 
 @pytest.mark.anyio
 @pytest.mark.timeout(120)
 async def test_the_model_reads_the_map_before_each_question(sync_auth_client, websocket_url_for_map):
-    sent, stored = _ask(sync_auth_client, websocket_url_for_map, [QUESTION, "And next week?"])
+    sent, stored, _ = _ask(sync_auth_client, websocket_url_for_map, [QUESTION, "And next week?"])
     for request, question in zip(sent, (QUESTION, "And next week?"), strict=True):
         messages = request["messages"]
         asked = next(n for n, m in enumerate(messages) if m["role"] == "user" and question in str(m["content"]))
@@ -62,6 +63,25 @@ async def test_a_quick_answer_does_not_wait_for_the_description_of_the_map(sync_
     describe = AsyncMock(side_effect=AssertionError("the map was described for nobody"))
     monkeypatch.setattr(message_routes, "_run_first_fast_path", quick)
     monkeypatch.setattr(message_routes, "get_map_description", describe)
-    sent, stored = _ask(sync_auth_client, websocket_url_for_map, [QUESTION])
-    assert sent == [] and describe.await_count == 0
+    sent, stored, title = _ask(sync_auth_client, websocket_url_for_map, [QUESTION])
+    assert sent == [] and describe.await_count == 0 and title == QUESTION
     assert [(m["role"], m["content"]) for m in stored] == [("user", QUESTION), ("assistant", "Done.")]
+
+
+@pytest.mark.anyio
+@pytest.mark.timeout(120)
+async def test_stop_pressed_before_anything_began_ends_the_turn(sync_auth_client, monkeypatch):
+    """Asking for the mark takes it away: read by the first check and forgotten, the model was asked all the same."""
+    asked = iter([True])
+    monkeypatch.setattr(message_routes, "_stop_asked", lambda conversation_id: next(asked, False))
+    quick = AsyncMock(return_value=None)
+    monkeypatch.setattr(message_routes, "_run_first_fast_path", quick)
+    made = sync_auth_client.post("/api/maps/create", json={"title": f"Stop {uuid.uuid4()}", "link_accessible": True}).json()
+    with patch("src.routes.message_routes.get_openai_client") as model:
+        model.return_value = AsyncMock()
+        model.return_value.chat.completions.create = AsyncMock(side_effect=AssertionError("the model was asked after a stop"))
+        conversation = sync_auth_client.post("/api/conversations", json={"project_id": made["project_id"]}).json()["id"]
+        sent = sync_auth_client.post(f"/api/maps/conversations/{conversation}/maps/{made['id']}/send?await_end=true",
+                                     json={"message": {"role": "user", "content": QUESTION}, "selected_feature": None})
+        assert sent.status_code == 200
+        assert model.return_value.chat.completions.create.await_count == 0 and quick.await_count == 0

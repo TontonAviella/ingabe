@@ -240,7 +240,7 @@ interface MapLibreMapProps {
   land: LandChoice;
   /** The question card Sage answered from last, a new one each time; and how one is asked for here. */
   cardAsked: AnswerCard | null;
-  askCard: (card: AnswerCard) => void;
+  askCard: (card: AnswerCard | null) => void;
   mapRef: React.RefObject<MLMap | null>;
   replayEphemeralLayers?: () => void;
   activeActions: EphemeralAction[];
@@ -1811,6 +1811,16 @@ export default function MapLibreMap({
   };
 
   /** The question box is done with: empty, and a phone puts its keyboard away. */
+  const cardTaken = useCallback(() => askCard(null), [askCard]);
+  const openAskedCard = (card: AnswerCard) => {
+    if (!(mapData?.layers ?? NO_LAYERS).some((layer) => layer.id === card.layer_id)) {
+      addError('The photo of this answer is no longer on the map.');
+      return;
+    }
+    if (hiddenLayerIDs.includes(card.layer_id)) toggleLayerVisibility(card.layer_id); // the answer is seen on its photo
+    askCard({ ...card });
+    if (oneDrawer) openTool('questions');
+  };
   const leaveAskBox = () => {
     setInputValue('');
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -1937,6 +1947,7 @@ export default function MapLibreMap({
               landDay={landDay}
               offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
               asked={cardAsked}
+              onAskedTaken={cardTaken}
             />
           </ToolSlot>
           {!farmProject && (
@@ -2202,10 +2213,7 @@ export default function MapLibreMap({
             pendingQuestion={pendingText(pendingQuestion, held)}
             starters={sageStarters(farmProject, photoOnMap, photoAsks)}
             onAsk={(question) => void sendMessage(question)}
-            onCard={(card) => {
-              askCard({ ...card });
-              if (oneDrawer) openTool('questions');
-            }}
+            onCard={openAskedCard}
             live={
               <SageLive
                 waiting={sageLink.waiting}

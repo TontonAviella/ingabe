@@ -1348,7 +1348,7 @@ def raster_layer_match_score(question: str, layer_name: str) -> float:
     layer_norm = _normalize_raster_name(layer_name)
     if not q_norm or not layer_norm:
         return 0.0
-    if layer_norm in q_norm:
+    if f" {layer_norm} " in f" {q_norm} ":  # whole words: a photo called "Farm" is not named by "farmland"
         return 1.0
 
     q_tokens = set(q_norm.split())
@@ -1377,6 +1377,15 @@ def select_fast_raster_layer(question: str, rows: list) -> dict | None:
     if not rows:
         return None
 
+    # A name written out in the question decides: the longest, for "Murambi" stands in "Murambi June" too. Of two photos with one
+    # name nobody can say which is meant.
+    asked = f" {_normalize_raster_name(question)} "
+    written = [(len(name), row) for row in rows if (name := _normalize_raster_name(str(row["name"] or ""))) and f" {name} " in asked]
+    if written:
+        longest = max(length for length, _ in written)
+        named = [row for length, row in written if length == longest]
+        return dict(named[0]) if len(named) == 1 else None
+
     scored: list[tuple[float, object]] = []
     for row in rows:
         scored.append((raster_layer_match_score(question, str(row["name"] or "")), row))
@@ -1384,7 +1393,7 @@ def select_fast_raster_layer(question: str, rows: list) -> dict | None:
     top_score, top_row = scored[0]
     second_score = scored[1][0] if len(scored) > 1 else 0.0
 
-    if top_score >= 0.75 or (top_score >= 0.5 and top_score > second_score):
+    if top_score >= 0.5 and top_score > second_score:
         return dict(top_row)
 
     # "this raster/orthophoto" is safe only when the map has exactly one raster.
@@ -1485,8 +1494,10 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
         if asked is not None:
             return FastToolCall(PLACE_PLANTS_TOOL, asked, "fast:plants_of_a_place")
     fast = build_fast_tool_call(text)
+    if fast is None or fast.tool_name == ADMIN_BOUNDARY_TOOL:  # "show me the plots" is no place called "plots"
+        fast = _question_card(text, project_industry) or fast
     if fast is None:
-        return _question_card(text, project_industry)
+        return None
     if not industry.available(fast.tool_name, project_industry):
         return None
     crop_screening = fast.tool_name == RASTER_H3_CONTEXT_TOOL and fast.arguments.get("domain") == "agriculture"

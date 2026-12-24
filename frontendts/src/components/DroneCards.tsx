@@ -804,6 +804,7 @@ export function DroneCards({
   landDay = null,
   offer,
   asked = null,
+  onAskedTaken,
 }: {
   map: MLMap | null;
   layers: MapLayer[];
@@ -831,8 +832,10 @@ export function DroneCards({
   /** The map's question box: where it lists the questions this photo answers, what is typed in it, and what to do when
    * one of them is taken. */
   offer?: { slot: HTMLElement | null; typed: string; onTaken: () => void };
-  /** The card Sage answered from in the chat: it is opened, and what it shows is drawn on the photo. Each asking is a new one. */
+  /** The card Sage answered from in the chat: it is opened, and what it shows is drawn on the photo. Told once it is, so that it
+   * does not come back after the reader has closed it. */
   asked?: AnswerCard | null;
+  onAskedTaken?: () => void;
 }) {
   const openTool = useOpenTool();
   const mayEdit = useMayEdit();
@@ -854,16 +857,15 @@ export function DroneCards({
     }
   }, [photos, layerId]);
 
-  const taken = useRef<AnswerCard | null>(null);
-  const [askedPlot, setAskedPlot] = useState<number | null>(null);
+  const [askedPlot, setAskedPlot] = useState<AnswerCard | null>(null);
   useEffect(() => {
-    if (!asked || taken.current === asked || !photos.some((p) => p.id === asked.layer_id)) return;
-    taken.current = asked; // once: the reader may close it again
+    if (!asked || !photos.some((p) => p.id === asked.layer_id)) return;
     setLayerId(asked.layer_id);
     setOpenCard(asked.card_id);
-    setAskedPlot(asked.plot);
+    setAskedPlot(asked);
     setCollapsed(false);
-  }, [asked, photos, setCollapsed]);
+    onAskedTaken?.();
+  }, [asked, photos, setCollapsed, onAskedTaken]);
 
   const deck = useDroneDeck(layerId, 0); // 0: the server picks the day's wording
   // The answer is asked with the deck's own seed, so its question reads the same.
@@ -891,8 +893,9 @@ export function DroneCards({
   const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);
   const toPlot = plots.open;
   useEffect(() => {
-    if (askedPlot === null || answer.data?.id !== openCard) return;
-    toPlot(askedPlot);
+    if (!askedPlot || (askedPlot.card_id === openCard && answer.data?.id !== openCard)) return;
+    // closed before its answer came: the plot is not looked for on the next card
+    if (askedPlot.card_id === openCard && askedPlot.plot !== null) toPlot(askedPlot.plot);
     setAskedPlot(null);
   }, [askedPlot, answer.data, openCard, toPlot]);
   const seen = useSeenPlaces(map, answer.data?.look?.places, !inFields && !collapsed && !fieldAtWork);

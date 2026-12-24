@@ -557,6 +557,15 @@ async def label_conversation_inline(conversation_id: int) -> Optional[str]:
         return None
 
 
+async def name_after_question(conversation_id: int, question: str) -> None:
+    """A chat the code answered by itself is called by its question: no model is paid for a name."""
+    title = " ".join(card_questions.own_words(question).split())[:_TITLE_CHARS]
+    if not title:
+        return
+    async with async_conn("name_after_question") as conn:
+        await conn.execute("UPDATE conversations SET title = $1 WHERE id = $2 AND title = $3", title, conversation_id, PENDING_TITLE)
+
+
 def name_conversation_later(conversation_id: int) -> None:
     """Name a chat in the background, after the answer it needs (the turn does not wait for it)."""
     task = asyncio.create_task(label_conversation_inline(conversation_id))
@@ -2133,6 +2142,9 @@ async def _maybe_run_fast_satellite_view_turn(
     return True
 
 
+PHOTO_CARD_SECONDS = 20.0  # a card is read in under a second, and in about five when the photo's analysis is loaded anew
+
+
 def _asked_before(messages: list[dict]) -> str:
     """The person's question before their last one."""
     asked = [n for n, message in enumerate(messages) if message.get("role") == "user"]
@@ -2153,7 +2165,7 @@ async def _maybe_run_fast_photo_card_turn(
     fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != PHOTO_CARD:
         return False
-    if card_questions.may_mean_the_land_before(user_text, _asked_before(openai_messages)):
+    if card_questions.may_mean_what_came_before(user_text, _asked_before(openai_messages)):
         return False
 
     started = asyncio.get_running_loop().time()
@@ -2170,9 +2182,14 @@ async def _maybe_run_fast_photo_card_turn(
 
     layer_id = str(layer["layer_id"])
     async with kue_ephemeral_action(conversation.id, "Reading the answers of this photo...", layer_id=layer_id):
-        told = await drone_photo_tools.answer_from_card(
-            layer_id, **fast_call.arguments,  # type: ignore[arg-type]
-            meta=IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id), session=session))
+        try:
+            told = await asyncio.wait_for(drone_photo_tools.answer_from_card(
+                layer_id, **fast_call.arguments,  # type: ignore[arg-type]
+                meta=IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id),
+                                            session=session)), timeout=PHOTO_CARD_SECONDS)
+        except Exception:  # noqa: BLE001 - the model can still answer: it reads the same cards with a tool, and is told what fails
+            logger.warning("Sage fast photo card route: conv=%s card %s could not be read", conversation.id, fast_call.arguments["card_id"], exc_info=True)
+            told = None
     elapsed = asyncio.get_running_loop().time() - started
     logger.info("Sage fast photo card route: conv=%s card=%s answered=%s elapsed=%.3fs", conversation.id, fast_call.arguments["card_id"],
                 told is not None, elapsed)
@@ -2409,7 +2426,8 @@ async def process_chat_interaction_task(
         # a turn_id to attach when the very first iteration cancels).
         turn_id: str | None = None
 
-        if not _stop_asked(conversation.id):  # a stop is answered in the loop below
+        _stopped = _stop_asked(conversation.id)  # asking takes the mark away: the loop below ends the turn on it
+        if not _stopped:
             with tracer.start_as_current_span("kue.quick_readers"):
                 _said_so_far = [message.message_json for message in await get_all_conversation_messages(conversation.id, session)]
                 _fast_path = await _run_first_fast_path(
@@ -2420,7 +2438,10 @@ async def process_chat_interaction_task(
                     openai_messages=_said_so_far,
                 )
             if _fast_path is not None:
-                turn_trace.fast_path(_fast_path, user_text=extract_last_user_text(_said_so_far))
+                _question = extract_last_user_text(_said_so_far)
+                turn_trace.fast_path(_fast_path, user_text=_question)
+                if str(conversation.title) == PENDING_TITLE:
+                    await name_after_question(conversation.id, _question)
                 return
             if add_model_context is not None:
                 with tracer.start_as_current_span("kue.model_context"):
@@ -2431,7 +2452,7 @@ async def process_chat_interaction_task(
             if _answer_now:
                 turn_trace.flag("tools_keep_failing" if _rounds.keep_failing else "step_limit")
             # Check if the message processing has been cancelled
-            if _stop_asked(conversation.id):
+            if _stopped or _stop_asked(conversation.id):
                 turn_trace.flag("cancelled")
                 # Emit a WS done=True so the frontend clears the loading
                 # state and finalises whatever partial message it has.

@@ -1,5 +1,6 @@
 import { apiFetch } from '@mundi/ee';
 import type { Map as MLMap } from 'maplibre-gl';
+import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DroneCards } from '@/components/DroneCards';
@@ -112,7 +113,17 @@ function fakeMap() {
   };
 }
 
-function Screen({ map, onAnswerOnPhoto, asked }: { map: MLMap; onAnswerOnPhoto?: (drawn: boolean) => void; asked?: AnswerCard }) {
+function Screen({
+  map,
+  onAnswerOnPhoto,
+  asked,
+  onAskedTaken,
+}: {
+  map: MLMap;
+  onAnswerOnPhoto?: (drawn: boolean) => void;
+  asked?: AnswerCard;
+  onAskedTaken?: () => void;
+}) {
   const drawer = useMapDrawer();
   return (
     <MemoryRouter>
@@ -127,6 +138,7 @@ function Screen({ map, onAnswerOnPhoto, asked }: { map: MLMap; onAnswerOnPhoto?:
             onAskSage={vi.fn()}
             onAnswerOnPhoto={onAnswerOnPhoto}
             asked={asked}
+            onAskedTaken={onAskedTaken}
           />
         </ToolSlot>
       </MapDrawerProvider>
@@ -405,9 +417,15 @@ describe('a card Sage answered from in the chat', () => {
   beforeEach(() => localStorage.setItem('ingabe.oneDrawer.tool', 'sage'));
   const ASKED: AnswerCard = { layer_id: 'L1', card_id: 'plots', plot: null };
 
+  /** The page: it holds the card until it is taken. */
+  function Page({ map, asked }: { map: MLMap; asked: AnswerCard }) {
+    const [card, setCard] = useState<AnswerCard | undefined>(asked);
+    return <Screen map={map} asked={card} onAskedTaken={() => setCard(undefined)} />;
+  }
+
   it('is drawn on the photo while the chat stays open, and stands open in Answers', async () => {
     const { map, drawn } = fakeMap();
-    mount(<Screen map={map} asked={ASKED} />);
+    mount(<Page map={map} asked={ASKED} />);
     await vi.waitFor(() => expect(drawn()).toBe(1));
     expect(document.querySelector('[data-tool=sage]')?.className).toContain('flex ');
     click(await findButton('Answers'));
@@ -416,7 +434,7 @@ describe('a card Sage answered from in the chat', () => {
 
   it('is not opened again once the reader has closed it', async () => {
     const { map, drawn } = fakeMap();
-    mount(<Screen map={map} asked={ASKED} />);
+    mount(<Page map={map} asked={ASKED} />);
     await vi.waitFor(() => expect(drawn()).toBe(1));
     click(await findButton('Answers'));
     click(await findButton(/All answers/));
@@ -430,7 +448,7 @@ describe('a card Sage answered from in the chat', () => {
     const flyTo = vi.mocked(map.flyTo);
     Object.assign(map, { getZoom: () => 17 });
     Object.assign(PLOTS.features[0].properties ?? {}, { lon: 29.5115, lat: -2.2485 });
-    mount(<Screen map={map} asked={{ ...ASKED, plot: 1 }} />);
+    mount(<Page map={map} asked={{ ...ASKED, plot: 1 }} />);
     await vi.waitFor(() => expect(drawn()).toBe(1));
     await vi.waitFor(() => expect(flyTo).toHaveBeenCalledTimes(1));
     expect(flyTo.mock.calls[0][0]).toMatchObject({ center: [29.5115, -2.2485] });
@@ -438,7 +456,7 @@ describe('a card Sage answered from in the chat', () => {
 
   it('of a photo that is not on this map changes nothing', async () => {
     const { map, drawn } = fakeMap();
-    mount(<Screen map={map} asked={{ ...ASKED, layer_id: 'gone' }} />);
+    mount(<Page map={map} asked={{ ...ASKED, layer_id: 'gone' }} />);
     await findButton('Answers');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(drawn()).toBe(0);
