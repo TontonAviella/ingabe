@@ -12,11 +12,14 @@ These cover the three observable contracts:
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from src.dependencies.sage_routing import (
+    build_project_fast_tool_call,
+    SATELLITE_VIEW_TOOL,
     AGRICULTURE,
     ALWAYS_ON,
     RASTER_OBJECT_CANDIDATES_TOOL,
@@ -1391,17 +1394,21 @@ def test_in_a_farm_project_a_crop_question_about_a_drone_photo_goes_to_the_satel
     text = "analyze crop stress in this uploaded raster"
     farm = build_project_fast_tool_call(text, "agriculture")
     assert farm is not None and farm.tool_name == SATELLITE_VIEW_TOOL == "show_plants_and_soil_from_satellite"
-    assert farm.arguments == {"show": "plants"} and farm.reason == "fast:plants_and_soil_from_satellite"
+    now = {"months_back": None, "day": None}
+    assert farm.arguments == {"show": "plants", **now} and farm.reason == "fast:plants_and_soil_from_satellite"
     masts = build_project_fast_tool_call(text, "telecom")
     assert masts is not None and masts.tool_name == "create_raster_h3_context_layer"
     wet = build_project_fast_tool_call("Is the soil wet enough under this orthophoto?", "agriculture")
     assert wet is not None and wet.tool_name == SATELLITE_VIEW_TOOL  # filed under water by the screening; still ours
     # one map shows at a time: the one the words ask for
-    assert wet.arguments == {"show": "soil_moisture"}
+    assert wet.arguments == {"show": "soil_moisture", **now}
     grew = build_project_fast_tool_call("how much did my crops grow on this drone photo", "agriculture")
-    assert grew is not None and grew.arguments == {"show": "growth"}
-    since = build_project_fast_tool_call("where did the crops on this drone photo grow most since November?", "agriculture")
-    assert since is not None and since.arguments == {"show": "growth"}
+    assert grew is not None and grew.arguments == {"show": "growth", **now}
+    # an earlier December than the one it is asked in
+    december = build_project_fast_tool_call("crop health on this drone photo last December", "agriculture", date(2026, 12, 24))
+    assert december is not None and december.arguments == {"show": "plants", "months_back": None, "day": "2025-12-15"}
+    since = build_project_fast_tool_call("where did the crops on this drone photo grow most since November?", "agriculture", date(2026, 12, 24))
+    assert since is not None and since.arguments == {"show": "growth", **now}
     # growing at all is not growth over time: how the plants are is what these ask
     for how in ("Which crops grow badly on this drone photo?", "analyze the crop growth stage in this uploaded raster"):
         asked = build_project_fast_tool_call(how, "agriculture")
@@ -1411,6 +1418,55 @@ def test_in_a_farm_project_a_crop_question_about_a_drone_photo_goes_to_the_satel
     assert mixed is not None and mixed.tool_name == "create_raster_h3_context_layer"
     houses = build_project_fast_tool_call("where are most houses in Farm_A_Orthophoto?", "agriculture")
     assert houses is not None and houses.tool_name == RASTER_OBJECT_CANDIDATES_TOOL
+
+
+@pytest.mark.parametrize("asked, show, months, day", [
+    ("Show the crop health of last month on my drone photo", "plants", [1], None),
+    ("How did the crop health on this orthophoto change over the last three months?", "plants", [3], None),
+    ("Was the soil under this orthophoto wet last month and last year at this time?", "soil_moisture", [1, 12], None),
+    ("Was the soil under this orthophoto wet a year ago?", "soil_moisture", [12], None),
+    ("What was the crop health on this drone photo 6 months ago", "plants", [6], None),
+    ("Show the crop health on this drone photo in October", "plants", None, "2026-10-15"),
+    ("Show the crop health on this drone photo on 24 December 2025", "plants", None, "2025-12-24"),
+    # the growth map reaches two months back; over longer the two ends are compared
+    ("How much did my crops grow on this drone photo in the last month?", "growth", None, None),
+    ("How much did my crops grow on this drone photo in the last 4 months?", "plants", [4], None),
+])
+def test_a_question_about_an_earlier_time_is_not_answered_with_todays_map(asked, show, months, day):
+    """Roger, 2026-12-24: "want to know soil moisture of last year or last month , NDVI of last three month"."""
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))
+    assert fast is not None and fast.tool_name == SATELLITE_VIEW_TOOL
+    assert fast.arguments == {"show": show, "months_back": months, "day": day}
+
+
+@pytest.mark.parametrize("asked", [
+    "Show the crop health on this drone photo two years ago", "Crop health on this drone photo over time",
+    "Show the crop health on this drone photo in October 2024", "Compare the crop health on this drone photo in August and October",
+    "Was the crop health on this drone photo better last season?", "Show the crop health on this drone photo on 31 June",
+    # a date the words give in a way that is not read here, or two that belong together
+    "Crop health on this drone photo on October 23", "Crop health on this drone photo in October last year",
+    "Crop health on this drone photo in December last year", "Crop health on this drone photo half a year ago",
+    "Crop health on this drone photo in early October", "Crop health on this drone photo for October",
+    "Crop health on this drone photo at the end of October", "Crop health on this drone photo in the first week of November",
+    "Crop health on this drone photo in mid-October", "Compare the crop health on this drone photo with October",
+    "Crop health on this drone photo on 23/10", "Crop health on this drone photo in early May",
+    # a stretch of time that is not in months
+    "Crop health on this drone photo in the past week", "Crop health on this drone photo in the last two weeks",
+    "Crop health on this drone photo in the last 30 days", "Crop health on this drone photo in the last few months",
+    "Crop health on this drone photo a few weeks back", "Crop health on this drone photo before the rains",
+    # months that are no time to look back to
+    "The beans are 2 months old. Show the crop health on this drone photo",
+    "Will the soil under this orthophoto stay wet in the next 2 months?"])
+def test_a_time_the_words_do_not_settle_goes_to_the_model(asked):
+    assert build_fast_tool_call(asked) is not None  # without the time it would be answered at once
+    assert build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24)) is None
+
+
+@pytest.mark.parametrize("asked", ["Show the crop health on this drone photo this week", "May I see the crop health on this drone photo?",
+                                   "Is the soil under this orthophoto wet these days?"])
+def test_words_of_now_are_answered_with_the_newest_map_and_no_model(asked):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))
+    assert fast is not None and fast.arguments["months_back"] is None and fast.arguments["day"] is None
 
 
 def test_the_satellite_view_is_a_farm_tool_only():

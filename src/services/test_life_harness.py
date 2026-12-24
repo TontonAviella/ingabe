@@ -65,7 +65,7 @@ def test_h2_takes_null_for_an_input_that_may_be_null_and_for_no_other():
 
     tools = build_sage_tools_payload(get_pydantic_tool_calls(), {})
     name = "show_plants_and_soil_from_satellite"
-    whole_farm = {"layer_id": "L1", "show": "growth", "plot_number": None, "outlined_field": False}
+    whole_farm = {"layer_id": "L1", "show": "growth", "plot_number": None, "outlined_field": False, "months_back": None, "day": None}
     assert validate_life_harness_tool_args(name, whole_farm, tools) is None
     refused = validate_life_harness_tool_args(name, {**whole_farm, "layer_id": None}, tools)
     assert refused is not None and refused["missing_required_args"] == ["layer_id"]

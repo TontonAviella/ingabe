@@ -1,6 +1,7 @@
 import type { Map as MLMap } from 'maplibre-gl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type LayerLegend, MapLegends } from '@/components/MapLegends';
+import type { LandDay } from '@/hooks/useLandDay';
 import { byText, click, findButton, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
 
 afterEach(() => {
@@ -172,6 +173,94 @@ describe("the map's key", () => {
     it('says on a computer that the figure is the whole farm’s while one field is open', async () => {
       mount(<MapLegends map={mapWith([GROWTH])} land />);
       await findText('greener since 29 Nov, whole farm');
+    });
+  });
+
+  // Roger, 2026-12-24: "what if someone can choose to change the dates and the numbers changes"
+  describe('of a map of the land', () => {
+    const FIGURE: LayerLegend = { ...PLANTS, value: '0.63', value_note: 'thick plants', use: 'Look at the pale places first.' };
+    const choose = vi.fn();
+    const DATES: LandDay = {
+      layerId: 'Lplants',
+      photo: 'photo',
+      days: {
+        newest: '22 Dec',
+        quick: [{ says: 'A month ago', day: '2026-11-29', when: '29 Nov' }],
+        days: [
+          { day: '2026-11-29', when: '29 Nov' },
+          { day: '2026-08-31', when: '31 Aug' },
+          { day: '2026-08-21', when: '21 Aug' },
+        ],
+        note: 'Days when clouds hid part of the farm are left out.',
+      },
+      day: null,
+      choose,
+      reading: false,
+      problem: null,
+      fields: null,
+    };
+    const onMap = (from: string) => {
+      const map = mapWith([FIGURE]);
+      const [layer] = map.getStyle().layers as unknown as { source?: string }[];
+      layer.source = from;
+      return map;
+    };
+
+    it('has its date as a button that opens the days there are, by month', async () => {
+      mount(<MapLegends map={onMap('Lplants')} dates={DATES} />);
+      const date = await findButton('19 Nov 2026. Choose another date');
+      expect(document.body.textContent).not.toContain('A month ago');
+      click(date);
+      await findButton(/^A month ago/);
+      expect(byText('Aug 2026')).not.toBeNull();
+      expect([...document.querySelectorAll('li button')].map((day) => day.textContent)).toEqual(['29', '21', '31']);
+      click(await findButton('31 Aug'));
+      expect(choose).toHaveBeenLastCalledWith('2026-08-31');
+      expect(unnamedControls()).toEqual([]);
+    });
+
+    it('says which day is not the newest, and goes back in one press', async () => {
+      mount(<MapLegends map={onMap('land-on-a-day')} dates={{ ...DATES, day: '2026-08-31', problem: 'That day could not be read.' }} />);
+      click(await findButton('Back to the newest'));
+      expect(choose).toHaveBeenLastCalledWith(null);
+      expect(byText('That day could not be read.')).not.toBeNull();
+    });
+
+    it('speaks of the chosen day alone, also while the layer under it is still there', async () => {
+      const map = mapWith([FIGURE, { ...FIGURE, value: '0.10', when: '23 Oct 2026' }]);
+      const [stored, chosen] = map.getStyle().layers as unknown as { source?: string }[];
+      stored.source = 'Lplants';
+      chosen.source = 'land-on-a-day';
+      mount(<MapLegends map={map} dates={{ ...DATES, day: '2026-10-23' }} />);
+      await findText('0.10');
+      expect(byText('0.63')).toBeNull();
+    });
+
+    it('never shows a phone the figures of an earlier day without the day', async () => {
+      window.innerWidth = 390;
+      mount(<MapLegends map={onMap('land-on-a-day')} land dates={{ ...DATES, day: '2026-08-31' }} />);
+      await findText('19 Nov 2026');
+      unmountAll();
+      mount(<MapLegends map={onMap('Lplants')} dates={DATES} />);
+      click(await findButton('19 Nov 2026. Choose another date')); // one press, though the key is put away
+      await findButton(/^A month ago/);
+    });
+
+    it('folds up on a phone once a day is chosen, so the farm of that day is seen, and still says what went wrong', async () => {
+      window.innerWidth = 390;
+      mount(<MapLegends map={onMap('Lplants')} dates={{ ...DATES, problem: 'That day could not be read.' }} />);
+      await findText('That day could not be read.');
+      click(await findButton('19 Nov 2026. Choose another date'));
+      click(await findButton('31 Aug'));
+      expect(choose).toHaveBeenLastCalledWith('2026-08-31');
+      await findButton(/^Legend: /);
+      expect(document.querySelector('[aria-label="Choose a date"]')).toBeNull();
+    });
+
+    it('leaves another layer’s date as it is', async () => {
+      mount(<MapLegends map={onMap('Lother')} dates={DATES} />);
+      await findText('19 Nov 2026');
+      expect(document.querySelector('button[aria-label*="Choose another date"]')).toBeNull();
     });
   });
 

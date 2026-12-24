@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from shapely.geometry import shape
 
-from src.services import drone_plots, drone_vision, field_facts, field_taps, plot_corrections
+from src.services import drone_plots, drone_vision, field_facts, field_health, field_taps, plot_corrections
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,13 @@ async def current_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str,
     """The photo's plots, as the people of this layer left them; None while none were looked for yet."""
     found = found or await drone_plots.load_plots(s3, bucket, photo_key(metadata))
     return None if found is None else await plot_corrections.as_left(s3, bucket, photo_key(metadata), layer_id, found, cog_url)
+
+
+async def outlines(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any], cog_url: str) -> dict[str, dict[str, Any]]:
+    """field_health.key_of -> the outline of every plot of this photo and of every field people outlined on it."""
+    rows = await field_taps.kept(s3, bucket, photo_key(metadata), layer_id) if field_taps.enabled() else []
+    plots = await current_plots(s3, bucket, layer_id, metadata, cog_url)
+    return {field_health.key_of(one["geometry"]): one["geometry"] for one in [*rows, *(plots.geojson["features"] if plots else [])]}
 
 
 @dataclass(frozen=True)

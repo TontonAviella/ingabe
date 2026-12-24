@@ -16,7 +16,7 @@ from src.database.models import LAYER_TYPE_RASTER, MapLayer, MundiMap
 from src.dependencies.dag import edit_map, get_layer
 from src.dependencies.session import UserContext, verify_session_required
 from src.routes.field_tap_routes import OutlineIn
-from src.services import background_jobs, industry, land_maps, photo_context, satellite_view
+from src.services import background_jobs, industry, land_days, land_maps, photo_context, photo_plots, satellite_view
 from src.structures import async_read_conn
 from src.utils import get_async_s3_client, get_bucket_name
 
@@ -77,6 +77,42 @@ async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: User
             row["cannot"] = land_maps.BY_KEY[row["key"]].missing
         row["making"] = not row.get("cannot")
     return {"maps": listed}
+
+
+def _map_of(kind: str) -> str:
+    if kind not in land_maps.BY_KIND:
+        raise HTTPException(404, "No such map")
+    return land_maps.BY_KIND[kind].key
+
+
+@router.get("/layer/{layer_id}/land-maps/{kind}/days", operation_id="days_of_land_map")
+async def days_of_land_map(kind: str, layer: MapLayer = Depends(get_layer),
+                           session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """The earlier days this map can show here. Read from what is kept; no satellite is asked."""
+    key, bounds = _map_of(kind), await _farm_photo(layer)
+    land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), (layer.metadata_dict or {})["cog_key"])
+    return await asyncio.to_thread(land_days.listed, land, key)
+
+
+@router.get("/layer/{layer_id}/land-maps/{kind}/days/{day}", operation_id="land_map_on_a_day")
+async def land_map_on_a_day(kind: str, day: date, layer: MapLayer = Depends(get_layer),
+                            session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
+    """This map as that day's reading gives it, for the asker's screen alone: nothing is saved."""
+    key, bounds = _map_of(kind), await _farm_photo(layer)
+    s3, bucket = await get_async_s3_client(), get_bucket_name()
+    photo_key, photo_url = await photo_context.stored_photo(s3, bucket, layer.metadata_dict)
+    land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
+    outlines: dict[str, dict[str, Any]] = {}
+    try:
+        outlines = await photo_plots.outlines(s3, bucket, str(layer.layer_id), layer.metadata_dict or {}, photo_url or "")
+    except Exception:  # the map of that day is still shown, its fields by name alone
+        logger.exception("land maps: the fields of %s could not be read for an earlier day", layer.layer_id)
+    try:
+        return await land_days.apart(land_days.shown, land, key, day, outlines)
+    except land_days.NotThatDay as why:
+        raise HTTPException(404, "The satellite has no clear picture of this farm on that day.") from why
+    except satellite_view.NoPicture as why:
+        raise HTTPException(503, str(why)) from why
 
 
 class ShowIn(BaseModel):

@@ -87,6 +87,8 @@ function PhotoLand({
         const on = shown === row.kind;
         const can = there.has(row.kind) || row.ready;
         const busy = put.isPending && asked === row.key;
+        // its sentence is of the newest day: not said beside a map of another one
+        const says = on && land.drawn(photo.id) ? 'An earlier date is on the map' : row.says;
         return (
           <button
             key={row.key}
@@ -113,7 +115,7 @@ function PhotoLand({
                 {row.name}
               </span>
               <span className="block text-[12px] leading-snug text-fg-muted">
-                {row.cannot ?? (row.making && !can ? 'Being read from the satellite: a few minutes the first time' : row.says)}
+                {row.cannot ?? (row.making && !can ? 'Being read from the satellite: a few minutes the first time' : says)}
               </span>
             </span>
             {(busy || (row.making && !can)) && <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin text-fg-muted" aria-hidden="true" />}

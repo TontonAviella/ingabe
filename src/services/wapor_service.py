@@ -250,6 +250,19 @@ def point_series(layer_code: str, dekads: list[str], lat: float, lon: float) -> 
     return {dk: (None if (value := raw[dk]) is None else value * scale + offset) for dk in dekads}
 
 
+_DEKADS_AT_ONCE = 12  # about four months: more would keep the asker waiting
+
+
+def _at_most(dekads: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The newest dekads of a range, and what to say when it held more: an answer about a year from four months of it, with
+    nothing said, was given to Sage until 2026-12-24."""
+    if len(dekads) <= _DEKADS_AT_ONCE:
+        return dekads, {}
+    kept = dekads[-_DEKADS_AT_ONCE:]
+    return kept, {"not_read": f"Only the newest {_DEKADS_AT_ONCE} ten-day periods of this range were read, from {dekad_days(kept[0])[0].isoformat()}. "
+                              "Say so, or ask again with an earlier end date for the time before."}
+
+
 def query_et(
     lat: float,
     lon: float,
@@ -278,9 +291,7 @@ def query_et(
     if not dekads:
         return {"status": "error", "error": "No dekads in date range"}
 
-    # Limit to 12 dekads (~4 months) to keep response time reasonable
-    if len(dekads) > 12:
-        dekads = dekads[-12:]
+    dekads, cut = _at_most(dekads)
 
     # Layers to query
     layers_to_query = ["L2-AETI-D"]
@@ -338,6 +349,7 @@ def query_et(
         "status": "success",
         "coordinates": {"lat": lat, "lon": lon},
         "date_range": f"{date_from.isoformat()} to {date_to.isoformat()}",
+        **cut,
         "resolution": "100m (dekadal, 10-day intervals)",
         "source": "FAO WaPOR v3 (100m dekadal)",
         "time_series": time_series,
@@ -368,8 +380,7 @@ def query_soil_moisture(
         date_from = date_to - timedelta(days=30)
 
     dekads = _dekad_dates(date_from, date_to)
-    if len(dekads) > 12:
-        dekads = dekads[-12:]
+    dekads, cut = _at_most(dekads)
 
     scale, offset, unit, desc = LAYERS["L2-RSM-D"]
 
@@ -406,6 +417,7 @@ def query_soil_moisture(
         "status": "success",
         "coordinates": {"lat": lat, "lon": lon},
         "date_range": f"{date_from.isoformat()} to {date_to.isoformat()}",
+        **cut,
         "resolution": "100m (dekadal)",
         "source": "FAO WaPOR v3 (100m dekadal)",
         "time_series": time_series,

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 
 from src.routes.websocket import kue_ephemeral_action
-from src.services import land_maps, photo_context, photo_plots, satellite_view
+from src.services import land_days, land_maps, photo_context, photo_plots, satellite_view
 from src.structures import get_async_read_connection
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.utils import get_async_s3_client, get_bucket_name
@@ -51,6 +51,13 @@ class ShowPlantsAndSoilFromSatelliteArgs(BaseModel):
     outlined_field: bool = Field(
         ..., description="With plot_number: true for a field the person outlined ('Field 7'), false for a plot ('Plot 7') or when "
                          "plot_number is null.")
+    months_back: Optional[list[int]] = Field(
+        ..., description="When the question asks about an earlier time or a change over time: how many months back, each as a number. Last "
+                         "month or a month ago is [1], the last three months [3], last year or this time last year [12], last month and last "
+                         "year [1, 12]. Up to 13. Pass null when it asks how things are now.")
+    day: Optional[date] = Field(
+        ..., description="When the question names an earlier date instead: that date as YYYY-MM-DD, the 15th for a month (\"in October\"). "
+                         "Pass null otherwise.")
 
 
 async def show_plants_and_soil_from_satellite(
@@ -63,14 +70,17 @@ async def show_plants_and_soil_from_satellite(
     estimate in 100 m squares for the newest ten days; slope: from heights 30 m apart. With plants or soil_moisture
     both of these are told, and what they show together. With `plot_number` the answer is one field's own (`field`): how
     green it is now, how that changed, its best of the last year, its soil moisture and slope; say when its figure is
-    mixed with its neighbours, and never give the whole photo's figures as that field's.
+    mixed with its neighbours, and never give the whole photo's figures as that field's. With `months_back` or `day` the answer
+    is `compared`: that time beside the newest reading, for plants and soil moisture together or for the one map asked for,
+    and the map shows the earlier day.
 
     WHEN TO USE: crop health, plant condition, greenness, NDVI, growth in the last weeks, dry leaves, soil moisture or
-    slope on an uploaded drone photo ("are my plants healthy", "show NDVI on my photo", "where did the crop grow
+    slope on an uploaded drone photo, now or at any time in the last 13 months ("how did the NDVI change since last month",
+    "is the soil wetter than last year", "are my plants healthy", "show NDVI on my photo", "where did the crop grow
     most", "is the soil wet enough here", "how steep is my land"), and as the satellite half of "how is my crop doing"
     after get_drone_photo_findings. A colour drone photo has no near-infrared band, so its NDVI comes from here.
     WHEN NOT TO USE: what is in each plot, plant counts or plot sizes (get_drone_photo_findings,
-    count_plants_in_plot); greenness of a district, sector or cell, or a history over seasons (the NDVI and
+    count_plants_in_plot); greenness of a district, sector or cell, or a history longer than 13 months (the NDVI and
     field-health tools); a drone file that already holds NDVI values (find_stress_zones, interpret_raster_health);
     when the user names GRVI or asks for the drone photo's own colours (analyze_rgb_field).
     Say the returned sentences in plain words and add no numbers of your own; keep the dates, and say when part
@@ -119,6 +129,21 @@ async def show_plants_and_soil_from_satellite(
     if told is None and not (said["plants"] or said["soil"]):
         return {"status": "error", "error": " ".join(said["missing"]) or one.missing}
 
+    whole, outline = ("The whole farm", None) if asked is None or asked.feature is None else (asked.name, asked.feature["geometry"])
+    compared: list[dict[str, Any]] = []
+    for key in ((show, "soil_moisture" if show == "plants" else "plants") if with_view else (show,)) if args.months_back or args.day else ():
+        wanted = [day for months in args.months_back or [] if months > 0 and (day := land_days.months_before(land, key, months))]
+        # leaf water is measured for a whole farm, never for one field
+        of = ("The whole farm", None) if key == "leaf_water" else (whole, outline)
+        try:
+            one_compared = await land_days.apart(land_days.compared, land, key, [*wanted, *([args.day] if args.day else [])], *of)
+        except satellite_view.NoPicture as why:
+            said["missing"].append(str(why))
+            continue
+        if one_compared:
+            compared.append({"key": key, **one_compared})
+    then = next((one["then"][0] for one in compared if one["key"] == show and one["then"]), None)
+
     layers = await land_maps.put([show], land, photo_layer_id=args.layer_id, photo_name=name, photo_key=photo_key,
                                  photo_url=photo_url, user_uuid=meta.user_uuid, map_id=meta.map_id, project_id=meta.project_id)
     field = None
@@ -131,7 +156,7 @@ async def show_plants_and_soil_from_satellite(
     for layer in layers:
         async with kue_ephemeral_action(meta.conversation_id, f"Showing {one.name}", layer_id=layer.layer_id,
                                         update_style_json=not layer.reused, bounds=None if layer.reused and field is None else go_to,
-                                        show_land_map={"photo": args.layer_id, "kind": layer.kind}):
+                                        show_land_map={"photo": args.layer_id, "kind": layer.kind, **({"day": then["day"]} if then else {})}):
             await asyncio.sleep(0.2)
 
     return {
@@ -139,9 +164,11 @@ async def show_plants_and_soil_from_satellite(
         "photo": name,
         "showing": one.name if layers else None,
         "one_tap_away": [other.name for other in land_maps.MAPS if other.key != show],
-        # one field's own words, in place of the whole photo's
-        **({"field": field, "missing": instead} if field else said),
-        **({"map": {"says": told.says, "facts": list(told.facts)}} if told and not with_view and not field else {}),
+        # an earlier time beside now; else one field's own words, in place of the whole photo's
+        **({"compared": compared, "map_shows": then["when"] if then else "the newest reading", "missing": said["missing"]}
+           if any(one["then"] or one["care"] for one in compared) else
+           {**({"field": field, "missing": instead} if field else said),
+            **({"map": {"says": told.says, "facts": list(told.facts)}} if told and not with_view and not field else {})}),
         "layers": [{"layer_id": layer.layer_id, "name": layer.name, "kind": layer.kind, "already_on_map": layer.reused}
                    for layer in layers],
         "not_drawn": [] if layers or told is None else [f"the {one.name.lower()} map"],
@@ -164,6 +191,22 @@ async def one_field_named(text: str, layer_id: str, metadata: Any) -> dict[str, 
 _SOURCE_OF = {"plants": "Sentinel-2, 10 m squares", "soil": "FAO WaPOR, 100 m squares", "slope": "Copernicus heights, 30 m squares"}
 
 
+def _reply_compared(result: dict[str, Any]) -> str:
+    """An earlier time beside now: the finding first, then what else was read, each with its two dates."""
+    said = [(one["what"], sentence) for one in result["compared"] for sentence in one["sentences"]]
+    care = [*(line for one in result["compared"] for line in one["care"]), *result["missing"]]
+    if not said:
+        return " ".join(care)
+    points = [f"- **{what}:** {sentence}" for what, sentence in said[1:]]
+    if care:
+        points.append("- **Read with care:** " + " ".join(dict.fromkeys(care)))
+    parts = [f"**{said[0][1]}**", *(["\n".join(points)] if points else [])]
+    if result.get("showing"):
+        parts.append(f"The map shows {result['showing'].lower()}, {result['map_shows']}: tap the date on its key for other days.")
+    parts.append("Sources: " + " · ".join(str(source).split(": ", 1)[1].rstrip(".") for source in result["sources"]))
+    return "\n\n".join(parts)
+
+
 def reply(result: dict[str, Any]) -> str:
     """The answer in words, from the tool's own sentences, in the shape of Sage's other answers (AnswerStyle in
     system_prompt.py): one bold line that says the finding, a few short points, the sources.
@@ -175,6 +218,8 @@ def reply(result: dict[str, Any]) -> str:
     hexagon, and in the satellite question card, which says every sentence."""
     if result.get("status") != "success":
         return str(result.get("error") or "The satellite view could not be made just now.")
+    if result.get("compared"):
+        return _reply_compared(result)
     plants, soil, field, shown = result.get("plants"), result.get("soil"), result.get("field"), result.get("map")
     if field:
         head = f"{field['name']}: {field['now']}." if field["now"] else (

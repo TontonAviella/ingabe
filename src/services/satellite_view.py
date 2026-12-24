@@ -582,16 +582,30 @@ def _newest_soil(bbox: Sequence[float], today: date) -> tuple[str, Any]:
 def soil_view(bbox: Sequence[float], today: date, newest: Optional[tuple[str, Any]] = None) -> Soil:
     """The newest published ten days of FAO's soil moisture over bbox, and where the photo's centre sits in its
     own last year. `newest` is _newest_soil's answer when the caller has already asked. Raises NoPicture."""
-    scale, offset = wapor_service.LAYERS[SOIL_LAYER][:2]  # stored value to a share of 1
     period, got = newest or _newest_soil(bbox, today)
+    centre, low, high = _centre_in_its_year(bbox, period)
+    return replace(_soil(period, got, today), centre=centre, year_low=low, year_high=high)
+
+
+def soil_on(bbox: Sequence[float], period: str, today: date) -> Soil:
+    """FAO's soil moisture over bbox in one earlier ten-day period, without its place in the year. Raises NoPicture."""
+    kind, got = raster_process.run(_read_soil, wapor_service.raster_url(SOIL_LAYER, period), list(bbox), wapor_service.GDAL_COG_ENV)
+    if kind != "grid":
+        logger.warning("satellite view: soil moisture for %s could not be read: %s", period, got or kind)
+        raise NoPicture("FAO's soil moisture file could not be read just now.")
+    return _soil(period, got, today)
+
+
+def _soil(period: str, got: tuple[np.ndarray, float, float, float], today: date) -> Soil:
+    """The squares of one period's file (_read_soil) as shares of 100. Raises NoPicture."""
+    scale, offset = wapor_service.LAYERS[SOIL_LAYER][:2]  # stored value to a share of 1
     values, west, north, step = got
     percent = np.where(values == wapor_service.NODATA, np.nan, (values.astype(np.float32) * scale + offset) * 100.0)
     if not np.isfinite(percent).any():
         raise NoPicture("FAO's soil moisture holds no value for this ground.")
     _, ends = wapor_service.dekad_days(period)
-    centre, low, high = _centre_in_its_year(bbox, period)
     return Soil(period=period, percent=percent, west=west, north=north, step=step,
-                first_estimate=(today - ends).days < wapor_service.SETTLED_AFTER_DAYS, centre=centre, year_low=low, year_high=high)
+                first_estimate=(today - ends).days < wapor_service.SETTLED_AFTER_DAYS, centre=None, year_low=None, year_high=None)
 
 
 def _centre_in_its_year(bbox: Sequence[float], period: str) -> tuple[Optional[float], Optional[float], Optional[float]]:
@@ -1223,13 +1237,21 @@ class FieldSeen:
     asked: bool = True  # the view holds a picture of the plants to read the field from
 
 
+def _prepared(outline: Any) -> Any:
+    """A copy of an outline made ready for many questions. Never the outline itself: that changes it, and a photo's shape changed
+    while another thread reads it ends the whole process (three days of one farm drawn at once, 2026-12-24)."""
+    copy = shapely.from_wkb(shapely.to_wkb(outline))
+    shapely.prepare(copy)
+    return copy
+
+
 def field_shares(outline: Any, grid: Grid) -> np.ndarray:
     """Of each square of the grid, the share that lies inside the outline (0 to 1)."""
     shares = np.zeros(grid.shape, dtype=np.float32)
     around = _squares_around(outline, grid)
     if around is not None:
         rows, cols, squares = around
-        shapely.prepare(outline)
+        outline = _prepared(outline)
         part = shapely.contains(outline, squares).astype(np.float64)
         edge = (part == 0) & shapely.intersects(outline, squares)  # only these need cutting: few, of a whole photo
         part[edge] = shapely.area(shapely.intersection(squares[edge], outline)) / shapely.area(squares[edge])
@@ -1258,7 +1280,7 @@ def _whole_squares(outline: Any, grid: Grid) -> np.ndarray:
     around = _squares_around(outline, grid)
     if around is not None:
         rows, cols, squares = around
-        shapely.prepare(outline)
+        outline = _prepared(outline)
         inside[rows, cols] = shapely.contains(outline, squares)
     return inside
 
@@ -1388,6 +1410,9 @@ class FieldWords(NamedTuple):
     soil_figure: Optional[str] = None
     # what each map of the land writes on it, by the map's kind (land_maps.words_of_fields)
     on_map: Mapping[str, str] = MappingProxyType({})
+    day: Optional[date] = None  # of the NDVI: its own newest clear day, which clouds can make older than the photo's
+    # the figure as the plants map writes it: with its day where that is not the map's (FieldSeen.older, newer)
+    labelled: Optional[str] = None
 
 
 # Said wherever a field's soil moisture is: the square is far larger than most fields.
@@ -1400,7 +1425,7 @@ NOT_ALL_SEEN = "The satellite had no clear look at the whole field on one day"
 def field_words(field: FieldSeen, today: date) -> FieldWords:
     """A field's figures as every surface says them. A figure that holds some of the neighbours' land says so wherever it
     is said, and a field without one says why: nothing at all left a reader guessing (Roger, 2026-12-23)."""
-    ndvi, value, note, mixed = None, None, None, field.neighbours is not None
+    ndvi, value, note, labelled, mixed = None, None, None, None, field.neighbours is not None
     cls = ndvi_classes.ndvi_class(field.ndvi)
     if field.ndvi is not None and cls is not None and field.day is not None:
         plants, day = ndvi_classes.ground_label(cls).lower(), day_words(field.day, today)
@@ -1408,12 +1433,13 @@ def field_words(field: FieldSeen, today: date) -> FieldWords:
         neighbours = f", {MIXED_SAID}" if mixed else ""
         ndvi = f"{plants} on {day} (satellite NDVI {field.ndvi:.2f}{neighbours}){apart}"
         value, note = f"NDVI {field.ndvi:.2f}, {plants}", f"{day}{neighbours}{apart}"
+        labelled = f"{field.ndvi:.2f} ({day})" if apart else f"{field.ndvi:.2f}"
     elif field.asked:
         note = TOO_SMALL if field.too_small else NOT_ALL_SEEN
     soil = (f"{field.soil:.0f}% for {period_words(field.period, today)}"
             if field.soil is not None and field.period is not None else None)
     return FieldWords(ndvi, soil, value, note, mixed, f"{field.ndvi:.2f}" if value and field.ndvi is not None else None,
-                      f"{field.soil:.0f}%" if soil and field.soil is not None else None)
+                      f"{field.soil:.0f}%" if soil and field.soil is not None else None, day=field.day if value else None, labelled=labelled)
 
 
 _fields_said: dict[tuple[float, ...], tuple[float, dict[tuple[str, Optional[tuple[date, float]]], Optional[FieldWords]]]] = {}

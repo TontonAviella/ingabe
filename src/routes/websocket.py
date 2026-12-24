@@ -595,7 +595,8 @@ async def kue_ephemeral_action(
         bounds=bounds,
         updates={
             "style_json": update_style_json,
-            # {"photo", "kind"}: the one map of that photo's land to show now, in place of another (land_maps)
+            # {"photo", "kind"} and maybe "day": the one map of that photo's land to show now, in place of another (land_maps),
+            # on its newest reading or on an earlier day (land_days)
             **({"show_land_map": show_land_map} if show_land_map else {}),
         },
     )

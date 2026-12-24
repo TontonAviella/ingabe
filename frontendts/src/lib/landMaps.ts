@@ -42,3 +42,20 @@ export function ordinaryLayers(layers: readonly MapLayer[]): MapLayer[] {
   const photos = new Set(farmPhotos(layers).map((photo) => photo.id));
   return layers.filter((layer) => !photos.has(landLayer(layer)?.photo ?? ''));
 }
+
+/** The figure a field carries on the map of the land that shows: its newest one, or, with `days`, its own on the day that is
+ * drawn. A field that day gave no figure has none: its newest would be another day's. */
+export function figureOn(
+  facts: { on_map?: Record<string, string>; outline?: string | null } | null | undefined,
+  kind: string | null,
+  days: Record<string, string> | null,
+): string {
+  if (!kind || !facts) return '';
+  return (days ? days[facts.outline ?? ''] : facts.on_map?.[kind]) ?? '';
+}
+
+/** The fields' figures of the day that is drawn, for the photo that day is of; null for any other photo: its newest hold. */
+export const figuresOf = (
+  day: { photo: string; fields: Record<string, string> | null } | null | undefined,
+  photo: string | null | undefined,
+): Record<string, string> | null => (day && day.photo === photo ? day.fields : null);

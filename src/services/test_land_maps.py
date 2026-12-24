@@ -195,7 +195,7 @@ def test_each_field_has_its_own_figure_on_every_map_that_can_give_it_one(kept, m
 
     def of_fields(bbox, outlines, newest):
         asked.append(dict(newest))
-        return {key: sv.FieldWords("…", "74% for 1-10 Dec", "NDVI 0.61, thick plants", "22 Dec", False, "0.61", "74%")
+        return {key: sv.FieldWords("…", "74% for 1-10 Dec", "NDVI 0.61, thick plants", "22 Dec", False, "0.61", "74%", labelled="0.61")
                 if key == "a" else sv.FieldWords(None, None, note=sv.TOO_SMALL) for key in outlines}
 
     monkeypatch.setattr(lm.satellite_view, "of_fields", of_fields)
@@ -224,7 +224,7 @@ def test_one_field_whose_slope_cannot_be_worked_out_takes_no_figure_from_the_oth
 
 @pytest.mark.parametrize("change, said", [(0.254, "+0.25"), (-0.08, "−0.08"), (0.002, "0.00"), (-0.004, "0.00")])
 def test_a_change_is_written_with_its_sign(change, said):
-    assert lm._signed(change) == said
+    assert lm.signed(change) == said
 
 
 def test_a_change_too_small_to_trust_is_said_to_be_none():

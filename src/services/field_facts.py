@@ -190,6 +190,7 @@ class FieldFacts:
     satellite_mixed: bool = False  # the figure holds some of the neighbours' land too
     soil_said: Optional[str] = None
     on_map: dict[str, str] = field(default_factory=dict)  # its own figure on each map of the land, by the map's kind
+    outline: Optional[str] = None  # what its outline is known by (field_health.key_of): its figure on an earlier day (land_days)
 
     def shown(self) -> dict[str, Any]:
         return asdict(self)
@@ -209,7 +210,7 @@ def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
             "temperature_note": field_health.temperature_note(facts.temperature_from) if facts.temperature_said else None,
             "satellite_said": facts.satellite_value, "satellite_note": facts.satellite_note,
             "soil_said": facts.soil_said, "soil_note": satellite_view.SOIL_AROUND if facts.soil_said else None,
-            "on_map": facts.on_map, "flights": list(facts.flights), "records_said": list(facts.records_said)}
+            "on_map": facts.on_map, "outline": facts.outline, "flights": list(facts.flights), "records_said": list(facts.records_said)}
 
 
 def said(facts: FieldFacts) -> str:
@@ -244,7 +245,7 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
            health: Optional[field_health.FieldHealth] = None,
            flights: Optional[list[dict[str, Any]]] = None, this_photo: Optional[dict[str, Any]] = None,
            satellite: Optional[satellite_view.FieldWords] = None,
-           crops: Optional[dict[int, str]] = None, bare_share: Optional[float] = None) -> FieldFacts:
+           crops: Optional[dict[int, str]] = None, bare_share: Optional[float] = None, outline: Optional[str] = None) -> FieldFacts:
     cover_said = f"green cover {round(cover * 100)}%" if cover is not None else None
     why_none = no_number(count, bare_share) if count else None
     given = None if why_none else count
@@ -260,7 +261,7 @@ def _facts(number: int, label: str, area_ha: float, row: Optional[dict[str, Any]
     return FieldFacts(
         satellite_said=satellite.ndvi if satellite else None, soil_said=satellite.soil if satellite else None,
         satellite_value=satellite.value if satellite else None, satellite_note=satellite.note if satellite else None,
-        satellite_mixed=bool(satellite and satellite.mixed), on_map=dict(satellite.on_map) if satellite else {},
+        satellite_mixed=bool(satellite and satellite.mixed), on_map=dict(satellite.on_map) if satellite else {}, outline=outline,
         flights=field_flights.with_this(own, flights or []),
         health_said=health.said if health else None, ndvi=health.ndvi if health else None,
         ndre=health.ndre if health else None, temperature_said=health.temperature_said if health else None,
@@ -339,7 +340,7 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                           (health or {}).get(field_health.key_of(feature["geometry"])),
                           (flights or {}).get(field_health.key_of(feature["geometry"])), this_photo,
                           (satellite or {}).get(field_health.key_of(feature["geometry"])), crops,
-                          props.get("bare_share")))
+                          props.get("bare_share"), field_health.key_of(feature["geometry"])))
     return _in_one_unit(out)
 
 
@@ -362,5 +363,6 @@ async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,
                                 await _check(s3, bucket, photo_key, layer_id, row, count), records,
                                 (health or {}).get(field_health.key_of(row["geometry"])),
                                 (flights or {}).get(field_health.key_of(row["geometry"])), this_photo,
-                                (satellite or {}).get(field_health.key_of(row["geometry"])), crops)
+                                (satellite or {}).get(field_health.key_of(row["geometry"])), crops,
+                                outline=field_health.key_of(row["geometry"]))
     return dict(zip(out, _in_one_unit(list(out.values()))))

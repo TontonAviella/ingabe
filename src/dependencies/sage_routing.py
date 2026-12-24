@@ -34,6 +34,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Iterable
 
 from src.llm_defaults import DEFAULT_SMALL_TALK_MODEL
@@ -1467,7 +1468,7 @@ def build_fast_tool_call(text: str) -> FastToolCall | None:
     return None
 
 
-def build_project_fast_tool_call(text: str, project_industry: str | None) -> FastToolCall | None:
+def build_project_fast_tool_call(text: str, project_industry: str | None, today: date | None = None) -> FastToolCall | None:
     """The fast path for a turn in a project of this industry: build_fast_tool_call, kept only when the project's
     industry may use its tool (industry.serves; an industry that could not be found gets only the tools every
     industry may use)."""
@@ -1482,8 +1483,57 @@ def build_project_fast_tool_call(text: str, project_industry: str | None) -> Fas
     if (crop_screening or asks_greenness_or_soil_water) and industry.available(SATELLITE_VIEW_TOOL, project_industry):
         asks = "soil_moisture" if _SOIL_WATER.search(text) else "growth" if _GREW.search(text) else None
         shown = asks if asks and not _GREENNESS.search(text) else "plants"
-        return FastToolCall(SATELLITE_VIEW_TOOL, {"show": shown}, "fast:plants_and_soil_from_satellite")
+        today = today or date.today()
+        months, rest = _months_back(text)
+        day, rest = _day_named(rest, today)
+        if (months and day) or _ANOTHER_TIME.search(rest):
+            return None  # a time these words do not settle ("in October last year"): today's map would answer another question
+        if shown == "growth" and (months or day):
+            # the growth map itself says how the last weeks went; over longer, the two ends are compared
+            lately = months in ([], [1]) and (day is None or (today - day).days <= _GROWTH_REACHES)
+            shown, months, day = ("growth", [], None) if lately else ("plants", months, day)
+        return FastToolCall(SATELLITE_VIEW_TOOL, {"show": shown, "months_back": months or None, "day": day.isoformat() if day else None},
+                            "fast:plants_and_soil_from_satellite")
     return fast
+
+
+_NUMBER_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+_COUNT = rf"(?P<{{}}>\d{{{{1,2}}}}|{'|'.join(_NUMBER_WORDS)})"
+# "2 months" alone may be the age of the crop, or the months to come: only a word that looks back makes it a time to show.
+_MONTHS = re.compile(
+    rf"\b(?:(?P<year>(?:this\s+time\s+)?(?:last|past|previous)\s+year(?:\s+at\s+this\s+time)?|(?<!half )(?:a|one)\s+year\s+(?:ago|back))"
+    rf"|(?:the\s+)?(?:last|past|previous)\s+{_COUNT.format('last')}\s+months?|{_COUNT.format('ago')}\s+months?\s+(?:ago|back)"
+    rf"|(?P<month>(?:last|past|previous)\s+month|a\s+month\s+(?:ago|back)))\b", re.IGNORECASE)
+_MONTH_NAMES = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|"
+                r"dec(?:ember)?")
+# A month with a number after it ("October 23") is a day these words do not read.
+_NAMED = re.compile(rf"\b(?:(?:in|since|from|during|on|(?P<last>last))\s+(?:the\s+)?(?:(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?)?|"
+                    rf"(?P<alone>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?)(?P<month>{_MONTH_NAMES})(?:\s+(?P<year>20\d\d))?\b"
+                    r"(?!,?\s+(?:the\s+)?\d)", re.IGNORECASE)
+# Any other word of time that is left once those are taken out: the model reads it. Without its month "may" is a verb.
+_ANOTHER_TIME = re.compile(
+    rf"\b(?:20\d\d|(?<!this )(?:years?|seasons?|months?|weeks?|quarters?)|(?<!these )days?|ago|yesterday|previous(?:ly)?|earlier|before|"
+    rf"since|until|history|over\s+time|used\s+to|\d{{1,2}}/\d{{1,2}}|(?!may\b)(?:{_MONTH_NAMES})|(?:and|to|early|late|mid|end\s+of)[\s-]+may)\b",
+    re.IGNORECASE)
+_MONTHS_KEPT = 13  # how far back the satellite's year of a farm goes
+_GROWTH_REACHES = 62  # days: the growth map compares with a look two weeks to two months before (satellite_season.growth)
+
+
+def _months_back(text: str) -> tuple[list[int], str]:
+    """How many months back a question goes, each once, and the question without those words. "NDVI last month and a year ago" is
+    [1, 12]; one that goes back further than is kept stays in the words, for the model."""
+    months: list[int] = []
+
+    def take(found: re.Match[str]) -> str:
+        count = found.group("last") or found.group("ago") or ""
+        back = 12 if found.group("year") else 1 if found.group("month") else int(count) if count.isdigit() else _NUMBER_WORDS.index(count.lower()) + 1
+        if not 1 <= back <= _MONTHS_KEPT:
+            return found.group(0) + " years"
+        if back not in months:
+            months.append(back)
+        return " "
+
+    return months, _MONTHS.sub(take, text)
 
 
 # In a farm project these words about a drone photo ask for the satellite view even when the surface screening
@@ -1500,6 +1550,26 @@ _CROPS = re.compile(r"\b(crops?|plants?|fields?|plots?)\b", re.IGNORECASE)
 _GREENNESS = re.compile(rf"\b({_GREEN_WORDS})\b", re.IGNORECASE)
 _SOIL_WATER = re.compile(rf"\b({_SOIL_WATER_WORDS})\b", re.IGNORECASE)
 _PLANTS_OR_SOIL_WATER = re.compile(rf"\b({_GREEN_WORDS}|{_SOIL_WATER_WORDS})\b", re.IGNORECASE)
+
+
+def _day_named(text: str, today: date) -> tuple[date | None, str]:
+    """The one date a question names, and the question without it: "on 23 October" is the last 23 October, "in October" the 15th
+    of the last one. Two dates, one that is none, or one longer ago than is kept stay in the words, for the model."""
+    named = list(_NAMED.finditer(text))
+    if len(named) != 1:
+        return None, text + (" years" if named else "")
+    found = named[0]
+    month = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec").index(found.group("month")[:3].lower()) + 1
+    try:
+        day = date(int(found.group("year") or today.year), month, int(found.group("day") or found.group("alone") or 15))
+        # "last December", asked in December, is the one before
+        if not found.group("year") and (day > today or (found.group("last") and month == today.month)):
+            day = day.replace(year=day.year - 1)
+    except ValueError:  # 31 June
+        return None, text + " years"
+    if not 0 <= (today - day).days <= _MONTHS_KEPT * 31:
+        return None, text + " years"
+    return day, text[:found.start()] + " " + text[found.end():]
 
 
 def _raster_object_max_area_m2(targets: list[str]) -> float:

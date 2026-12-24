@@ -159,3 +159,12 @@ def test_a_series_gives_none_for_a_period_not_published_or_not_read_and_zero_sta
     state["error"] = None
     state["value"] = 500
     assert ws.point_series("L2-RSM-D", ["2025-06-D1"], -1.9, 30.1) == {"2025-06-D1": pytest.approx(0.5)}  # a failure is not kept
+
+
+@pytest.mark.parametrize("ask", [ws.query_soil_moisture, ws.query_et])
+def test_a_range_longer_than_is_read_at_once_says_so(monkeypatch, ask):
+    monkeypatch.setattr(ws, "_read_point", lambda *args: 0.5)
+    year = ask(-2.0, 29.5, date(2025, 12, 1), date(2026, 12, 20))
+    assert len(year["time_series"]) == 12 and year["time_series"][0]["dekad"] == "2026-08-D3"
+    assert year["not_read"].startswith("Only the newest 12 ten-day periods of this range were read, from 2026-08-21.")
+    assert "not_read" not in ask(-2.0, 29.5, date(2026, 12, 1), date(2026, 12, 20))

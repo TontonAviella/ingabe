@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date
 from typing import Any, Optional
 
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from src.dependencies.sage_routing import build_project_fast_tool_call
-from src.services import land_maps, satellite_layers, satellite_season, satellite_view as sv
+from src.services import land_days, land_maps, satellite_layers, satellite_season, satellite_view as sv
 from src.tools import satellite_view as tool
 from src.tools.pyd import IngabeToolCallMetaArgs, tool_from
 
@@ -70,6 +71,7 @@ def world(monkeypatch):
         state["told"].append((description, layer_id, update_style_json, bounds, show_land_map))
         yield None
 
+    monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
     monkeypatch.setattr(tool, "get_async_read_connection", read_connection)
     monkeypatch.setattr(land_maps.satellite_view, "view", view)
     monkeypatch.setattr(land_maps.satellite_view, "ready", lambda bounds: None)
@@ -85,7 +87,7 @@ def world(monkeypatch):
 
 
 async def _ask(**asked: Any) -> dict[str, Any]:
-    whole_photo = {"layer_id": "Lphoto", "show": "plants", "plot_number": None, "outlined_field": False}
+    whole_photo = {"layer_id": "Lphoto", "show": "plants", "plot_number": None, "outlined_field": False, "months_back": None, "day": None}
     return await tool.show_plants_and_soil_from_satellite(tool.ShowPlantsAndSoilFromSatelliteArgs(**{**whole_photo, **asked}), META)
 
 
@@ -106,7 +108,7 @@ async def test_a_question_answered_with_no_model_gives_the_tool_every_input(worl
 def test_sage_can_be_given_this_tool():
     """An input with a default is refused where the tools are built (pyd.tool_from), and then no question at all is answered."""
     made = tool_from(tool.show_plants_and_soil_from_satellite, tool.ShowPlantsAndSoilFromSatelliteArgs)
-    assert set(made["function"]["parameters"]["required"]) == {"layer_id", "show", "plot_number", "outlined_field"}
+    assert set(made["function"]["parameters"]["required"]) == {"layer_id", "show", "plot_number", "outlined_field", "months_back", "day"}
 
 
 PLANTS_SHOWN = {"photo": "Lphoto", "kind": satellite_layers.PLANTS_KIND}
@@ -169,6 +171,38 @@ async def test_growth_with_one_clear_day_shows_how_green_the_plants_are_and_says
     assert result["status"] == "success" and world["put"][0] == ["plants"] and world["told"][0][4] == PLANTS_SHOWN
     said = tool.reply(result)
     assert land_maps.BY_KEY["growth"].missing in said and "The map shows plants" in said
+
+
+@pytest.mark.anyio
+async def test_an_earlier_time_is_answered_beside_now_and_the_map_shows_that_day(world, monkeypatch):
+    """Roger, 2026-12-24: "could those map change based on users questions for example want to know soil moisture of last year or last
+    month , NDVI of last three month to compare of things in Sage message"."""
+    world["season"] = _season()
+    monkeypatch.setattr(sv, "soil_on", lambda bbox, period, today: replace(_view().soil, period=period, percent=np.full((1, 2), 40.0)))
+    result = await _ask(months_back=[1])
+    assert "plants" not in result and "together" not in result  # today's words alone would answer another question
+    assert world["told"][0][4] == {**PLANTS_SHOWN, "day": "2026-10-23"} and result["map_shows"] == "23 Oct"
+    assert tool.reply(result) == (
+        "**The whole farm read 0.20 on 23 Oct and reads 0.55 on 19 Nov: greener.**\n\n"
+        "- **Soil moisture:** The whole farm read 40% for 1-10 Oct and reads 65% for 1-10 Nov: wetter.\n\n"
+        "The map shows plants, 23 Oct: tap the date on its key for other days.\n\n"
+        "Sources: Sentinel-2 satellite, 10 m squares, each square's newest clear look · FAO WaPOR v3 estimate, 100 m squares, one value "
+        "every 10 days")
+    # the soil asked for: its finding first, and its map
+    wet = await _ask(show="soil_moisture", day=date(2026, 10, 5))
+    assert tool.reply(wet).startswith("**The whole farm read 40% for 1-10 Oct") and world["told"][-1][4]["day"] == "2026-10-01"
+
+
+@pytest.mark.anyio
+async def test_an_archive_that_cannot_be_read_is_said_and_the_rest_still_told(world, monkeypatch):
+    world["season"] = _season()
+
+    def closed(bbox, period, today):
+        raise sv.NoPicture("FAO's soil moisture file could not be read just now.")
+
+    monkeypatch.setattr(sv, "soil_on", closed)
+    said = tool.reply(await _ask(months_back=[1]))
+    assert said.startswith("**The whole farm read 0.20 on 23 Oct") and "FAO's soil moisture file could not be read just now." in said
 
 
 @pytest.mark.anyio

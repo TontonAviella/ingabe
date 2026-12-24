@@ -8,6 +8,7 @@ import inspect
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import date
 
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +18,7 @@ from fastapi import HTTPException
 
 from src.dependencies.dag import edit_map, get_layer
 from src.routes import land_map_routes as routes
-from src.services import background_jobs, land_maps, satellite_layers
+from src.services import background_jobs, land_days, land_maps, satellite_layers, satellite_view
 from src.services.test_land_maps import BOX, FIELD, _land, _season, _slope
 
 SESSION: Any = SimpleNamespace(get_user_id=lambda: "user-1")
@@ -137,5 +138,61 @@ def test_reading_asks_for_the_photos_rights_and_putting_on_the_map_for_an_editor
     def needs(route):
         return [p.default.dependency for p in inspect.signature(route).parameters.values() if hasattr(p.default, "dependency")]
 
-    assert get_layer in needs(routes.land_maps_of_photo) and get_layer in needs(routes.field_through_the_year)
+    for looks in (routes.land_maps_of_photo, routes.field_through_the_year, routes.days_of_land_map, routes.land_map_on_a_day):
+        assert get_layer in needs(looks)
     assert edit_map in needs(routes.put_land_map_on_map)
+
+
+@pytest.fixture
+def through_time(world, monkeypatch):
+    """The same photo, its days and one of them as land_days gives them."""
+    state: dict[str, Any] = {"shown": [], "fails": None}
+
+    async def outlines(s3, bucket, layer_id, metadata, url):
+        if state["fails"] == "outlines":
+            raise RuntimeError("the store is away")
+        return {"a": FIELD}
+
+    def shown(land, key, day, fields):
+        state["shown"].append((key, day, fields))
+        if isinstance(state["fails"], Exception):
+            raise state["fails"]
+        return {"day": day.isoformat(), "fields": {}}
+
+    monkeypatch.setattr(routes.photo_plots, "outlines", outlines)
+    monkeypatch.setattr(routes.land_days, "shown", shown)
+    monkeypatch.setattr(routes.land_days, "listed", lambda land, key: {"newest": "22 Dec", "of": key})
+    return state
+
+
+async def test_the_days_and_one_of_them_come_by_the_maps_own_kind(through_time):
+    assert await routes.days_of_land_map(satellite_layers.PLANTS_KIND, _photo(), SESSION) == {"newest": "22 Dec", "of": "plants"}
+    day = date(2026, 10, 23)
+    assert (await routes.land_map_on_a_day(satellite_layers.SOIL_KIND, day, _photo(), SESSION))["day"] == "2026-10-23"
+    assert through_time["shown"] == [("soil_moisture", day, {"a": FIELD})]
+    through_time["fails"] = "outlines"  # the fields cannot be read: the farm's map of that day still comes
+    await routes.land_map_on_a_day(satellite_layers.SOIL_KIND, day, _photo(), SESSION)
+    assert through_time["shown"][-1][2] == {}
+
+
+@pytest.mark.parametrize("fails, status, says", [
+    (land_days.NotThatDay("x"), 404, "The satellite has no clear picture of this farm on that day."),
+    (satellite_view.NoPicture("FAO's soil moisture file could not be read just now."), 503, "FAO's soil moisture file could not be read just now."),
+])
+async def test_a_day_that_cannot_be_shown_says_why_in_plain_words(through_time, fails, status, says):
+    through_time["fails"] = fails
+    with pytest.raises(HTTPException) as refused:
+        await routes.land_map_on_a_day(satellite_layers.PLANTS_KIND, date(2026, 9, 18), _photo(), SESSION)
+    assert (refused.value.status_code, refused.value.detail) == (status, says)
+
+
+async def test_an_unknown_map_and_a_photo_of_no_farm_have_no_days(through_time, world):
+    with pytest.raises(HTTPException) as unknown:
+        await routes.days_of_land_map("rain", _photo(), SESSION)
+    assert unknown.value.status_code == 404
+    world["industry"] = "telecom"
+    for ask in (routes.days_of_land_map(satellite_layers.PLANTS_KIND, _photo(), SESSION),
+                routes.land_map_on_a_day(satellite_layers.PLANTS_KIND, date(2026, 10, 23), _photo(), SESSION)):
+        with pytest.raises(HTTPException) as refused:
+            await ask
+        assert refused.value.status_code == 404

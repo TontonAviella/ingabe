@@ -38,12 +38,13 @@ import {
   useDroneDeck,
   useRemoveFarmRecord,
 } from '@/hooks/useDroneCards';
+import type { LandDay } from '@/hooks/useLandDay';
 import { OWN_FIELDS, outlineFill } from '@/hooks/useOutlines';
 import { usePhotoBands } from '@/hooks/usePhotoBands';
 import { useSeenPlaces } from '@/hooks/useSeenPlaces';
 import type { AskSage } from '@/lib/cardAnswer';
 import { deckQuestions, suggested } from '@/lib/deckQuestions';
-import { landOnPhoto } from '@/lib/landMaps';
+import { figuresOf, landOnPhoto } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import { OPENING_MAX_ZOOM } from '@/lib/openingView';
 import type { MapLayer } from '@/lib/types';
@@ -800,6 +801,7 @@ export function DroneCards({
   onPlotPicked,
   onPlotMoving,
   onAsks,
+  landDay = null,
   offer,
 }: {
   map: MLMap | null;
@@ -823,6 +825,8 @@ export function DroneCards({
   onPlotMoving?: (moving: boolean) => void;
   /** Told the questions for Sage on this photo, for Sage's own side; null when there are none to offer. */
   onAsks?: (asks: AskSage[] | null) => void;
+  /** The day a person chose for the map of the land, with its photo's plots on that day; null: their newest. */
+  landDay?: Pick<LandDay, 'photo' | 'fields'> | null;
   /** The map's question box: where it lists the questions this photo answers, what is typed in it, and what to do when
    * one of them is taken. */
   offer?: { slot: HTMLElement | null; typed: string; onTaken: () => void };
@@ -863,7 +867,11 @@ export function DroneCards({
   // biome-ignore lint/correctness/useExhaustiveDependencies: another photo has other plots
   useEffect(() => pickPlot(null), [layerId, pickPlot]);
   const landKind = landOnPhoto(layers, hiddenLayerIDs, layerId);
-  const land = useMemo(() => onLand(found ?? null, plot.moving ? plot.number : null, landKind), [found, plot, landKind]);
+  const landFigures = figuresOf(landDay, layerId);
+  const land = useMemo(
+    () => onLand(found ?? null, plot.moving ? plot.number : null, landKind, landFigures),
+    [found, plot, landKind, landFigures],
+  );
   const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
   useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
   const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);

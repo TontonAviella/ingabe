@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any, Optional, Sequence
 
@@ -85,6 +85,16 @@ def _read_all(jobs: Sequence[tuple[Sequence[str], sv.Grid]]) -> list[tuple[str, 
                                                             sv.READ_ENV), jobs))
 
 
+def _ndmi(hrefs: dict[str, str], grid: sv.Grid, ndvi: np.ndarray) -> tuple[Optional[np.ndarray], Any]:
+    """(the water in the leaves of one pass where its NDVI was seen, None), or (None, why it could not be read)."""
+    how, got = _read_all([((hrefs["nir08"], hrefs["swir16"]), grid)])[0]
+    if how != "bands":
+        return None, got
+    nir, swir = (band.astype(np.float32) for band in got)
+    total = nir + swir
+    return np.where((total > 0) & np.isfinite(ndvi), (nir - swir) / np.where(total > 0, total, 1), np.nan).astype(np.float32), None
+
+
 def _water(passes: Sequence[tuple[date, dict[str, str], sv.Grid, np.ndarray]], season_days: dict[date, np.ndarray]) -> Optional[Water]:
     tried = 0
     for day, hrefs, grid, _ in passes:  # newest first
@@ -92,13 +102,10 @@ def _water(passes: Sequence[tuple[date, dict[str, str], sv.Grid, np.ndarray]], s
         if ndvi is None or np.isfinite(ndvi).mean() < WHOLE_FROM or not {"nir08", "swir16"} <= hrefs.keys():
             continue
         tried += 1
-        how, got = _read_all([((hrefs["nir08"], hrefs["swir16"]), grid)])[0]
-        if how == "bands":
-            nir, swir = (band.astype(np.float32) for band in got)
-            total = nir + swir
-            ndmi = np.where((total > 0) & np.isfinite(ndvi), (nir - swir) / np.where(total > 0, total, 1), np.nan)
-            return Water(day, ndmi.astype(np.float32))
-        logger.warning("satellite season: the leaf water of %s could not be read: %s", day, got)
+        ndmi, why = _ndmi(hrefs, grid, ndvi)
+        if ndmi is not None:
+            return Water(day, ndmi)
+        logger.warning("satellite season: the leaf water of %s could not be read: %s", day, why)
         if tried == WATER_TRIES:
             break
     return None
@@ -219,6 +226,34 @@ def _whole_days(season: Season) -> list[int]:
     return [i for i in range(len(season.days)) if np.isfinite(season.ndvi[i]).mean() >= WHOLE_FROM]
 
 
+def whole_days(season: Season) -> list[date]:
+    """The days that are a picture of all of the photo, oldest first."""
+    return [season.days[i] for i in _whole_days(season)]
+
+
+def until(season: Season, day: date) -> Season:
+    """The season as it stood on `day`, one of its days: what is read from it is then of that day. Without leaf water, which is
+    kept for the newest day alone (water_on)."""
+    upto = season.days.index(day) + 1
+    return replace(season, days=season.days[:upto], ndvi=season.ndvi[:upto], water=None)
+
+
+def water_on(bbox: Sequence[float], season: Season, day: date) -> Water:
+    """The water in the leaves on one of the season's days, read from that day's own pass. Raises sv.NoPicture."""
+    if season.water and season.water.day == day:
+        return season.water
+    # another tile's squares lie elsewhere: its pass of the same day says nothing of these
+    passes = [hrefs for on, tile, hrefs in sv.passes_of(_search(bbox, day, day), frozenset(), season.tile)
+              if on == day and season.tile in (None, tile)]
+    if not passes or not {"nir08", "swir16"} <= passes[0].keys():
+        raise sv.NoPicture("The satellite's archive holds no leaf water for that day.")
+    ndmi, why = _ndmi(passes[0], season.grid, season.ndvi[season.days.index(day)])
+    if ndmi is None:
+        logger.warning("satellite season: the leaf water of %s could not be read: %s", day, why)
+        raise sv.NoPicture("The leaf water of that day could not be read just now.")
+    return Water(day, ndmi)
+
+
 def growth(season: Season) -> Optional[Growth]:
     """From the newest whole look back to the nearest one GROWTH_DAYS before it; None when there are not two such."""
     whole = _whole_days(season)
@@ -244,8 +279,11 @@ def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dic
     """key -> [(day, NDVI)] of each outline, oldest first, on every day the satellite gives it a figure. {} until a season is
     kept."""
     season = ready(bbox)
-    if season is None:
-        return {}
+    return lines_of(season, outlines) if season else {}
+
+
+def lines_of(season: Season, outlines: dict[str, dict[str, Any]]) -> dict[str, list[tuple[str, float]]]:
+    """The same from a season in hand."""
     to_grid = Transformer.from_crs("EPSG:4326", season.grid.crs, always_xy=True).transform
     said: dict[str, list[tuple[str, float]]] = {}
     for key, outline in outlines.items():

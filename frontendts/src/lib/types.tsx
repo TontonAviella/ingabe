@@ -134,8 +134,8 @@ export interface EphemeralUpdates {
   style_json: boolean;
   add_tile_layer?: TileLayerUpdate;
   add_geojson_layer?: GeoJsonLayerUpdate;
-  /** The map of this photo's land that Sage shows now, in place of the one before. */
-  show_land_map?: { photo: string; kind: string };
+  /** The map of this photo's land that Sage shows now, in place of the one before: its newest reading, or an earlier day (ISO). */
+  show_land_map?: { photo: string; kind: string; day?: string };
 }
 
 export interface EphemeralAction {
