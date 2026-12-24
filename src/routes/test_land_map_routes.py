@@ -213,7 +213,7 @@ def cell(world, monkeypatch):
     async def geometry(**names):
         world["names"] = names
         return {"status": "success", "admin_level": "cell", "admin_name": "Kivumu",
-                "geometry": {"type": "Polygon", "coordinates": [[[29.52, -2.03], [29.54, -2.03], [29.54, -2.01], [29.52, -2.01], [29.52, -2.03]]]}}
+                "within": {"sector": "Ruganda", "district": "Karongi"}, "geometry": {"type": "Polygon", "coordinates": [[[29.52, -2.03], [29.54, -2.03], [29.54, -2.01], [29.52, -2.01], [29.52, -2.03]]]}}
 
     def ready(place, today, drawn):
         world["drawn"] = list(drawn)
@@ -224,6 +224,7 @@ def cell(world, monkeypatch):
         return pl.Picture((day,), False, np.where(place.land, 0.62 if day.month == 12 else 0.52, np.nan).astype(np.float32), 1.0)
 
     monkeypatch.setattr(routes.admin_boundaries, "resolve_admin_geometry", geometry)
+    monkeypatch.setattr(pl, "open_water", lambda outline, grid: np.zeros(grid.shape, dtype=bool))
     monkeypatch.setattr(pl, "ready", ready)
     monkeypatch.setattr(pl, "picture", picture)
     monkeypatch.setattr(pl, "start_reading_rest", lambda place, today: world.setdefault("rest", []).append(place.name) or True)
