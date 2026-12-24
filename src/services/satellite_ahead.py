@@ -107,12 +107,14 @@ async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock
                 raise LookupError(f"no such place: {unit['status']}")
             place = await asyncio.to_thread(place_land.of_unit, unit)
             shown = {land_maps.BY_KIND[kind].key for *_, kinds in maps for kind in kinds}
-            seen = await asyncio.to_thread(place_land.newest, place, today, [key for key in land_maps.PLACE_KEYS if key in shown])
+            seen, unread = await asyncio.to_thread(place_land.newest, place, today, [key for key in land_maps.PLACE_KEYS if key in shown])
             land = land_maps.of_place(seen, today)
             for map_id, project_id, owner, kinds in maps:
                 layers = await land_maps.put([land_maps.BY_KIND[kind].key for kind in kinds], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None,
                                              photo_url=None, user_uuid=owner, map_id=map_id, project_id=project_id, only_there=True)
                 drawn += sum(1 for layer in layers if not layer.reused)
+            if unread:  # the others are drawn; this one stays on its old day, and the night says so
+                raise satellite_view.NoPicture(f"{' and '.join(unread)} could not be read")
         except Exception:  # noqa: BLE001 - one place must not end the night for the others
             logger.exception("satellite views ahead: the place %s could not be drawn again", code)
             failed.append(code)

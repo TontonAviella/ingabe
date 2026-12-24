@@ -1503,7 +1503,7 @@ def test_how_wet_the_soil_or_the_leaves_of_one_place_are_needs_no_model_either(a
     "NDVI of Kivumu cell in October 2024", "NDVI of Kivumu cell last season", "Kivumu cell", "Is Kivumu cell wet?", "What is NDVI?",
     "estimate NDVI under the clouds for Musanze using SAR",
     # a change with no time to compare with, one crop's ground, and what grows there
-    "How has the NDVI of Karongi changed?", "What is the change in NDVI in Karongi?", "NDVI of the crops in Kivumu cell last month",
+    "How has the NDVI of Karongi changed?", "Did the soil dry in Rongi sector?", "Did the soil of Rongi sector get wet?", "What is the change in NDVI in Karongi?", "NDVI of the crops in Kivumu cell last month",
     "What vegetation is in Kivumu cell?"])
 def test_a_question_that_asks_more_than_how_green_one_place_is_goes_to_the_model(asked):
     fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 24))

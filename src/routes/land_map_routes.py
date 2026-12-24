@@ -95,7 +95,7 @@ async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: User
     the reason. Asking starts what is missing; ask again while one is making. Of a place of the country, asked for by one of its own
     layers, the three it has."""
     if (here := await _place(layer)) is not None:
-        return {"maps": await asyncio.to_thread(_listed_of_place, here)}
+        return {"maps": await _listed_of_place(here)}
     bounds = await _farm_photo(layer)
     photo_key = (layer.metadata_dict or {})["cog_key"]
     listed = land_maps.listed(await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key))
@@ -112,9 +112,9 @@ async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: User
     return {"maps": listed}
 
 
-def _listed_of_place(here: land_maps.Land) -> list[dict[str, Any]]:
+async def _listed_of_place(here: land_maps.Land) -> list[dict[str, Any]]:
     assert here.place is not None
-    listed = land_maps.listed(here)
+    listed = await asyncio.to_thread(land_maps.listed, here)
     going = all(row["ready"] for row in listed) or place_land.start_reading_more(here.place, here.today)
     return [row if row["ready"] else {**row, "making": True} if going else {**row, "cannot": land_maps.BY_KEY[row["key"]].missing} for row in listed]
 

@@ -60,6 +60,7 @@ def start(key: str, work: Callable[[Progress], Awaitable[None]]) -> Job:
     current = _jobs.get(key)
     if current is not None and current.state == "running":
         return current
+    loop = asyncio.get_running_loop()  # before anything is written down: off the loop nothing would run, and the job would "run" for ever
     started = time.time()
     _jobs[key] = Job(state="running", parts_done=0, parts=1, started=started)
 
@@ -76,7 +77,7 @@ def start(key: str, work: Callable[[Progress], Awaitable[None]]) -> Job:
             _jobs[key] = Job(state="failed", parts_done=last.parts_done if last else 0,
                              parts=last.parts if last else 1, started=started, error=str(exc)[:200])
 
-    asyncio.get_running_loop().create_task(run())
+    loop.create_task(run())
     return _jobs[key]
 
 

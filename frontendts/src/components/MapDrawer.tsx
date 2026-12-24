@@ -141,18 +141,19 @@ export const keyOnMap = (on: boolean) => {
   keyed = on;
 };
 const KEY_BESIDE_PX = 306; // a wide screen's key, with its edges
+const KEY_ASIDE_PX = 280; // the key on the left of a phone held sideways, with its edges
 /** A phone too short to hold the farm under the whole key: the key is one line there, with the other maps of the land under it. */
 export const shortPhone = () => window.innerWidth < WIDE_PX && window.innerHeight < 700;
 /** Where a phone's key ends under the map's name: whole, or one line once a sheet is open. */
 const underKey = (oneLine: boolean) => (oneLine ? 148 : shortPhone() ? 226 : 374);
 
 /** Phones: the open sheet, or the card of a thing on the map, covers the lower half; otherwise the question box is there. */
-const roomOnPhone = (covered: boolean) => ({
-  top: keyed ? underKey(covered) : 70,
-  bottom: covered ? Math.round(window.innerHeight * 0.5) + 90 : 130,
-  left: 20,
-  right: 20,
-});
+const roomOnPhone = (covered: boolean) => {
+  const bottom = covered ? Math.round(window.innerHeight * 0.5) + 90 : 130;
+  // held sideways there is no height to give away, but room beside the key and before the zoom buttons
+  if (keyed && window.innerWidth > window.innerHeight) return { top: 20, bottom, left: KEY_ASIDE_PX, right: 70 };
+  return { top: keyed ? underKey(covered) : 70, bottom, left: 20, right: 20 };
+};
 
 const DOT_PX = 12; // a dot, whole, with its edge
 

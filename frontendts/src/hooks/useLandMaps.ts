@@ -59,7 +59,10 @@ export function useLandMaps({ map, land, onAdded }: Lands, photo: string, layerI
     onSuccess: async ({ kind }) => {
       land.show(photo, kind); // it shows once the map has it: until then the one before stays
       onAdded();
-      await client.invalidateQueries({ queryKey: ['mapStyle', map.map_id] }); // its drawing, which the map asks for apart
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['mapStyle', map.map_id] }), // its drawing, which the map asks for apart
+        client.invalidateQueries({ queryKey: [LANDS, photo] }), // read anew while it was put on, its figure can have changed
+      ]);
     },
   });
   const onMap = map.layers.flatMap((layer) => {

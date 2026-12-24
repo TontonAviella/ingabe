@@ -227,6 +227,7 @@ def cell(world, monkeypatch):
     monkeypatch.setattr(pl, "open_water", lambda outline, grid: np.zeros(grid.shape, dtype=bool))
     monkeypatch.setattr(pl, "ready", ready)
     monkeypatch.setattr(pl, "picture", picture)
+    world["start_reading_more"] = pl.start_reading_more
     monkeypatch.setattr(pl, "start_reading_more", lambda seen, today: world.setdefault("rest", []).append(seen.place.name) or world.get("making", True))
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
     return world
@@ -268,6 +269,23 @@ async def test_a_places_other_maps_are_listed_by_its_own_layer_and_read_behind_t
     cell["making"] = False  # the reading failed a moment ago and is not begun again yet
     rows = (await routes.land_maps_of_photo(_map_of_a_cell(), SESSION))["maps"]
     assert [bool(row.get("cannot")) for row in rows] == [False, True, True]
+
+
+@pytest.mark.anyio
+async def test_the_list_of_a_place_really_begins_the_reading(cell, monkeypatch):
+    """With the reading replaced by a stand-in nobody saw that the list asked for it from a thread, where nothing can begin (2026-12-24)."""
+    from src.services import place_land as pl
+
+    begun = []
+    monkeypatch.setattr(pl, "start_reading_more", cell["start_reading_more"])
+    monkeypatch.setattr(pl, "_read_more", lambda seen, today: begun.append(seen.place.name))
+    rows = (await routes.land_maps_of_photo(_map_of_a_cell(), SESSION))["maps"]
+    assert [row.get("making") for row in rows] == [None, True, True]
+    for _ in range(100):
+        if begun and not [name for name in background_jobs._jobs if name.startswith("place-land:")]:
+            break
+        await asyncio.sleep(0.01)
+    assert begun == ["Kivumu cell"]
 
 
 @pytest.mark.anyio

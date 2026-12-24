@@ -98,6 +98,15 @@ describe('the satellite’s maps of the land', () => {
     expect(hidden).toEqual(['L-satellite_plants']);
   });
 
+  it('asks for the list again once a map was put on: read anew, its figure can have changed', async () => {
+    await mount(<Screen start={[photo, land('satellite_plants')]} />);
+    await findButton(/^Growth/);
+    const lists = () => fetchMock.mock.calls.filter(([url, init]) => /land-maps$/.test(String(url)) && init?.method !== 'POST').length;
+    const before = lists();
+    await click(await findButton(/^Growth/));
+    await findBy(() => (lists() > before ? true : null), 'the list asked for again');
+  });
+
   it('shows one that is on the map with no request, and puts it away at a second tap', async () => {
     mount(<Screen start={[photo, land('satellite_plants'), land('satellite_growth')]} />);
     click(await findButton(/^Growth/));

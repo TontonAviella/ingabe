@@ -290,6 +290,11 @@ describe('the map on a phone', () => {
     ]);
     screenOf(1280, 800);
     expect(room()[0]).toEqual([60, 306]);
+    screenOf(844, 390); // held sideways 4 px of height were left for the farm, and none with a sheet open
+    for (const open of [false, true]) {
+      const { top = 0, bottom = 0, left = 0, right = 0 } = drawerPadding(open) ?? {};
+      expect([390 - top - bottom >= 80, 844 - left - right >= 400, left]).toEqual([true, true, 280]);
+    }
     keyOnMap(false);
     screenOf(375, 812);
     expect(room()).toEqual(without);

@@ -465,12 +465,16 @@ def _picture(place: Place, days: Days, when: date, measure: str,
              read_it: Optional[Callable[..., tuple[tuple[date, ...], np.ndarray]]], drawn: Sequence[date] = ()) -> Optional[Picture]:
     """`read_it` reads what is not kept; without it that is None."""
     used = list(drawn) or (_looks(days.shares(int(place.land.sum())), when) if place.by_month else [when])
-    name = f"{place.key}:{'' if measure == PLANTS else measure + ':'}{','.join(day.isoformat() for day in used)}"
-    kept = kept_files.read(PICTURE_KIND, name)
-    # a day's second scene can reach the archive after the picture was made: the same days then show more
-    saw = hashlib.sha256(b"".join(sorted(f"{scene.day}{scene.tile}".encode() + days.seen[i].tobytes()
-                                         for i, scene in enumerate(days.scenes) if scene.day in used))).hexdigest()
-    if kept is not None and read_it is not None and kept[0]["saw"] != saw:
+
+    def name_of(those: Sequence[date]) -> str:
+        return f"{place.key}:{'' if measure == PLANTS else measure + ':'}{','.join(day.isoformat() for day in those)}"
+
+    def saw(those: Sequence[date]) -> str:  # a day's second scene can reach the archive after the picture was made: the same days then show more
+        return hashlib.sha256(b"".join(sorted(f"{scene.day}{scene.tile}".encode() + days.seen[i].tobytes()
+                                              for i, scene in enumerate(days.scenes) if scene.day in those))).hexdigest()
+
+    kept = kept_files.read(PICTURE_KIND, name_of(used))
+    if kept is not None and read_it is not None and kept[0]["saw"] != saw(used):
         kept = None
     if kept is None and read_it is None:
         return None
@@ -482,9 +486,9 @@ def _picture(place: Place, days: Days, when: date, measure: str,
         assert read_it is not None
         read, on_land = read_it(place, days, used, measure)
         on_land = (np.round(on_land * satellite_season.STEPS) / satellite_season.STEPS).astype(np.float32)  # as it is kept: one figure, always
-        if len(read) == len(used):  # one that lacks a day is read again the next time
-            kept_files.keep(PICTURE_KIND, name, {"days": [day.isoformat() for day in read], "saw": saw}, KEEP_DAYS, ndvi=np.where(
-                np.isfinite(on_land), np.round(on_land * satellite_season.STEPS), np.iinfo(np.int16).min).astype(np.int16))
+        # by the days that are in it: one that lacks a day is read again the next time, and the layer drawn from it finds it here
+        kept_files.keep(PICTURE_KIND, name_of(read), {"days": [day.isoformat() for day in read], "saw": saw(read)}, KEEP_DAYS, ndvi=np.where(
+            np.isfinite(on_land), np.round(on_land * satellite_season.STEPS), np.iinfo(np.int16).min).astype(np.int16))
     return _on_grid(place, read, place.by_month, on_land)
 
 
@@ -596,6 +600,7 @@ class Seen:
     offered: tuple[date, ...]  # the pictures of its plants and their leaves' water, newest first
     pictures: Mapping[str, Picture]  # by the measure
     whole: bool  # every day of the last months was looked at, not only those a question was about
+    layer: Optional[tuple[str, tuple[date, ...]]] = None  # the layer of a map it is shown by (ready): its measure and the days in it
 
     def showing(self, measure: str, picture: Picture) -> "Seen":
         return replace(self, pictures=MappingProxyType({**self.pictures, measure: picture}))
@@ -658,6 +663,7 @@ def ready(place: Place, today: date, measure: str, drawn: Sequence[date]) -> See
     """The place as one layer of a map shows it, a layer of this measure, from what is kept: its newest picture is the one that is `drawn`
     (the days in it), for the satellites may have passed since, and somebody else may have asked. Of the other measures what there
     is for the same time. No satellite is read."""
+    layer = (measure, tuple(drawn))
     days, soil_of = kept_days(place) or NO_DAYS, _newest_kept(place)[0]
     if measure == SOIL:
         there, soil_of, drawn = offered(place, days), wapor_service.dekad_of(max(drawn)), ()
@@ -666,7 +672,7 @@ def ready(place: Place, today: date, measure: str, drawn: Sequence[date]) -> See
         there = [last, *(when for when in offered(place, days) if when < last)]
     pictures = {one: _picture(place, days, there[0], one, None, drawn) for one in _BANDS} if there else {}
     kept_soil = _kept_soil(place, soil_of) if soil_of else None
-    return _seen(place, days, there, today, {**pictures, SOIL: kept_soil[0] if kept_soil else None})
+    return replace(_seen(place, days, there, today, {**pictures, SOIL: kept_soil[0] if kept_soil else None}), layer=layer)
 
 
 def _seen(place: Place, days: Days, there: Optional[Sequence[date]], today: date, pictures: Mapping[str, Optional[Picture]]) -> Seen:
@@ -697,20 +703,22 @@ _WORKERS_BEHIND = max(1, raster_process.WORKERS - 1)  # one is left for whoever 
 _RETRY_S = 15 * 60  # a reading that failed is not started again sooner
 
 
-def newest(place: Place, today: date, measures: Sequence[str]) -> Seen:
-    """The place with the newest picture of each of these measures. One that cannot be read just now is left out, unless none can.
-    Raises satellite_view.NoPicture."""
+def newest(place: Place, today: date, measures: Sequence[str]) -> tuple[Seen, list[str]]:
+    """(the place with the newest picture of each of these measures, those that could not be read just now). Raises
+    satellite_view.NoPicture when none could."""
     seen: Optional[Seen] = None
     last: Optional[sv.NoPicture] = None
+    unread: list[str] = []
     for measure in measures:
         try:
             seen = for_question(place, today, (), measure) if seen is None else with_measure(seen, measure, today)
         except sv.NoPicture as why:
             logger.warning("place land: %s of a place could not be read: %s", measure, why)
             last = why
+            unread.append(measure)
     if seen is None:
         raise last or sv.NoPicture("Nothing of this place was asked for.")
-    return seen
+    return seen, unread
 
 
 def start_reading_more(seen: Seen, today: date) -> bool:
@@ -727,16 +735,36 @@ def start_reading_more(seen: Seen, today: date) -> bool:
     return True
 
 
+def _of_the_layer(seen: Seen, today: date) -> Seen:
+    """With the picture its own layer was drawn from, read again: what is kept goes after KEEP_DAYS, and the layer stays on its map."""
+    assert seen.layer is not None
+    measure, drawn = seen.layer
+    if measure in seen.pictures:
+        return seen
+    if measure == SOIL:
+        return seen.showing(SOIL, soil(seen.place, today, max(drawn)))
+    days = days_of(seen.place, [(min(drawn), max(drawn))], today)
+    when = max(drawn).replace(day=1) if seen.place.by_month else max(drawn)
+    return replace(seen, days=days).showing(measure, picture(seen.place, days, when, measure, drawn))
+
+
 def _read_more(seen: Seen, today: date) -> None:
-    """Each part by itself: one that cannot be read keeps none of the others waiting. Raises the first reason once all were tried."""
+    """Each part by itself: one that cannot be read keeps none of the others waiting. Raises the first reason once all were tried, and
+    also when all was read and a map is still not there (no clear day in all these months): else the open list, which asks every few
+    seconds, would have it read again each time."""
     failed: list[Exception] = []
-    for measure in (PLANTS, LEAF_WATER, SOIL):
+    layer = seen.layer
+    first = layer[0] if layer else None
+    for measure in sorted((PLANTS, LEAF_WATER, SOIL), key=lambda one: one != first):  # what the layer itself shows, then the others beside it
         try:
-            with_measure(seen, measure, today)
+            seen = _of_the_layer(seen, today) if measure == first else with_measure(seen, measure, today)
         except sv.NoPicture as why:
             logger.warning("place land: %s of a place could not be read ahead: %s", measure, why)
             failed.append(why)
     read_rest(seen.place, today)
+    there = ready(seen.place, today, *layer) if layer else seen  # as the list will find it
+    if not failed and (still := [measure for measure in (PLANTS, LEAF_WATER, SOIL) if measure not in there.pictures]):
+        failed.append(sv.NoPicture(f"All was read, and there is no picture of its {' and '.join(still)}."))
     if failed:
         raise failed[0]
 

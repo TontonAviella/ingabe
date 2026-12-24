@@ -1587,12 +1587,13 @@ _PLACE_NAMED = re.compile(r"\b(?P<name>[a-z][a-z'-]*)\s+(?P<level>village|cell|s
 _HOW_GREEN = re.compile(rf"\b({_GREEN_WORDS}|green)\b", re.IGNORECASE)
 _LEAF_WATER = re.compile(r"\b(ndmi|leaf\s+water|water\s+(?:is\s+)?in\s+(?:the\s+|their\s+)?leaves|water\s+content\s+of\s+(?:the\s+)?leaves)\b", re.IGNORECASE)
 _HOW_WET = re.compile(r"\b(soil\s+(?:moisture|water|wetness)|moisture\s+(?:of|in)\s+(?:the\s+)?soil|(?:how\s+)?(?:wet|dry|moist)|soils?)\b", re.IGNORECASE)
+_DRYING = re.compile(r"\bdid\b.*\b(?:dry|wet)\b", re.IGNORECASE)  # "did the soil dry": a change, and no time to compare with
 _SOIL_WORD, _WETNESS = re.compile(r"\bsoils?\b", re.IGNORECASE), re.compile(r"\b(moisture|water|wetness|wet|dry|moist)\b", re.IGNORECASE)
 
 
 def _measure_asked(text: str) -> tuple[str, str] | None:
     """(which map of a place a question asks for, the question without the words that say so); None when it names none of them, or two."""
-    asked = [(show, words) for show, words, there in (("leaf_water", _LEAF_WATER, True), ("soil_moisture", _HOW_WET, bool(_SOIL_WORD.search(text) and _WETNESS.search(text))),
+    asked = [(show, words) for show, words, there in (("leaf_water", _LEAF_WATER, True), ("soil_moisture", _HOW_WET, bool(_SOIL_WORD.search(text) and _WETNESS.search(text) and not _DRYING.search(text))),
                                                       ("plants", _HOW_GREEN, True)) if there and words.search(text)]
     return (asked[0][0], asked[0][1].sub(" ", text)) if len(asked) == 1 else None
 # All a question may hold beside the place, the time and the greenness. One more word can change what is asked ("the maize of",

@@ -586,11 +586,60 @@ def test_one_measure_that_cannot_be_read_ahead_keeps_no_other_waiting(archive, f
     assert pl.ready(place, TODAY, "soil_moisture", [date(2026, 12, 11)]).pictures["soil_moisture"].when == date(2026, 12, 11)
 
 
+def test_a_reading_that_finds_nothing_to_show_is_a_failed_one_and_not_begun_again_at_once(archive, fao):
+    """The open list asks every few seconds: with no clear day in thirteen months each time began the whole search again (2026-12-24)."""
+    place = _small()
+    seen = pl.for_question(place, TODAY, (), "soil_moisture")  # the soil's layer, and not one picture of its plants
+    of_the_soil = pl.ready(place, TODAY, "soil_moisture", list(seen.pictures["soil_moisture"].days))
+    with pytest.raises(sv.NoPicture, match="no picture of its plants and leaf_water"):
+        pl._read_more(of_the_soil, TODAY)
+    archive("2026-12-24", 0.6, water=0.28)
+    pl._read_more(of_the_soil, date(2026, 12, 25))  # the next day there is one, and then it is no failure
+
+
+def test_a_month_that_lacks_a_day_is_found_by_the_layer_drawn_from_it(archive, tmp_path):
+    """It was kept nowhere, so its own layer never found it: the list of a district said "making" for ever (2026-12-24)."""
+    for day, ndvi in (("2026-12-02", 0.4), ("2026-12-12", 0.5), ("2026-12-22", 0.6)):
+        archive(day, ndvi)
+    place = _district()
+    days = pl.days_of(place, [(date(2026, 12, 1), TODAY)], TODAY)
+    for name in ("B04", "B08"):
+        (tmp_path / "35MQT-2026-12-12" / f"{name}.tif").write_bytes(b"")
+    drawn = pl.picture(place, days, date(2026, 12, 1))
+    assert drawn.days == (date(2026, 12, 2), date(2026, 12, 22))
+    again = pl._picture(place, days, date(2026, 12, 1), "plants", None, drawn.days)
+    assert again is not None and again.middle == drawn.middle
+    assert pl._picture(place, days, date(2026, 12, 1), "plants", None) is None  # the whole month is still read again when somebody asks
+
+
+def test_a_layer_whose_kept_reading_is_gone_has_it_read_again(archive, fao, monkeypatch):
+    archive("2026-11-29", 0.5, water=0.2)
+    archive("2026-12-22", 0.6, water=0.3)
+    place = _small()
+    layer = pl.ready(place, TODAY, "plants", [date(2026, 11, 29)])  # nothing is kept of it, and the satellites have passed since
+    assert not layer.pictures
+    pl._read_more(layer, TODAY)
+    again = pl.ready(place, TODAY, "plants", [date(2026, 11, 29)])
+    assert set(again.pictures) == {"plants", "leaf_water", "soil_moisture"}
+    assert (again.pictures["plants"].when, again.pictures["leaf_water"].when) == (date(2026, 11, 29),) * 2  # of the layer's own day
+
+
+def test_what_could_not_be_read_is_named_beside_what_could(archive, fao):
+    """A night in which the archive was away moved the soil on and said nothing of the plants (2026-12-24)."""
+    seen, unread = pl.newest(_small(), TODAY, ["soil_moisture"])
+    assert (set(seen.pictures), unread) == ({"soil_moisture"}, [])
+    archive("2026-12-22", 0.6)  # without the two bands of leaf water
+    seen, unread = pl.newest(_small(), TODAY, ["plants", "leaf_water", "soil_moisture"])
+    assert (set(seen.pictures), unread) == ({"plants", "soil_moisture"}, ["leaf_water"])
+    with pytest.raises(sv.NoPicture):
+        pl.newest(_small(), TODAY, ["leaf_water"])
+
+
 @pytest.mark.parametrize("key, figure, level, when", [("plants", "0.60", "Thick plants", "22 Dec"), ("leaf_water", "0.28", "Some water", "22 Dec"),
                                                       ("soil_moisture", "60%", "Moist soil", "11-20 Dec")])
 def test_each_of_a_places_maps_leads_with_the_place_and_its_level(archive, fao, key, figure, level, when):
     archive("2026-12-22", 0.6, water=0.28)
-    seen = pl.newest(_small(), TODAY, land_maps.PLACE_KEYS)
+    seen, _ = pl.newest(_small(), TODAY, land_maps.PLACE_KEYS)
     land = land_maps.of_place(seen, TODAY)
     plan = land_maps.BY_KEY[key].plan(land, "Nursery")
     drawn = plan.draw()
