@@ -8,9 +8,13 @@ Three tiers:
 
 import io
 import json
-import pytest
-import numpy as np
+from datetime import date
 
+import httpx
+import numpy as np
+import pytest
+
+from src import worldcover
 from src.worldcover import (
     WORLDCOVER_CLASSES,
     LUT_ALL,
@@ -33,30 +37,160 @@ KIGALI_Z, KIGALI_X, KIGALI_Y = 10, 596, 517
 
 class TestGetTileUrls:
     def test_rwanda_zones(self):
-        urls = get_tile_urls(["35M", "36M"])
+        urls = get_tile_urls(["35M", "36M"], 2024)
         assert len(urls) == 2
         assert any("35M" in u for u in urls)
         assert any("36M" in u for u in urls)
 
     def test_single_zone(self):
-        urls = get_tile_urls(["35M"])
+        urls = get_tile_urls(["35M"], 2024)
         assert len(urls) == 1
         assert "35M" in urls[0]
 
     def test_url_format(self):
-        urls = get_tile_urls(["35M", "36M"])
+        urls = get_tile_urls(["35M", "36M"], 2024)
         for url in urls:
             assert url.startswith("https://io-10m-annual-lulc.s3.us-west-2.amazonaws.com/")
             assert url.endswith(".tif")
 
     def test_rwanda_convenience(self):
-        urls = get_rwanda_tile_urls()
+        urls = get_rwanda_tile_urls(2024)
         assert len(urls) == 2
-        assert urls == get_tile_urls(["35M", "36M"])
+        assert urls == get_tile_urls(["35M", "36M"], 2024)
 
     def test_custom_year(self):
         urls = get_tile_urls(["35M"], year=2023)
         assert "2023" in urls[0]
+
+
+# ===========================================================================
+# Which year's map is used
+# ===========================================================================
+
+@pytest.fixture
+def bucket(monkeypatch):
+    """The publisher's files: name -> the day it was last changed; None: the server fails."""
+    files, asked = {}, []
+
+    def head(url, timeout):
+        asked.append(name := url.rsplit("/", 1)[1])
+        if files.get("down"):
+            raise httpx.ConnectTimeout("no answer")
+        changed = files.get(name)
+        headers = {"last-modified": changed} if changed else {}
+        return httpx.Response(200 if changed else 403, headers=headers, request=httpx.Request("HEAD", url))
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return files.get("today", date(2027, 2, 1))
+
+    monkeypatch.setattr(worldcover, "_found", None)
+    monkeypatch.setattr(worldcover, "date", Today)
+    monkeypatch.setattr(worldcover.httpx, "head", head)
+    return files, asked
+
+
+DECEMBER = "Thu, 17 Dec 2026 01:49:31 GMT"
+
+
+def test_the_newest_year_is_taken_without_anybody_changing_the_code(bucket):
+    files, asked = bucket
+    files.update({"35M_2025.tif": DECEMBER, "36M_2025.tif": DECEMBER})
+    assert worldcover.newest_year() == 2025
+    first = len(asked)
+    assert worldcover.newest_year() == 2025 and len(asked) == first  # looked up once a day
+
+
+def test_a_year_with_one_zone_missing_is_not_taken(bucket):
+    """Half of Rwanda would be of one year and half of another, or empty."""
+    bucket[0]["35M_2025.tif"] = DECEMBER
+    assert worldcover.newest_year() == worldcover.KNOWN_YEAR
+
+
+@pytest.mark.parametrize("today, year", [(date(2026, 12, 24), 2024), (date(2027, 1, 15), 2024), (date(2027, 1, 16), 2025)])
+def test_files_that_have_just_come_are_left_to_settle(bucket, today, year):
+    """On 24 December 2026 the files of 2025 were a week old, and the publisher's page still ended at 2024."""
+    bucket[0].update({"35M_2025.tif": DECEMBER, "36M_2025.tif": DECEMBER, "today": today})
+    assert worldcover.newest_year() == year
+
+
+def test_a_look_up_that_fails_keeps_the_year_before_it_and_is_tried_again_soon(bucket, monkeypatch):
+    files, _ = bucket
+    files["down"] = True
+    clock = [1000.0]
+    monkeypatch.setattr(worldcover.time, "monotonic", lambda: clock[0])
+    assert worldcover.newest_year() == worldcover.KNOWN_YEAR
+    files.update({"down": False, "35M_2025.tif": DECEMBER, "36M_2025.tif": DECEMBER})
+    clock[0] += worldcover._RETRY_S + 1
+    assert worldcover.newest_year() == 2025
+    files["down"] = True
+    clock[0] += worldcover._CHECK_S + 1
+    assert worldcover.newest_year() == 2025
+
+
+def test_a_layers_tiles_are_of_the_year_it_was_made_with():
+    """A layer named 2024 must not turn into the map of 2025 under its reader's eyes."""
+    made = {"worldcover": True, "worldcover_mode": "cropland", "worldcover_year": 2025, "clip_district": "Huye", "clip_sector": "Tumba"}
+    assert worldcover.tile_url(made) == "/api/worldcover/{z}/{x}/{y}.png?mode=cropland&year=2025&district=Huye&sector=Tumba"
+    assert worldcover.tile_url({"worldcover": True, "clip_bbox": [29.1, -2.2, 29.3, -2.0]}) == (
+        "/api/worldcover/{z}/{x}/{y}.png?mode=all&bbox=29.1,-2.2,29.3,-2.0")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("asked, name", [({"bbox": [29.1, -2.2, 29.3, -2.0]}, "ESRI Land Cover 2025 (Clipped)"),
+                                         ({"mode": "cropland"}, "ESRI Land Cover 2025 — Cropland")])
+async def test_a_new_layer_is_of_the_newest_year_and_says_so(monkeypatch, asked, name):
+    from contextlib import asynccontextmanager
+
+    from src.routes import websocket
+    from src.services.legacy_tool_shim import LEGACY_HANDLERS, LegacyToolContext
+
+    written = []
+
+    class Conn:
+        async def execute(self, sql, *values):
+            written.append((" ".join(sql.split()), values))
+
+    @asynccontextmanager
+    async def action(*args, **kwargs):
+        yield None
+
+    monkeypatch.setattr(websocket, "kue_ephemeral_action", action)
+    monkeypatch.setattr(worldcover, "newest_year", lambda: 2025)
+    result = await LEGACY_HANDLERS["add_land_cover_layer"](LegacyToolContext(
+        user_id="u", partner_id="p", conversation_id=1, map_id="M", project_id="P", conn=Conn(), arguments=asked))
+    assert result["status"] == "success" and result["layer_name"] == name
+    assert result["source"] == "ESRI 10 m annual land use/land cover 2025" and result["care"] == worldcover.CARE
+    layer = next(values for sql, values in written if sql.startswith("INSERT INTO map_layers"))
+    assert layer[2] == name and json.loads(layer[3])["worldcover_year"] == 2025
+
+
+@pytest.mark.anyio
+async def test_the_tile_route_draws_and_keeps_each_year_apart(monkeypatch):
+    from fastapi import HTTPException
+
+    from src.routes import worldcover_router as route
+
+    kept, drawn = {}, []
+
+    class Cache:
+        async def get(self, key, *where, version):
+            return kept.get((key, where))
+
+        async def put(self, key, z, x, y, data, version):
+            kept[(key, (z, x, y))] = data
+
+    monkeypatch.setattr(route, "tile_cache", Cache())
+    monkeypatch.setattr(route, "render_tile", lambda *where, year, **_: drawn.append(year) or f"map of {year}".encode())
+    nothing = {"mode": "all", "district": None, "sector": None, "cell": None, "village": None, "bbox": None}
+    for year in (2024, 2025, 2024):
+        answer = await route.get_worldcover_tile(10, 596, 517, **nothing, year=year)
+        assert answer.body == f"map of {year}".encode()
+    assert drawn == [2024, 2025]
+    with pytest.raises(HTTPException) as no:
+        await route.get_worldcover_tile(10, 596, 517, **nothing, year=date.today().year)
+    assert no.value.status_code == 400
 
 
 # ===========================================================================
@@ -142,7 +276,7 @@ class TestRenderTileRealData:
 
     def test_render_tile_kigali_all_mode(self):
         """render_tile with Kigali coords returns a real PNG with visible pixels."""
-        png_bytes = render_tile(KIGALI_X, KIGALI_Y, KIGALI_Z, mode="all")
+        png_bytes = render_tile(KIGALI_X, KIGALI_Y, KIGALI_Z, mode="all", year=2024)
 
         assert png_bytes is not None, "render_tile returned None — tile wrongly classified as outside extent"
         assert len(png_bytes) > 1000, (
@@ -173,7 +307,7 @@ class TestRenderTileRealData:
 
     def test_render_tile_kigali_cropland_mode(self):
         """Cropland mode returns PNG with green highlights and muted background."""
-        png_bytes = render_tile(KIGALI_X, KIGALI_Y, KIGALI_Z, mode="cropland")
+        png_bytes = render_tile(KIGALI_X, KIGALI_Y, KIGALI_Z, mode="cropland", year=2024)
 
         assert png_bytes is not None
         assert len(png_bytes) > 500
@@ -201,7 +335,7 @@ class TestRenderTileRealData:
     def test_render_tile_outside_rwanda_returns_none(self):
         """Tile far from Rwanda should return None (TileOutsideBounds)."""
         # North pole area at z=10
-        result = render_tile(512, 100, 10, mode="all")
+        result = render_tile(512, 100, 10, mode="all", year=2024)
         assert result is None, "Expected None for tile outside Rwanda/WorldCover extent"
 
 

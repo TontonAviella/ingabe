@@ -25,6 +25,7 @@ from PIL import Image
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
+from src import worldcover
 from src.services.h3_risk_classes import legend, maplibre_color_expression
 from src.structures import get_async_db_connection, async_conn
 from src.utils import (
@@ -591,22 +592,10 @@ async def get_map_style_internal(
 
             # WorldCover layers use the dedicated tile endpoint
             if metadata.get("worldcover"):
-                wc_mode = metadata.get("worldcover_mode", "all")
                 source_id = f"worldcover-source-{layer_id}"
-                tile_url = f"/api/worldcover/{{z}}/{{x}}/{{y}}.png?mode={wc_mode}"
-                # Append admin clip params if present (district/sector/cell)
-                if metadata.get("clip_district"):
-                    tile_url += f"&district={metadata['clip_district']}"
-                if metadata.get("clip_sector"):
-                    tile_url += f"&sector={metadata['clip_sector']}"
-                if metadata.get("clip_cell"):
-                    tile_url += f"&cell={metadata['clip_cell']}"
-                if metadata.get("clip_bbox"):
-                    _cb = metadata["clip_bbox"]
-                    tile_url += f"&bbox={_cb[0]},{_cb[1]},{_cb[2]},{_cb[3]}"
                 style_json["sources"][source_id] = {
                     "type": "raster",
-                    "tiles": [tile_url],
+                    "tiles": [worldcover.tile_url(metadata)],
                     "tileSize": 256,
                     "minzoom": 0,
                     "maxzoom": 14,  # Cap at z14 - WorldCover is 10m resolution, z16+ causes timeouts
@@ -669,22 +658,10 @@ async def get_map_style_internal(
 
             # WorldCover layers use the dedicated tile endpoint
             if metadata.get("worldcover"):
-                wc_mode = metadata.get("worldcover_mode", "all")
                 source_id = f"worldcover-source-{layer_id}"
-                tile_url = f"/api/worldcover/{{z}}/{{x}}/{{y}}.png?mode={wc_mode}"
-                # Append admin clip params if present (district/sector/cell)
-                if metadata.get("clip_district"):
-                    tile_url += f"&district={metadata['clip_district']}"
-                if metadata.get("clip_sector"):
-                    tile_url += f"&sector={metadata['clip_sector']}"
-                if metadata.get("clip_cell"):
-                    tile_url += f"&cell={metadata['clip_cell']}"
-                if metadata.get("clip_bbox"):
-                    _cb = metadata["clip_bbox"]
-                    tile_url += f"&bbox={_cb[0]},{_cb[1]},{_cb[2]},{_cb[3]}"
                 style_json["sources"][source_id] = {
                     "type": "raster",
-                    "tiles": [tile_url],
+                    "tiles": [worldcover.tile_url(metadata)],
                     "tileSize": 256,
                     "minzoom": 0,
                     "maxzoom": 14,  # Cap at z14 - WorldCover is 10m resolution, z16+ causes timeouts

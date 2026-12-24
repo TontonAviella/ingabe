@@ -1,5 +1,6 @@
 import io
 import logging
+from datetime import date
 from functools import lru_cache
 from typing import Optional
 
@@ -8,7 +9,7 @@ from fastapi.responses import Response
 
 from src.services.admin_boundaries import lookup_admin_geometry
 from src.tile_cache import NO_VERSION, tile_cache
-from src.worldcover import render_tile
+from src.worldcover import YEAR_OF_OLD_LAYERS, render_tile
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,8 @@ _TILE_HEADERS = {
 @worldcover_router.get(
     "/worldcover/{z}/{x}/{y}.png",
     operation_id="get_worldcover_tile",
-    summary="ESRI 10m Annual Land Cover 2024 tile",
-    description="Serves XYZ raster tiles from ESRI / Impact Observatory 10m Annual LULC 2024. "
+    summary="ESRI 10m Annual Land Cover tile",
+    description="Serves XYZ raster tiles from ESRI / Impact Observatory 10m Annual LULC, of the year asked for. "
     "mode=all shows all 9 land cover classes. mode=cropland highlights cropland only. "
     "Pass district/sector/cell/village to clip the tile to an admin boundary.",
 )
@@ -49,9 +50,12 @@ async def get_worldcover_tile(
     cell: Optional[str] = Query(None, description="Clip to Rwanda cell boundary"),
     village: Optional[str] = Query(None, description="Clip to Rwanda village boundary"),
     bbox: Optional[str] = Query(None, description="Clip to bounding box: west,south,east,north in EPSG:4326"),
+    year: int = Query(YEAR_OF_OLD_LAYERS, ge=2017, description="The year of the map; a layer without one is of 2024"),
 ):
     if z < 0 or z > 16 or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
         raise HTTPException(status_code=400, detail="Invalid tile coordinates")
+    if year >= date.today().year:
+        raise HTTPException(status_code=400, detail="There is no land cover map of that year yet")
 
     # Build cache key including admin filter or bbox
     admin_suffix = ""
@@ -66,7 +70,7 @@ async def get_worldcover_tile(
     elif bbox:
         admin_suffix = f"-bbox:{bbox}"
 
-    cache_key = f"wc-{mode}{admin_suffix}"
+    cache_key = f"wc-{year}-{mode}{admin_suffix}"
 
     # Check Redis cache
     cached = await tile_cache.get(cache_key, z, x, y, version=NO_VERSION)
@@ -105,7 +109,7 @@ async def get_worldcover_tile(
     # Render from remote COG (blocking I/O — run off event loop)
     try:
         import asyncio
-        png_bytes = await asyncio.to_thread(render_tile, x, y, z, mode=mode, clip_geometry=clip_geometry)
+        png_bytes = await asyncio.to_thread(render_tile, x, y, z, mode=mode, clip_geometry=clip_geometry, year=year)
     except Exception:
         logger.exception("WorldCover tile render failed z=%d x=%d y=%d", z, x, y)
         return Response(content=_transparent_tile(), media_type="image/png", headers=_TILE_HEADERS)

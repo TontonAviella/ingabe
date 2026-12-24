@@ -1656,14 +1656,15 @@ def worldcover_zonal_stats(
     from rasterio.features import geometry_mask
     from rasterio.merge import merge
 
-    from src.worldcover import LULC_YEAR, WORLDCOVER_CLASSES, open_rwanda_datasets_warped
+    from src.worldcover import WORLDCOVER_CLASSES, newest_year, open_rwanda_datasets_warped
 
     PIXEL_AREA_HA = 0.01  # 10m x 10m = 100 m^2 = 0.01 hectares
 
     # ── Step 1: Open COG datasets via WarpedVRT (UTM -> EPSG:4326) ────────
-    context.log.info("Opening ESRI LULC COG datasets via WarpedVRT...")
+    year = newest_year()  # one for the whole run: the table never holds two
+    context.log.info("Opening the ESRI LULC COG datasets of %d via WarpedVRT...", year)
     try:
-        wc_pairs = open_rwanda_datasets_warped()
+        wc_pairs = open_rwanda_datasets_warped(year)
     except Exception as e:
         context.log.error("Failed to open LULC tiles: %s", e)
         return {"status": "error", "error": f"No LULC tiles could be opened: {e}"}
@@ -1772,7 +1773,7 @@ def worldcover_zonal_stats(
             cur.executemany(
                 "INSERT INTO worldcover_admin_stats (admin_level, admin_name, district_name, sector_name, lulc_year, "
                 "class_value, class_name, pixel_count, area_hectares) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                [(lvl, name, dist, sect, LULC_YEAR, val, cls, cnt, ha)
+                [(lvl, name, dist, sect, year, val, cls, cnt, ha)
                  for lvl, name, dist, sect, val, cls, cnt, ha in all_stats_rows],
             )
         pg_conn.commit()
@@ -1780,6 +1781,7 @@ def worldcover_zonal_stats(
 
     return {
         "status": "ok",
+        "lulc_year": year,
         "admin_stat_rows": len(all_stats_rows),
         "total_districts": sum(1 for r in all_stats_rows if r[0] == "district"),
         "total_sectors": sum(1 for r in all_stats_rows if r[0] == "sector"),

@@ -236,7 +236,7 @@
     "type": "function",
     "function": {
       "name": "add_land_cover_layer",
-      "description": "Add ESRI 10m Annual LULC 2024 land cover layer to the map. Shows cropland vs non-cropland at 10m resolution from satellite imagery. Two modes: 'all' shows all 9 land cover classes (water, trees, flooded vegetation, crops, built area, bare ground, snow/ice, clouds, rangeland). 'cropland' highlights cropland in green and mutes everything else. IMPORTANT: always clip to the area of interest. Preferred: pass bbox from the relevant layer's bounds in MapState. Alternative: pass lat+lon to auto-detect the correct admin boundary. NEVER guess district names. NEVER show the entire country unless the user explicitly asks for it. WHEN TO USE: the user wants to SEE land cover on the map. WHEN NOT TO USE: numeric land-cover area or percentage for a region \u2014 use query_worldcover_stats. This tool only adds a visual layer.",
+      "description": "Add the newest ESRI 10m annual land cover layer to the map; its name says the year. Shows cropland vs non-cropland at 10m resolution from satellite imagery. Two modes: 'all' shows all 9 land cover classes (water, trees, flooded vegetation, crops, built area, bare ground, snow/ice, clouds, rangeland). 'cropland' highlights cropland in green and mutes everything else. IMPORTANT: always clip to the area of interest. Preferred: pass bbox from the relevant layer's bounds in MapState. Alternative: pass lat+lon to auto-detect the correct admin boundary. NEVER guess district names. NEVER show the entire country unless the user explicitly asks for it. WHEN TO USE: the user wants to SEE land cover on the map. WHEN NOT TO USE: numeric land-cover area or percentage for a region \u2014 use query_worldcover_stats. This tool only adds a visual layer.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -287,7 +287,7 @@
     "type": "function",
     "function": {
       "name": "query_worldcover_stats",
-      "description": "Query ESRI 10m LULC 2024 land-cover statistics for a specific area. Two query types: 'land_cover' returns area in hectares for each land-cover class (crops, trees, rangeland, etc.). 'largest_cropland' returns the biggest contiguous cropland plantations ranked by area. IMPORTANT: always scope to the user's area of interest. Preferred: pass bbox from the relevant layer's bounds in MapState. Alternative: pass lat+lon from the Center Point layer \u2014 the tool will auto-detect the correct admin boundary. NEVER guess district names \u2014 use bbox or lat/lon and let the tool resolve the location.",
+      "description": "Query ESRI 10m annual land-cover statistics for a specific area; `source` says the year, `care` what it cannot show. Two query types: 'land_cover' returns area in hectares for each land-cover class (crops, trees, rangeland, etc.). 'largest_cropland' returns the biggest contiguous cropland plantations ranked by area. IMPORTANT: always scope to the user's area of interest. Preferred: pass bbox from the relevant layer's bounds in MapState. Alternative: pass lat+lon from the Center Point layer \u2014 the tool will auto-detect the correct admin boundary. NEVER guess district names \u2014 use bbox or lat/lon and let the tool resolve the location.",
       "strict": false,
       "parameters": {
         "type": "object",

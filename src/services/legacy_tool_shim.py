@@ -25,6 +25,7 @@ from src.services.numbers import round_or_none
 from src.services import farm_emissions, industry, land_surface_temperature, ndvi_classes
 from src.services.forecast_openmeteo import without_farm_advice
 from src.services import satellite_analytics
+from src import worldcover
 
 
 logger = logging.getLogger(__name__)
@@ -3473,7 +3474,8 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
 
             _wc_pairs = []
             try:
-                _wc_pairs = _open_warped()
+                _wc_year = await asyncio.to_thread(worldcover.newest_year)
+                _wc_pairs = _open_warped(_wc_year)
                 _wc_datasets = [vrt for vrt, _ds in _wc_pairs]
 
                 _buf = 0.001
@@ -3531,6 +3533,8 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
                     "num_regions": _num,
                     "count": len(_regions),
                     "data": _regions,
+                    "source": worldcover.source(_wc_year),
+                    "care": worldcover.CARE,
                 }
             finally:
                 for _vrt, _raw in _wc_pairs:
@@ -3555,7 +3559,8 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
 
             _wc_pairs = []
             try:
-                _wc_pairs = _open_warped()
+                _wc_year = await asyncio.to_thread(worldcover.newest_year)
+                _wc_pairs = _open_warped(_wc_year)
                 _wc_datasets = [vrt for vrt, _ds in _wc_pairs]
 
                 _buf = 0.001
@@ -3590,6 +3595,8 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
                     "bbox": _wc_bbox,
                     "count": len(_lc_data),
                     "data": _lc_data,
+                    "source": worldcover.source(_wc_year),
+                    "care": worldcover.CARE,
                 }
             finally:
                 for _vrt, _raw in _wc_pairs:
@@ -3644,7 +3651,8 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
                         }
                         for r in _rows
                     ],
-                    "source": f"ESRI 10 m annual land use/land cover {_rows[0]['lulc_year']}, computed per boundary",
+                    "source": f"{worldcover.source(_rows[0]['lulc_year'])}, computed per boundary",
+                    "care": worldcover.CARE,
                 }
             return {
                 "status": "success",
@@ -3661,7 +3669,7 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
 
 
 async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """Insert an ESRI 10m LULC 2024 raster overlay layer with admin clipping.
+    """Insert a raster overlay layer of the newest ESRI 10m land cover, with admin clipping; the layer keeps its year.
 
     Reverse-geocodes lat/lon → admin (cell > sector > district), then:
     1. Resolves bounds (admin bbox via _lookup_admin_bbox > explicit bbox >
@@ -3731,18 +3739,13 @@ async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]
         _admin_name = _wc_cell or _wc_sector or _wc_district
 
         _area_label = _admin_name or ("Clipped" if _wc_bbox else None)
-        _layer_name = (
-            f"ESRI Land Cover — Cropland ({_area_label})"
-            if _wc_mode == "cropland" and _area_label
-            else f"ESRI Land Cover ({_area_label})"
-            if _area_label
-            else "ESRI Land Cover — Cropland"
-            if _wc_mode == "cropland"
-            else "ESRI Land Cover 2024"
-        )
+        _wc_year = await asyncio.to_thread(worldcover.newest_year)
+        _layer_name = (f"ESRI Land Cover {_wc_year}" + (" — Cropland" if _wc_mode == "cropland" else "")
+                       + (f" ({_area_label})" if _area_label else ""))
 
         _wc_meta: Dict[str, Any] = {
             "worldcover": True,
+            "worldcover_year": _wc_year,
             "worldcover_mode": _wc_mode,
         }
         if _wc_district:
@@ -3831,8 +3834,9 @@ async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]
             "layer_id": _layer_id,
             "layer_name": _layer_name,
             "mode": _wc_mode,
-            "source": "ESRI / Impact Observatory 10m Annual LULC 2024",
+            "source": worldcover.source(_wc_year),
             "classes": _class_desc,
+            "care": worldcover.CARE,
             "kue_instructions": (
                 f"The layer '{_layer_name}' (ID: {_layer_id}) has been created and "
                 f"added to the map as a raster tile overlay. Mode: {_wc_mode}. "
