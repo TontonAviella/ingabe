@@ -633,16 +633,22 @@ def _nearest(place: Place, there: Sequence[date], day: date) -> date:
 
 def for_question(place: Place, today: date, asked: Sequence[date] = (), measure: str = PLANTS) -> Seen:
     """The place with its newest picture of this measure, and the pictures nearest to the days `asked` for. The weeks around them are
-    read, half a minute the first time; where those hold no picture every day is looked at, so that the nearest one is the nearest
-    there is. Raises satellite_view.NoPicture."""
+    read, half a minute the first time. Where the last weeks hold no picture, the months before are looked at only as far back as the
+    newest one: the rest is read behind the answer (start_reading_more). Where the weeks around a day asked for hold none, every day
+    is, so that the nearest one is the nearest there is. Raises satellite_view.NoPicture."""
     if measure == SOIL:
         return _seen(place, kept_days(place) or NO_DAYS, None, today, {SOIL: soil(place, today)})
     lately = (today.replace(day=1) - relativedelta(months=1), today)
     days = days_of(place, [lately, *(stretch for day in asked for stretch in _around(place, day, today))], today)
     there = offered(place, days)
-    if not any(lately[0] <= when for when in there) or not all(_has_near(place, there, day, today) for day in asked):
+    if not all(_has_near(place, there, day, today) for day in asked):
         read_rest(place, today, raster_process.WORKERS)  # a month at a time: a question that is stopped goes on from there the next time
         days = days_of(place, _every_day(today), today)
+        there = offered(place, days)
+    since = lately[0]  # every day from here on was looked at: a picture among them is the newest there is
+    while not any(since <= when for when in there) and since > first_day(today):
+        until, since = since - timedelta(days=1), since - relativedelta(months=1)
+        days = days_of(place, [(since, until)], today)
         there = offered(place, days)
     if not there:
         return _seen(place, days, there, today, {})

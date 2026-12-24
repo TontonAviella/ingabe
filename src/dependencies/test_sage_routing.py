@@ -1532,3 +1532,32 @@ def test_the_satellite_view_is_a_farm_tool_only():
     assert industry.available("show_plants_and_soil_from_satellite", "agriculture")
     assert not industry.available("show_plants_and_soil_from_satellite", "telecom")
     assert not industry.available("show_plants_and_soil_from_satellite", None)
+
+
+@pytest.mark.parametrize("text, arguments", [
+    ("How many plants came up?", {"card_id": "plant_count", "land": None}),
+    ("how big is plot 5", {"card_id": "field_outlines", "land": "Plot 5"}),
+    ("what is growing here?", {"card_id": "crop_types", "land": None}),
+])
+def test_a_question_a_card_answers_is_read_from_the_card(text, arguments):
+    from src.dependencies.sage_routing import PHOTO_CARD, build_project_fast_tool_call
+
+    call = build_project_fast_tool_call(text, "agriculture")
+    assert call is not None and (call.tool_name, call.arguments) == (PHOTO_CARD, arguments)
+    for other in ("telecom", None):  # towers have no plants, and an industry not found fails closed
+        assert build_project_fast_tool_call(text, other) is None
+
+
+def test_the_satellites_own_card_is_a_map_and_every_other_card_is_said():
+    """Every wording of the cards' own questions is answered without a model, or by the quick reader that had it before."""
+    from src.dependencies.sage_routing import PHOTO_CARD, SATELLITE_VIEW_TOOL, build_project_fast_tool_call
+    from src.services import drone_cards
+
+    for card_id, questions in drone_cards.wordings().items():
+        for question in questions:
+            call = build_project_fast_tool_call(question, "agriculture")
+            assert call is not None, question
+            if card_id == "satellite":
+                assert call.tool_name == SATELLITE_VIEW_TOOL and call.arguments["show"] == ("growth" if "weeks ago" in question else "plants")
+            else:
+                assert call.tool_name != PHOTO_CARD or call.arguments == {"card_id": card_id, "land": None}

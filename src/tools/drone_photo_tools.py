@@ -18,14 +18,16 @@ from shapely.geometry import shape
 from src.dependencies.redis_client import get_async_redis
 from src.routes.websocket import kue_ephemeral_action
 from src.services import (
+    card_questions,
     close_look,
-    field_health,
     count_check,
     drone_cards,
     drone_vision,
+    farm_records,
     field_checks,
     field_facts,
     field_flights,
+    field_health,
     field_taps,
     photo_context,
     photo_plots,
@@ -237,6 +239,27 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
                            f"show_plants_and_soil_from_satellite with layer_id {row['layer_id']}."),
         "source": "Ingabe drone photo analysis (the same as Answers on the map)",
     }
+
+
+async def answer_from_card(layer_id: str, card_id: str, land: Optional[str], meta: IngabeToolCallMetaArgs) -> Optional[tuple[str, dict[str, Any]]]:
+    """(what Sage says, the AnswerCard the page brings up) for a question one card answers whole (card_questions.asked), with no model;
+    `land`: of that plot or field only. None where the card has no answer on this photo, or that land is not on it."""
+    row, _ = await _photo(layer_id, meta)
+    context = await _context(row, meta) if row is not None else None
+    if context is None:
+        return None
+    here, plot = context.here, None
+    if land is not None:
+        facts = card_questions.land_of(here.fields, land)
+        said, plot = (card_questions.told_of_land(facts, card_id), facts.number) if facts is not None else (None, None)
+    else:
+        try:
+            answer = await asyncio.to_thread(drone_cards.answer_card, card_id, context.analysis, here)
+        except KeyError:  # a question this photo has not
+            return None
+        lab = card_id == "soil" and any(doc.kind == farm_records.SOIL_REPORT for doc in here.records)
+        said = card_questions.told(answer, from_the_lab=lab)
+    return None if said is None else (said, {"layer_id": layer_id, "card_id": card_id, "plot": plot})
 
 
 async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,

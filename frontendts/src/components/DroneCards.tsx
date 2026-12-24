@@ -47,7 +47,7 @@ import { deckQuestions, suggested } from '@/lib/deckQuestions';
 import { figuresOf, landOnPhoto } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import { OPENING_MAX_ZOOM } from '@/lib/openingView';
-import type { MapLayer } from '@/lib/types';
+import type { AnswerCard, MapLayer } from '@/lib/types';
 
 // The question cards for a drone photo, over the map. Everything shown comes
 // from the server (src/services/drone_cards.py); this file only lays it out
@@ -803,6 +803,7 @@ export function DroneCards({
   onAsks,
   landDay = null,
   offer,
+  asked = null,
 }: {
   map: MLMap | null;
   layers: MapLayer[];
@@ -830,6 +831,8 @@ export function DroneCards({
   /** The map's question box: where it lists the questions this photo answers, what is typed in it, and what to do when
    * one of them is taken. */
   offer?: { slot: HTMLElement | null; typed: string; onTaken: () => void };
+  /** The card Sage answered from in the chat: it is opened, and what it shows is drawn on the photo. Each asking is a new one. */
+  asked?: AnswerCard | null;
 }) {
   const openTool = useOpenTool();
   const mayEdit = useMayEdit();
@@ -850,6 +853,17 @@ export function DroneCards({
       setOpenCard(null);
     }
   }, [photos, layerId]);
+
+  const taken = useRef<AnswerCard | null>(null);
+  const [askedPlot, setAskedPlot] = useState<number | null>(null);
+  useEffect(() => {
+    if (!asked || taken.current === asked || !photos.some((p) => p.id === asked.layer_id)) return;
+    taken.current = asked; // once: the reader may close it again
+    setLayerId(asked.layer_id);
+    setOpenCard(asked.card_id);
+    setAskedPlot(asked.plot);
+    setCollapsed(false);
+  }, [asked, photos, setCollapsed]);
 
   const deck = useDroneDeck(layerId, 0); // 0: the server picks the day's wording
   // The answer is asked with the deck's own seed, so its question reads the same.
@@ -875,6 +889,12 @@ export function DroneCards({
   const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
   useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
   const plots = useAnswerPlots(map, drawn, inFields ? { picked: plot.number, onPick: plot.moving || fieldAtWork ? null : pickPlot } : null);
+  const toPlot = plots.open;
+  useEffect(() => {
+    if (askedPlot === null || answer.data?.id !== openCard) return;
+    toPlot(askedPlot);
+    setAskedPlot(null);
+  }, [askedPlot, answer.data, openCard, toPlot]);
   const seen = useSeenPlaces(map, answer.data?.look?.places, !inFields && !collapsed && !fieldAtWork);
   const open = inFields ? notOwn(found).find((row) => row.number === plot.number) : undefined;
   const openName = open?.name ?? null;

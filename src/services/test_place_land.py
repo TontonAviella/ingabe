@@ -279,6 +279,32 @@ def test_a_question_reads_the_weeks_it_is_about_and_the_rest_later(archive):
     assert "plants" in kept.pictures and kept.pictures["plants"].middle == now.pictures["plants"].middle
 
 
+@pytest.mark.parametrize("place_of, newest", [(_small, date(2026, 9, 8)), (_district, date(2026, 9, 1))])
+def test_the_search_for_the_newest_picture_stops_at_it(archive, place_of, newest):
+    """After weeks of cloud a sector waited 25 to 47 s while thirteen months were looked at for a picture of September (2026-12-24)."""
+    archive("2026-12-22", 0.6, cloud=np.ones((400, 400), dtype=bool))
+    archive("2026-09-08", 0.5)
+    archive("2026-06-10", 0.4)
+    seen = pl.for_question(place_of(), TODAY)
+    assert archive.asked == [(date(2026, 11, 1), TODAY), (date(2026, 10, 1), date(2026, 10, 31)), (date(2026, 9, 1), date(2026, 9, 30))]
+    assert seen.offered == (newest,) and round(seen.pictures["plants"].middle, 2) == 0.5
+    assert not seen.whole  # June is still to come, and is not said to be missing
+
+
+def test_a_picture_of_a_day_asked_for_is_not_taken_for_the_newest(archive):
+    """The weeks around the day asked for hold a picture, the last weeks none: between the two there is a newer one."""
+    archive("2026-09-08", 0.5)
+    archive("2026-05-12", 0.4)
+    seen = pl.for_question(_small(), TODAY, [date(2026, 5, 10)])
+    assert seen.offered == (date(2026, 9, 8), date(2026, 5, 12)) and round(seen.pictures["plants"].middle, 2) == 0.5
+
+
+def test_a_place_without_one_clear_day_is_looked_at_whole_and_no_further(archive):
+    archive("2026-12-22", 0.6, cloud=np.ones((400, 400), dtype=bool))
+    seen = pl.for_question(_small(), TODAY)
+    assert (seen.offered, dict(seen.pictures), seen.whole) == ((), {}, True) and min(since for since, _ in archive.asked) == pl.first_day(TODAY)
+
+
 def test_the_nearest_day_is_only_named_when_every_day_around_the_one_asked_for_was_looked_at(archive):
     """The weeks around it held no clear day: the nearest one lies outside them, and only a look at all of them finds it."""
     cloud = np.ones((400, 400), dtype=bool)

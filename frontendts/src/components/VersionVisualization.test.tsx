@@ -76,6 +76,25 @@ function panel(over: Partial<React.ComponentProps<typeof VersionVisualization>> 
   );
 }
 
+// Roger, 2026-12-24: "Sage Chat has to be connected to the Card as well".
+describe('a reply read from a question card', () => {
+  const card = { layer_id: 'L1', card_id: 'plant_count', plot: 5 };
+
+  it('leads to the card, also when the chat is opened again', async () => {
+    const onCard = vi.fn();
+    inDrawer(panel({ mapTree: tree([asked, { ...answered, card }]), onCard }));
+    click(await findButton('See the whole answer'));
+    expect(onCard).toHaveBeenCalledWith(card);
+    expect(unnamedControls()).toEqual([]);
+  });
+
+  it('is the only one that does', async () => {
+    inDrawer(panel({ onCard: vi.fn() }));
+    await findText(/42 mm is forecast/);
+    expect(byButton('See the whole answer')).toBeNull();
+  });
+});
+
 // Roger, 2026-11-23: people could not work out how to use Sage, and too much asked for the eye at once.
 describe("Sage's side of the drawer, with no chat open", () => {
   it('offers questions to start from, and one tap asks', async () => {

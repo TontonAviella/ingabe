@@ -1,0 +1,147 @@
+"""Which question card a question typed in the chat asks for, and that card's answer as Sage says it (card_questions)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from src.services import card_questions as cq
+from src.services import drone_cards
+from src.services.field_facts import FieldFacts
+
+
+def test_every_wording_of_the_cards_own_questions_is_known():
+    """All 50 of them went to the model until 2026-12-24."""
+    for card_id, questions in drone_cards.wordings().items():
+        for question in questions:
+            assert cq.asked(question) == cq.CardAsked(card_id), question
+            assert cq.asked(f"Hi Sage, {question.lower().rstrip('?')}") == cq.CardAsked(card_id), question
+
+
+@pytest.mark.parametrize("text, card_id, land", [
+    ("how many plants are there?", "plant_count", None),
+    ("count the plants", "plant_count", None),
+    ("how many plants per square metre", "plant_count", None),
+    ("Can you tell me how many plants do we have on this farm", "plant_count", None),
+    ("how many plants in plot 5", "plant_count", "Plot 5"),
+    ("How many plants does Field 1 have?", "plant_count", "Field 1"),
+    ("how many plots are there", "field_outlines", None),
+    ("How big are my plots?", "field_outlines", None),
+    ("how big is plot 12?", "field_outlines", "Plot 12"),
+    ("tell me about plot 7", "field_outlines", "Plot 7"),
+    ("what is growing here", "crop_types", None),
+    ("what’s planted in field 1", "crop_types", "Field 1"),
+    ("which plots are the least green", "plots_green", None),
+    ("where is the crop weak", "weak_spots", None),
+    ("which plots are bare", "bare_ground", None),
+    ("what should I check on the ground", "close_look", None),
+    ("how much water is the farm using", "water", None),
+    ("what is the pH of the soil", "soil", None),
+    ('About the drone photo "Hill (May)": How many plants came up?', "plant_count", None),
+    ('About Plot 5, a plot Ingabe found on the drone photo "Hill" (not a field I outlined; 640 m², centred at latitude -1.9, longitude 29.4): '
+     "how many plants are in this plot?", "plant_count", "Plot 5"),
+    ('About Field 2, a field I outlined myself on the drone photo "Hill" (not a plot Ingabe found; Field 2 of my outlined fields: 0.18 ha, '
+     "green cover 62%, centred at latitude -1.69, longitude 30.42): how big is it", "field_outlines", "Field 2"),
+])
+def test_a_plain_question_finds_its_card(text, card_id, land):
+    assert cq.asked(text) == cq.CardAsked(card_id, land)
+
+
+@pytest.mark.parametrize("text", [
+    "how many maize plants are there",  # the card counts every crop plant
+    "count the maize in my field 3",
+    "which plot has the most plants",
+    "how many plants last month",
+    "how many plants will die",
+    "how many plants and how many plots",
+    "how many plants in plot 5 and plot 6",
+    "how many plants are in this plot",  # nobody said which
+    "what crops can I grow here",
+    "which crops should I plant",
+    "how much water do my crops need",
+    "is the soil good for maize",
+    "is the soil wet",
+    "how many plots are in Kivumu cell",
+    "what crop is growing on parcel 12?",  # a parcel of the land register
+    "how many parcels are there",
+    "where are the weeds in plot 5",
+    "delete plot 5",
+    "about plot 5: how many plants are in plot 6",
+    'About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?',
+    "how many plants came up? " + "Tell me more about them. " * 9,
+    "", "   ", "hello",
+])
+def test_a_question_that_asks_more_or_something_else_is_left_to_the_model(text):
+    assert cq.asked(text) is None
+
+
+def test_a_question_right_after_one_of_a_plot_may_be_of_that_plot():
+    before = "How big is plot 5?"
+    assert cq.may_mean_the_land_before("how many plants are there?", before)
+    assert cq.may_mean_the_land_before("what is growing there", before)
+    assert not cq.may_mean_the_land_before("how many plants are there?", "How much water do the crops use?")
+    assert not cq.may_mean_the_land_before("how many plants in plot 6?", before)
+    assert not cq.may_mean_the_land_before("how many plots are there?", before)  # says itself that it is of them all
+    assert not cq.may_mean_the_land_before('About the drone photo "Hill": How many plants came up?', before)
+
+
+def _answer(**over: Any) -> dict[str, Any]:
+    return {"id": "plant_count", "status": "ready", "must_ask": False, "items": [], "look": None,
+            "what": "The 13 plots counted hold about 1,400 to 6,900 plants each: 7 to 9 a square metre in most of them. 7 other plots have no number yet.",
+            "todo": "Compare this with the seeds you sowed. Plot 5 has the fewest: look there first. It can be gaps. Tap a row to go there.",
+            "how_sure": {"label": "Medium", "because": ["A reason so long that it does not fit in a line of the chat, " * 4,
+                                                        "Counted from the photo. Nine plots came within 25% of counting by eye"]}, **over}
+
+
+def test_a_card_is_told_in_its_own_words():
+    assert cq.told(_answer()) == (
+        "**The 13 plots counted hold about 1,400 to 6,900 plants each: 7 to 9 a square metre in most of them.**\n\n"
+        "7 other plots have no number yet.\n\n"
+        "**Next:** Compare this with the seeds you sowed.\n\n"
+        "**How sure:** medium. Counted from the photo. Nine plots came within 25% of counting by eye.\n\n"
+        "Sources: drone photo")
+
+
+def test_a_number_with_a_point_ends_no_sentence_and_the_source_is_the_cards():
+    said = cq.told(_answer(id="soil", what="The soil here is probably acid: pH about 5.3. This is a first estimate.", todo="Take samples. Add the report here."))
+    assert said is not None and said.startswith("**The soil here is probably acid: pH about 5.3.**\n\nThis is a first estimate.")
+    assert "**Next:** Take samples.\n" in said and said.endswith("Sources: iSDAsoil")
+    lab = cq.told(_answer(id="soil"), from_the_lab=True)
+    assert lab is not None and lab.endswith("Sources: your lab report")
+
+
+def test_what_to_check_on_the_ground_and_the_places_to_go_are_listed():
+    said = cq.told(_answer(id="close_look", look={"checks": ["The track is worn.", "A roof is gone."]}))
+    assert said is not None and "- The track is worn.\n- A roof is gone." in said
+    places = [{"title": f"Plot {n}", "detail": "62% green"} for n in range(1, 6)]
+    said = cq.told(_answer(id="plots_green", items=places))
+    assert said is not None and said.count("- **Plot ") == 3
+
+
+@pytest.mark.parametrize("over", [{"status": "cant_tell"}, {"status": "needs_flight"}, {"status": "needs_camera"}, {"status": "to_build"}, {"must_ask": True}])
+def test_a_card_without_an_answer_is_left_to_the_model(over):
+    assert cq.told(_answer(**over)) is None
+
+
+FIELDS = [FieldFacts(5, "Plot 5", 0.062, "620 m²", plants_said="about 3,400 plants", satellite_said="thick plants on 22 Dec (satellite NDVI 0.69)"),
+          FieldFacts(1, "Upper · plot 1", 0.048, "480 m²", plants_said="plants too small to count yet", no_number="too_small"),
+          FieldFacts(10001, "Field 1", 0.021, "210 m²", crops_said="beans")]
+
+
+def test_one_plot_is_told_with_what_was_asked_first():
+    plot = cq.land_of(FIELDS, "Plot 5")
+    assert plot is not None and cq.told_of_land(plot, "plant_count") == (
+        "**Plot 5: about 3,400 plants, counted from the photo.**\n\n"
+        "- **Size:** 620 m²\n- **From the satellite:** thick plants on 22 Dec (satellite NDVI 0.69)\n\n"
+        "Sources: drone photo · Sentinel-2")
+    size = cq.told_of_land(plot, cq.LAND)
+    assert size is not None and size.startswith("**Plot 5: 620 m².**") and "- **Plants:** about 3,400 plants" in size
+
+
+def test_plot_1_and_field_1_are_two_pieces_of_land_and_a_name_of_its_own_hides_neither():
+    plot, field = cq.land_of(FIELDS, "Plot 1"), cq.land_of(FIELDS, "Field 1")
+    assert plot is not None and field is not None and (plot.number, field.number) == (1, 10001)
+    assert cq.told_of_land(plot, "plant_count") == "**Upper · plot 1: plants too small to count yet.**\n\n- **Size:** 480 m²\n\nSources: drone photo"
+    assert cq.told_of_land(field, "plant_count") is None  # not counted yet: the model can have it counted
+    assert cq.land_of(FIELDS, "Plot 11") is None

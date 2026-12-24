@@ -64,6 +64,14 @@ class SanitizedToolResponse(BaseModel):
     status: Literal["success", "error"]
 
 
+class AnswerCard(BaseModel):
+    """The question card a reply was read from: the page brings it up, with its plots on the photo."""
+
+    layer_id: str
+    card_id: str
+    plot: Optional[int] = None  # the number of the plot it was asked of, as it stands on the photo
+
+
 class SanitizedMessage(BaseModel):
     """A message as the browser gets it. That Sage took steps on the way is said (`has_tool_calls`); which tools, with what
     inputs, stays on the server: people are not shown them (Roger, 2026-12-24)."""
@@ -76,11 +84,15 @@ class SanitizedMessage(BaseModel):
     created_at: datetime.datetime
     conversation_id: int
     tool_response: Optional[SanitizedToolResponse] = None
+    card: Optional[AnswerCard] = None
 
 
 # ---------------------------------------------------------------------------
 # Conversion helpers
 # ---------------------------------------------------------------------------
+
+ANSWER_CARD = "card"  # the key of a stored reply that holds its AnswerCard; for the page only, no model is sent it
+
 
 def convert_mundi_message_to_sanitized(
     cc_message: MundiChatCompletionMessage,
@@ -108,4 +120,5 @@ def convert_mundi_message_to_sanitized(
         created_at=cc_message.created_at,
         conversation_id=cc_message.conversation_id,
         tool_response=tool_response,
+        card=cc_message.message_json.get(ANSWER_CARD),
     )

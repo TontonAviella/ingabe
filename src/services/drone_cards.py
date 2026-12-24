@@ -474,6 +474,11 @@ def general_questions() -> dict[str, str]:
     return {card.id: card.question for card in _CARDS}
 
 
+def wordings() -> dict[str, tuple[str, ...]]:
+    """Every wording of each card's question (card id -> questions), for knowing one that is typed in the chat (card_questions)."""
+    return {card.id: (*card.questions, *card.with_records, *card.with_change) for card in _CARDS}
+
+
 def _asked_here(here: Here) -> list[_CardDef]:
     """The questions of this photo: all of them, without the close look where none can be taken."""
     return [card for card in _CARDS if card.id != "close_look" or (here.look is not None and here.look.state != "off")]

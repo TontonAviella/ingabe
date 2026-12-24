@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, status, Request, Depends
 from fastapi.responses import JSONResponse
-from typing import Any, List, Optional, Union
+from datetime import datetime, timedelta
+from typing import Any, Awaitable, List, Optional, Union
 from collections import defaultdict
 from pydantic import BaseModel, Field
 import asyncpg
@@ -52,7 +53,7 @@ from src.structures import (
 )
 from src.utils import get_chat_client_for_model, get_openai_client
 from src.llm_defaults import supports_strict_tool_schema, usage_extra_body
-from src.models.messages import _parse_tool_args as _clean_tool_args, read_tool_args
+from src.models.messages import ANSWER_CARD, _parse_tool_args as _clean_tool_args, read_tool_args
 from src.routes.postgres_routes import get_map_description
 from src.services.claude_chat import with_prompt_cache
 from src.services.map_service import (
@@ -70,7 +71,7 @@ from src.services.posthog_analytics import capture_for_session, elapsed_ms
 from src.dependencies import health_metrics
 from src.services.admin_boundaries import resolve_admin_boundary
 from src.services.sage_flight_recorder import sage_turn_trace
-from src.services import data_coverage, industry, llm_cache, project_partner
+from src.services import card_questions, data_coverage, industry, llm_cache, project_partner
 from src.database.pool import get_request_industry, set_request_industry
 from src.database.rwanda_reader import READER_ROLES, RWANDA_INTERNAL_CONNECTION_NAME, reader_uri, tables_for
 from src.services.sage_result_checks import apply_result_checks
@@ -95,6 +96,7 @@ from src.dependencies.sage_routing import (
     RASTER_FACT_TOOL,
     RASTER_H3_CONTEXT_TOOL,
     RASTER_OBJECT_CANDIDATES_TOOL,
+    PHOTO_CARD,
     PLACE_PLANTS_TOOL,
     SATELLITE_VIEW_TOOL,
     build_project_fast_tool_call,
@@ -2000,12 +2002,13 @@ async def _maybe_run_fast_raster_fact_turn(
     return True
 
 
-async def _say_without_model(text: str, *, map_id: str, user_id: str, partner_id: str | None, conversation_id: int, turn_id: str) -> None:
-    """An answer the code wrote itself, into the conversation and onto the screen."""
+async def _say_without_model(text: str, *, map_id: str, user_id: str, partner_id: str | None, conversation_id: int, turn_id: str,
+                             card: dict[str, Any] | None = None) -> None:
+    """An answer the code wrote itself, into the conversation and onto the screen; `card`: the question card it was read from."""
     async with async_conn("sage.fast_answer.persist", user_id=user_id, partner_id=partner_id) as conn:
         await conn.execute(
             "INSERT INTO chat_completion_messages (map_id, sender_id, message_json, conversation_id) VALUES ($1, $2, $3, $4)",
-            map_id, user_id, json.dumps({"role": "assistant", "content": text}), conversation_id)
+            map_id, user_id, json.dumps({"role": "assistant", "content": text, **({ANSWER_CARD: card} if card else {})}), conversation_id)
     await kue_stream_token(conversation_id, text, turn_id=turn_id)
     await kue_stream_token(conversation_id, "", done=True, turn_id=turn_id)
 
@@ -2130,6 +2133,60 @@ async def _maybe_run_fast_satellite_view_turn(
     return True
 
 
+def _asked_before(messages: list[dict]) -> str:
+    """The person's question before their last one."""
+    asked = [n for n, message in enumerate(messages) if message.get("role") == "user"]
+    return extract_last_user_text(messages[:asked[-2] + 1]) if len(asked) > 1 else ""
+
+
+async def _maybe_run_fast_photo_card_turn(
+    *,
+    map_id: str,
+    session: UserContext,
+    user_id: str,
+    conversation: Conversation,
+    openai_messages: list[dict],
+) -> bool:
+    """"How many plants came up?": what the drone photo's question card says already, said in the chat with no model call, and the
+    card brought up on the map. A card without an answer on this photo leaves the question to the model."""
+    user_text = extract_last_user_text(openai_messages)
+    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
+    if not fast_call or fast_call.tool_name != PHOTO_CARD:
+        return False
+    if card_questions.may_mean_the_land_before(user_text, _asked_before(openai_messages)):
+        return False
+
+    started = asyncio.get_running_loop().time()
+    partner_id = session.get_org_id()
+    async with async_conn("sage.fast_photo_card", user_id=user_id, partner_id=partner_id) as conn:
+        project_id = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", map_id)
+        rows = await _map_rasters(conn, map_id) if project_id else []
+    layer = select_ready_fast_raster_layer(user_text, rows)
+    if not layer:
+        return False
+
+    from src.tools import drone_photo_tools
+    from src.tools.pyd import IngabeToolCallMetaArgs
+
+    layer_id = str(layer["layer_id"])
+    async with kue_ephemeral_action(conversation.id, "Reading the answers of this photo...", layer_id=layer_id):
+        told = await drone_photo_tools.answer_from_card(
+            layer_id, **fast_call.arguments,  # type: ignore[arg-type]
+            meta=IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id), session=session))
+    elapsed = asyncio.get_running_loop().time() - started
+    logger.info("Sage fast photo card route: conv=%s card=%s answered=%s elapsed=%.3fs", conversation.id, fast_call.arguments["card_id"],
+                told is not None, elapsed)
+    if told is None:
+        return False
+    text, card = told
+    await _say_without_model(text, map_id=map_id, user_id=user_id, partner_id=partner_id, conversation_id=conversation.id,
+                             turn_id=f"fast-photo-card-{conversation.id}-{_uuid.uuid4().hex[:8]}", card=card)
+    capture_for_session("backend_sage_fast_photo_card_answered", session, {
+        "map_id": map_id, "conversation_id": conversation.id, "layer_id": layer_id, "card_id": card["card_id"],
+        "one_plot": card["plot"] is not None, "duration_ms": int(elapsed * 1000)})
+    return True
+
+
 async def _run_first_fast_path(
     *,
     map_id: str,
@@ -2146,6 +2203,7 @@ async def _run_first_fast_path(
         ("place_plants", _maybe_run_fast_place_plants_turn),
         ("raster_object", _maybe_run_fast_raster_object_turn),
         ("satellite_view", _maybe_run_fast_satellite_view_turn),
+        ("photo_card", _maybe_run_fast_photo_card_turn),
         ("raster_context", _maybe_run_fast_raster_context_turn),
         ("raster_fact", _maybe_run_fast_raster_fact_turn),
     )
@@ -2205,7 +2263,7 @@ async def close_unfinished_turn(conversation_id: int, map_id: str, user_id: str,
     async with async_conn("close_unfinished_turn", user_id=user_id) as conn:
         last = await conn.fetchrow(
             "SELECT message_json, created_at FROM chat_completion_messages WHERE conversation_id = $1 "
-            "ORDER BY id DESC LIMIT 1",
+            "AND message_json->>'role' <> 'system' ORDER BY id DESC LIMIT 1",  # what the model was told is saved after the question
             conversation_id,
         )
         if last is None or not _waits_for_sage(last["message_json"]):
@@ -2268,7 +2326,10 @@ async def process_chat_interaction_task(
     pydantic_tool_calls: PydanticToolRegistry,
     client_turn_id: str | None = None,
     user_message_id: str | None = None,
+    add_model_context: Callable[[list[dict]], Awaitable[None]] | None = None,
 ):
+    """One turn: the quick readers, and for a question none of them takes the model. `add_model_context` saves what only the model
+    needs, and is awaited just before it is asked."""
     # Everything this turn does follows the project's industry: the tools Sage is
     # offered and may run, and (through app.industry on every connection) which
     # Brain notes it can read or write. See src/services/industry.py.
@@ -2348,6 +2409,23 @@ async def process_chat_interaction_task(
         # a turn_id to attach when the very first iteration cancels).
         turn_id: str | None = None
 
+        if not _stop_asked(conversation.id):  # a stop is answered in the loop below
+            with tracer.start_as_current_span("kue.quick_readers"):
+                _said_so_far = [message.message_json for message in await get_all_conversation_messages(conversation.id, session)]
+                _fast_path = await _run_first_fast_path(
+                    map_id=map_id,
+                    session=session,
+                    user_id=user_id,
+                    conversation=conversation,
+                    openai_messages=_said_so_far,
+                )
+            if _fast_path is not None:
+                turn_trace.fast_path(_fast_path, user_text=extract_last_user_text(_said_so_far))
+                return
+            if add_model_context is not None:
+                with tracer.start_as_current_span("kue.model_context"):
+                    await add_model_context(_said_so_far[:-1])
+
         for i in range(SAGE_STEPS):
             _answer_now = _rounds.must_answer(i)
             if _answer_now:
@@ -2377,7 +2455,7 @@ async def process_chat_interaction_task(
             # Cerebras reject null tool_calls, annotations, audio, etc.
             _STRIP_NULL_FIELDS = {"annotations", "audio", "refusal", "function_call", "tool_calls"}
             # Always strip these regardless of value (waste tokens in history)
-            _ALWAYS_STRIP_FIELDS = {"reasoning", "reasoning_details"}
+            _ALWAYS_STRIP_FIELDS = {"reasoning", "reasoning_details", ANSWER_CARD}
 
             openai_messages = []
             for msg in updated_messages_response:
@@ -2452,17 +2530,6 @@ async def process_chat_interaction_task(
                 openai_messages.append(m)
             openai_messages = _shorten_old_tool_results(_latest_context_only(_pair_tool_results(
                 _without_other_industries_calls(openai_messages, project_industry))))
-
-            _fast_path = await _run_first_fast_path(
-                map_id=map_id,
-                session=session,
-                user_id=user_id,
-                conversation=conversation,
-                openai_messages=openai_messages,
-            )
-            if _fast_path is not None:
-                turn_trace.fast_path(_fast_path, user_text=extract_last_user_text(openai_messages))
-                return
 
             with tracer.start_as_current_span("kue.fetch_unattached_layers"):
                 async with async_conn("fetch_unattached_layers") as ul_conn:
@@ -3198,6 +3265,7 @@ async def process_chat_interaction_task_safely(
     pydantic_tool_calls: PydanticToolRegistry,
     client_turn_id: str | None = None,
     user_message_id: str | None = None,
+    add_model_context: Callable[[list[dict]], Awaitable[None]] | None = None,
 ):
     started_at = time.monotonic()
     lock_key = chat_lock_key(conversation.id)
@@ -3225,6 +3293,7 @@ async def process_chat_interaction_task_safely(
             pydantic_tool_calls,
             client_turn_id=client_turn_id,
             user_message_id=user_message_id,
+            add_model_context=add_model_context,
         )
         await health_metrics.count("sage_turns_total", {"outcome": "completed"})
         await health_metrics.observe("sage_turn_duration_seconds", time.monotonic() - started_at)
@@ -3334,6 +3403,64 @@ class MessageSendResponse(BaseModel):
     status: str
 
 
+async def _save_model_context(description: str, said_before: list[dict], body: MessageSendRequest, *, map_id: str, user_id: str, partner_id: str | None,
+                              conversation_id: int, asked_at: datetime, map_state: MapStateProvider) -> None:
+    """What the model is told beside the question: the map and what the person looks at, and what Brain knows of it. Saved as if it
+    had come just before the question (`asked_at`): the model reads the conversation in the order of time."""
+    # viewport_bounds lets the provider anchor every spatial tool call to where the person looks (selected_feature → viewport → country).
+    system_messages = await map_state.get_system_messages(said_before, description, body.selected_feature, body.viewport_bounds)
+
+    # Inject a compact, query-aware Brain packet: semantic memory, spatial
+    # memory without large payloads.
+    try:
+        from src.dependencies.brain_dep import get_brain_service
+        from src.database.pool import get_async_db_connection
+        from src.services.brain_context import (
+            build_brain_context_packet,
+            extract_user_message_text,
+        )
+
+        brain_svc = get_brain_service()
+        async with get_async_db_connection(user_id=user_id, partner_id=partner_id) as brain_conn:
+            map_layer_ids_row = await brain_conn.fetchrow(
+                "SELECT layers FROM user_mundiai_maps WHERE id = $1 AND soft_deleted_at IS NULL",
+                map_id,
+            )
+            visible_layer_ids = (
+                list(map_layer_ids_row["layers"] or [])
+                if map_layer_ids_row
+                else []
+            )
+            # Awaited before the model is called, so a slow Brain would delay every reply: bounded (audit R2-12).
+            brain_text = await asyncio.wait_for(
+                build_brain_context_packet(
+                    brain_conn,
+                    brain_svc,
+                    query_text=extract_user_message_text(body.message),
+                    viewport_bounds=body.viewport_bounds,
+                    visible_layer_ids=visible_layer_ids,
+                ),
+                timeout=BRAIN_PACKET_TIMEOUT_SECONDS,
+            )
+            if brain_text:
+                system_messages.append({"role": "system", "content": brain_text})
+    except asyncio.TimeoutError:
+        logger.warning("Brain memory skipped for map %s: took longer than %.0f s", map_id, BRAIN_PACKET_TIMEOUT_SECONDS)
+    except Exception:
+        logger.warning("Brain memory skipped for map %s", map_id, exc_info=True)
+
+    async with async_conn("send_map_message.model_context", user_id=user_id) as conn:
+        await conn.executemany(
+            """
+            INSERT INTO chat_completion_messages
+            (map_id, sender_id, message_json, conversation_id, created_at)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            [(map_id, user_id, json.dumps(ChatCompletionSystemMessageParam(role="system", content=message["content"])), conversation_id,
+              asked_at - timedelta(milliseconds=len(system_messages) - n)) for n, message in enumerate(system_messages)],
+        )
+
+
 @router.post(
     "/conversations/{conversation_id}/maps/{map_id}/send",
     response_model=MessageSendResponse,
@@ -3400,86 +3527,7 @@ async def send_map_message(
     session = await _act_for_project(map_id, session)
     partner_id = session.get_org_id()
 
-    # Use map state provider to generate system messages
-    messages_response = await get_all_conversation_messages(conversation.id, session)
-    current_messages = [msg.message_json for msg in messages_response]
-
-    current_map_description = await get_map_description(
-        request,
-        map_id,
-        session,
-        postgis_provider=postgis_provider,
-        layer_describer=layer_describer,
-        connection_manager=connection_manager,
-    )
-    description_text = current_map_description.body.decode("utf-8")
-
-    # Get system messages from the provider. Thread viewport_bounds so the
-    # provider can synthesize a <CurrentAOI> hint anchoring every spatial tool
-    # call to the user's actual map focus (selected_feature → viewport → country).
-    system_messages = await map_state.get_system_messages(
-        current_messages, description_text, body.selected_feature, body.viewport_bounds
-    )
-
-    # Inject a compact, query-aware Brain packet: semantic memory, spatial
-    # memory without large payloads.
-    try:
-        from src.dependencies.brain_dep import get_brain_service
-        from src.database.pool import get_async_db_connection
-        from src.services.brain_context import (
-            build_brain_context_packet,
-            extract_user_message_text,
-        )
-
-        brain_svc = get_brain_service()
-        async with get_async_db_connection(user_id=user_id, partner_id=partner_id) as brain_conn:
-            map_layer_ids_row = await brain_conn.fetchrow(
-                "SELECT layers FROM user_mundiai_maps WHERE id = $1 AND soft_deleted_at IS NULL",
-                map_id,
-            )
-            visible_layer_ids = (
-                list(map_layer_ids_row["layers"] or [])
-                if map_layer_ids_row
-                else []
-            )
-            # Awaited before the model is called, so a slow Brain would delay every reply: bounded (audit R2-12).
-            brain_text = await asyncio.wait_for(
-                build_brain_context_packet(
-                    brain_conn,
-                    brain_svc,
-                    query_text=extract_user_message_text(body.message),
-                    viewport_bounds=body.viewport_bounds,
-                    visible_layer_ids=visible_layer_ids,
-                ),
-                timeout=BRAIN_PACKET_TIMEOUT_SECONDS,
-            )
-            if brain_text:
-                system_messages.append({"role": "system", "content": brain_text})
-    except asyncio.TimeoutError:
-        logger.warning("Brain memory skipped for map %s: took longer than %.0f s", map_id, BRAIN_PACKET_TIMEOUT_SECONDS)
-    except Exception:
-        logger.warning("Brain memory skipped for map %s", map_id, exc_info=True)
-
     async with async_conn("send_map_message.update_messages", user_id=user_id) as conn:
-        # Add any generated system messages to the database
-        for system_msg in system_messages:
-            system_message = ChatCompletionSystemMessageParam(
-                role="system",
-                content=system_msg["content"],
-            )
-
-            await conn.execute(
-                """
-                INSERT INTO chat_completion_messages
-                (map_id, sender_id, message_json, conversation_id)
-                VALUES ($1, $2, $3, $4)
-                """,
-                map_id,
-                user_id,
-                json.dumps(system_message),
-                conversation.id,
-            )
-
         # Add user's message to DB
         user_msg_db = await conn.fetchrow(
             """
@@ -3494,12 +3542,26 @@ async def send_map_message(
             conversation.id,
         )
 
-        user_msg_dict = dict(user_msg_db)
-        user_msg_dict["message_json"] = json.loads(user_msg_dict["message_json"])
+    user_msg_dict = dict(user_msg_db)
+    user_msg_dict["message_json"] = json.loads(user_msg_dict["message_json"])
 
-        user_msg = MundiChatCompletionMessage(**user_msg_dict)
-        sanitized_user_msg = convert_mundi_message_to_sanitized(user_msg)
-        user_message_id = str(user_msg_db["id"])
+    user_msg = MundiChatCompletionMessage(**user_msg_dict)
+    sanitized_user_msg = convert_mundi_message_to_sanitized(user_msg)
+    user_message_id = str(user_msg_db["id"])
+
+    async def add_model_context(said_before: list[dict]) -> None:
+        # Describing a map with many layers took 2 to 6 s before any answer began, also of those the code gives by itself
+        # (2026-12-24). That the person may work on this map is known: get_or_create_conversation asked.
+        description = await get_map_description(
+            request,
+            map_id,
+            session,
+            postgis_provider=postgis_provider,
+            layer_describer=layer_describer,
+            connection_manager=connection_manager,
+        )
+        await _save_model_context(bytes(description.body).decode("utf-8"), said_before, body, map_id=map_id, user_id=user_id, partner_id=partner_id,
+                                  conversation_id=conversation.id, asked_at=user_msg.created_at, map_state=map_state)
 
     # Start processing either synchronously (await_end=True) or in background
     if await_end:
@@ -3516,6 +3578,7 @@ async def send_map_message(
             pydantic_tool_calls,
             client_turn_id=body.client_turn_id,
             user_message_id=user_message_id,
+            add_model_context=add_model_context,
         )
     else:
         background_tasks.add_task(
@@ -3532,6 +3595,7 @@ async def send_map_message(
             pydantic_tool_calls,
             client_turn_id=body.client_turn_id,
             user_message_id=user_message_id,
+            add_model_context=add_model_context,
         )
 
     capture_for_session(
@@ -3543,8 +3607,6 @@ async def send_map_message(
             "client_turn_id": body.client_turn_id,
             "message_id": user_message_id,
             "await_end": await_end,
-            "chat_history_count": len(current_messages),
-            "system_context_count": len(system_messages),
             "duration_ms": elapsed_ms(started_at),
         },
     )

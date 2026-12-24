@@ -38,7 +38,7 @@ from datetime import date
 from typing import Iterable
 
 from src.llm_defaults import DEFAULT_SMALL_TALK_MODEL
-from src.services import industry, photo_context
+from src.services import card_questions, industry, photo_context
 from src.services.admin_boundaries import RWANDA_DISTRICTS
 from src.services.raster_object_candidates import DEFAULT_MAX_SAMPLE_PIXELS
 
@@ -95,6 +95,8 @@ RASTER_FACT_TOOL = "describe_user_raster"
 SATELLITE_VIEW_TOOL = "show_plants_and_soil_from_satellite"
 # The same for one village, cell, sector or district named in the question, with or without a photo (Roger, 2026-12-24).
 PLACE_PLANTS_TOOL = "show_plants_of_a_place"
+# No tool of the model's: the question card that answers a question about the drone photo, said in the chat (card_questions).
+PHOTO_CARD = "drone_cards"
 
 # Tools that build_fast_tool_call can return and that message_routes runs
 # deterministically, without a model call, when the map state allows it.
@@ -105,6 +107,7 @@ FAST_PATH_TOOLS = frozenset({
     RASTER_FACT_TOOL,
     SATELLITE_VIEW_TOOL,
     PLACE_PLANTS_TOOL,
+    PHOTO_CARD,
 })
 
 # Map tool name -> category. Tools not in this dict are treated as
@@ -1411,9 +1414,10 @@ def select_ready_fast_raster_layer(question: str, rows: list) -> dict | None:
         return None
     return layer
 
-# Questions about the plots, plants and crops on a drone photo go to the model, which reads what the
-# question cards found (get_drone_photo_findings) and counts plants (count_plants_in_plot). The fast paths'
-# masks and cells cannot answer them: "count the plants in plot 42" used to draw house masks.
+# Questions about the plots, plants and crops on a drone photo are answered from its question cards: by _question_card
+# where one card answers the whole question, else by the model, which reads what the cards found (get_drone_photo_findings)
+# and counts plants (count_plants_in_plot). The fast paths' masks and cells cannot answer them: "count the plants in plot 42"
+# used to draw house masks.
 _DRONE_PLOT_QUESTION = re.compile(
     # a numbered field, or one the person outlined, is theirs on the photo: "count the maize in my field 3" drew
     # object masks before this (routing eval, 2026-11-19)
@@ -1481,7 +1485,9 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
         if asked is not None:
             return FastToolCall(PLACE_PLANTS_TOOL, asked, "fast:plants_of_a_place")
     fast = build_fast_tool_call(text)
-    if fast is None or not industry.available(fast.tool_name, project_industry):
+    if fast is None:
+        return _question_card(text, project_industry)
+    if not industry.available(fast.tool_name, project_industry):
         return None
     crop_screening = fast.tool_name == RASTER_H3_CONTEXT_TOOL and fast.arguments.get("domain") == "agriculture"
     asks_greenness_or_soil_water = (
@@ -1503,6 +1509,19 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
         return FastToolCall(SATELLITE_VIEW_TOOL, {"show": shown, "months_back": months or None, "day": day.isoformat() if day else None},
                             "fast:plants_and_soil_from_satellite")
     return fast
+
+
+def _question_card(text: str, project_industry: str | None) -> FastToolCall | None:
+    """The card of the drone photo that answers a question whole (card_questions). The satellite's card is a map: that is shown."""
+    asked = card_questions.asked(text) if industry.available(PHOTO_CARD, project_industry) else None
+    if asked is None:
+        return None
+    if asked.card_id != card_questions.SATELLITE:
+        return FastToolCall(PHOTO_CARD, {"card_id": asked.card_id, "land": asked.land}, "fast:question_card")
+    if not industry.available(SATELLITE_VIEW_TOOL, project_industry):
+        return None
+    show = "growth" if _ANOTHER_TIME.search(text) else "plants"  # "greener or thinner than a few weeks ago?"
+    return FastToolCall(SATELLITE_VIEW_TOOL, {"show": show, "months_back": None, "day": None}, "fast:plants_and_soil_from_satellite")
 
 
 _NUMBER_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")

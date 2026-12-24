@@ -13,7 +13,7 @@ import { Trouble } from '@/components/Trouble';
 import type { AskSage } from '@/lib/cardAnswer';
 import { dayAndTime } from '@/lib/dates';
 import { splitSources } from '@/lib/sageReplyText';
-import { Conversation, EphemeralAction, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
+import { AnswerCard, Conversation, EphemeralAction, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
 import { formatShortRelativeTime } from '../lib/utils';
 
 /** One message, as words. The steps Sage took to its answer are never shown: names of tools say nothing to a
@@ -21,12 +21,16 @@ import { formatShortRelativeTime } from '../lib/utils';
 function MessageItem({
   message,
   rateOnMap,
+  onCard,
 }: {
   message: SanitizedMessage;
+  /** Opens the question card a reply was read from. */
+  onCard?: (card: AnswerCard) => void;
   /** The map whose chat this is, when this answer is the one to ask "Was this answer right?" about. */
   rateOnMap?: string | null;
 }) {
   if (!message.content) return null;
+  const { card } = message;
   const answer = message.role === 'assistant' ? splitSources(message.content) : null;
   return (
     <div
@@ -43,6 +47,16 @@ function MessageItem({
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
         )}
       </div>
+      {card && onCard && (
+        <button
+          type="button"
+          onClick={() => onCard(card)}
+          className="inline-flex min-h-11 cursor-pointer items-center gap-1 text-[14px] font-semibold text-caramel hover:text-caramel-hi sm:min-h-9"
+        >
+          See the whole answer
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </button>
+      )}
       {answer && rateOnMap && message.id != null && <AnswerRating mapId={rateOnMap} messageId={message.id} inChat />}
     </div>
   );
@@ -68,6 +82,8 @@ interface VersionVisualizationProps {
   /** Questions to start from, offered with no chat open (the one drawer). */
   starters?: AskSage[];
   onAsk?: (question: string) => void;
+  /** Opens the question card a reply was read from; without it a reply shows no way there. */
+  onCard?: (card: AnswerCard) => void;
 }
 
 // In the one drawer this panel is Sage's whole side and reads as one conversation, the way chat apps do (Roger,
@@ -103,6 +119,7 @@ export default function VersionVisualization({
   pendingQuestion,
   starters = [],
   onAsk,
+  onCard,
 }: VersionVisualizationProps) {
   const inDrawer = useInDrawer();
   const queryClient = useQueryClient();
@@ -278,7 +295,12 @@ export default function VersionVisualization({
       <div key={node.map_id} className="flex flex-col gap-1.5">
         {node.diff_from_previous && editLine(node)}
         {messages.map((msg, msgIndex) => (
-          <MessageItem key={`message-${node.map_id}-${msgIndex}`} message={msg} rateOnMap={rated && msg === rated ? currentMapId : null} />
+          <MessageItem
+            key={`message-${node.map_id}-${msgIndex}`}
+            message={msg}
+            rateOnMap={rated && msg === rated ? currentMapId : null}
+            onCard={onCard}
+          />
         ))}
       </div>
     );
