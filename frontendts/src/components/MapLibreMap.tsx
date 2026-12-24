@@ -179,6 +179,7 @@ import { photosUnder, tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
 import { askAgainForCutTiles } from '../lib/cutTiles';
+import { followTheGround } from '../lib/followTheGround';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
 import { keepZoomLimit } from '../lib/keepZoomLimit';
 import { hideInStyle, isHiddenSource } from '../lib/layerVisibility';
@@ -922,6 +923,7 @@ export default function MapLibreMap({
 
       const newMap = new MLMap(mapOptions);
       keepZoomLimit(newMap);
+      followTheGround(newMap);
       fetchNextPictures(newMap);
       setNoMap(null);
       localMapRef.current = newMap;
