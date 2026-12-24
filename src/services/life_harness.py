@@ -188,6 +188,14 @@ def _schema_for_tool(
     return None
 
 
+def _takes_null(prop: Any) -> bool:
+    """Whether a tool's input may be null: it is then an answer ("the whole farm, no one field"), not one left out."""
+    if not isinstance(prop, dict):
+        return False
+    kinds = prop.get("type")
+    return kinds == "null" or (isinstance(kinds, list) and "null" in kinds) or any(_takes_null(one) for one in prop.get("anyOf") or [])
+
+
 def validate_life_harness_tool_args(
     tool_name: str,
     tool_args: Any,
@@ -212,8 +220,10 @@ def validate_life_harness_tool_args(
             ),
         }
 
+    properties = schema.get("properties")
+    inputs = properties if isinstance(properties, dict) else {}
     required = [str(name) for name in schema.get("required", []) if isinstance(name, str)]
-    missing = [name for name in required if name not in tool_args or tool_args[name] is None]
+    missing = [name for name in required if name not in tool_args or (tool_args[name] is None and not _takes_null(inputs.get(name)))]
     if missing:
         return {
             "status": "error",
@@ -225,7 +235,6 @@ def validate_life_harness_tool_args(
             "missing_required_args": missing,
         }
 
-    properties = schema.get("properties")
     if schema.get("additionalProperties") is False and isinstance(properties, dict):
         extras = sorted(str(name) for name in tool_args if name not in properties)
         if extras:

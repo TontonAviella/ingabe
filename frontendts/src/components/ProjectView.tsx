@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
 import { type LandChoice, useHiddenLayers } from '@/hooks/useHiddenLayers';
+import { useLandFigures } from '@/hooks/useLandFigures';
 import { CHAT_CONNECTION_TOAST, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { MayEdit } from '@/lib/mayEdit';
@@ -1219,6 +1220,7 @@ export default function ProjectView() {
     toggle: toggleLayerVisibility,
     land,
   } = useHiddenLayers(mapData?.layers, farm);
+  useLandFigures(mapData?.layers);
   showLandRef.current = land.show;
 
   // If the session is known and the user is definitively not signed in (session
