@@ -21,6 +21,7 @@ META = IngabeToolCallMetaArgs(user_uuid="user-1", conversation_id=1, map_id="M1"
 CELL = {"district": "Karongi", "sector": "Ruganda"}
 FOUND = {"status": "success", "admin_level": "cell", "admin_name": "Kivumu", "within": CELL, "feature_count": 1}
 OUTLINE = shapely.geometry.mapping(shapely.box(29.52, -2.03, 29.54, -2.01))
+TODAY = date(2026, 12, 24)
 READ = {date(2026, 12, 22): 0.62, date(2026, 11, 29): 0.52, date(2025, 12, 24): 0.55}
 
 
@@ -65,6 +66,12 @@ def world(monkeypatch):
         state["told"].append((description, layer_id, show_land_map))
         yield None
 
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return TODAY
+
+    monkeypatch.setattr(tool, "date", Today)
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
     monkeypatch.setattr(tool, "get_async_read_connection", read_connection)
     monkeypatch.setattr(tool.admin_boundaries, "resolve_admin_boundary", resolve)
@@ -103,14 +110,24 @@ async def test_a_cell_is_read_on_its_newest_clear_day_and_put_on_the_map(world):
 async def test_an_earlier_time_is_told_beside_the_newest_with_both_dates(world):
     result = await _ask(months_back=[1, 12])
     # the weeks so long before today are read at once with the newest; what is told is counted from the newest picture
-    today = date.today()
-    assert world["asked"] == [[today - relativedelta(months=1), today - relativedelta(months=12)], [date(2026, 11, 22), date(2025, 12, 22)]]
+    assert world["asked"] == [[TODAY - relativedelta(months=1), TODAY - relativedelta(months=12)], [date(2026, 11, 22), date(2025, 12, 22)]]
     sentences = result["compared"][0]["sentences"]
     assert sentences == ["Kivumu cell in Ruganda, Karongi read 0.52 on 29 Nov and reads 0.62 on 22 Dec: greener.",
                          "Kivumu cell in Ruganda, Karongi read 0.55 on 24 Dec 2025 and reads 0.62 on 22 Dec: greener."]
     assert world["told"][0][2] == {"photo": "cell:Karongi:Ruganda:Kivumu", "kind": "satellite_plants", "day": "2026-11-29"}
     said = reply(result)
     assert said.startswith("**Kivumu cell in Ruganda, Karongi read 0.52 on 29 Nov") and "All its land is counted, forest and towns too." in said
+
+
+@pytest.mark.anyio
+async def test_last_month_is_not_the_month_before_it_when_clouds_hid_the_place_since(world):
+    """Seen live on 24 December 2026: a sector last seen on 29 November showed 23 October for "last month"."""
+    world["read"] = {date(2026, 11, 29): 0.63, date(2026, 10, 23): 0.50}
+    result = await _ask(months_back=[1])
+    assert "day" not in world["told"][0][2] and result["map_shows"] == "29 Nov"
+    said = reply(result)
+    assert said.startswith("**Kivumu cell in Ruganda, Karongi read 0.50 on 23 Oct and reads 0.63 on 29 Nov: greener.**")
+    assert "The newest reading, 29 Nov, is itself from last month." in said and "The map shows plants, 29 Nov:" in said
 
 
 @pytest.mark.anyio

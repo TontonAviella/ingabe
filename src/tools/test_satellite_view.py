@@ -71,6 +71,12 @@ def world(monkeypatch):
         state["told"].append((description, layer_id, update_style_json, bounds, show_land_map))
         yield None
 
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return TODAY
+
+    monkeypatch.setattr(tool, "date", Today)
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
     monkeypatch.setattr(tool, "get_async_read_connection", read_connection)
     monkeypatch.setattr(land_maps.satellite_view, "view", view)

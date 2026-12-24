@@ -136,13 +136,15 @@ async def show_plants_and_soil_from_satellite(
         # leaf water is measured for a whole farm, never for one field
         of = ("The whole farm", None) if key == "leaf_water" else (whole, outline)
         try:
-            one_compared = await land_days.apart(land_days.compared, land, key, [*wanted, *([args.day] if args.day else [])], *of)
+            one_compared = await land_days.apart(land_days.compared, land, key, [*wanted, *([args.day] if args.day else [])], *of,
+                                                 args.months_back or [])
         except satellite_view.NoPicture as why:
             said["missing"].append(str(why))
             continue
         if one_compared:
             compared.append({"key": key, **one_compared})
-    then = next((one["then"][0] for one in compared if one["key"] == show and one["then"]), None)
+    beside = next((one for one in compared if one["key"] == show), None)
+    then = beside["shown"] if beside else None
 
     layers = await land_maps.put([show], land, photo_layer_id=args.layer_id, photo_name=name, photo_key=photo_key,
                                  photo_url=photo_url, user_uuid=meta.user_uuid, map_id=meta.map_id, project_id=meta.project_id)
@@ -165,7 +167,7 @@ async def show_plants_and_soil_from_satellite(
         "showing": one.name if layers else None,
         "one_tap_away": [other.name for other in land_maps.MAPS if other.key != show],
         # an earlier time beside now; else one field's own words, in place of the whole photo's
-        **({"compared": compared, "map_shows": then["when"] if then else "the newest reading", "missing": said["missing"]}
+        **({"compared": compared, "map_shows": (then or beside["now"])["when"] if beside else "the newest reading", "missing": said["missing"]}
            if any(one["then"] or one["care"] for one in compared) else
            {**({"field": field, "missing": instead} if field else said),
             **({"map": {"says": told.says, "facts": list(told.facts)}} if told and not with_view and not field else {})}),
