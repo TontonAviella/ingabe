@@ -1,4 +1,3 @@
-import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Accept } from 'react-dropzone';
 import { useDropzone } from 'react-dropzone';
@@ -9,16 +8,19 @@ import { drawerPadding } from './MapDrawer';
 import MapLibreMap from './MapLibreMap';
 import type { TakenHere } from './TakePhoto';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut } from '@mundi/ee';
+import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut, useNoAnswer } from '@mundi/ee';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
+import { NoAnswerYet } from '@/components/NoAnswerYet';
 import { type LandChoice, useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { useLandFigures } from '@/hooks/useLandFigures';
 import { CHAT_CONNECTION_TOAST, chatFailed, chatShouldConnect } from '@/lib/chatConnection';
 import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
+import { serverIsAway } from '@/lib/serverAway';
+import { serverError } from '@/lib/serverError';
 import { MOST_ZOOM } from '@/lib/showOutline';
 import { createTurns, sendPiece, stoppedWaiting, waitForOutcome } from '@/lib/uploadTransfer';
 import { fileAnalytics, track, trackDuration, trackError } from '../lib/analytics';
@@ -87,9 +89,14 @@ export default function ProjectView() {
   // Gate all queries on sign-in readiness to prevent premature 401s
   const isReady = useIsReady();
   const isSignedOut = useIsSignedOut();
+  const noAnswer = useNoAnswer();
 
   // handle a single store of project<->map<->conversation data
-  const { data: project, error: projectError } = useQuery({
+  const {
+    data: project,
+    error: projectError,
+    failureReason: projectTrouble,
+  } = useQuery({
     queryKey: ['project', projectId],
     queryFn: async () => {
       const res = await fetchMaybeAuth(`/api/projects/${projectId}`);
@@ -98,7 +105,7 @@ export default function ProjectView() {
         throw new Error('Project not found');
       }
       if (!res.ok) {
-        throw new Error(refusedWithoutWords(res.status));
+        throw await serverError(res);
       }
       return (await res.json()) as MapProject;
     },
@@ -110,15 +117,13 @@ export default function ProjectView() {
   const [conversationId, setConversationId] = usePersistedState<number | null>('conversationId', [projectId], null);
   const fetchConversations = async () => {
     const res = await apiFetch(`/api/conversations?project_id=${projectId}`);
-    if (!res.ok) throw new Error('Failed to fetch conversations');
+    if (!res.ok) throw await serverError(res);
     return (await res.json()) as Conversation[];
   };
   const { data: conversations, isError: conversationsError } = useQuery({
     queryKey: ['project', projectId, 'conversations'],
     queryFn: fetchConversations,
     enabled: isReady && !!project,
-    retry: 5,
-    retryDelay: (attempt) => 1000 * attempt,
     // Sage names a chat a few seconds after its first answer: look again while a recent chat is still unnamed.
     refetchInterval: (query) =>
       (query.state.data ?? []).some((c) => c.title === 'title pending' && Date.now() - new Date(c.updated_at).getTime() < 10 * 60 * 1000)
@@ -140,7 +145,11 @@ export default function ProjectView() {
     queryClient.invalidateQueries({ queryKey: ['project', projectId] });
   }, [queryClient, projectId]);
 
-  const { error: mapError, data: mapData } = useQuery({
+  const {
+    error: mapError,
+    data: mapData,
+    failureReason: mapTrouble,
+  } = useQuery({
     queryKey: ['project', projectId, 'map', versionId],
     queryFn: async () => {
       const res = await apiFetch(`/api/maps/${versionId}`);
@@ -157,12 +166,10 @@ export default function ProjectView() {
       const res = await apiFetch(
         `/api/maps/${versionId}/tree${effectiveConversationId ? `?conversation_id=${effectiveConversationId}` : ''}`,
       );
-      if (!res.ok) throw new Error('Failed to fetch map tree');
+      if (!res.ok) throw await serverError(res);
       return (await res.json()) as MapTreeResponse;
     },
     enabled: isReady && !!project && !!versionId,
-    retry: 5,
-    retryDelay: (attempt) => 1000 * attempt,
     placeholderData: (previousData) => {
       if (!previousData) return undefined;
       // mapTree being null/undefined makes the version visualization flicker, so
@@ -1267,7 +1274,7 @@ export default function ProjectView() {
     );
   }
 
-  const loadState = getProjectViewLoadState(project, versionId, projectError, mapError);
+  const loadState = getProjectViewLoadState(project, versionId, projectError, mapError, !!mapData);
 
   if (loadState.kind === 'error') {
     return (
@@ -1282,12 +1289,7 @@ export default function ProjectView() {
   }
 
   if (loadState.kind === 'loading') {
-    return (
-      <div role="status" className="flex min-h-screen w-full items-center justify-center bg-canvas text-fg-subtle">
-        <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-        <span className="sr-only">Opening the map</span>
-      </div>
-    );
+    return <NoAnswerYet what="Opening the map" away={noAnswer || serverIsAway(projectTrouble) || serverIsAway(mapTrouble)} />;
   }
 
   return (

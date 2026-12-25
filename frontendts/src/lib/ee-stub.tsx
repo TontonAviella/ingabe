@@ -75,6 +75,16 @@ export function useIsSignedOut(): boolean {
   return false; // no auth — never "signed out"
 }
 
+// ── useNoAnswer ────────────────────────────────────────────────────────
+// Returns true while the server does not answer who is signed in.
+export function useNoAnswer(): boolean {
+  if (IS_WORKOS) {
+    // biome-ignore lint/correctness/useHookAtTopLevel: IS_WORKOS is a build-time constant, hook call order is stable per build
+    return useWorkOSSession().noAnswer;
+  }
+  return false;
+}
+
 // ── apiFetch ────────────────────────────────────────────────────────────
 // Use this for all /api/* calls instead of raw fetch().
 export { fetchMaybeAuth as apiFetch };
@@ -114,7 +124,7 @@ export async function fetchMaybeAuth(input: RequestInfo | URL, init?: RequestIni
   const plain = (request: Promise<Response>) =>
     request.catch((error: unknown) => {
       if (!(error instanceof ServerError) && isConnectionFailure(undefined, error instanceof Error ? error.message : undefined)) {
-        throw new ServerError(0, NO_CONNECTION_TRY_AGAIN);
+        throw new ServerError(0, NO_CONNECTION_TRY_AGAIN, true);
       }
       throw error;
     });

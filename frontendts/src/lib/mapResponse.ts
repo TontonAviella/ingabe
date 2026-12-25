@@ -1,4 +1,6 @@
 import { refusedWithoutWords } from './mapLoadError';
+import { nobodyAnswered } from './serverAway';
+import { ServerError } from './serverError';
 import type { MapData } from './types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,7 +32,8 @@ export async function parseMapResponse(response: Response): Promise<MapData> {
     throw new Error('Map not found');
   }
   if (!response.ok) {
-    throw new Error(refusedWithoutWords(response.status));
+    const away = nobodyAnswered(response.status, response.headers.get('content-type'));
+    throw new ServerError(response.status, refusedWithoutWords(response.status), away);
   }
 
   const payload: unknown = await response.json();

@@ -5,6 +5,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { lazyPage } from '@/lib/lazyPage';
+import { serverError } from '@/lib/serverError';
 
 // Ingabe serves two industries (Power Grid was removed on 2026-10-27). The first time someone signs in, before
 // anything else, they pick theirs from two miniature worlds (the same dioramas as nozalabs.rw), so "farms" or
@@ -40,11 +41,10 @@ export function useIndustry() {
     queryFn: async () => {
       const res = await apiFetch('/api/user/industry');
       if (res.status === 401 || res.status === 403) return null; // not signed in: nothing to ask
-      if (!res.ok) throw new Error('Could not load your industry');
+      if (!res.ok) throw await serverError(res);
       return res.json();
     },
     staleTime: 10 * 60 * 1000,
-    retry: 1,
   });
 }
 

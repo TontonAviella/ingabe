@@ -2,11 +2,14 @@
 // explains why (a photo still processing, objects too small for the finder), so the words are never rewritten here.
 
 import { refusedWithoutWords } from './mapLoadError';
+import { nobodyAnswered } from './serverAway';
 
 export class ServerError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** the server was not there to answer (serverAway.ts) */
+    public away = false,
   ) {
     super(message);
   }
@@ -30,5 +33,9 @@ export async function serverError(res: Response): Promise<ServerError> {
   } catch {
     /* not JSON: keep the status */
   }
-  return new ServerError(res.status, detail ?? refusedWithoutWords(res.status));
+  return new ServerError(
+    res.status,
+    detail ?? refusedWithoutWords(res.status),
+    nobodyAnswered(res.status, res.headers.get('content-type')),
+  );
 }

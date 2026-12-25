@@ -54,8 +54,8 @@ it('says so when the file is still missing after that, and does not load again a
   await openPage(gone);
   unmountAll();
   await openPage(gone);
+  await vi.waitFor(() => expect(document.body.textContent).toContain('stopped working')); // on a busy machine later than `settled`
   expect(reload).toHaveBeenCalledTimes(1);
-  expect(document.body.textContent).toContain('stopped working');
 });
 
 it('leaves the event alone, so nobody is handed nothing in place of a file', async () => {

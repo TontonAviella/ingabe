@@ -194,6 +194,7 @@ import {
   serverFailureMessage,
 } from '../lib/mapLoadError';
 import { fetchNextPictures } from '../lib/nextPictures';
+import { nobodyAnswered, serverIsAway } from '../lib/serverAway';
 import { serverError } from '../lib/serverError';
 import type {
   AnswerCard,
@@ -1062,8 +1063,10 @@ export default function MapLibreMap({
         // No answer at all is the connection, not the map: one quiet line, however many tiles fail, taken away
         // when the map loads again. (Each tile's message holds its own address, so they were never "the same
         // error" and a weak connection covered the screen with one card per tile.)
-        if (isConnectionFailure(e.error instanceof AJAXError ? e.error.status : undefined, e.error?.message)) {
-          const lostId = (e as any).sourceId;
+        const lostId = (e as any).sourceId;
+        // a server that is away is the same; a background map's own server (Esri, OSM) is not ours to wait for
+        const away = e.error instanceof AJAXError && nobodyAnswered(e.error.status, e.error.body?.type) && !BASEMAP_SOURCE_IDS.has(lostId);
+        if (away || isConnectionFailure(e.error instanceof AJAXError ? e.error.status : undefined, e.error?.message)) {
           if (typeof lostId === 'string') lostSourcesRef.current.add(lostId);
           addError(NO_CONNECTION, true);
           watchForConnectionRef.current();
@@ -1352,7 +1355,7 @@ export default function MapLibreMap({
   }, [activeActions]);
 
   // Use useQuery to fetch the style.json
-  const { data: styleData } = useQuery({
+  const { data: styleData, failureReason: styleTrouble } = useQuery({
     queryKey: ['mapStyle', mapId, styleUpdateCounter, presignedRefreshTrigger],
     queryFn: async () => {
       const url = new URL(`/api/maps/${mapId}/style.json`, window.location.origin);
@@ -1874,7 +1877,7 @@ export default function MapLibreMap({
   const errorsOnMap = oneDrawer ? drawer.active !== 'sage' : narrowScreen;
   // While the browser knows it has no connection that is one line on the map, for as long as it is so: what then fails to
   // load fails for that reason and is not said again.
-  const offline = useOffline();
+  const offline = useOffline() || serverIsAway(styleTrouble);
   const troubles = offline ? criticalErrors.filter((e) => e.message !== NO_CONNECTION) : criticalErrors;
 
   // The chat as the photo screen sees it: it asks Sage here and shows the answer next to the photo.
