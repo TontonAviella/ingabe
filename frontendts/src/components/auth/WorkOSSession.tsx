@@ -1,8 +1,9 @@
 import { Building, Building2, Check, Loader2, LogOut, Share2, User, Users } from 'lucide-react';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { IngabeIcon } from '@/components/Brand';
+import { NoAnswerYet } from '@/components/NoAnswerYet';
 import { railItem, WIDE_PX } from '@/components/Rail';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,6 +14,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { askAgainIn } from '@/lib/serverAway';
 
 // WorkOS sign-in, server-side: the session lives in an HTTP-only cookie set by
 // the backend (/auth/callback). The app only asks /api/auth/me who is signed in
@@ -36,11 +38,18 @@ type Status = 'loading' | 'signedIn' | 'signedOut';
 
 interface SessionValue {
   status: Status;
+  /** still 'loading' because the server did not answer; it is asked again until it does */
+  noAnswer: boolean;
   me: WorkOSMe | null;
   switchOrganization: (organizationId: string | null) => Promise<void>;
 }
 
-const SessionContext = createContext<SessionValue>({ status: 'loading', me: null, switchOrganization: async () => undefined });
+const SessionContext = createContext<SessionValue>({
+  status: 'loading',
+  noAnswer: false,
+  me: null,
+  switchOrganization: async () => undefined,
+});
 
 export const SIGNED_OUT_EVENT = 'mundi:signed-out';
 
@@ -67,6 +76,9 @@ export function signInUrl(returnTo = currentPathWithoutError(), opts: { confirme
 
 export function WorkOSSessionProvider({ children }: React.PropsWithChildren) {
   const [status, setStatus] = useState<Status>('loading');
+  const [noAnswer, setNoAnswer] = useState(false);
+  const next = useRef<number | undefined>(undefined);
+  const tries = useRef(0);
   const [me, setMe] = useState<WorkOSMe | null>(null);
 
   const load = useCallback(async () => {
@@ -75,14 +87,18 @@ export function WorkOSSessionProvider({ children }: React.PropsWithChildren) {
       if (res.status === 401) {
         setMe(null);
         setStatus('signedOut');
+        setNoAnswer(false);
         return;
       }
       if (!res.ok) throw new Error(`auth/me ${res.status}`);
       setMe(await res.json());
       setStatus('signedIn');
+      setNoAnswer(false);
     } catch (err) {
       console.warn('[Auth] Could not check the session:', err);
-      setStatus((s) => (s === 'loading' ? 'signedOut' : s));
+      // Only the server's own 401 says that somebody is signed out. No answer says nothing: ask again.
+      setNoAnswer(true);
+      next.current = window.setTimeout(load, askAgainIn(tries.current++));
     }
   }, []);
 
@@ -90,7 +106,10 @@ export function WorkOSSessionProvider({ children }: React.PropsWithChildren) {
     load();
     const onSignedOut = () => setStatus('signedOut');
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
-    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => {
+      window.clearTimeout(next.current);
+      window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    };
   }, [load]);
 
   const switchOrganization = useCallback(async (organizationId: string | null) => {
@@ -105,7 +124,7 @@ export function WorkOSSessionProvider({ children }: React.PropsWithChildren) {
     window.location.assign('/');
   }, []);
 
-  const value = useMemo(() => ({ status, me, switchOrganization }), [status, me, switchOrganization]);
+  const value = useMemo(() => ({ status, noAnswer, me, switchOrganization }), [status, noAnswer, me, switchOrganization]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
@@ -114,7 +133,7 @@ export function useWorkOSSession(): SessionValue {
 }
 
 export function WorkOSRequireAuth({ children }: React.PropsWithChildren) {
-  const { status } = useWorkOSSession();
+  const { status, noAnswer } = useWorkOSSession();
   // After a failed callback or a sign-out, never bounce straight back to WorkOS:
   // after a failure it would loop, after a sign-out it would look like nothing happened.
   const params = new URLSearchParams(window.location.search);
@@ -142,12 +161,7 @@ export function WorkOSRequireAuth({ children }: React.PropsWithChildren) {
       </div>
     );
   }
-  return (
-    <div role="status" className="flex min-h-screen items-center justify-center bg-canvas text-fg-subtle">
-      <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-      <span className="sr-only">{status === 'loading' ? 'Checking your session' : 'Opening sign-in'}</span>
-    </div>
-  );
+  return <NoAnswerYet what={status === 'loading' ? 'Checking your session' : 'Opening sign-in'} away={noAnswer} />;
 }
 
 function displayName(me: WorkOSMe): string {

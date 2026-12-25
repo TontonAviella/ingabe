@@ -208,6 +208,7 @@ function fakeMap() {
         (handlers.get(name) ?? []).filter((h) => h !== fn),
       ),
     once: vi.fn(),
+    style: {},
     isStyleLoaded: () => true,
     getSource: (id: string) => (sources.has(id) ? source(id) : undefined),
     addSource: (id: string, { data }: { data: GeoJSON.FeatureCollection }) => void sources.set(id, data),

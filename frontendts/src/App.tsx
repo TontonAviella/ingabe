@@ -12,6 +12,8 @@ import { Toaster } from '@/components/ui/sonner';
 import { ProjectsProvider } from './contexts/ProjectsContext';
 import { useOffline } from './hooks/useOffline';
 import { lazyPage } from './lib/lazyPage';
+import { useNewVersion } from './lib/newVersion';
+import { askAgain, askAgainIn } from './lib/serverAway';
 import './App.css';
 import { AccountMenu, OptionalAuth, OrgSwitcher, Provider, RequireAuth, useIsSignedOut } from '@mundi/ee';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -57,6 +59,7 @@ function AppRail({ here }: { here: string }) {
  * map says it itself, under the farm's name (MapLibreMap). */
 function Page({ children }: React.PropsWithChildren) {
   const { pathname } = useLocation();
+  useNewVersion(pathname.split('/').slice(0, 3).join('/')); // a map's versions are one place
   const own = hasMapRail(pathname);
   const offline = useOffline() && !own;
   return (
@@ -154,8 +157,8 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
-      retry: 3,
-      retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 15000),
+      retry: askAgain, // a server that is away is asked until it answers
+      retryDelay: askAgainIn,
       staleTime: 30_000, // 30s — data stays fresh for 30s before background refetch
       gcTime: 5 * 60_000, // 5min — unused cache entries garbage-collected after 5min
       networkMode: 'online', // pause queries when browser goes offline

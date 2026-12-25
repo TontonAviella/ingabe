@@ -43,6 +43,30 @@ describe('WorkOSRequireAuth', () => {
   });
 });
 
+describe('a server that does not answer who is signed in', () => {
+  it('signs nobody out: the page says so, asks again and opens by itself', async () => {
+    window.history.replaceState(null, '', '/');
+    let away = true;
+    const me = {
+      user: { email: 'person@example.com', first_name: null, last_name: null, picture: null },
+      organization: null,
+      organizations: [],
+    };
+    vi.stubGlobal('fetch', () => Promise.resolve(away ? new Response('<html></html>', { status: 502 }) : new Response(JSON.stringify(me))));
+    mount(
+      <WorkOSSessionProvider>
+        <WorkOSRequireAuth>
+          <p>Your maps</p>
+        </WorkOSRequireAuth>
+      </WorkOSSessionProvider>,
+    );
+    await findText(/Ingabe is not answering right now/);
+    expect(document.body.textContent).not.toMatch(/signed out/i);
+    away = false;
+    await vi.waitFor(() => expect(byText('Your maps')).not.toBeNull(), { timeout: 3000 }); // it asks again after a second
+  });
+});
+
 describe('the team and the account at the foot of the rail', () => {
   const me = (organization: number | null) => ({
     user: { email: 'person@example.com', first_name: 'Aline', last_name: 'Uwase', picture: null },

@@ -193,6 +193,7 @@ function fakeMap() {
     setFilter: vi.fn(),
     setPaintProperty: vi.fn(),
     setLayoutProperty: vi.fn(),
+    style: {},
     isStyleLoaded: () => true,
     getCanvas: () => ({ style: {} }),
     project: (c: [number, number]) => at(c),

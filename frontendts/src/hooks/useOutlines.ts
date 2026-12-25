@@ -91,7 +91,9 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
     };
     // Outlines already drawn take their new words at once: a map that still fetches pictures is not "loaded", and a field
     // went on showing the figure of one day under the date of another (the live site, 2026-12-24: up to 1.7 seconds).
-    if (map.getSource(name) || map.isStyleLoaded()) apply();
+    // A map whose graphics were lost has no style until the browser gives them back, and asking it for a source then throws:
+    // the fields' panel stayed broken after the map had come back. 'style.load' tells of the new style.
+    if (map.style && (map.getSource(name) || map.isStyleLoaded())) apply();
     else map.once('idle', apply);
     map.on('style.load', apply);
     return () => {

@@ -9,20 +9,25 @@ function fakeMap() {
   let drawn: GeoJSON.FeatureCollection | undefined;
   let times = 0;
   let loaded = true;
+  let onStyle: () => void = () => undefined;
   const layers = ['field-taps-line'];
   const setData = (next: GeoJSON.FeatureCollection) => {
     times++;
     drawn = next;
   };
   const map = {
+    style: {} as object | null,
     isStyleLoaded: () => loaded,
-    getSource: () => drawn && { setData },
+    getSource: () => {
+      if (!map.style) throw new TypeError("Cannot read properties of null (reading 'getSource')"); // as MapLibre does
+      return drawn && { setData };
+    },
     addSource: (_: string, source: { data: GeoJSON.FeatureCollection }) => (drawn = source.data),
     addLayer: ({ id }: { id: string }) => layers.unshift(id), // under a field's line, as when the field came after it
     getLayer: (id: string) => layers.includes(id),
     moveLayer: (id: string) => layers.push(...layers.splice(layers.indexOf(id), 1)),
     once: vi.fn(),
-    on: vi.fn(),
+    on: vi.fn((event: string, tell: () => void) => event === 'style.load' && (onStyle = tell)),
     off: vi.fn(),
   };
   return {
@@ -31,6 +36,14 @@ function fakeMap() {
     times: () => times,
     top: () => layers[layers.length - 1],
     busy: () => (loaded = false),
+    losesGraphics: () => {
+      map.style = null;
+      drawn = undefined;
+    },
+    getsThemBack: () => {
+      map.style = {};
+      onStyle();
+    },
   };
 }
 
@@ -104,4 +117,14 @@ it('writes a new figure on a field while the map still fetches its pictures', as
   said = '0.09';
   act(again);
   expect(drawn()?.[0].properties).toEqual({ said: '0.09' });
+});
+
+it('waits while the map has lost its graphics, and draws when it has them back', async () => {
+  const { map, drawn, losesGraphics, getsThemBack } = fakeMap();
+  losesGraphics();
+  mount(<Marked map={map} thing={DOT} />);
+  await vi.waitFor(() => expect(map.on).toHaveBeenCalled()); // it did not throw, which took the whole panel away
+  expect(drawn()).toBeUndefined();
+  getsThemBack();
+  expect(drawn()?.map((f) => f.geometry)).toEqual([DOT.geometry]);
 });
