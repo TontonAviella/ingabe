@@ -102,7 +102,7 @@ async def test_a_parcel_is_told_the_fields_on_it_by_the_names_they_have_everywhe
         "plots": [("Field 1", "Block A · field 1", None), ("Plot 3", "Plot 3", None)],
         "drawn": [("Field 4", "Field 4", None)],
         # the parcel is a row itself, with the field a person outlined on it: only that covers a part of it
-        "parcels": [("Parcel 1", "Hill · parcel 1", True), ("Field 4", "Field 4", None)]}[goes_by]
+        "parcels": [("Parcel 1", "Hill · parcel 1", "9/1"), ("Field 4", "Field 4", None)]}[goes_by]
     assert parcel["covered"] is not None
 
 

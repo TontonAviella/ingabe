@@ -22,6 +22,7 @@ from src.services import (
     close_look,
     count_check,
     drone_cards,
+    drone_plots,
     drone_vision,
     farm_records,
     field_checks,
@@ -120,9 +121,11 @@ def _sizes(fields: Sequence[field_facts.FieldFacts]) -> Optional[dict[str, Any]]
     def told(f: field_facts.FieldFacts) -> str:
         return f"{f.name}, {_size_told(f.area_ha)}"
 
+    # a parcel cut by the photo's edge is as large as the land register says, and in the total with what the photo shows of it
+    in_part = any(f.measured_ha is not None for f in fields)
     return {"largest": told(ranked[0]), "smallest": told(ranked[-1]),
             "largest_first": [f.name for f in ranked[:MAX_FIELDS_TOLD]],
-            "total": _size_told(sum(f.area_ha for f in fields))}
+            "total_on_the_photo" if in_part else "total": _size_told(sum(f.area_ha if f.measured_ha is None else f.measured_ha for f in fields))}
 
 
 def _plant_counts(analysis: drone_cards.PhotoAnalysis) -> str:
@@ -199,10 +202,12 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
             "'Field N' is a field the person outlined themselves; 'Plot N' is a plot Ingabe found. They are numbered "
             "apart: Field N is not Plot N." if own_fields or (here.plots and here.plots.yours) else None),
         # the person's word on the plots Ingabe found: these are no fields, so they are in no answer
-        "plots_the_person_took_off": ([f"Parcel {n}" if here.plots.by_parcel else field_facts.name(n, False) for n in here.plots.taken_off] or None
+        "plots_the_person_took_off": ([drone_plots.called_off(here.plots, n) for n in here.plots.taken_off] or None
                                       if here.plots else None),
         # each field's own facts, the same ones the cards and the field panel show, in the same words
         "fields": [{k: v for k, v in {"field": facts.name, "size": _size_told(facts.area_ha),
+                                      # of a parcel cut by the photo's edge, or with smaller ones on it: say it with its size and its plants
+                                      "part": facts.part_said,
                                       # what a person said grows there, the main crop first: say it as theirs
                                       "crops_named_by_a_person": facts.crops_said, "green_cover": facts.cover_said,
                                       "plants": facts.plants_said, "counted_share_of_field": facts.counted_share,
@@ -258,10 +263,12 @@ async def answer_from_card(layer_id: str, card_id: str, land: Optional[str], met
         return None
     here, plot = context.here, None
     if land is not None:
-        facts = card_questions.land_of(here.fields, land)
+        facts, on_a_parcel = card_questions.land_of(here.fields, land), False
         if facts is None and here.plots is not None and here.plots.by_parcel:  # a field on a parcel is not among the parcels
-            facts = card_questions.land_of(await _own_facts(row, meta), land)
-        said, plot = (card_questions.told_of_land(facts, card_id), facts.number) if facts is not None else (None, None)
+            facts = card_questions.land_of(await _own_facts(row, meta, here), land)
+            on_a_parcel = True
+        # the page opens a plot by its number among the photo's parcels: Field 1 is not Parcel 1
+        said, plot = (card_questions.told_of_land(facts, card_id), None if on_a_parcel else facts.number) if facts is not None else (None, None)
     else:
         try:
             answer = await asyncio.to_thread(drone_cards.answer_card, card_id, context.analysis, here)
@@ -278,10 +285,10 @@ async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
     plots (else `fields` already holds them). None when they outlined none."""
     if here.plots is not None and here.plots.yours:
         return None
-    return [field_facts.said(f) for f in (await _own_facts(row, meta))[:MAX_FIELDS_TOLD]] or None
+    return [field_facts.said(f) for f in (await _own_facts(row, meta, here))[:MAX_FIELDS_TOLD]] or None
 
 
-async def _own_facts(row: dict[str, Any], meta: IngabeToolCallMetaArgs) -> list[field_facts.FieldFacts]:
+async def _own_facts(row: dict[str, Any], meta: IngabeToolCallMetaArgs, here: drone_cards.Here) -> list[field_facts.FieldFacts]:
     """What is known of the fields the person outlined on this photo; [] when there is none. Never fails the answer."""
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
@@ -295,6 +302,7 @@ async def _own_facts(row: dict[str, Any], meta: IngabeToolCallMetaArgs) -> list[
             project_id = await photo_context.project_of(conn, row["layer_id"])
         return await field_facts.of_plots(
             s3, bucket, key, row["layer_id"], own,
+            records={-number: rows for number, rows in record_links.by_field(here.linked).items() if number < 0},  # record_links.beside_parcels
             crops=await field_checks.said_by_plot(s3, bucket, project_id,
                                                   field_checks.outlined_set_id(key, row["layer_id"])))
     except Exception:  # the findings are still given, without the person's own fields
@@ -375,12 +383,12 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     why = field_facts.no_number(vars(found), feature["properties"].get("bare_share"))
     if why and not args.show_other_green:
         return {"status": "no_number", "plot": name, "same_number_other_land": other_meaning, "crop_seen": look,
-                "size": _size_told(feature["properties"]["area_ha"]), "say_it_as": field_facts.NO_NUMBER_SAID[why],
+                "size": _size_told(field_facts.land_ha(feature["properties"])), "part": field_facts.part_said(feature["properties"]), "say_it_as": field_facts.NO_NUMBER_SAID[why],
                 "why": NO_NUMBER_WHY[why]}
     about = None if why else plants_about(found.plants)
     points = points_drawn(found.points, args.show_other_green)
     said = (field_facts.NO_NUMBER_SAID[why] if why  # the words every surface uses
-            else field_facts.plants_said(found.plants, found.counted_share))
+            else field_facts.plants_said(found.plants, field_facts.share_counted(feature["properties"], found.counted_share)))
     by_itself = found.seen is not None  # a sharp photo: rings are the plants seen, fewer than the plants standing
     items = [{"label": "each ring is a plant seen in the photo" if by_itself else "each ring is one plant, found by its shape",
               "color": SPOT_COLOUR}]
@@ -406,9 +414,10 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
         "crop_seen": look,
         "plants_about": about,
         "say_it_as": said,
-        "size": _size_told(feature["properties"]["area_ha"]),
+        "size": _size_told(field_facts.land_ha(feature["properties"])),
+        "part": field_facts.part_said(feature["properties"]),
         "other_green_spots": found.other_green,
-        "counted_share_of_plot": found.counted_share,
+        "counted_share_of_plot": field_facts.share_counted(feature["properties"], found.counted_share),
         "why_no_number": NO_NUMBER_WHY[why] if why else None,
         "plants_per_ha_in_counted_part": (field_facts.about(found.per_ha)
                                           if found.per_ha is not None and not why else None),

@@ -185,6 +185,7 @@ class Here:
     records: tuple[farm_records.FarmDocument, ...] = ()  # the project's soil reports and harvest records
     # each row of those documents with the plot it belongs to, joined by place and never by a matching number
     linked: tuple[record_links.Linked, ...] = ()
+    on_parcels: tuple[dict[str, Any], ...] = ()  # the fields people outlined, where the photo goes by its parcels (record_links.beside_parcels)
     checked: frozenset[int] = frozenset()  # plots whose crop someone checked on the ground (already in `survey`)
     crops_named: Mapping[int, tuple[str, ...]] = field(default_factory=dict)  # the crops they named there, by plot number
     record: Optional[field_checks.Record] = None  # how the model did on those plots
@@ -1376,8 +1377,9 @@ def _line_moved(plot: dict[str, Any]) -> bool:
 def _size_note(plot: dict[str, Any]) -> Optional[str]:
     """What a person's hand has done to a plot's size, for its card: the line is theirs, or some of its land is in another. Of a
     registered parcel: how much of it the photo shows, where that is not all of it."""
-    if plot.get("on_photo"):
-        return f"About {round(plot['on_photo'] * 20) * 5}% of it is on the photo"
+    if plot.get("parcel"):
+        said = field_facts.part_said(plot)
+        return said[0].upper() + said[1:] if said else None
     said = ["line drawn by hand"] if _line_moved(plot) else []
     if plot.get("pieces", 1) > 1:
         said.append(f"in {plot['pieces']} pieces")
@@ -1387,13 +1389,18 @@ def _size_note(plot: dict[str, Any]) -> Optional[str]:
     return note[0].upper() + note[1:] if note else None
 
 
+def _of_land(analysis: PhotoAnalysis, plots: drone_plots.PlotSet) -> str:
+    """Where what a person says of a plot is sent. It names the kind of land they see: Plot 3 and Parcel 3 are two pieces of land."""
+    return f"/api/layer/{analysis.layer_id}/{'parcels' if plots.by_parcel else 'plots'}/{{number}}"
+
+
 def _put_right(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) -> dict[str, Any]:
     """What a person can put right in the plots, and where it is sent (plot_corrections)."""
-    return {"href": f"/api/layer/{analysis.layer_id}/plots/{{number}}", "lines": field_taps.enabled() and not plots.by_parcel,
+    return {"href": _of_land(analysis, plots), "lines": field_taps.enabled() and not plots.by_parcel,
             "crops": field_checks.options(), "most_crops": field_checks.MAX_CROPS,
             "counted_by_itself": counted_by_itself(analysis),
             "counting": _running(here.count_job),
-            "taken_off": [{"number": n, "name": f"Parcel {n}" if plots.by_parcel else field_facts.name(n, False)} for n in plots.taken_off]}
+            "taken_off": [{"number": n, "name": drone_plots.called_off(plots, n)} for n in plots.taken_off]}
 
 
 def _field_outlines(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
@@ -1694,7 +1701,7 @@ def _field_check(analysis: PhotoAnalysis, plots: drone_plots.PlotSet, survey: dr
         "plots": [{**_plot_item(analysis, p, guess(look)), "number": p["number"]} for p, look in chosen],
         "options": field_checks.options(),
         "max_crops": field_checks.MAX_CROPS,
-        "href": f"/api/layer/{analysis.layer_id}/plots/{{number}}/check",
+        "href": f"{_of_land(analysis, plots)}/check",
         "checked": len(here.checked),
     }
 
@@ -1726,10 +1733,12 @@ def _flag_overlay(analysis: PhotoAnalysis, plots: drone_plots.PlotSet, flagged: 
 
 
 def _plot_item(analysis: PhotoAnalysis, plot: dict[str, Any], detail: str) -> dict[str, Any]:
-    """A plot to go to, with the picture of it the vision model is shown."""
-    return {"id": str(plot["number"]), "title": _plot_label(plot), "detail": detail,
-            "picture": f"/api/layer/{analysis.layer_id}/plots/{plot['number']}/picture.jpg",
-            "lon": plot["lon"], "lat": plot["lat"]}
+    """A plot to go to, with the picture of it the vision model is shown (none of a field beside the photo's parcels)."""
+    item = {"id": str(plot["number"]), "title": _plot_label(plot), "detail": detail, "lon": plot["lon"], "lat": plot["lat"]}
+    if plot["number"] > 0:
+        # a browser keeps it for a day: Parcel 12 must not be shown with the picture it has of Plot 12
+        item["picture"] = f"/api/layer/{analysis.layer_id}/plots/{plot['number']}/picture.jpg" + (f"?of={plot['parcel']}" if plot.get("parcel") else "")
+    return item
 
 
 MAX_SPOT_PLOTS = 300  # plots whose bare spots are measured for the problems answer, most problems first
@@ -2202,7 +2211,7 @@ def _plot_of(here: Here, linked: Optional[record_links.Linked]) -> Optional[dict
     """The photo's plot a document row is linked to, if it is linked to one."""
     if here.plots is None or linked is None or linked.number is None:
         return None
-    return next((p for p in here.plots.plots() if p["number"] == linked.number), None)
+    return next((p for p in (*here.plots.plots(), *here.on_parcels) if p["number"] == linked.number), None)
 
 
 def _where(here: Here, linked: Optional[record_links.Linked]) -> str:

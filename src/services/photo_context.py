@@ -453,10 +453,14 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
              if plots is not None else PlotLooks())
     # the documents' rows on the fields they belong to, by place: read here once, for the cards, Sage and the fields
     linked: list[record_links.Linked] = []
+    on_parcels: list[dict[str, Any]] = []
     if project_id and records:
         try:
-            linked = record_links.resolve(records, await record_links.load(s3, bucket, project_id),
-                                          plots.geojson["features"] if plots is not None else [])
+            said = await record_links.load(s3, bucket, project_id)
+            linked = record_links.resolve(records, said, plots.geojson["features"] if plots is not None else [])
+            if plots is not None and plots.by_parcel and field_taps.enabled():
+                on_parcels = record_links.beside_parcels(await field_taps.kept(s3, bucket, photo_plots.photo_key(metadata), layer_id))
+                linked = record_links.on_fields_first(record_links.resolve(records, said, on_parcels), linked)
         except Exception:  # the cards still answer; the records are then shown as not linked to a field
             logger.exception("photo context: the documents could not be placed on the fields of layer %s", layer_id)
             linked = record_links.resolve(records, {}, [])
@@ -537,7 +541,8 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
                             zones=zones, fields=tuple(fields), photos=max(1, int(photos_here or 0)), plots=plots, plot_job=plot_job,
                             survey=looks.survey, survey_job=looks.survey_job,
                             vision_looks=drone_vision.survey_enabled(), seed=seed,
-                            records=tuple(records), linked=tuple(linked), checked=looks.checked,
+                            records=tuple(records), linked=tuple(linked), on_parcels=tuple(f["properties"] for f in on_parcels),
+                            checked=looks.checked,
                             crops_named=looks.crops_named, record=looks.record,
                             picture_record=looks.picture_record, fingerprinted=looks.fingerprinted,
                             fingerprint_job=looks.fingerprint_job, count_job=count_job, look=look)

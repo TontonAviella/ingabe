@@ -138,6 +138,20 @@ class _Outline(NamedTuple):
     number: Optional[int] = None
 
 
+def parcel_key(upi: str) -> int:
+    """A registered parcel's whole number as one number ("3/01/11/04/1554": 301110 41554): what people say of a parcel is kept under it,
+    so it stays with that land when a second parcel 1554, of another cell, comes onto the photo."""
+    return int(upi.replace("/", ""))
+
+
+def called_off(plots: "PlotSet", number: int) -> str:
+    """What a piece of land that is off the map is called; only its number is known there."""
+    if not plots.by_parcel:
+        return f"Plot {number}"
+    n = str(number)  # a province is one digit; a district, a sector and a cell are two each
+    return f"Parcel {n}" if len(n) < 8 else f"Parcel {n[0]}/{n[1:3]}/{n[3:5]}/{n[5:7]}/{n[7:]}"
+
+
 @dataclass(frozen=True)
 class PlotSet:
     """The plots of one photo with their measurements, numbered from the north-west, or by their own fixed numbers

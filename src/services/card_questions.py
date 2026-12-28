@@ -120,7 +120,7 @@ def asked(text: str) -> Optional[CardAsked]:
     """The card that answers this question whole; None when none does, or more than one could."""
     if len(text) > _LONGEST_ABOUT:
         return None
-    whole = None if _ABOUT.match(text) else _WHOLE_NUMBER.search(text)
+    whole = _WHOLE_NUMBER.search(text, about.end() if (about := _ABOUT.match(text)) else 0)  # not the open land's own, which stands before it
     text = _WHOLE_NUMBER.sub(r"Parcel \g<own>", text.replace("’", "'"))  # a phone's own apostrophe
     about = _ABOUT.match(text)
     if about is None and whole and (opened := _OPEN_PARCEL.match(text)):  # the page's: the parcel whose card is open
@@ -224,6 +224,10 @@ def told_of_land(facts: FieldFacts, card_id: str) -> Optional[str]:
         return None
     if card_id == "plant_count" and not facts.no_number:
         first += ", counted from the photo"
+    if facts.part_said and known.get(LAND):
+        known[LAND] = ("Size", f"{facts.area_said}, {facts.part_said}")
+    if facts.part_said and card_id == LAND:
+        first += f", {facts.part_said}"
     points = [f"- **{label}:** {said}" for label, said in known.values() if said]
     sources = "Sources: drone photo" + (" · Sentinel-2" if facts.satellite_said else "")
     return "\n\n".join(part for part in (f"**{facts.name}: {first}.**", "\n".join(points), sources) if part)

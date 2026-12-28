@@ -12,9 +12,9 @@ from datetime import date
 import openpyxl
 import pytest
 from pyproj import Geod
-from shapely.geometry import mapping, shape
+from shapely.geometry import Point, mapping, shape
 
-from src.services import card_questions, drone_cards, drone_plots, field_facts, field_health, field_taps, land_maps, photo_context, photo_parcels, photo_shape, plot_corrections, registered_parcels as rp, satellite_view
+from src.services import card_questions, drone_cards, drone_plots, field_checks, field_facts, field_health, field_taps, land_maps, photo_context, photo_parcels, photo_plots, photo_shape, plot_corrections, record_links, registered_parcels as rp, satellite_view
 from src.services.test_drone_plots import photo  # noqa: F401  (a fixture)
 from src.services.test_plot_corrections import KEY, LAYER, _Farm, _land
 
@@ -81,7 +81,112 @@ def test_the_photo_is_read_once_for_the_same_lines_and_again_when_the_register_m
     assert land.farm.measured == [4, 1] and [field_facts.size_of(p) for p in again.plots()] == ["0.56 ha"]
 
 
-@pytest.mark.parametrize("why", ["not kept yet", "none here", "switched off", "cannot be measured"])
+def test_land_the_register_holds_twice_is_counted_once(land):
+    """A parcel can stay in the register beside the ones it was divided into: 51 ha of 47,841 parcels were counted twice."""
+    halves = [("9/01/01/01/21", _land(10, 10, 40, 80), 3200.0), ("9/01/01/01/22", _land(50, 10, 40, 80), 3200.0)]
+    land.kept = rp.Parcels(TODAY, [_parcel(*one) for one in (WHOLE, *halves, EMPTY)])
+    plots = land.of()
+    assert {p["parcel_name"] for p in plots.plots()} == {"21", "22", "12"}
+    assert plots.total_ha == pytest.approx(0.64 + 0.639, abs=0.002)
+    # with one half only in the register, the other half is still the old parcel's
+    land.kept = rp.Parcels(TODAY, [_parcel(*one) for one in (WHOLE, halves[0], EMPTY)])
+    plots = land.of()
+    old = next(p for p in plots.plots() if p["parcel_name"] == "11")
+    assert old["area_ha"] == pytest.approx(0.32, abs=0.002) and plots.total_ha == pytest.approx(0.64 + 0.639, abs=0.002)
+    assert field_facts.size_of(old) == "0.64 ha" and field_facts.part_said(old) == "without the land of a smaller parcel on it"
+    # one parcel written down twice, and a sliver of nothing on another, change nothing
+    twin, sliver = ("9/01/01/01/23", WHOLE[1], 6400.0), ("9/01/01/01/24", _land(120, 20, 5, 5), 25.0)
+    land.kept = rp.Parcels(TODAY, [_parcel(*one) for one in (WHOLE, twin, EMPTY, sliver)])
+    plots = land.of()
+    assert plots.count == 2 and [p.get("smaller_on_it") for p in plots.plots()] == [None, None]
+
+
+def test_a_parcel_the_photo_cuts_is_said_with_its_part_everywhere(land):
+    cut = next(p for p in land.of().plots() if p["parcel_name"] == "13")
+    assert field_facts.share_counted(cut, 0.5) == pytest.approx(0.3, abs=0.005) and field_facts.share_counted(cut, None) == pytest.approx(0.6, abs=0.005)
+    assert field_facts.share_counted({}, 0.5) == 0.5 and field_facts.share_counted({}, None) is None
+    facts = next(f for f in _here(land).fields if f.number == cut["number"])
+    assert facts.part_said == "about 60% of it is on the photo" and facts.measured_ha == cut["area_ha"]
+    said = card_questions.told_of_land(facts, "field_outlines") or ""
+    assert "0.60 ha" in said and "about 60% of it is on the photo" in said
+    whole = next(f for f in _here(land).fields if f.parcel == WHOLE[0])
+    assert whole.part_said is None and whole.measured_ha is None and "on the photo" not in (card_questions.told_of_land(whole, "field_outlines") or "")
+
+
+def test_what_a_person_said_stays_with_the_parcel_when_a_second_one_of_its_number_comes(land):
+    one = ("9/01/01/01/11", _land(10, 10, 80, 80), 6400.0)
+    land.kept = rp.Parcels(TODAY, [_parcel(*one)])
+    assert land.farm.say(11, of_parcel=True, name="Block A")
+    assert field_checks.kept_under(KEY, land.of(), LAYER, land.of().plots()[0])[1] == 901010111
+    land.kept = rp.Parcels(TODAY, [_parcel(*one), _parcel("9/01/01/02/11", _land(110, 110, 80, 60), None)])
+    names = {p["parcel"]: field_facts.name_of(p) for p in land.left().plots()}
+    assert names == {"9/01/01/01/11": "Block A · parcel 9/01/01/01/11", "9/01/01/02/11": "Parcel 9/01/01/02/11"}
+    assert land.farm.say(901010211, of_parcel=True, off=True)
+    left = land.left()
+    assert [drone_plots.called_off(left, n) for n in left.taken_off] == ["Parcel 9/01/01/02/11"]
+
+
+def test_a_document_row_of_a_field_on_a_parcel_is_answered_as_that_field(land, photo):  # noqa: F811
+    from src.services.test_drone_cards import _analysis, _records
+
+    analysis, records, drawn = _analysis(photo), _records(), mapping(_land(20, 20, 30, 30))
+    links = {key: {"row": key, "outline": drawn, "linked": True} for key in ("h:harvest:0", "s:soil:0")}
+    beside = record_links.beside_parcels([{"id": "f1", "number": 1, "geometry": drawn, "area_ha": 0.09},
+                                          {"id": "f2", "number": 2, "geometry": {"type": "Polygon", "coordinates": []}}])  # broken: only it is lost
+    linked = record_links.on_fields_first(record_links.resolve(records, links, beside), record_links.resolve(records, links, land.of().geojson["features"]))
+    here = drone_cards.Here(plots=land.of(), records=records, linked=tuple(linked), on_parcels=tuple(f["properties"] for f in beside))
+    for card in ("soil", "history"):
+        [item] = drone_cards.answer_card(card, analysis, here)["items"]
+        assert item["title"] == "Field 1" and "picture" not in item and shape(drawn).contains(Point(item["lon"], item["lat"]))
+
+
+def test_a_number_two_parcels_share_is_asked_back_with_the_one_that_was_taken_off(land, monkeypatch):
+    shown = {}
+
+    async def current(*_):
+        return shown["plots"]
+
+    async def none(*_):
+        return None
+
+    monkeypatch.setattr(photo_plots, "current_plots", current)
+    monkeypatch.setattr(photo_plots, "outlined_plots", none)
+
+    def ask() -> str:
+        shown["plots"] = land.left()
+        return asyncio.run(photo_plots.asked_for(land.farm.s3, "b", LAYER, {}, land.farm.url, 12, False)).why_not or ""
+
+    assert "9/01/01/01/12 is 901010112, 9/01/01/02/12 is 901010212" in ask()
+    assert land.farm.say(901010212, of_parcel=True, off=True)
+    assert "9/01/01/01/12 is 901010112, 9/01/01/02/12 is taken off by a person" in ask()
+
+
+def test_a_word_said_of_the_old_plots_is_not_kept_on_a_parcel_of_that_number(land):
+    with pytest.raises(plot_corrections.OtherLand, match="registered parcels"):
+        land.farm.say(11, name="Block A")  # the page that asks still shows Plot 11
+    land.kept = None
+    with pytest.raises(plot_corrections.OtherLand, match="Try again"):
+        land.farm.say(3, of_parcel=True, name="Block A")
+    assert land.farm.say(3, name="Block A")
+
+
+def test_a_parcel_does_not_take_the_name_of_a_field_drawn_on_it(land):
+    land.farm.outline(_land(20, 20, 30, 30), names=("Nursery",))
+    with pytest.raises(field_taps.TapError, match="Field 1 already has this name"):
+        land.farm.say(11, of_parcel=True, name="nursery")
+
+
+def test_a_photo_that_cannot_be_read_now_keeps_its_parcels_and_nothing_unmeasured_stays(land, monkeypatch):
+    with monkeypatch.context() as away:
+        measured = drone_plots.put_right
+        away.setattr(drone_plots, "put_right", lambda url, *rest: 1 / 0 if url else measured(url, *rest))
+        plots = land.of()
+        assert plots.by_parcel and plots.count == 4 and {p["greenness"] for p in plots.plots()} == {None}
+        assert land.farm.say(13, of_parcel=True, off=True) and land.left().by_parcel
+    assert None not in {p["greenness"] for p in land.of().plots()} | {p["greenness"] for p in land.left().plots()}
+
+
+@pytest.mark.parametrize("why", ["not kept yet", "none here", "switched off", "cannot be placed"])
 def test_without_parcels_the_plots_ingabe_found_still_answer(land, monkeypatch, why):
     if why == "not kept yet":
         land.kept = None
@@ -89,8 +194,8 @@ def test_without_parcels_the_plots_ingabe_found_still_answer(land, monkeypatch, 
         land.kept = rp.Parcels(TODAY, [])
     if why == "switched off":
         monkeypatch.setenv("REGISTERED_PARCELS", "0")
-    if why == "cannot be measured":
-        monkeypatch.setattr(drone_plots, "put_right", lambda *_: 1 / 0)
+    if why == "cannot be placed":
+        monkeypatch.setattr(photo_parcels, "_on", lambda *_: 1 / 0)
     plots = land.of()
     assert not plots.by_parcel and plots.count == land.farm.found.count == 6
 
@@ -119,12 +224,12 @@ def test_the_satellite_sees_a_parcel_whole_where_its_picture_holds_it(land, monk
 
 def test_a_person_names_a_parcel_or_takes_it_off_but_its_line_is_the_registers(land):
     farm = land.farm
-    assert farm.say(11, name="Block A") and farm.say(13, off=True) and not farm.say(3, name="No parcel")
+    assert farm.say(11, of_parcel=True, name="Block A") and farm.say(13, of_parcel=True, off=True) and not farm.say(3, of_parcel=True, name="No parcel")
     left = land.left()
     assert [field_facts.name_of(p) for p in left.plots() if p["number"] == 11] == ["Block A · parcel 11"]
     assert left.taken_off == (13,) and 13 not in {p["number"] for p in left.plots()}
     with pytest.raises(field_taps.TapError, match="line is the land register's"):
-        farm.say(11, line=[(29.5, -2.1), (29.501, -2.1), (29.501, -2.101)])
+        farm.say(11, of_parcel=True, line=[(29.5, -2.1), (29.501, -2.1), (29.501, -2.101)])
     # the register moves its line a little: what the person said is of the parcel, and stays
     land.kept = rp.Parcels(TODAY, [_parcel(WHOLE[0], _land(11, 10, 80, 80), 6400.0)])
     assert [field_facts.name_of(p) for p in land.left().plots()] == ["Block A · parcel 11"]
@@ -151,7 +256,7 @@ def test_every_answer_says_parcel_and_the_sizes_are_the_registers(land, photo): 
     rows = {row["upi"]: row for row in said["plot_list"]["rows"]}
     assert (rows[WHOLE[0]]["called"], rows[WHOLE[0]]["value"], rows[WHOLE[0]]["size_note"]) == ("Parcel 11", "0.64 ha", None)
     assert (rows[CUT[0]]["value"], rows[CUT[0]]["size_note"]) == ("0.60 ha", "About 60% of it is on the photo")
-    assert said["put_right"]["lines"] is False
+    assert said["put_right"]["lines"] is False and said["put_right"]["href"].endswith("/parcels/{number}")  # Plot 11 is other land
     assert drone_cards.PARCEL_IS_LAND in said["how_sure"]["because"]
 
     def sentences(value, key=""):

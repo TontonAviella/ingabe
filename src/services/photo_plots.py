@@ -102,9 +102,14 @@ async def asked_for(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any
         numbers = ", ".join(str(f["properties"]["number"]) for f in plots.geojson["features"][:20])
         return Asked(None, plots, own, f"The person outlined no Field {number} on this photo (their fields: {numbers}).")
     if number in plots.taken_off:
-        kind = "Parcel" if plots.by_parcel else "Plot"
-        return Asked(None, plots, own, f"{kind} {number} is taken off: a person said it is no field. It can be put back in Fields.")
+        return Asked(None, plots, own, f"{drone_plots.called_off(plots, number)} is taken off: a person said it is no field. It can be put back in Fields.")
     if plots.by_parcel:
+        same = [(p["parcel"], str(p["number"])) for p in plots.plots() if p["parcel"].endswith(f"/{number}")]
+        same += [(gone.removeprefix("Parcel "), "taken off by a person") for n in plots.taken_off
+                 if (gone := drone_plots.called_off(plots, n)).endswith(f"/{number}")]
+        if same:  # of two cells
+            return Asked(None, plots, own, f"More than one registered parcel {number} lies on this photo: ask which one is meant, then call again "
+                                           f"with its plot_number: {', '.join(f'{upi} is {n}' for upi, n in same)}.")
         return Asked(None, plots, own, f"No registered parcel {number} lies on this photo by half or more. The answers of this photo go by "
                                        "its registered parcels, not by plot numbers.")
     last = max((p["number"] for p in plots.plots() if not p.get("field")), default=0)

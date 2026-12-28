@@ -85,7 +85,12 @@ def kept_under(photo_key: str, plots: Any, layer_id: str, props: dict[str, Any])
     Ingabe found (plot_corrections) keeps its own: the field panel and the cards read the same check."""
     if props.get("field"):
         return outlined_set_id(photo_key, layer_id), props["field"]
-    return checks_set_id(photo_key, plots, layer_id), props["number"]
+    return checks_set_id(photo_key, plots, layer_id), _kept_as(props)
+
+
+def _kept_as(props: dict[str, Any]) -> int:
+    """A plot's checks are kept under its number; a registered parcel's under its whole one."""
+    return drone_plots.parcel_key(props["parcel"]) if props.get("parcel") else props["number"]
 
 
 def _key(project_id: str, plot_set: str) -> str:
@@ -113,9 +118,9 @@ async def of_plots(s3: Any, bucket: str, project_id: Optional[str], photo_key: s
                    layer_id: Optional[str]) -> dict[int, Check]:
     """This project's checks on the plots of a set, each by the number its plot has in the set (kept_under). What was
     said of a plot that is off the map stays on record and counts for nothing until the plot is back."""
-    on_map = {props["number"] for props in plots.plots()}
+    on_map = {_kept_as(props): props["number"] for props in plots.plots()}
     kept = await load_checks(s3, bucket, project_id, checks_set_id(photo_key, plots, layer_id))
-    checks = {number: check for number, check in kept.items() if number in on_map}
+    checks = {on_map[n]: dataclasses.replace(check, number=on_map[n]) for n, check in kept.items() if n in on_map}
     joined = {props["field"]: props["number"] for props in plots.plots() if props.get("field")}
     if joined and layer_id:
         own = await load_checks(s3, bucket, project_id, outlined_set_id(photo_key, layer_id))

@@ -18,7 +18,7 @@ from typing import Any, Optional, cast
 
 import rasterio
 from PIL import Image
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from src.database.models import LAYER_TYPE_RASTER, MapLayer
@@ -446,10 +446,17 @@ class PutRight(BaseModel):
     name: Optional[str] = Field(default=None, max_length=200)  # the farm's own name for it
 
 
+def _of_parcel(request: Request) -> bool:
+    """Whether the page that asks shows registered parcels: Plot 3 and Parcel 3 are two pieces of land, so each has its own address."""
+    return "/parcels/" in request.url.path
+
+
+@router.patch("/layer/{layer_id}/parcels/{number}", operation_id="say_of_registered_parcel")
 @router.patch("/layer/{layer_id}/plots/{number}", operation_id="put_right_drone_plot")
 async def put_right_drone_plot(
     number: int,
     body: PutRight,
+    of_parcel: bool = Depends(_of_parcel),
     layer: MapLayer = Depends(edit_layer),
     session: UserContext = Depends(verify_session_required),
 ) -> dict[str, Any]:
@@ -460,9 +467,11 @@ async def put_right_drone_plot(
     try:
         done = await plot_corrections.put_right(
             s3, get_bucket_name(), photo_plots.photo_key(metadata), layer.layer_id, await _cog_url(s3, metadata), number,
-            body.model_dump(exclude_unset=True), session.get_user_id())
+            body.model_dump(exclude_unset=True), session.get_user_id(), of_parcel)
     except field_taps.TapError as exc:
         raise HTTPException(422, str(exc)) from None
+    except plot_corrections.OtherLand as exc:
+        raise HTTPException(409, str(exc)) from None
     if not done:
         raise HTTPException(404, f"No plot {number} on this photo")
     return {"number": number}
@@ -473,10 +482,12 @@ class FieldCheck(BaseModel):
     also: list[str] = Field(default_factory=list, max_length=field_checks.MAX_CROPS - 1)  # crops grown among it
 
 
+@router.post("/layer/{layer_id}/parcels/{number}/check", operation_id="check_registered_parcel")
 @router.post("/layer/{layer_id}/plots/{number}/check", operation_id="check_drone_plot")
 async def check_drone_plot(
     number: int,
     check: FieldCheck,
+    of_parcel: bool = Depends(_of_parcel),
     layer: MapLayer = Depends(edit_layer),
     session: UserContext = Depends(verify_session_required),
 ) -> dict[str, Any]:
@@ -486,6 +497,8 @@ async def check_drone_plot(
     metadata = _photo_ready(layer)
     s3 = await get_async_s3_client()
     plots = await photo_plots.current_plots(s3, get_bucket_name(), layer.layer_id, metadata, await _cog_url(s3, metadata))
+    if plots is not None and plots.by_parcel != of_parcel:
+        raise HTTPException(409, plot_corrections.NOW_BY[plots.by_parcel])
     feature = next((f for f in (plots.geojson["features"] if plots else []) if f["properties"]["number"] == number), None)
     if feature is None:
         raise HTTPException(404, f"No plot {number} on this photo")

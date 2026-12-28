@@ -342,6 +342,29 @@ def harvests(records: Sequence[farm_records.FarmDocument], linked: Sequence[Link
             if doc.kind == farm_records.HARVEST_RECORDS for n, h in enumerate(doc.harvests)]
 
 
+def beside_parcels(kept_rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The fields people outlined, for a photo that goes by its registered parcels: each by minus its number, for a parcel can have any."""
+    out = []
+    for row in kept_rows:
+        try:
+            inside = _area_of(row["geometry"]).representative_point()
+            at = {"lon": round(inside.x, 6), "lat": round(inside.y, 6)}
+        except Exception:  # a broken outline holds no records; the others still do
+            logger.warning("record links: an outline could not be read", exc_info=True)
+            continue
+        out.append({"geometry": row["geometry"], "properties": {
+            "number": -row["number"], "field": row["number"], "kept_id": row["id"], "area_ha": row.get("area_ha"), "field_name": row.get("name"),
+            **at}})
+    return out
+
+
+def on_fields_first(on_fields: Sequence[Linked], on_parcels: Sequence[Linked]) -> list[Linked]:
+    """Each row on the field it belongs to, else on the parcel, else with what a person may confirm: a field lies on its parcel, and is
+    the smaller piece of land that somebody meant."""
+    return [field if field.number is not None or (parcel.number is None and field.suggest is not None) else parcel
+            for field, parcel in zip(on_fields, on_parcels)]
+
+
 def by_field(linked: Sequence[Linked]) -> dict[int, list[str]]:
     """What the linked rows say, per field number."""
     out: dict[int, list[str]] = {}

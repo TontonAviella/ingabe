@@ -86,9 +86,9 @@ async def of_square(x: int, y: int, response: Response, session: UserContext = D
 
 
 def _called(props: dict[str, Any], of_outlined: bool) -> dict[str, Any]:
-    """A field by what its row in Fields is found by ("Plot 12"), and by the name it has everywhere; `itself`: it is a parcel."""
+    """A field by what its row in Fields is found by ("Plot 12"), and by the name it has everywhere; `itself`: the parcel that it is."""
     if props.get("parcel"):
-        return {"called": f"Parcel {props['parcel_name']}", "name": field_facts.name_of(props), "itself": True}
+        return {"called": f"Parcel {props['parcel_name']}", "name": field_facts.name_of(props), "itself": props["parcel"]}
     field = props.get("field")
     return {"called": field_facts.name(field or props["number"], of_outlined or field is not None),
             "name": field_facts.name_of(props, of_outlined)}

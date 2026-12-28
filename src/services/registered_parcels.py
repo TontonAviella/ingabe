@@ -534,6 +534,8 @@ def by_parcel(parcels: Parcels, fields: Sequence[tuple[dict[str, Any], dict[str,
     none: list[dict[str, Any]] = []
     for field, outline in fields:
         under = ground.under(outline)[0]
+        if itself := field.get("itself"):  # and not under a smaller or larger one that shares its land in the register
+            under = [one for one in under if one.said["upi"] == itself] or under[:1]
         if not under:
             none.append({**field, "part": None, "most": True})
         for k, one in enumerate(under):

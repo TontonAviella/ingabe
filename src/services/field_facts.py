@@ -86,6 +86,20 @@ def size_of(props: dict[str, Any]) -> str:
     return props["registered"].split(" (")[0] if props.get("registered") else area_said(land_ha(props))
 
 
+def part_said(props: dict[str, Any]) -> Optional[str]:
+    """What of a registered parcel its answers on this photo are not about; None where they are about all of it."""
+    said = [f"about {round(props['on_photo'] * 20) * 5}% of it is on the photo"] if props.get("on_photo") else []
+    if n := props.get("smaller_on_it"):
+        said.append(f"without the land of {'a smaller parcel' if n == 1 else f'{n} smaller parcels'} on it")
+    return ", ".join(said) or None
+
+
+def share_counted(props: dict[str, Any], counted_share: Optional[float]) -> Optional[float]:
+    """The share of a plot whose plants were counted: of a registered parcel at the photo's edge, of all of it."""
+    on_photo = props.get("on_photo")
+    return counted_share if on_photo is None else round(on_photo * (1.0 if counted_share is None else counted_share), 3)
+
+
 def from_above(land: dict[str, Any]) -> dict[str, Any]:
     """The outline a satellite figure of this land is made of: a plot of a set, or a kept field's row, which has no properties. A
     registered parcel at a photo's edge is seen whole from there, so it has the figure that it has everywhere; all else is its own
@@ -211,6 +225,8 @@ class FieldFacts:
     on_map: dict[str, str] = field(default_factory=dict)  # its own figure on each map of the land, by the map's kind
     drawn: dict[str, float] = field(default_factory=dict)  # and how far along that map's strip it lies, 0 to 1
     land_said: Optional[str] = None  # the registered parcels it lies on (registered_parcels.lands_said)
+    part_said: Optional[str] = None  # of a registered parcel: what of it this photo's figures are not about
+    measured_ha: Optional[float] = None  # and the size of the part they are about, where that is not all of it
     parcel: Optional[str] = None  # its whole number, where it is a registered parcel itself (photo_parcels)
     outline: Optional[str] = None  # what its outline is known by (field_health.key_of): its figure on an earlier day (land_days)
 
@@ -243,7 +259,7 @@ def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
 
 def said(facts: FieldFacts) -> str:
     """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · green plants on 19 Nov (satellite NDVI 0.52)"."""
-    return " · ".join(part for part in (facts.name, facts.area_said, known(facts)) if part)
+    return " · ".join(part for part in (facts.name, facts.area_said, facts.part_said, known(facts)) if part)
 
 
 def known(facts: FieldFacts) -> str:
@@ -363,6 +379,8 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
         props = feature["properties"]
         row = kept_field(rows, feature)
         count = _count_of(counts, _numbers_of(props), feature["geometry"])
+        if count is not None and props.get("on_photo"):
+            count = {**count, "counted_share": share_counted(props, count.get("counted_share"))}
         facts = _facts(props["number"], name_of(props, of_outlined), land_ha(props), row,
                        field_taps.cover_share(row) if row is not None and covered else None, count,
                        await _check(s3, bucket, photo_key, layer_id, row, count), records,
@@ -372,7 +390,8 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
                        props.get("bare_share"), field_health.key_of(feature["geometry"]))
         if upi := props.get("parcel"):
             size = f"{props['registered']} in the land register" if props.get("registered") else "no size in the land register"
-            facts = replace(facts, parcel=upi, land_said=f"{upi}, {size}", area_said=size_of(props))
+            facts = replace(facts, parcel=upi, land_said=f"{upi}, {size}", area_said=size_of(props), part_said=(part := part_said(props)),
+                            measured_ha=props["area_ha"] if part else None)
             if props.get("on_photo") and not props.get("all_of_it") and facts.satellite_said:
                 facts = replace(facts, satellite_note=", ".join(n for n in (facts.satellite_note, "the part on the photo") if n))
         out.append(facts)

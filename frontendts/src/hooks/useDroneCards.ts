@@ -239,7 +239,8 @@ export function useCheckPlot(layerId: string | null) {
     mutationFn: async ({ href, number, crops: [crop, ...also] }) => {
       await sendJson(href.replace('{number}', String(number)), 'POST', { crop, also });
     },
-    onSuccess: () => landChanged(queryClient, layerId, 'drone-card-answer'),
+    // also when it was refused: the photo may go by other land since this list was read
+    onSettled: () => landChanged(queryClient, layerId, 'drone-card-answer'),
   });
 }
 
@@ -251,6 +252,7 @@ export function usePutRight(layerId: string | null) {
     mutationFn: async ({ href, number, ...right }) => {
       await sendJson(href.replace('{number}', String(number)), 'PATCH', right);
     },
-    onSuccess: () => landChanged(queryClient, layerId, 'drone-card-answer'),
+    // also when it was refused: the photo may go by other land since this list was read
+    onSettled: () => landChanged(queryClient, layerId, 'drone-card-answer'),
   });
 }

@@ -64,19 +64,26 @@ Until 28 December 2026 Ingabe looked for plots on the photo and numbered them it
 insures parcel 3/01/11/04/1554.
 
 1. The photo's parcels are the registered ones with at least half of their land on it (`ON_PHOTO`), roads left out. Those that reach
-   on by less are counted and said ("15 more reach onto its edge by less than half and are left out"), never half answered.
+   on by less are counted and said ("15 more reach onto its edge by less than half and are left out"), never half answered. The register
+   can hold a parcel beside the ones it was divided into. That land is the smaller ones' (`_beside_smaller`): the old parcel is left out
+   when nearly all of it is theirs, and otherwise has what is left, which is said. Over the 47,841 parcels looked at on 28 December 2026
+   land in two parcels at once fell from 51 ha to 2.4 ha, and no land was lost.
 2. A parcel's size is the register's own figure, the one on its card everywhere. What is measured on the photo is of the part the photo
-   shows, and that share is said when it is not all of it ("About 60% of it is on the photo"). The satellite sees the parcel whole, so
+   shows, and that share is said wherever the size or a count is said, when it is not all of it ("About 60% of it is on the photo",
+   `field_facts.part_said`); a total adds up what is on the photo. The satellite sees the parcel whole, so
    its figure is of the whole parcel (`field_facts.from_above`), the same one that Sage gives for it; where the parcel goes on beyond the
    satellite's picture of the photo the card says "the part on the photo".
 3. A parcel goes by its short number ("Parcel 1554"), and by its whole one where two parcels of a photo share the short one. Sage takes
    either; a whole number from another cell is never this photo's parcel of the same short number.
 4. Its line is the register's: nobody moves it here. A person names a parcel, says what grows on it, or says that it is no farm land,
-   and that stays with the parcel's number when the register or the photo's edge changes; what was measured is measured again then.
+   and that is kept under the parcel's whole number: it stays when the register or the photo's edge changes, or a second parcel of the
+   same short number comes onto the photo. What was measured is measured again then. What a page sends says which kind of land it
+   shows (`/parcels/{number}`, `/plots/{number}`): a page that still shows Plot 3 is refused, and reads the list again.
 5. A field that a person outlined stands under its parcel, with its own size, and takes no land from it. It is not a parcel's part in
-   any total.
+   any total. A row of the farm's documents that was linked to such a field stays with the field (`record_links.on_fields_first`), and no
+   parcel takes the name of a field.
 6. Where the register cannot be read, and in places it does not cover, the plots Ingabe found stand in as before, and are called plots.
-   They are never mixed with parcels on one photo.
+   They are never mixed with parcels on one photo. A photo that cannot be measured just now keeps its parcels, without figures.
 7. The words are changed in one place (`parcel_words.of_parcels`): a card is written once, for plots, and read out for parcels. What a
    person wrote is never changed.
 

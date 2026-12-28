@@ -42,14 +42,27 @@ _RULES = 1  # raise it when these rules give other outlines for the same words: 
 LINE, OFF, NAME = "line", "off", "name"  # what a person can change of a plot
 
 
+class OtherLand(Exception):
+    """What a person said is of land that this photo does not go by any more."""
+
+
+NOW_BY = {True: "This photo now goes by its registered parcels. The list has them: say it there again.",
+          False: "The registered parcels cannot be read just now. Try again in a minute."}
+
+
 def _key(photo_key: str, layer_id: str, found_at: str) -> str:
     of = hashlib.sha256(json.dumps([photo_key, layer_id, found_at]).encode()).hexdigest()[:32]
     return f"{_STORE_PREFIX}/{of}.json"
 
 
 async def _load(s3: Any, bucket: str, key: str) -> dict[int, dict[str, Any]]:
-    """What people changed, by plot number: {"line": {"geometry"}, "off": {}, "name": {"name"}}, each with who and when."""
+    """What people changed, by what their plot is kept under (_kept_as): {"line": {"geometry"}, "off": {}, "name": {"name"}}, each with who and when."""
     return {int(number): changed for number, changed in (await stored_files.load_json(s3, bucket, key) or {}).items()}
+
+
+def _kept_as(props: dict[str, Any]) -> int:
+    """What people say of a plot is kept under its number; of a registered parcel, under its whole one."""
+    return drone_plots.parcel_key(props["parcel"]) if props.get("parcel") else props["number"]
 
 
 # per record: what the land is now is asked, changed and written as one step (one process serves the app)
@@ -57,11 +70,14 @@ _locks: dict[str, asyncio.Lock] = {}
 
 
 async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: str, number: int,
-                    said: dict[str, Any], user_id: str) -> bool:
-    """Keep what a person says of a plot Ingabe found; False when it found no such plot. `said` holds LINE (the corners of
+                    said: dict[str, Any], user_id: str, of_parcel: bool = False) -> bool:
+    """Keep what a person says of a plot Ingabe found; False when it found no such plot. `of_parcel`: whether a registered parcel was on
+    their screen; OtherLand when the photo goes by the other kind now, since Plot 3 is not Parcel 3. `said` holds LINE (the corners of
     its line, moved by hand), OFF (true: it is no field) or NAME; None, false or "" takes their word back. TapError when
     it cannot be a line or a name."""
     found = await photo_parcels.land_of(s3, bucket, photo_key, cog_url)
+    if found is not None and found.by_parcel != of_parcel:
+        raise OtherLand(NOW_BY[found.by_parcel])
     if found is not None and found.by_parcel and said.get(LINE) is not None:
         raise field_taps.TapError("A registered parcel's line is the land register's. Outline a field on it instead.")
     as_found = {f["properties"]["number"]: f for f in found.geojson["features"]} if found is not None else {}
@@ -79,12 +95,15 @@ async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url
             words[OFF] = {} if said[OFF] else None
         if NAME in said:
             name = field_taps.clean_name(said[NAME] or "")
-            field_taps.refuse_taken(name, _names_of(f["properties"] for f in now if f["properties"]["number"] != number))
+            beside = await field_taps.kept(s3, bucket, photo_key, layer_id) if found.by_parcel and field_taps.enabled() else []
+            field_taps.refuse_taken(name, _names_of([*(f["properties"] for f in now if f["properties"]["number"] != number),
+                                                     *({"field": row["number"], "field_name": row.get("name")} for row in beside)]))
             words[NAME] = {"name": name} if name else None
         by = {"by": user_id, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
         record = await _load(s3, bucket, key)
-        kept = {**record.get(number, {}), **{what: value if value is None else {**value, **by} for what, value in words.items()}}
-        record[number] = {what: value for what, value in kept.items() if value is not None}
+        under = _kept_as(as_found[number]["properties"])
+        kept = {**record.get(under, {}), **{what: value if value is None else {**value, **by} for what, value in words.items()}}
+        record[under] = {what: value for what, value in kept.items() if value is not None}
         body = json.dumps({str(n): changed for n, changed in sorted(record.items()) if changed})
         await s3.put_object(Bucket=bucket, Key=key, Body=body.encode(), ContentType="application/json")
     return True
@@ -184,7 +203,8 @@ _in_use: dict[str, str] = {}  # per photo layer: the version last made; the one 
 async def as_left(s3: Any, bucket: str, photo_key: str, layer_id: str, found: drone_plots.PlotSet,
                   cog_url: str) -> drone_plots.PlotSet:
     """The plots of this photo (`found`: photo_parcels.land_of), as people left them; `found` itself while nobody changed anything."""
-    changed = await _load(s3, bucket, _key(photo_key, layer_id, found.found_at))
+    said_of = await _load(s3, bucket, _key(photo_key, layer_id, found.found_at))
+    changed = {p["number"]: said_of[_kept_as(p)] for p in found.plots() if _kept_as(p) in said_of}
     fields = await field_taps.kept(s3, bucket, photo_key, layer_id) if field_taps.enabled() and not found.by_parcel else []
     moved = sorted(((number, of_plot[LINE]) for number, of_plot in changed.items() if LINE in of_plot),
                    key=lambda one: one[1]["at"])
