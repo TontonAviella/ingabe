@@ -237,7 +237,7 @@ def _slow_field_stats(seconds: float):
 
     def read(**_: Any) -> dict[str, Any]:
         time.sleep(seconds)  # a blocking read, like the real HTTP + rasterio one
-        return {"backend": "deafrica", "intervals": [{"ndvi": {"mean": 0.5, "valid_pixels": 100}}]}
+        return {"backend": "deafrica", "clear_share": 0.9, "intervals": [{"ndvi": {"mean": 0.5, "valid_pixels": 100}}]}
 
     return read
 
@@ -249,7 +249,7 @@ async def test_live_ndvi_reads_leave_the_app_free_to_answer(monkeypatch):
 
     from src.services import legacy_tool_shim, satellite_analytics
 
-    monkeypatch.setattr(satellite_analytics, "get_field_stats", _slow_field_stats(0.3))
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", _slow_field_stats(0.3))
     ticks = 0
 
     async def other_requests() -> None:
@@ -269,7 +269,7 @@ async def test_live_ndvi_reads_leave_the_app_free_to_answer(monkeypatch):
 async def test_live_ndvi_reads_few_areas_and_says_what_it_left_out(monkeypatch):
     from src.services import legacy_tool_shim, satellite_analytics
 
-    monkeypatch.setattr(satellite_analytics, "get_field_stats", _slow_field_stats(0.01))
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", _slow_field_stats(0.01))
     monkeypatch.setattr(legacy_tool_shim, "LIVE_NDVI_MAX_AREAS", 3)
     live = await legacy_tool_shim._live_ndvi(_areas(14), "2026-10-01", "2026-10-07")
     assert len(live.read) == 3
@@ -280,7 +280,7 @@ async def test_live_ndvi_reads_few_areas_and_says_what_it_left_out(monkeypatch):
 async def test_live_ndvi_answers_at_the_deadline(monkeypatch):
     from src.services import legacy_tool_shim, satellite_analytics
 
-    monkeypatch.setattr(satellite_analytics, "get_field_stats", _slow_field_stats(1.0))
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", _slow_field_stats(1.0))
     monkeypatch.setattr(legacy_tool_shim, "LIVE_NDVI_DEADLINE_S", 0.2)
     live = await legacy_tool_shim._live_ndvi(_areas(2), "2026-10-01", "2026-10-07")
     assert live.read == [] and live.not_read == 2
@@ -290,7 +290,7 @@ async def test_live_ndvi_answers_at_the_deadline(monkeypatch):
 async def test_cell_ndvi_falls_back_to_live_sectors_with_a_coverage_note(monkeypatch):
     from src.services import legacy_tool_shim, satellite_analytics
 
-    monkeypatch.setattr(satellite_analytics, "get_field_stats", _slow_field_stats(0.01))
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", _slow_field_stats(0.01))
     monkeypatch.setattr(legacy_tool_shim, "LIVE_NDVI_MAX_AREAS", 2)
     ctx = _make_ctx({"district": "Gatsibo"})
     ctx.conn.fetch = AsyncMock(side_effect=[[], _areas(5)])  # empty cell cache, then the district's sectors
@@ -444,3 +444,47 @@ async def test_a_week_that_saw_a_sliver_of_a_district_is_not_kept_as_its_figure(
     assert [r["ndvi_mean"] for r in result["agri_indices"]] == [kept]
     stored = next(c.args for c in ctx.conn.execute.await_args_list if "INSERT INTO agri_indices_cache" in c.args[0])
     assert stored[5] == kept
+
+
+def _week(clear_share: float) -> dict[str, Any]:
+    one = [{"ndvi": {"mean": 0.6, "valid_pixels": 900}}, {"ndvi": {"mean": 0.1, "valid_pixels": 100}}, {"ndvi": {"mean": None, "valid_pixels": 0}}]
+    return {"backend": "deafrica", "clear_share": clear_share, "intervals": one}
+
+
+@pytest.mark.asyncio
+async def test_a_live_reading_follows_the_nightly_rule(monkeypatch):
+    """It read the box around a place, a scene that saw a corner like one that saw it all, and had no bar (found 2026-12-28)."""
+    from src.services import legacy_tool_shim, satellite_analytics
+
+    shares = iter([0.9, 0.29])
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", lambda **_: _week(next(shares)))
+    monkeypatch.setattr(legacy_tool_shim, "LIVE_NDVI_AT_ONCE", 1)
+    live = await legacy_tool_shim._live_ndvi(_areas(2), "2026-10-01", "2026-10-07")
+    (_, summary), = live.read
+    assert (summary["mean_ndvi"], summary["min_ndvi"], summary["max_ndvi"], summary["valid_pixels"]) == (0.55, 0.1, 0.6, 1000)
+    assert "too cloudy" in (live.note() or "") and "Sector 1" in (live.note() or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("looked_days_ago, reads", [(7, 0), (15, 1), (None, 1)])
+async def test_weeks_too_cloudy_to_tell_are_not_read_again_by_day(monkeypatch, looked_days_ago, reads):
+    """The night looked and could not tell: the newest known week is told with its date, not a new figure by another rule."""
+    from datetime import date, timedelta
+
+    from src.routes import message_routes
+    from src.services import satellite_analytics
+
+    asked = []
+    monkeypatch.setattr(message_routes, "_ensure_rwanda_postgis_connection", AsyncMock(return_value=None))
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", lambda **_: asked.append(1) or _week(0.9))
+    known = date.today() - timedelta(days=29)
+    ctx = _make_ctx({"district": "Rutsiro"})
+    ctx.conn.transaction = MagicMock(return_value=MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock(return_value=False)))
+    ctx.conn.fetchval = AsyncMock(return_value=looked_days_ago and date.today() - timedelta(days=looked_days_ago))
+    ctx.conn.fetch = AsyncMock(side_effect=[
+        [{"district": "Rutsiro", "week_start": known, "mean_ndvi": 0.67, "std_ndvi": 0.0, "min_ndvi": 0.67, "max_ndvi": 0.67, "valid_pixels": 9}],
+        [{"district": "Rutsiro", "geom": _areas(1)[0]["geom"]}],
+    ])
+    result = await execute_legacy_tool("get_ndvi_stats", ctx)
+    assert len(asked) == reads and result["realtime_records"] == reads
+    assert (f"The week from {known} is the newest one known" in result.get("coverage", "")) == (reads == 0)

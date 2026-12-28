@@ -1342,31 +1342,33 @@ class LiveNdvi:
     not_read: int
     # Areas whose read failed, with the error: reported, never read as "no scenes" (2026-10-07).
     failed: list[tuple[Any, str]] = field(default_factory=list)
+    # Areas whose land was seen too little to tell: unknown, not bare and not forgotten.
+    cloudy: list[Any] = field(default_factory=list)
 
     def note(self) -> Optional[str]:
-        if not self.not_read:
-            return None
-        return (f"Live satellite NDVI was read for {self.total - self.not_read} of {self.total} areas; "
-                f"{self.not_read} were left out (too many to read live, or not read in time). "
-                "Say so, and offer to look at fewer areas.")
+        notes = []
+        if self.not_read:
+            notes.append(f"Live satellite NDVI was read for {self.total - self.not_read} of {self.total} areas; "
+                         f"{self.not_read} were left out (too many to read live, or not read in time). "
+                         "Say so, and offer to look at fewer areas.")
+        if self.cloudy:
+            names = sorted(row.get("sector_name") or row.get("district") for row in self.cloudy)
+            notes.append(f"Unknown, too cloudy in these days (under {NDVI_MIN_CLEAR:.0%} of the land seen): {', '.join(names)}.")
+        return " ".join(notes) or None
 
 
 def _ndvi_summary(stats: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Mean, spread and pixel count of NDVI over a field-stats result, or None when it has no clear pixels."""
-    import numpy as _np
-
-    if "error" in stats:
+    """NDVI of a get_agri_stats answer by the nightly job's rule, or None when too little of the land was seen to tell."""
+    mean, spread = over_scenes(stats, "ndvi")
+    if mean is None or stats.get("clear_share", 1.0) < NDVI_MIN_CLEAR:
         return None
-    intervals = stats.get("intervals", [])
-    means = [iv["ndvi"]["mean"] for iv in intervals if "ndvi" in iv and iv["ndvi"].get("valid_pixels", 0) > 0]
-    if not means:
-        return None
+    seen = [iv["ndvi"] for iv in stats["intervals"] if iv.get("ndvi", {}).get("valid_pixels", 0) > 0]
     return {
-        "mean_ndvi": round(float(_np.mean(means)), 4),
-        "std_ndvi": round(float(_np.std(means)), 4),
-        "min_ndvi": round(float(_np.min(means)), 4),
-        "max_ndvi": round(float(_np.max(means)), 4),
-        "valid_pixels": sum(iv["ndvi"].get("valid_pixels", 0) for iv in intervals if "ndvi" in iv),
+        "mean_ndvi": mean,
+        "std_ndvi": spread,
+        "min_ndvi": round(min(one["mean"] for one in seen), 4),
+        "max_ndvi": round(max(one["mean"] for one in seen), 4),
+        "valid_pixels": sum(one["valid_pixels"] for one in seen),
         "backend": stats.get("backend", "satellite"),
     }
 
@@ -1378,8 +1380,8 @@ async def _live_ndvi(rows: list[Any], date_from: str, date_to: str) -> LiveNdvi:
 
     async def one(row: Any) -> tuple[Any, Dict[str, Any]]:
         async with gate:
-            stats = await asyncio.to_thread(satellite_analytics.get_field_stats, geometry=json.loads(row["geom"]),
-                                            date_from=date_from, date_to=date_to, index="ndvi")
+            stats = await asyncio.to_thread(satellite_analytics.get_agri_stats, geometry=json.loads(row["geom"]),
+                                            date_from=date_from, date_to=date_to)
         return row, stats
 
     tasks = [asyncio.create_task(one(row)) for row in chosen]
@@ -1388,6 +1390,7 @@ async def _live_ndvi(rows: list[Any], date_from: str, date_to: str) -> LiveNdvi:
         task.cancel()  # a read already in its thread finishes there; its result is dropped
     read: list[tuple[Any, Dict[str, Any]]] = []
     failed: list[tuple[Any, str]] = []
+    cloudy: list[Any] = []
     for task, row in zip(tasks, chosen):
         if task not in done:
             continue
@@ -1403,7 +1406,9 @@ async def _live_ndvi(rows: list[Any], date_from: str, date_to: str) -> LiveNdvi:
         summary = _ndvi_summary(stats)
         if summary is not None:
             read.append((row, summary))
-    return LiveNdvi(read=read, total=len(rows), not_read=len(rows) - len(done), failed=failed)
+        else:
+            cloudy.append(row)
+    return LiveNdvi(read=read, total=len(rows), not_read=len(rows) - len(done), failed=failed, cloudy=cloudy)
 
 
 def _search_failed_text(failed: Dict[str, str], source: str = "Sentinel-2") -> str:
@@ -1421,8 +1426,10 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
       1. PostgreSQL `ndvi_field_cache` populated by the nightly Dagster
          job. Returns recent rows (top 50 per district, top 200 across
          all districts).
-      2. If cache is empty OR latest week is >14 days stale, fetch live
-         from Digital Earth Africa via `satellite_analytics.get_field_stats`
+      2. If cache is empty OR latest week is >14 days stale, and the nightly
+         job has not looked since either (a week too cloudy to tell has a row
+         in agri_indices_cache and none here), fetch live
+         from Digital Earth Africa via `satellite_analytics.get_agri_stats`
          for each district's PostGIS geometry. Aggregates per-district
          means/stdev/min/max from the satellite-returned intervals.
       3. If both above produce nothing, STAC COG fallback via
@@ -1476,6 +1483,7 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
 
         # Tier 2: DE Africa real-time fallback if cache is empty OR stale (>14d).
         need_realtime = len(ndvi_stats) == 0
+        latest: Optional[str] = None
         if ndvi_stats:
             latest = max(
                 (s["week_start"] for s in ndvi_stats if s["week_start"]),
@@ -1486,6 +1494,16 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
 
         realtime_stats: list = []
         live_note: Optional[str] = None
+        if need_realtime and ndvi_stats:
+            looked = await ctx.conn.fetchval(
+                "SELECT max(week_start) FROM agri_indices_cache "
+                "WHERE admin_level = 'district' AND ($1::text IS NULL OR admin_name = $1)",
+                ctx.arguments.get("district"),
+            )
+            if looked and looked >= _date.today() - _td(days=14):
+                need_realtime = False
+                live_note = (f"The week from {latest} is the newest one known. The satellite passed since, but clouds hid more than "
+                             f"{1 - NDVI_MIN_CLEAR:.0%} of the land each week: say that it is unknown since then.")
         realtime_failed: Dict[str, str] = {}
         if need_realtime:
             try:
@@ -1537,7 +1555,7 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                 "realtime_records": len(realtime_stats),
                 "note": (
                     f"{ndvi_classes.scale_text()} "
-                    "Negative values indicate heavy cloud cover during the observation period. "
+                    "Only the district's own land counts, without open water and haze; a week that saw too little of it is left out. "
                     "Source: Sentinel-2 L2A via Digital Earth Africa (free, public). "
                     "Each record has a 'source' field: 'deafrica_cache' (nightly batch) "
                     "or 'deafrica_realtime' (live COG query)."
@@ -1614,7 +1632,8 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                 "cached_records": 0,
                 "realtime_records": len(stac_stats),
                 "note": (
-                    "NDVI computed in real-time from Sentinel-2 COGs via STAC "
+                    "NDVI of the whole rectangle around the district, its lakes and neighbours too: say so, and call it a rough figure. "
+                    "Computed in real-time from Sentinel-2 COGs via STAC "
                     f"(free, no API key). {ndvi_classes.scale_text()}"
                 ),
                 "ndvi_stats": stac_stats,
@@ -1934,8 +1953,9 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
             "WHERE admin_level = $1 "
             "AND admin_name = ANY($2::text[]) "
             "AND computed_at >= $3 "
+            "AND (ndvi_mean IS NOT NULL OR computed_at >= $4) "  # too cloudy to tell holds until the next pass, not a week
             "ORDER BY (ndvi_mean IS NULL), computed_at DESC",
-            level, admin_names, cutoff,
+            level, admin_names, cutoff, _datetime.utcnow() - _td(hours=36),
         )
 
         # Dedup cache rows: keep most-recent per admin_name, one with values before a
@@ -2235,7 +2255,8 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
 async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
     """Read anomaly_alerts_cache filtered by severity/district.
 
-    Returns z-score-sorted alerts (most negative first = worst anomalies).
+    The newest weekly scan only, worst first. The scan leaves a row for every district it looked at (severity 'none' when
+    all is well), so "not looked at" is never told as "no alert".
     Auto-provisions PostGIS connection so Sage can colour districts by severity.
 
     """
@@ -2243,33 +2264,31 @@ async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
     try:
         from src.routes.message_routes import _ensure_rwanda_postgis_connection
 
-        _where: list[str] = []
-        _params: list[Any] = []
-        _pidx = 1
-        if args.get("severity"):
-            _where.append(f"severity = ${_pidx}")
-            _params.append(args["severity"])
-            _pidx += 1
-        if args.get("district"):
-            _where.append(f"district = ${_pidx}")
-            _params.append(args["district"])
-            _pidx += 1
-        _where_sql = f"WHERE {' AND '.join(_where)}" if _where else ""
-        _rows = await ctx.conn.fetch(
-            # The newest scan only: an older one may rest on figures that were put right since. Two scans in one hour count once.
-            f"SELECT * FROM (SELECT DISTINCT ON (district, anomaly_date) district, anomaly_date, observed_ndvi, expected_ndvi, "
-            f"z_score, severity FROM anomaly_alerts_cache "
-            f"WHERE computed_at > now() - interval '7 days' "
-            f"AND computed_at >= (SELECT max(computed_at) FROM anomaly_alerts_cache) - interval '1 hour' "
-            f"ORDER BY district, anomaly_date, computed_at DESC) newest {_where_sql} "
-            f"ORDER BY z_score ASC LIMIT 30",
-            *_params,
+        # A scan writes all its rows in one transaction, so they share one time.
+        _scan = await ctx.conn.fetch(
+            "SELECT district, anomaly_date, observed_ndvi, expected_ndvi, z_score, severity, computed_at "
+            "FROM anomaly_alerts_cache WHERE computed_at = (SELECT max(computed_at) FROM anomaly_alerts_cache "
+            "WHERE computed_at > now() - interval '8 days') ORDER BY z_score ASC NULLS LAST",
         )
+        _looked_at = {r["district"].lower() for r in _scan}
+        _asked = (args.get("district") or "").lower()
+        if not _looked_at or (_asked and _asked not in _looked_at):
+            return {
+                "status": "success",
+                "source": "postgres_cache",
+                "alerts": [],
+                "message": (f"Unknown: the weekly scan has nothing on {args['district']} (too few clear weeks, or another spelling). "
+                            if _looked_at else "Unknown: no weekly scan in the last 8 days. ") + "Do not say that there are no alerts.",
+            }
+        _rows = [r for r in _scan if r["severity"] != "none" and _asked in ("", r["district"].lower())
+                 and args.get("severity") in (None, "", r["severity"])][:30]
+        _scanned = {"scanned_on": str(_scan[0]["computed_at"].date()), "districts_looked_at": len(_looked_at)}
 
         if _rows:
             tool_result: Dict[str, Any] = {
                 "status": "success",
                 "source": "postgres_cache",
+                **_scanned,
                 "count": len(_rows),
                 "alerts": [
                     {"district": r["district"], "date": str(r["anomaly_date"]) if r["anomaly_date"] else None,
@@ -2295,8 +2314,9 @@ async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
         return {
             "status": "success",
             "source": "postgres_cache",
+            **_scanned,
             "alerts": [],
-            "message": "No alert from a weekly scan of the last 7 days",
+            "message": "The weekly scan found no such alert in the districts it looked at",
         }
     except Exception as e:
         logger.exception("get_anomaly_alerts tool failed")
@@ -2316,7 +2336,7 @@ async def _handle_get_yield_risk(ctx: LegacyToolContext) -> Dict[str, Any]:
         _params = [_district] if _district else []
         _rows = await ctx.conn.fetch(
             f"SELECT DISTINCT ON (district) district, risk_level, risk_description, trend_slope, "
-            f"kendall_tau, latest_ndvi, mean_ndvi, seasonal_deviation, observations "
+            f"kendall_tau, latest_ndvi, mean_ndvi, seasonal_deviation, observations, computed_at "
             f"FROM yield_risk_cache {_where} "
             f"ORDER BY district, computed_at DESC",
             *_params,
@@ -2330,7 +2350,8 @@ async def _handle_get_yield_risk(ctx: LegacyToolContext) -> Dict[str, Any]:
                 "assessments": [
                     {"district": r["district"], "risk_level": r["risk_level"], "risk_description": r["risk_description"],
                      "trend_slope": r["trend_slope"], "kendall_tau": r["kendall_tau"], "latest_ndvi": r["latest_ndvi"],
-                     "mean_ndvi": r["mean_ndvi"], "seasonal_deviation": r["seasonal_deviation"], "observations": r["observations"]}
+                     "mean_ndvi": r["mean_ndvi"], "seasonal_deviation": r["seasonal_deviation"], "observations": r["observations"],
+                     "scanned_on": str(r["computed_at"].date())}
                     for r in _rows
                 ],
             }
@@ -2550,7 +2571,7 @@ async def _handle_get_crop_growth_stage(ctx: LegacyToolContext) -> Dict[str, Any
         _where_sql = f"WHERE {' AND '.join(_where)}" if _where else ""
         _rows = await ctx.conn.fetch(
             f"SELECT * FROM (SELECT DISTINCT ON (district) district, current_stage, peak_ndvi, peak_date, "
-            f"green_up_start, senescence_start, harvest_date, observations "
+            f"green_up_start, senescence_start, harvest_date, observations, computed_at "
             f"FROM phenology_cache ORDER BY district, computed_at DESC) newest {_where_sql} "
             f"ORDER BY district",
             *_params,
@@ -2564,7 +2585,8 @@ async def _handle_get_crop_growth_stage(ctx: LegacyToolContext) -> Dict[str, Any
                 "districts": [
                     {"district": r["district"], "current_stage": r["current_stage"], "peak_ndvi": r["peak_ndvi"],
                      "peak_date": r["peak_date"], "green_up_start": r["green_up_start"],
-                     "senescence_start": r["senescence_start"], "harvest_date": r["harvest_date"], "observations": r["observations"]}
+                     "senescence_start": r["senescence_start"], "harvest_date": r["harvest_date"], "observations": r["observations"],
+                     "scanned_on": str(r["computed_at"].date())}
                     for r in _rows
                 ],
             }
@@ -2586,7 +2608,7 @@ async def _handle_get_crop_growth_stage(ctx: LegacyToolContext) -> Dict[str, Any
             "status": "success",
             "source": "postgres_cache",
             "districts": [],
-            "message": "No phenology data yet — Dagster weekly schedule populates this cache",
+            "message": "The weekly scan has no such growth stage for the districts asked about",
         }
     except Exception as e:
         logger.exception("get_crop_growth_stage tool failed")
