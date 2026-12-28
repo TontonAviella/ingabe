@@ -27,6 +27,10 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 
+# NDVI moved by less than this: "about the same". Two satellites that look at one place lie about 0.05 apart.
+STEADY = 0.05
+
+
 @dataclass(frozen=True)
 class NdviClass:
     key: str

@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from src.services.ndvi_classes import STEADY
+
 logger = logging.getLogger(__name__)
 
 # Seasonal VCI: "the same time of year" is within three weeks either side, and a drought index
@@ -605,7 +607,8 @@ class CropClassifier:
     ) -> Dict[str, Any]:
         """Detect anomalies in NDVI time series using z-score approach.
 
-        Identifies dates where NDVI is >2 standard deviations below the running mean.
+        Identifies dates where NDVI is >2 standard deviations below the running mean, and by STEADY or more:
+        where the weeks hardly differ, a drop of 0.01 is far outside their spread and means nothing.
         This indicates potential crop stress events, drought, or disease outbreaks.
 
         Args:
@@ -642,8 +645,8 @@ class CropClassifier:
             # Z-score for current observation
             z_score = (arr[i] - mean) / (std + 1e-8)
 
-            # Flag as anomaly if >2 std below mean
-            if z_score < -2.0:
+            # Rounded, so that 0.65 to 0.60 is a drop of 0.05 for the computer too
+            if z_score < -2.0 and round(float(mean - arr[i]), 4) >= STEADY:
                 severity = "high" if z_score < -3.0 else "moderate"
                 anomalies.append(
                     {
@@ -670,7 +673,7 @@ class CropClassifier:
             "anomaly_rate_percent": round(anomaly_rate, 2),
             "mean_ndvi": round(mean_ndvi, 4),
             "std_ndvi": round(std_ndvi, 4),
-            "threshold": "2 standard deviations below running mean",
+            "threshold": f"2 standard deviations and {STEADY} or more below running mean",
             "anomalies": anomalies,
         }
 

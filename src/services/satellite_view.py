@@ -96,7 +96,6 @@ OLDER_AFTER_DAYS = 14  # a square seen this long before or after the photo's mai
 EARLIER_GAP_DAYS = 14  # a change is measured against a look at least this much older
 EARLIER_SHARE = 0.5  # of the main look's squares that the earlier look must cover before change is stated
 EARLIER_PASSES = 6  # older passes read at most, after the photo is covered, to find that earlier look
-STEADY = 0.05  # NDVI moved by less than this: "about the same"
 MAX_SQUARES = 20_000  # squares the drawing starts from; a larger photo's squares are first joined into wider ones
 # The picture is drawn as hexagons (H3), like the app's other findings, in sizes that take over from one another
 # as the map is zoomed in: a wide hexagon says "somewhere in here", a small one says where.
@@ -1741,7 +1740,7 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     direction = None
     if plants.change is not None:
         moved = plants.change.median
-        direction = "steady" if abs(moved) < STEADY else ("rose" if moved > 0 else "fell")
+        direction = "steady" if abs(moved) < ndvi_classes.STEADY else ("rose" if moved > 0 else "fell")
         now, before = day_words(plants.change.now, today), day_words(plants.change.before, today)
         than = {"steady": "about as green as", "rose": "greener than", "fell": "less green than"}[direction]
         parts["change"] = f"The land seen on {now} is {than} on {before}."
