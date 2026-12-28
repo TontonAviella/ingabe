@@ -18,10 +18,12 @@ export function parcelPlace({ parcel }: OpenParcel): string[] {
 /** What stands before a question about it: its number is all Sage needs to find it. */
 export const parcelAbout = ({ parcel }: OpenParcel): string => `Parcel ${parcel.properties.upi}:`;
 
-export function ParcelFactsList({ open, children }: { open: OpenParcel; children?: ReactNode }) {
+/** `sized`: how large it is stands over the list already, and is a line of it here only where the square metres say more. */
+export function ParcelFactsList({ open, sized = false, children }: { open: OpenParcel; sized?: boolean; children?: ReactNode }) {
   const { upi, number, size, village, cell, sector, district, use, at } = open.parcel.properties;
   const [short, exact] = (size ?? '').split(' (');
   const rows = [
+    ['Registered size', sized && exact ? exact.replace(')', '') : null],
     ['Village', village],
     ['Cell', cell],
     ['Sector', sector],
@@ -31,13 +33,15 @@ export function ParcelFactsList({ open, children }: { open: OpenParcel; children
   ].filter((row): row is [string, string] => !!row[1]);
   return (
     <>
-      <div>
-        <p className="m-0 flex items-baseline gap-1.5">
-          <span className="text-[20px] leading-none font-semibold text-fg tabular-nums">{short || 'No size'}</span>
-          <span className="text-fg-muted">{short ? 'registered' : 'in the register'}</span>
-        </p>
-        {exact && <p className="m-0 mt-1 text-fg-muted tabular-nums">{exact.replace(')', '')}</p>}
-      </div>
+      {!sized && (
+        <div>
+          <p className="m-0 flex items-baseline gap-1.5">
+            <span className="text-[20px] leading-none font-semibold text-fg tabular-nums">{short || 'No size'}</span>
+            <span className="text-fg-muted">{short ? 'registered' : 'in the register'}</span>
+          </p>
+          {exact && <p className="m-0 mt-1 text-fg-muted tabular-nums">{exact.replace(')', '')}</p>}
+        </div>
+      )}
       <p className="m-0 text-[14px] leading-none">
         <ParcelNumber upi={upi} number={number} />
       </p>

@@ -195,6 +195,7 @@ function fakeMap() {
   const map = {
     queryRenderedFeatures: () => (under ? [{ properties: { id: under } }] : []),
     easeTo: vi.fn(),
+    getBearing: () => 0,
     fitBounds: vi.fn(),
     // the camera that shows a box; a test makes it undefined for a screen with no room left
     cameraForBounds: vi.fn((): { center: [number, number]; zoom: number } | undefined => ({ center: [31, -1], zoom: 15 })),

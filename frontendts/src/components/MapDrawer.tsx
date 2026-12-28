@@ -1,5 +1,5 @@
 import { ClipboardList, Layers3, MessageCircle, X } from 'lucide-react';
-import type { Map as MLMap } from 'maplibre-gl';
+import type { CameraOptions, Map as MLMap } from 'maplibre-gl';
 import {
   type ComponentType,
   createContext,
@@ -148,19 +148,33 @@ export const shortPhone = () => window.innerWidth < WIDE_PX && window.innerHeigh
 /** Where a phone's key ends under the map's name: whole, or one line once a sheet is open. */
 const underKey = (oneLine: boolean) => (oneLine ? 148 : shortPhone() ? 226 : 374);
 
-/** Phones: the open sheet, or the card of a thing on the map, covers the lower half; otherwise the question box is there. */
-const roomOnPhone = (covered: boolean) => {
-  const bottom = covered ? Math.round(window.innerHeight * 0.5) + 90 : 130;
+/** What covers the foot of a phone's map: an open sheet or a card (true), a registered parcel's low strip, or nothing of these. */
+export type Covered = boolean | 'strip';
+const STRIP_PX = 88; // the strip of a parcel that is open (ParcelLines), with its edge
+const AROUND_PX = 28; // of its neighbours, on each side: which piece of land it is shows by them
+const STRIP_ASIDE_PX = 344; // the strip at the left of a phone held sideways, with its edges
+export const sideways = () => window.innerWidth > window.innerHeight;
+/** What a parcel's strip covers with all that is known of the parcel under it (`more`): held sideways it stands beside the land. */
+export const stripCovers = (more: boolean): Covered => (more && !sideways()) || 'strip';
+
+/** Phones: the open sheet, or the card of a thing on the map, covers the lower half, and a parcel's strip a little; the question
+ * box is there otherwise, and under them. */
+const roomOnPhone = (covered: Covered) => {
+  if (covered === 'strip' && sideways()) return { top: 82, bottom: 126, left: STRIP_ASIDE_PX, right: 80 };
+  const around = covered === 'strip' ? AROUND_PX : 0;
+  const bottom = covered === 'strip' ? 130 + STRIP_PX + around : covered ? Math.round(window.innerHeight * 0.5) + 90 : 130;
   // held sideways there is no height to give away, but room beside the key and before the zoom buttons
-  if (keyed && window.innerWidth > window.innerHeight) return { top: 20, bottom, left: KEY_ASIDE_PX, right: 70 };
-  return { top: keyed ? underKey(covered) : 70, bottom, left: 20, right: 20 };
+  if (keyed && sideways()) return { top: 20, bottom, left: KEY_ASIDE_PX, right: 70 };
+  return { top: (keyed ? underKey(covered !== false) : 70) + around, bottom, left: 20 + around, right: 20 + around };
 };
 
 const DOT_PX = 12; // a dot, whole, with its edge
+/** Said with a move of the map that only makes room, or shows the land that is open: any other is the reader's own, or Sage's. */
+export const OURS = { ours: true };
 
 /** From the middle of a phone's map to the middle of the part above what covers it. */
-const halfUp = () => {
-  const [open, whole] = [roomOnPhone(true), roomOnPhone(false)];
+const halfUp = (covered: Covered) => {
+  const [open, whole] = [roomOnPhone(covered), roomOnPhone(false)];
   return (open.bottom - whole.bottom + whole.top - open.top) / 2;
 };
 
@@ -168,16 +182,23 @@ const halfUp = () => {
  * old panels then say their own room). Wide screens: the drawer is beside the map, and at the foot of the map is the
  * question box (AskBar). `covered`: whether something covers a phone's lower half; by itself, whether the sheet is open.
  * To be asked for only to move the map: it is then taken to stand in this room. */
-export function drawerPadding(covered = openNow): { top: number; bottom: number; left: number; right: number } | null {
+export function drawerPadding(covered: Covered = openNow): { top: number; bottom: number; left: number; right: number } | null {
   if (!WANTED) return null;
-  raised = window.innerWidth < WIDE_PX && covered ? halfUp() : 0;
+  raised = window.innerWidth < WIDE_PX && covered ? halfUp(covered) : 0;
   return room(covered);
+}
+
+/** Where the map stands, or would stand once nothing is over a phone's lower half. */
+export function standsAt(map: MLMap): CameraOptions {
+  const { x, y } = map.project(map.getCenter());
+  const center = raised ? map.unproject([x, y - raised]) : map.getCenter();
+  return { center, zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
 }
 
 /** How many pixels at the foot of a phone's map the open sheet covers; beside a wide screen's map nothing does. */
 export const coveredBelow = () => (openNow && WANTED && window.innerWidth < WIDE_PX ? Math.round(window.innerHeight * 0.5) + 70 : 0);
 
-const room = (covered: boolean) =>
+const room = (covered: Covered) =>
   window.innerWidth < WIDE_PX ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: keyed ? KEY_BESIDE_PX : 60 };
 
 /** The key of a map of the land comes onto a map that stands already (one switched on in Layers, or shown by Sage): what the key is
@@ -204,7 +225,7 @@ export function useRoomForKey(map: RefObject<MLMap | null>, withKey: boolean, bo
       const within = (free: { top: number; bottom: number; left: number; right: number }) =>
         from.x >= free.left && from.y >= free.top && to.x <= wide - free.right && to.y <= high - free.bottom;
       if (!within({ top: 0, bottom: 0, left: 0, right: 0 }) || within(room(openNow))) return;
-      m.fitBounds(now.current, { padding: drawerPadding() ?? 0, bearing: m.getBearing(), pitch: m.getPitch(), duration: 500 });
+      m.fitBounds(now.current, { padding: drawerPadding() ?? 0, bearing: m.getBearing(), pitch: m.getPitch(), duration: 500 }, OURS);
     };
     // as in useMapAboveSheet: a move under way arrives first
     const wait = () => {
@@ -222,7 +243,7 @@ export function useRoomForKey(map: RefObject<MLMap | null>, withKey: boolean, bo
  * in the middle goes to the middle of the part above, so the farm stays in view and the next thing on it can be tapped; once
  * nothing is over the map it comes back. `look`: the place whose card is open; as long as it is on the screen, the map goes only
  * as far as keeps it in view. */
-export function useMapAboveSheet(map: RefObject<MLMap | null>, over: Tool | 'card' | null, look: [number, number] | null) {
+export function useMapAboveSheet(map: RefObject<MLMap | null>, over: Tool | 'card' | 'strip' | null, look: [number, number] | null) {
   const [lon, lat] = look ?? [];
   useEffect(() => {
     const m = map.current;
@@ -233,24 +254,23 @@ export function useMapAboveSheet(map: RefObject<MLMap | null>, over: Tool | 'car
         m.once('moveend', wait);
         return;
       }
-      let height = over ? halfUp() : 0;
+      const covered: Covered = over === 'strip' ? over : over !== null;
+      let height = covered ? halfUp(covered) : 0;
       const place = over && lon !== undefined && lat !== undefined ? m.project([lon, lat]) : null;
       if (place && place.x >= 0 && place.x <= window.innerWidth && place.y >= 0 && place.y <= window.innerHeight) {
-        const { top, bottom } = roomOnPhone(true);
+        const { top, bottom } = roomOnPhone(covered);
         const y = place.y + raised; // with the map not raised
         height = Math.min(Math.max(height, y - (window.innerHeight - bottom)), y - top - DOT_PX);
       }
       const from = raised;
       const up = height - from;
       if (Math.abs(up) < 1) return;
-      m.panBy([0, up], {
-        duration: 300,
-        easing: (time) => {
-          const way = time * (2 - time);
-          raised = from + way * up; // a finger can stop it before it has arrived
-          return way;
-        },
-      });
+      const easing = (time: number) => {
+        const way = time * (2 - time);
+        raised = from + way * up; // a finger can stop it before it has arrived
+        return way;
+      };
+      m.panBy([0, up], { duration: 300, easing }, OURS);
       if (!m.isMoving()) raised = height; // where the reader wants no animation it has arrived already
     };
     // A move under way arrives first: a second one would leave the map somewhere between the two. It also ends when another

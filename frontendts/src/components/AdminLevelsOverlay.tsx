@@ -93,7 +93,8 @@ export function AdminLevelsOverlay({
   onPlace?: (names: string[]) => void;
   /** Where the map's farm photos lie. */
   photos?: readonly Box[];
-  /** No hover card: another tool is using the pointer (tapping a field), and the card would cover it. */
+  /** No hover card: another tool is using the pointer (tapping a field), or on a phone, where a tap brings it up, what was
+   * tapped has opened a card of its own. */
   quiet?: boolean;
 }) {
   const [view, setView] = useState<{ level: AdminLevel; bbox: string | null }>({ level: 'district', bbox: null });
@@ -161,7 +162,7 @@ export function AdminLevelsOverlay({
 
   // Hover card.
   useEffect(() => {
-    if (!map || !lines) return;
+    if (!map || !lines || quiet) return;
     const onMouseMove = (e: MapMouseEvent) => {
       if (!map.getLayer(LAYERS.districtHit)) return;
       if (inside(photos, e.lngLat)) {
@@ -180,9 +181,11 @@ export function AdminLevelsOverlay({
     return () => {
       map.off('mousemove', onMouseMove);
       map.getCanvas().removeEventListener('mouseleave', onLeave);
+      // one that makes way does not come back at its old place: the pointer, or the finger, is somewhere else by then
+      if (map.style && map.getLayer(LAYERS.unitHover)) map.setFilter(LAYERS.unitHover, ['==', ['get', 'id'], '']);
       setHover(null);
     };
-  }, [map, lines, photos]);
+  }, [map, lines, photos, quiet]);
 
   if (!districts) return null;
   return (

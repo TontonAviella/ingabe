@@ -103,6 +103,7 @@ function fakeMap() {
     fitBounds: vi.fn(),
     flyTo: vi.fn(),
     easeTo: vi.fn(),
+    getBearing: () => 0,
     cameraForBounds: (shows: unknown) => ({ shows }),
   };
   return {
@@ -392,18 +393,16 @@ describe('what someone should check on the ground', () => {
     click(pins()[0]);
     await findText(/Grass A\./);
     expect(byButton(/^Place A/)?.getAttribute('aria-expanded')).toBe('true');
-    expect(easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center: [29.511, -2.245] }));
+    expect(easeTo.mock.lastCall?.[0]).toMatchObject({ center: [29.511, -2.245] });
     click(await findButton(/^Place B/));
     await findText(/Grass B\./);
     expect(document.body.textContent).not.toContain('Grass A.'); // one place at a time
-    expect(easeTo).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        shows: [
-          [29.5118, -2.2452],
-          [29.5122, -2.2448],
-        ],
-      }),
-    ); // all of it
+    expect(easeTo.mock.lastCall?.[0]).toMatchObject({
+      shows: [
+        [29.5118, -2.2452],
+        [29.5122, -2.2448],
+      ],
+    }); // all of it
     await vi.waitFor(() => expect(pins().map((pin) => pin.dataset.open)).toEqual([undefined, '']));
 
     click(await findButton('All answers'));

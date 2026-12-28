@@ -144,6 +144,8 @@ import {
   keyOnMap,
   MapDrawer,
   MapDrawerProvider,
+  OURS,
+  stripCovers,
   ToolSlot,
   useCardGivesWay,
   useCardPlace,
@@ -366,6 +368,7 @@ export default function MapLibreMap({
   const hills = useKeptSwitch('mundi.terrain3d', false);
   const parcelSwitch = useKeptSwitch('mundi.parcels', true);
   const [openParcel, setOpenParcel] = useState<OpenParcel | null>(null);
+  const [toldMoreOf, setToldMoreOf] = useState<string | null>(null); // the parcel of which a phone shows more than its strip
   const [background, setBackground] = useState<string | null>(null); // chosen since the map was read
   // The one drawer beside the map (components/MapDrawer.tsx), when this device asked for it: the tools then live
   // in it and nothing is placed over the photo.
@@ -678,7 +681,8 @@ export default function MapLibreMap({
   const [tappedPhotos, setTappedPhotos] = useState<MapGeoJSONFeature[]>([]); // the photos under that tap, it among them
   const landAt = picked?.at ?? openParcel?.parcel.properties.at ?? null;
   const itsCard = selectedFeature ? `tapped at ${tappedAt}` : (openParcel?.parcel.properties.upi ?? null);
-  const overMap = drawer.active ?? (itsCard === null ? null : 'card');
+  const parcelMore = openParcel !== null && toldMoreOf === openParcel.parcel.properties.upi;
+  const overMap = drawer.active ?? (itsCard === null ? null : selectedFeature || stripCovers(parcelMore) !== 'strip' ? 'card' : 'strip');
   useMapAboveSheet(mapRef, overMap, selectedFeature ? tappedAt : landAt);
   usePickedDot(mapRef.current, selectedFeature);
   useSpotFigures(mapRef.current, drawer.active !== 'fields' && !tappingField);
@@ -717,6 +721,7 @@ export default function MapLibreMap({
           [east, north],
         ],
         { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
+        OURS,
       );
     },
     [mapRef],
@@ -733,11 +738,15 @@ export default function MapLibreMap({
   );
 
   const inFields = drawer.active === 'fields';
-  const closeParcel = useCallback(() => setOpenParcel(null), []);
+  const closeParcel = useCallback(() => {
+    setOpenParcel(null);
+    setToldMoreOf(null);
+  }, []);
   useCardGivesWay(closeParcel, { tool: inFields ? null : drawer.active, land: picked?.name ?? null, drawing: tappingField, gone: false });
   const onOpenParcel = useCallback(
     (parcel: OpenParcel | null) => {
       setOpenParcel(parcel);
+      setToldMoreOf(null);
       if (parcel && !inFields) clearOfTheSheet();
     },
     [inFields, clearOfTheSheet],
@@ -1961,7 +1970,7 @@ export default function MapLibreMap({
             map={mapRef.current}
             projectId={project.id}
             photos={photosAt}
-            quiet={mapQuiet}
+            quiet={mapQuiet || (itsCard !== null && window.innerWidth < WIDE_PX)}
             lines={borders[0]}
             onPlace={oneDrawer ? setPlace : undefined}
           />
@@ -2085,7 +2094,11 @@ export default function MapLibreMap({
               drawing={tappingField}
               inFields={inFields}
               card={oneDrawer && overMap !== null}
-              numbered={inFields || farmPhotoIds.length === 0}
+              sheet={drawer.active !== null}
+              lit={picked === null}
+              numbered={inFields || farmPhotoIds.length === 0 || (openParcel !== null && drawer.active !== 'questions')}
+              more={parcelMore}
+              onMore={(more) => setToldMoreOf(more ? (openParcel?.parcel.properties.upi ?? null) : null)}
               onZoom={zoomToLand}
             />
           </div>
