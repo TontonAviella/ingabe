@@ -1,0 +1,38 @@
+# The server only (AGENTS.md, "Where Ingabe runs"): `front` takes the app's port, and `app-next` is the new version beside the old
+# one while a release runs (scripts/release.sh). Used after docker-compose.yml and compose.server.yml.
+services:
+  app:
+    ports: !override []
+
+  front:
+    image: caddy:2.10-alpine
+    container_name: mundi-front
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./deploy/front:/etc/caddy:ro
+    mem_limit: 256m
+
+  app-next:
+    extends:
+      file: docker-compose.yml
+      service: app
+    profiles: [release]
+    container_name: mundi-app-next
+    image: "${NEXT_IMAGE:-mundi-public:next}"
+    restart: "no"
+    ports: !override []
+    depends_on: !reset []
+    environment:
+      # The jobs of the app stay with the one that lives on.
+      - MUNDI_BACKGROUND_WORKERS_ENABLED=0
+      - PLATFORM_ADMIN_EMAILS=${PLATFORM_ADMIN_EMAILS:-}
+    # Its code is that of the release, not the checkout, which still belongs to the version people are using.
+    volumes: !override
+      - ${NEXT_CODE:-.}/src:/app/src
+      - ${NEXT_CODE:-.}/alembic:/app/alembic
+      - ${NEXT_CODE:-.}/docs:/app/docs
+      - ${NEXT_CODE:-.}/scripts:/app/scripts
+      - ./FastSAM-s.pt:/app/FastSAM-s.pt:ro
+      - ingabe-cache:/tmp/ingabe_cache
