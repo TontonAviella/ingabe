@@ -65,6 +65,7 @@
   --color-fg-subtle: #828a97; /* 4.7:1 on a raised surface; #6f7783 was under the 4.5:1 that small text needs */
   --color-caramel: #d9a066;
   --color-caramel-hi: #e9b987;
+  --color-parcel: #cfe3bd; /* farm land in the land register, as its lines are on the map (PARCEL_COLOUR) */
   --color-kivu: #3fb8c4;
   --color-ok: #4cb782;
   --color-warn: #e2b04a;

@@ -38,7 +38,7 @@ interface Plot {
 /** The server's side of it (src/services/plot_corrections.py, drone_cards._field_outlines): the plots as people left them,
  * a field of the reader's own among them, and what was sent. */
 function fakeServer({ inPieces = false, more = 0 } = {}) {
-  const answers: { no: string | null } = { no: null }; // set: every change is refused with these words
+  const answers: { no: string | null; parcel?: string; second?: string } = { no: null }; // set: every change is refused with these words
   const plots = new Map<number, Plot>([
     [1, { ring: box(30) }],
     [2, { ring: box(30.2), rest: inPieces ? box(30.6) : undefined }],
@@ -136,6 +136,15 @@ function fakeServer({ inPieces = false, more = 0 } = {}) {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     if (url.includes('/cards/field_outlines')) return json(outlines());
     if (url.includes('/cards')) return json(deck);
+    if (url.endsWith('/field-parcels')) {
+      if (!answers.parcel) return json({ detail: 'Not Found' }, 404); // switched off
+      const parcels = [answers.parcel, ...(answers.second ? [answers.second] : [])].map((upi) => ({
+        ...{ upi, number: upi.split('/').at(-1), size: '2,730 m²', part: 'about half of the field', at: [29.95, -1.95] },
+        geometry: { type: 'Polygon', coordinates: [closed(box(29.9))] },
+      }));
+      if (answers.second) return json({ parcels, said: 'On 2 parcels', note: 'Close to the line with 8' });
+      return json({ parcels, said: answers.parcel, note: '2,730 m² in the land register' });
+    }
     if (url.endsWith('/field-taps/moved-line'))
       return json({ area_ha: 0.31, geometry: { type: 'Polygon', coordinates: [closed(body.moved)] }, tidied: false });
     const number = Number(url.match(/\/plots\/(\d+)/)?.[1]);
@@ -243,6 +252,8 @@ function fakeMap() {
     /** The plots on the land, by number, and the line being moved. */
     plots: () => (sources['drone-card-overlay']?.features ?? []).map((f) => f.properties?.number),
     line: () => (sources['move-line']?.features.find((f) => f.geometry.type === 'Polygon')?.geometry as GeoJSON.Polygon)?.coordinates[0],
+    /** The registered parcels drawn around the open plot. */
+    parcels: () => (sources['plot-parcels']?.features ?? []).map((f) => f.properties?.upi ?? f.properties?.label),
     /** Which plot is drawn as picked. */
     picked: () => map.setFilter.mock.calls.filter(([id]) => id === 'drone-card-picked').at(-1)?.[1]?.[2],
   };
@@ -301,6 +312,34 @@ describe('the plots Ingabe found, in Fields', () => {
     m.tap([30.9, -1.95]); // beside every plot: none is picked
     await vi.waitFor(() => expect(byButton(/^Plot 2/)).not.toBeNull());
     expect(told.at(-1)).toBeUndefined();
+  });
+
+  it("say which registered parcel the open one lies on, and draw that parcel's line until it closes", async () => {
+    const server = fakeServer();
+    server.answers.parcel = '9/01/01/01/1';
+    const m = fakeMap();
+    mount(<Screen map={m.map} />);
+    click(await findButton(/^Plot 1/));
+    await vi.waitFor(() => expect(byText('9/01/01/01/1')).not.toBeNull());
+    expect(byText('2,730 m² in the land register')).not.toBeNull();
+    expect(m.parcels()).toEqual(['9/01/01/01/1', '1']); // its line, and its number on it
+    click(byButton('All fields') as HTMLButtonElement);
+    await vi.waitFor(() => expect(m.parcels()).toEqual([]));
+  });
+
+  it('list each parcel of a plot that lies on more than one, with how much of the plot is on it', async () => {
+    const server = fakeServer();
+    server.answers.parcel = '9/01/01/01/1';
+    server.answers.second = '9/01/01/01/2';
+    const m = fakeMap();
+    mount(<Screen map={m.map} />);
+    click(await findButton(/^Plot 1/));
+    await vi.waitFor(() => expect(byText('On 2 parcels')).not.toBeNull());
+    expect([...document.querySelectorAll('dd li')].map((li) => li.textContent)).toEqual([
+      '9/01/01/01/1about half of the field, parcel of 2,730 m²',
+      '9/01/01/01/2about half of the field, parcel of 2,730 m²',
+    ]);
+    expect(byText('Close to the line with 8')).not.toBeNull();
   });
 
   it('show a person who may only look what is known, and no button the server would refuse', async () => {

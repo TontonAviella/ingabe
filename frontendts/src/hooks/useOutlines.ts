@@ -86,7 +86,8 @@ export function useOutlines(map: MLMap | null, name: string, data: GeoJSON.Featu
           'text-size': 13,
           'text-allow-overlap': true,
         },
-        paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
+        // a label can have a colour of its own, where it is not a field's
+        paint: { 'text-color': ['coalesce', ['get', 'colour'], '#FFF7EC'], 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
       });
     };
     // Outlines already drawn take their new words at once: a map that still fetches pictures is not "loaded", and a field

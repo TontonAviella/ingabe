@@ -137,6 +137,7 @@ import { DroneCards } from '@/components/DroneCards';
 import { FeaturePanel } from '@/components/FeaturePanel';
 import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork, type PickedLand } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
+import { LandByParcel } from '@/components/LandByParcel';
 import LayerList from '@/components/LayerList';
 import {
   drawerPadding,
@@ -152,6 +153,8 @@ import {
 } from '@/components/MapDrawer';
 import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
+import { parcelAbout, parcelName, parcelPlace } from '@/components/ParcelCard';
+import { ParcelLines } from '@/components/ParcelLines';
 import { WIDE_PX } from '@/components/Rail';
 import { TerrainOverlay } from '@/components/TerrainOverlay';
 import { TowerCards } from '@/components/towers/TowerCards';
@@ -161,14 +164,17 @@ import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { rememberAsked } from '@/hooks/useAskedQuestions';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
+import { useLandByParcel } from '@/hooks/useLandByParcel';
 import { useLandDay } from '@/hooks/useLandDay';
 import { useOffline } from '@/hooks/useOffline';
 import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
+import { type OpenParcel, useParcelFromSage, useParcelsInView } from '@/hooks/useParcels';
 import { useSpotFigures } from '@/hooks/useSpotFigures';
 import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhoto, inspectionPhotoUrl } from '@/lib/inspectionPhoto';
-import { landLayer, onlyPlaces } from '@/lib/landMaps';
+import { farmPhotos, landLayer, onlyPlaces } from '@/lib/landMaps';
+import { LandPlacesProvider } from '@/lib/landPlaces';
 import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
@@ -358,12 +364,18 @@ export default function MapLibreMap({
   const [place, setPlace] = useState<string[]>([]);
   const borders = useKeptSwitch('mundi.adminOutlines', true);
   const hills = useKeptSwitch('mundi.terrain3d', false);
+  const parcelSwitch = useKeptSwitch('mundi.parcels', true);
+  const [openParcel, setOpenParcel] = useState<OpenParcel | null>(null);
   const [background, setBackground] = useState<string | null>(null); // chosen since the map was read
   // The one drawer beside the map (components/MapDrawer.tsx), when this device asked for it: the tools then live
   // in it and nothing is placed over the photo.
   const drawer = useMapDrawer();
   const closeDrawer = useRef(drawer.close);
   closeDrawer.current = drawer.close;
+  /** On a phone the drawer's sheet would lie over the card of what was tapped. */
+  const clearOfTheSheet = useCallback(() => {
+    if (window.innerWidth < WIDE_PX) closeDrawer.current();
+  }, []);
   const mayEdit = useMayEdit();
   const narrowScreen = useIsMobile();
   const { on: oneDrawer, open: openTool } = drawer;
@@ -664,10 +676,11 @@ export default function MapLibreMap({
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
   const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped
   const [tappedPhotos, setTappedPhotos] = useState<MapGeoJSONFeature[]>([]); // the photos under that tap, it among them
-  useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature ? 'card' : null), selectedFeature ? tappedAt : (picked?.at ?? null));
+  const landAt = picked?.at ?? openParcel?.parcel.properties.at ?? null;
+  useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature || openParcel ? 'card' : null), selectedFeature ? tappedAt : landAt);
   usePickedDot(mapRef.current, selectedFeature);
   useSpotFigures(mapRef.current, drawer.active !== 'fields' && !tappingField);
-  useCardPlace('fields', picked?.name ?? null, drawer);
+  useCardPlace('fields', picked?.name ?? openParcel?.parcel.properties.upi ?? null, drawer);
 
   const selectFeature = useCallback(
     (feat: MapGeoJSONFeature | null) => {
@@ -694,16 +707,45 @@ export default function MapLibreMap({
     },
     [mapRef],
   );
+  const zoomToLand = useCallback(
+    (land: GeoJSON.Geometry | undefined) => {
+      if (!land || !mapRef.current) return;
+      const [west, south, east, north] = bbox(land);
+      mapRef.current.fitBounds(
+        [
+          [west, south],
+          [east, north],
+        ],
+        { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
+      );
+    },
+    [mapRef],
+  );
   const itsLayer = selectedFeature?.source;
   useCardGivesWay(
     useCallback(() => selectFeature(null), [selectFeature]),
     {
       tool: drawer.active,
-      land: picked?.name ?? null,
+      land: picked?.name ?? openParcel?.parcel.properties.upi ?? null, // one thing is open at a time, and a question is about it
       drawing: tappingField,
       gone: Boolean(itsLayer && mapData && (hiddenLayerIDs.includes(itsLayer) || !mapData.layers?.some((l) => l.id === itsLayer))),
     },
   );
+
+  const inFields = drawer.active === 'fields';
+  useCardGivesWay(
+    useCallback(() => setOpenParcel(null), []),
+    { tool: inFields ? null : drawer.active, land: picked?.name ?? null, drawing: tappingField, gone: false },
+  );
+  const onOpenParcel = useCallback(
+    (parcel: OpenParcel | null) => {
+      setOpenParcel(parcel);
+      if (parcel && !inFields) clearOfTheSheet();
+    },
+    [inFields, clearOfTheSheet],
+  );
+
+  useParcelFromSage(activeActions, setOpenParcel);
 
   const UPDATE_KUE_POINTER_MSEC = 40;
   const KUE_CURVE_DURATION_MS = 2000;
@@ -1247,14 +1289,14 @@ export default function MapLibreMap({
       selectFeature(thing);
       setTappedAt([e.lngLat.lng, e.lngLat.lat]);
       setTappedPhotos(photosUnder(map, e.point));
-      if (thing && window.innerWidth < WIDE_PX) closeDrawer.current(); // the sheet would lie over the thing's card
+      if (thing) clearOfTheSheet();
     };
 
     map.on('click', onClick);
     return () => {
       map.off('click', onClick);
     };
-  }, [mapRef, selectFeature, mapInstanceId]);
+  }, [mapRef, selectFeature, mapInstanceId, clearOfTheSheet]);
 
   // StyleBridge: replays imperative sources/layers after setStyle().
   // mapInstanceId ensures this re-runs when the map is destroyed/recreated.
@@ -1895,393 +1937,425 @@ export default function MapLibreMap({
   const sageBusy = sageWorking(sageLink.waiting, streamingText, activeActions, criticalErrors);
   const photoOnMap = (mapData?.layers ?? []).some((l) => l.type === 'raster');
   const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
+  const farmPhotoIds = farmPhotos(mapData?.layers ?? []).map((photo) => photo.id);
+  const parcels = useParcelsInView(mapRef.current, farmProject, parcelSwitch[0]);
+  const landByParcel = useLandByParcel(farmPhotoIds, parcels.there, inFields, openParcel);
   // A camera point of a photo inspection shows its photo in the feature panel.
   const selectedPhotoUrl = selectedFeature ? inspectionPhotoUrl(selectedFeature.source, selectedFeature.properties) : null;
   const selectedPhoto = selectedFeature ? inspectionPhoto(selectedFeature.source, selectedFeature.properties) : null;
   const photoAt = tappedPhotos.findIndex((f) => inspectionPhotoUrl(f.source, f.properties) === selectedPhotoUrl);
-  const asked: Asked = { tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'), land: picked, farm: farmProject };
+  const parcelAsked = openParcel && { name: parcelName(openParcel), about: parcelAbout(openParcel), tapped: true };
+  const asked: Asked = {
+    tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'),
+    land: picked ?? parcelAsked,
+    farm: farmProject,
+  };
   const underChat: Asked = { ...asked, inChat: conversationId !== null };
 
   return (
     <MapDrawerProvider drawer={drawer}>
-      {oneDrawer && <MapDrawer drawer={drawer} />}
-      <div className={`relative map-container ${className} grow min-w-0 max-h-dvh`} style={{ width, height }}>
-        <div ref={mapContainerRef} style={{ width: '100%', height: '100%', minHeight: '100dvh' }} className="bg-slate-950" />
-        <AdminLevelsOverlay
-          key={`admin-${mapInstanceId}`}
-          map={mapRef.current}
-          projectId={project.id}
-          photos={photosAt}
-          quiet={mapQuiet}
-          lines={borders[0]}
-          onPlace={oneDrawer ? setPlace : undefined}
-        />
-        {oneDrawer && !tappingField && <MapHeader projectId={project.id} title={project.title} place={place} />}
-        {noMap && (
-          <div className="absolute inset-0 z-10 grid place-items-center p-6">
-            <div className="max-w-[26rem]">
-              <TroubleBox>{noMap}</TroubleBox>
-            </div>
-          </div>
-        )}
-        {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
-        <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
-          <MapLegends
-            key={mapInstanceId}
+      <LandPlacesProvider value={landByParcel.places}>
+        {oneDrawer && <MapDrawer drawer={drawer} />}
+        <div className={`relative map-container ${className} grow min-w-0 max-h-dvh`} style={{ width, height }}>
+          <div ref={mapContainerRef} style={{ width: '100%', height: '100%', minHeight: '100dvh' }} className="bg-slate-950" />
+          <AdminLevelsOverlay
+            key={`admin-${mapInstanceId}`}
             map={mapRef.current}
-            sheet={Boolean(oneDrawer && drawer.active)}
-            land={picked !== null}
-            dates={landDay}
-            lands={mapData ? { map: mapData, land, onAdded: invalidateMapData } : null}
+            projectId={project.id}
+            photos={photosAt}
+            quiet={mapQuiet}
+            lines={borders[0]}
+            onPlace={oneDrawer ? setPlace : undefined}
           />
-          <ToolSlot tool="questions">
-            <DroneCards
-              key={`cards-${mapInstanceId}`}
+          {oneDrawer && !tappingField && (
+            <MapHeader projectId={project.id} title={project.title} place={openParcel ? parcelPlace(openParcel) : place} />
+          )}
+          {noMap && (
+            <div className="absolute inset-0 z-10 grid place-items-center p-6">
+              <div className="max-w-[26rem]">
+                <TroubleBox>{noMap}</TroubleBox>
+              </div>
+            </div>
+          )}
+          {/* put away, not unmounted: an open card or legend is as it was when the panels come back */}
+          <div className={mapQuiet ? 'hidden' : 'contents'} data-testid="map-panels">
+            <MapLegends
+              key={mapInstanceId}
               map={mapRef.current}
-              layers={mapData?.layers ?? []}
-              hiddenLayerIDs={hiddenLayerIDs}
-              historyOpen={mobileWorkspacePanel === 'history'}
-              chatsHidden={chatsHidden}
-              onAskSage={askSage}
-              onAnswerOnPhoto={setAnswerOnPhoto}
-              fieldInUse={fieldInUse}
-              fieldAtWork={fieldAtWork}
-              onPlotPicked={setPickedPlot}
-              onPlotMoving={setMovingPlot}
-              onAsks={setPhotoAsks}
-              landDay={landDay}
-              offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
-              asked={cardAsked}
-              onAskedTaken={cardTaken}
+              sheet={Boolean(oneDrawer && drawer.active)}
+              land={picked !== null}
+              dates={landDay}
+              lands={mapData ? { map: mapData, land, onAdded: invalidateMapData } : null}
             />
-          </ToolSlot>
-          {!farmProject && (
             <ToolSlot tool="questions">
-              <TowerCards
-                key={`towers-${mapInstanceId}`}
+              <DroneCards
+                key={`cards-${mapInstanceId}`}
                 map={mapRef.current}
                 layers={mapData?.layers ?? []}
-                hiddenLayerIDs={layersSwitchedOff}
+                hiddenLayerIDs={hiddenLayerIDs}
                 historyOpen={mobileWorkspacePanel === 'history'}
                 chatsHidden={chatsHidden}
                 onAskSage={askSage}
-                sage={sageLink}
+                onAnswerOnPhoto={setAnswerOnPhoto}
+                fieldInUse={fieldInUse}
+                fieldAtWork={fieldAtWork}
+                onPlotPicked={setPickedPlot}
+                onPlotMoving={setMovingPlot}
+                onAsks={setPhotoAsks}
+                landDay={landDay}
+                offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
+                asked={cardAsked}
+                onAskedTaken={cardTaken}
+              />
+            </ToolSlot>
+            {!farmProject && (
+              <ToolSlot tool="questions">
+                <TowerCards
+                  key={`towers-${mapInstanceId}`}
+                  map={mapRef.current}
+                  layers={mapData?.layers ?? []}
+                  hiddenLayerIDs={layersSwitchedOff}
+                  historyOpen={mobileWorkspacePanel === 'history'}
+                  chatsHidden={chatsHidden}
+                  onAskSage={askSage}
+                  sage={sageLink}
+                />
+              </ToolSlot>
+            )}
+            {!farmProject && (
+              <CloseLookBubbles
+                key={`close-look-${mapInstanceId}`}
+                map={mapRef.current}
+                layers={mapData?.layers ?? []}
+                hiddenLayerIDs={layersSwitchedOff}
+              />
+            )}
+          </div>
+          {/* What went wrong is said under the map's name, beside the buttons that move the map. (Until 2026-12-22 at the
+            foot, which the question box now covers, and on a phone over those buttons.) Not while Sage's side is open:
+            it says it there, and twice is noise. */}
+          {(offline || (errorsOnMap && troubles.length > 0)) && (
+            <div className="absolute top-20 left-3 z-30 flex w-[min(34rem,calc(100%-5.25rem))] flex-col gap-1.5">
+              {offline && <TroubleBox>{NO_CONNECTION}</TroubleBox>}
+              {(errorsOnMap ? troubles : []).map((error) => (
+                <TroubleBox key={error.id} onDismiss={() => dismissError(error.id)}>
+                  {error.message}
+                </TroubleBox>
+              ))}
+            </div>
+          )}
+          {!oneDrawer && !tappingField && (
+            <button
+              type="button"
+              className="absolute bottom-24 left-4 z-40 flex h-9 items-center gap-2 rounded-full border border-white/10 bg-panel/95 px-3.5 text-[13px] font-semibold text-fg shadow-md hover:border-caramel/60 cursor-pointer"
+              onClick={() => setPanelsHidden(!panelsHidden)}
+              aria-pressed={panelsHidden}
+              title={panelsHidden ? 'Show the layers, cards and Sage box again' : 'Put the panels away to see the whole map'}
+            >
+              {panelsHidden ? <Eye className="size-4 text-caramel" /> : <EyeOff className="size-4 text-caramel" />}
+              {panelsHidden ? 'Show panels' : 'Hide panels'}
+            </button>
+          )}
+          <ToolSlot tool="fields">
+            <FieldTaps
+              key={`field-taps-${mapInstanceId}`}
+              map={mapRef.current}
+              layers={mapData?.layers ?? []}
+              hiddenLayerIDs={hiddenLayerIDs}
+              onTapping={setFieldAtWork}
+              onBusy={onFieldInUse}
+              onPicked={setPickedField}
+              onAskSage={askSage}
+              answerOnPhoto={answerOnPhoto}
+              plotPicked={pickedPlot !== null}
+              paused={movingPlot}
+              landDay={landDay}
+            />
+          </ToolSlot>
+          <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
+          <div className={`contents ${oneDrawer && drawer.active ? 'max-lg:hidden' : ''}`}>
+            <ParcelLines
+              key={`parcels-${mapInstanceId}`}
+              map={mapRef.current}
+              seen={parcels}
+              on={parcels.there && parcelSwitch[0]}
+              open={openParcel}
+              onOpen={onOpenParcel}
+              drawing={tappingField}
+              inFields={inFields}
+              numbered={inFields || farmPhotoIds.length === 0}
+              onZoom={zoomToLand}
+            />
+          </div>
+          {parcels.there && (
+            <ToolSlot tool="fields">
+              <LandByParcel
+                map={mapRef.current}
+                seen={parcels}
+                on={parcelSwitch[0]}
+                open={openParcel}
+                onOpen={setOpenParcel}
+                lands={landByParcel.lands}
+                fieldsKnown={landByParcel.fieldsKnown}
+                setPlace={landByParcel.setPlace}
+                onZoom={zoomToLand}
+                hidden={picked !== null || fieldInUse}
               />
             </ToolSlot>
           )}
-          {!farmProject && (
-            <CloseLookBubbles
-              key={`close-look-${mapInstanceId}`}
-              map={mapRef.current}
-              layers={mapData?.layers ?? []}
-              hiddenLayerIDs={layersSwitchedOff}
+          {oneDrawer && mayEdit && drawer.active !== 'sage' && !tappingField && (
+            <AskBar
+              placeholder={boxSays(asked)}
+              value={inputValue}
+              onChange={setInputValue}
+              onAsk={askOwn}
+              slot={setOfferSlot}
+              drawerOpen={drawer.active !== null}
             />
           )}
-        </div>
-        {/* What went wrong is said under the map's name, beside the buttons that move the map. (Until 2026-12-22 at the
-            foot, which the question box now covers, and on a phone over those buttons.) Not while Sage's side is open:
-            it says it there, and twice is noise. */}
-        {(offline || (errorsOnMap && troubles.length > 0)) && (
-          <div className="absolute top-20 left-3 z-30 flex w-[min(34rem,calc(100%-5.25rem))] flex-col gap-1.5">
-            {offline && <TroubleBox>{NO_CONNECTION}</TroubleBox>}
-            {(errorsOnMap ? troubles : []).map((error) => (
-              <TroubleBox key={error.id} onDismiss={() => dismissError(error.id)}>
-                {error.message}
-              </TroubleBox>
-            ))}
-          </div>
-        )}
-        {!oneDrawer && !tappingField && (
-          <button
-            type="button"
-            className="absolute bottom-24 left-4 z-40 flex h-9 items-center gap-2 rounded-full border border-white/10 bg-panel/95 px-3.5 text-[13px] font-semibold text-fg shadow-md hover:border-caramel/60 cursor-pointer"
-            onClick={() => setPanelsHidden(!panelsHidden)}
-            aria-pressed={panelsHidden}
-            title={panelsHidden ? 'Show the layers, cards and Sage box again' : 'Put the panels away to see the whole map'}
-          >
-            {panelsHidden ? <Eye className="size-4 text-caramel" /> : <EyeOff className="size-4 text-caramel" />}
-            {panelsHidden ? 'Show panels' : 'Hide panels'}
-          </button>
-        )}
-        <ToolSlot tool="fields">
-          <FieldTaps
-            key={`field-taps-${mapInstanceId}`}
-            map={mapRef.current}
-            layers={mapData?.layers ?? []}
-            hiddenLayerIDs={hiddenLayerIDs}
-            onTapping={setFieldAtWork}
-            onBusy={onFieldInUse}
-            onPicked={setPickedField}
-            onAskSage={askSage}
-            answerOnPhoto={answerOnPhoto}
-            plotPicked={pickedPlot !== null}
-            paused={movingPlot}
-            landDay={landDay}
-          />
-        </ToolSlot>
-        <TerrainOverlay key={`terrain-${mapInstanceId}`} map={mapRef.current} on={hills[0]} />
-        {oneDrawer && mayEdit && drawer.active !== 'sage' && !tappingField && (
-          <AskBar
-            placeholder={boxSays(asked)}
-            value={inputValue}
-            onChange={setInputValue}
-            onAsk={askOwn}
-            slot={setOfferSlot}
-            drawerOpen={drawer.active !== null}
-          />
-        )}
 
-        {/* Render the attribute table if showAttributeTable is true */}
-        {selectedLayer && (
-          <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-50 w-4/5 max-w-4xl">
-            <AttributeTable layer={selectedLayer} isOpen={showAttributeTable} onClose={() => setShowAttributeTable(false)} />
-          </div>
-        )}
-
-        {mapData && openDropzone && (
-          <>
-            <button
-              type="button"
-              hidden={oneDrawer}
-              className="absolute top-4 left-4 z-40 flex size-9 items-center justify-center rounded-md bg-background text-foreground shadow-md sm:hidden"
-              onClick={() => setMobileWorkspacePanel((current) => toggleMobileWorkspacePanel(current, 'layers'))}
-              aria-label={mobileWorkspacePanel === 'layers' ? 'Close layers' : 'Open layers'}
-              title={mobileWorkspacePanel === 'layers' ? 'Close layers' : 'Open layers'}
-            >
-              {mobileWorkspacePanel === 'layers' ? <X className="size-5" /> : <Layers3 className="size-5" />}
-            </button>
-            <div
-              className={
-                oneDrawer ? 'contents' : mapClear ? 'hidden' : `${mobileWorkspacePanel === 'layers' ? 'block' : 'hidden'} sm:block`
-              }
-            >
-              <ToolSlot tool="layers">
-                <LayerList
-                  project={project}
-                  currentMapData={mapData}
-                  mapRef={mapRef}
-                  openDropzone={openDropzone}
-                  addTakenPhotos={addTakenPhotos}
-                  isInConversation={conversationId !== null}
-                  readyState={readyState}
-                  activeActions={activeActions}
-                  setShowAttributeTable={setShowAttributeTable}
-                  setSelectedLayer={setSelectedLayer}
-                  updateMapData={invalidateMapData}
-                  layerSymbols={layerSymbols}
-                  uploadingFiles={uploadingFiles}
-                  hiddenLayerIDs={hiddenLayerIDs}
-                  toggleLayerVisibility={toggleLayerVisibility}
-                  land={farmProject ? land : undefined}
-                  errors={errors}
-                  loadingLayerIDs={loadingLayerIDs}
-                  paintOverrides={paintOverrides}
-                  onLayerOpacityChange={setLayerOpacity}
-                  onLayerColorChange={setLayerColor}
-                  ground={{
-                    borders,
-                    hills,
-                    background: {
-                      names: availableBasemaps,
-                      labels: basemapDisplayNames,
-                      current: background ?? currentBasemap,
-                      onChoose: (name) => void handleBasemapChange(name),
-                    },
-                  }}
-                />
-              </ToolSlot>
+          {/* Render the attribute table if showAttributeTable is true */}
+          {selectedLayer && (
+            <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-50 w-4/5 max-w-4xl">
+              <AttributeTable layer={selectedLayer} isOpen={showAttributeTable} onClose={() => setShowAttributeTable(false)} />
             </div>
-          </>
-        )}
-        <button
-          type="button"
-          hidden={oneDrawer}
-          className="absolute top-4 right-16 z-40 flex size-9 items-center justify-center rounded-md bg-background text-foreground shadow-md xl:hidden"
-          onClick={() => setMobileWorkspacePanel((current) => toggleMobileWorkspacePanel(current, 'history'))}
-          aria-label="Open chat history"
-          title="Open chat history"
-        >
-          <History className="size-5" />
-        </button>
-        {!oneDrawer && chatsHidden && (
-          <button
-            type="button"
-            className="absolute top-4 right-16 z-40 hidden h-9 items-center gap-2 rounded-full border border-white/10 bg-panel/95 px-3.5 text-[13.5px] font-semibold text-fg shadow-md hover:border-caramel/60 xl:flex cursor-pointer"
-            onClick={() => setChatsHidden(false)}
-            aria-label="Show chats"
-            title="Show chats"
-          >
-            <PanelRightOpen className="size-4 text-caramel" />
-            Chats
-          </button>
-        )}
-        {selectedFeature && (
-          <div className={`contents ${oneDrawer && drawer.active ? 'max-lg:hidden' : ''}`}>
-            <FeaturePanel
-              layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
-              properties={selectedFeature.properties}
-              photoUrl={selectedPhotoUrl}
-              photo={selectedPhoto}
-              among={
-                photoAt >= 0 && tappedPhotos.length > 1
-                  ? {
-                      at: photoAt,
-                      count: tappedPhotos.length,
-                      step: (by) => selectFeature(tappedPhotos[(photoAt + by + tappedPhotos.length) % tappedPhotos.length]),
-                    }
-                  : undefined
-              }
-              onZoom={() => {
-                if (selectedFeature.geometry && mapRef.current) {
-                  const feature_bbox = bbox(selectedFeature.geometry);
-                  mapRef.current.fitBounds(
-                    [
-                      [feature_bbox[0], feature_bbox[1]],
-                      [feature_bbox[2], feature_bbox[3]],
-                    ],
-                    { padding: drawerPadding(true) ?? 50, maxZoom: MOST_ZOOM, duration: 1000 }, // beside its card, not under it
-                  );
-                }
-              }}
-              onClose={() => selectFeature(null)}
-            />
-          </div>
-        )}
-        {/* Without the drawer: Sage's answer is a card over the map. It steps aside only while a field is being
-            outlined: with "Hide panels" it stays, since a question asked about a field still needs its answer seen.
-            With the one drawer there is no card: the answer is read in the conversation, once. */}
-        {!oneDrawer && (
-          <div className={tappingField ? 'hidden' : 'contents'}>
-            <SageReply
-              reply={lastAssistantMsg}
-              replyMessageId={sageLink.replyMessageId}
-              mapId={mapId}
-              waiting={sageLink.waiting}
-              streamingText={streamingText}
-              actions={activeActions}
-              errors={troubles}
-              errorsElsewhere={errorsOnMap}
-              cancelling={isCancelling}
-              onCancel={() => setIsCancelling(true)}
-              onDismissError={dismissError}
-              centered={chatsHidden}
-            />
-          </div>
-        )}
-        {!oneDrawer && (
-          <div
-            className={`z-30 absolute bottom-12 left-1/2 ${chatsHidden ? '' : 'xl:left-3/5'} transform -translate-x-1/2 w-[calc(100%-1rem)] sm:w-4/5 max-w-[34rem] ${mapClear ? 'hidden' : 'flex'} items-center min-h-12 rounded-[18px] border border-white/10 bg-panel/95 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-xl focus-within:border-caramel/60`}
-          >
-            <Input
-              className={`flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none`}
-              placeholder={boxSays(underChat)}
-              value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
-              onKeyDown={handleKeyDown}
-            />
-          </div>
-        )}
-      </div>
+          )}
 
-      <ToolSlot tool="sage">
-        <div
-          className={
-            oneDrawer
-              ? 'flex min-h-0 flex-1 flex-col'
-              : `${mobileWorkspacePanel === 'history' ? 'fixed' : 'hidden'} inset-y-0 right-0 z-50 w-[min(22rem,calc(100%-1rem))] bg-background shadow-xl xl:static ${chatsHidden ? 'xl:hidden' : 'xl:block'} xl:w-96 xl:shrink-0 xl:shadow-none`
-          }
-        >
+          {mapData && openDropzone && (
+            <>
+              <button
+                type="button"
+                hidden={oneDrawer}
+                className="absolute top-4 left-4 z-40 flex size-9 items-center justify-center rounded-md bg-background text-foreground shadow-md sm:hidden"
+                onClick={() => setMobileWorkspacePanel((current) => toggleMobileWorkspacePanel(current, 'layers'))}
+                aria-label={mobileWorkspacePanel === 'layers' ? 'Close layers' : 'Open layers'}
+                title={mobileWorkspacePanel === 'layers' ? 'Close layers' : 'Open layers'}
+              >
+                {mobileWorkspacePanel === 'layers' ? <X className="size-5" /> : <Layers3 className="size-5" />}
+              </button>
+              <div
+                className={
+                  oneDrawer ? 'contents' : mapClear ? 'hidden' : `${mobileWorkspacePanel === 'layers' ? 'block' : 'hidden'} sm:block`
+                }
+              >
+                <ToolSlot tool="layers">
+                  <LayerList
+                    project={project}
+                    currentMapData={mapData}
+                    mapRef={mapRef}
+                    openDropzone={openDropzone}
+                    addTakenPhotos={addTakenPhotos}
+                    isInConversation={conversationId !== null}
+                    readyState={readyState}
+                    activeActions={activeActions}
+                    setShowAttributeTable={setShowAttributeTable}
+                    setSelectedLayer={setSelectedLayer}
+                    updateMapData={invalidateMapData}
+                    layerSymbols={layerSymbols}
+                    uploadingFiles={uploadingFiles}
+                    hiddenLayerIDs={hiddenLayerIDs}
+                    toggleLayerVisibility={toggleLayerVisibility}
+                    land={farmProject ? land : undefined}
+                    errors={errors}
+                    loadingLayerIDs={loadingLayerIDs}
+                    paintOverrides={paintOverrides}
+                    onLayerOpacityChange={setLayerOpacity}
+                    onLayerColorChange={setLayerColor}
+                    ground={{
+                      borders,
+                      hills,
+                      parcels: parcels.there ? parcelSwitch : undefined,
+                      background: {
+                        names: availableBasemaps,
+                        labels: basemapDisplayNames,
+                        current: background ?? currentBasemap,
+                        onChoose: (name) => void handleBasemapChange(name),
+                      },
+                    }}
+                  />
+                </ToolSlot>
+              </div>
+            </>
+          )}
           <button
             type="button"
             hidden={oneDrawer}
-            className="absolute top-4 right-4 z-10 flex size-8 items-center justify-center rounded-md bg-gray-700 text-gray-100 shadow xl:hidden"
-            onClick={() => setMobileWorkspacePanel(null)}
-            aria-label="Close chat history"
-            title="Close chat history"
+            className="absolute top-4 right-16 z-40 flex size-9 items-center justify-center rounded-md bg-background text-foreground shadow-md xl:hidden"
+            onClick={() => setMobileWorkspacePanel((current) => toggleMobileWorkspacePanel(current, 'history'))}
+            aria-label="Open chat history"
+            title="Open chat history"
           >
-            <X className="size-4" />
+            <History className="size-5" />
           </button>
-          <VersionVisualization
-            mapTree={mapTree}
-            conversationId={conversationId}
-            currentMapId={mapId}
-            conversations={conversations}
-            conversationsEnabled={conversationsEnabled}
-            setConversationId={(id) => {
-              setPendingQuestion(null); // the reader went to another chat: the question belongs to the one left
-              setConversationId(id);
-            }}
-            activeActions={activeActions}
-            // the drawer has its own close button: a second one here would do the same thing
-            onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
-            busy={sageBusy}
-            pendingQuestion={pendingText(pendingQuestion, held)}
-            starters={sageStarters(farmProject, photoOnMap, photoAsks)}
-            onAsk={(question) => void sendMessage(question)}
-            onCard={openAskedCard}
-            live={
-              <SageLive
+          {!oneDrawer && chatsHidden && (
+            <button
+              type="button"
+              className="absolute top-4 right-16 z-40 hidden h-9 items-center gap-2 rounded-full border border-white/10 bg-panel/95 px-3.5 text-[13.5px] font-semibold text-fg shadow-md hover:border-caramel/60 xl:flex cursor-pointer"
+              onClick={() => setChatsHidden(false)}
+              aria-label="Show chats"
+              title="Show chats"
+            >
+              <PanelRightOpen className="size-4 text-caramel" />
+              Chats
+            </button>
+          )}
+          {selectedFeature && (
+            <div className={`contents ${oneDrawer && drawer.active ? 'max-lg:hidden' : ''}`}>
+              <FeaturePanel
+                layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
+                properties={selectedFeature.properties}
+                photoUrl={selectedPhotoUrl}
+                photo={selectedPhoto}
+                among={
+                  photoAt >= 0 && tappedPhotos.length > 1
+                    ? {
+                        at: photoAt,
+                        count: tappedPhotos.length,
+                        step: (by) => selectFeature(tappedPhotos[(photoAt + by + tappedPhotos.length) % tappedPhotos.length]),
+                      }
+                    : undefined
+                }
+                onZoom={() => zoomToLand(selectedFeature.geometry)}
+                onClose={() => selectFeature(null)}
+              />
+            </div>
+          )}
+          {/* Without the drawer: Sage's answer is a card over the map. It steps aside only while a field is being
+            outlined: with "Hide panels" it stays, since a question asked about a field still needs its answer seen.
+            With the one drawer there is no card: the answer is read in the conversation, once. */}
+          {!oneDrawer && (
+            <div className={tappingField ? 'hidden' : 'contents'}>
+              <SageReply
+                reply={lastAssistantMsg}
+                replyMessageId={sageLink.replyMessageId}
+                mapId={mapId}
                 waiting={sageLink.waiting}
                 streamingText={streamingText}
                 actions={activeActions}
                 errors={troubles}
                 errorsElsewhere={errorsOnMap}
+                cancelling={isCancelling}
+                onCancel={() => setIsCancelling(true)}
                 onDismissError={dismissError}
+                centered={chatsHidden}
               />
-            }
-          />
+            </div>
+          )}
+          {!oneDrawer && (
+            <div
+              className={`z-30 absolute bottom-12 left-1/2 ${chatsHidden ? '' : 'xl:left-3/5'} transform -translate-x-1/2 w-[calc(100%-1rem)] sm:w-4/5 max-w-[34rem] ${mapClear ? 'hidden' : 'flex'} items-center min-h-12 rounded-[18px] border border-white/10 bg-panel/95 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-xl focus-within:border-caramel/60`}
+            >
+              <Input
+                className={`flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none`}
+                placeholder={boxSays(underChat)}
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                onKeyDown={handleKeyDown}
+              />
+            </div>
+          )}
         </div>
-      </ToolSlot>
 
-      {/* The question box is the last thing in Sage's column, as in every chat, and after it for the Tab key too: Enter or the
-          button sends, and while Sage works the same button stops it. (order-last: were the chat drawn anew, it would come after.) */}
-      {oneDrawer && (
         <ToolSlot tool="sage">
-          <form
-            className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
-            }}
+          <div
+            className={
+              oneDrawer
+                ? 'flex min-h-0 flex-1 flex-col'
+                : `${mobileWorkspacePanel === 'history' ? 'fixed' : 'hidden'} inset-y-0 right-0 z-50 w-[min(22rem,calc(100%-1rem))] bg-background shadow-xl xl:static ${chatsHidden ? 'xl:hidden' : 'xl:block'} xl:w-96 xl:shrink-0 xl:shadow-none`
+            }
           >
-            {conversationId !== null && readyState !== ReadyState.OPEN && (
-              <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
-                <SignalLow className="size-4" aria-hidden="true" />
-                Reconnecting…
-              </span>
-            )}
-            <Input
-              className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
-              placeholder={boxSays(underChat)}
-              aria-label="Ask Sage"
-              value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
+            <button
+              type="button"
+              hidden={oneDrawer}
+              className="absolute top-4 right-4 z-10 flex size-8 items-center justify-center rounded-md bg-gray-700 text-gray-100 shadow xl:hidden"
+              onClick={() => setMobileWorkspacePanel(null)}
+              aria-label="Close chat history"
+              title="Close chat history"
+            >
+              <X className="size-4" />
+            </button>
+            <VersionVisualization
+              mapTree={mapTree}
+              conversationId={conversationId}
+              currentMapId={mapId}
+              conversations={conversations}
+              conversationsEnabled={conversationsEnabled}
+              setConversationId={(id) => {
+                setPendingQuestion(null); // the reader went to another chat: the question belongs to the one left
+                setConversationId(id);
+              }}
+              activeActions={activeActions}
+              // the drawer has its own close button: a second one here would do the same thing
+              onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
+              busy={sageBusy}
+              pendingQuestion={pendingText(pendingQuestion, held)}
+              starters={sageStarters(farmProject, photoOnMap, photoAsks)}
+              onAsk={(question) => void sendMessage(question)}
+              onCard={openAskedCard}
+              live={
+                <SageLive
+                  waiting={sageLink.waiting}
+                  streamingText={streamingText}
+                  actions={activeActions}
+                  errors={troubles}
+                  errorsElsewhere={errorsOnMap}
+                  onDismissError={dismissError}
+                />
+              }
             />
-            {sageBusy ? (
-              <button
-                type="button"
-                aria-label={isCancelling ? 'Stopping Sage' : 'Stop Sage'}
-                title={isCancelling ? 'Stopping…' : 'Stop'}
-                disabled={isCancelling}
-                onClick={() => setIsCancelling(true)}
-                className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer disabled:cursor-default"
-              >
-                <Square className="size-3.5 fill-current" aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                aria-label="Send to Sage"
-                title="Send"
-                disabled={!inputValue.trim()}
-                className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
-              >
-                <ArrowUp className="size-4" aria-hidden="true" />
-              </button>
-            )}
-          </form>
+          </div>
         </ToolSlot>
-      )}
+
+        {/* The question box is the last thing in Sage's column, as in every chat, and after it for the Tab key too: Enter or the
+          button sends, and while Sage works the same button stops it. (order-last: were the chat drawn anew, it would come after.) */}
+        {oneDrawer && (
+          <ToolSlot tool="sage">
+            <form
+              className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
+              }}
+            >
+              {conversationId !== null && readyState !== ReadyState.OPEN && (
+                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
+                  <SignalLow className="size-4" aria-hidden="true" />
+                  Reconnecting…
+                </span>
+              )}
+              <Input
+                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
+                placeholder={boxSays(underChat)}
+                aria-label="Ask Sage"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+              />
+              {sageBusy ? (
+                <button
+                  type="button"
+                  aria-label={isCancelling ? 'Stopping Sage' : 'Stop Sage'}
+                  title={isCancelling ? 'Stopping…' : 'Stop'}
+                  disabled={isCancelling}
+                  onClick={() => setIsCancelling(true)}
+                  className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer disabled:cursor-default"
+                >
+                  <Square className="size-3.5 fill-current" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  aria-label="Send to Sage"
+                  title="Send"
+                  disabled={!inputValue.trim()}
+                  className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  <ArrowUp className="size-4" aria-hidden="true" />
+                </button>
+              )}
+            </form>
+          </ToolSlot>
+        )}
+      </LandPlacesProvider>
     </MapDrawerProvider>
   );
 }

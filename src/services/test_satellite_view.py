@@ -1248,18 +1248,18 @@ def test_whole_squares_are_found_by_exact_geometry_also_along_a_straight_edge_an
     # a straight-edged field 3 m wider than 3 x 2 squares on each side: all 6 lie wholly inside, though the middle of
     # each is only 8 m from the line
     straight = box(west + 97, north - 123, west + 133, north - 97)
-    inside = sv._whole_squares(straight, plants.grid)
+    inside = sv.whole_squares(straight, plants.grid)
     assert inside.sum() == 6 and inside[10:12, 10:13].all()
     # an L-shaped field: the squares in its notch are not inside it
     bent = Polygon([(west + 197, north - 197), (west + 253, north - 197), (west + 253, north - 223), (west + 223, north - 223),
                     (west + 223, north - 253), (west + 197, north - 253)])
-    inside = sv._whole_squares(bent, plants.grid)
+    inside = sv.whole_squares(bent, plants.grid)
     # two rows of 5 across the top, three rows of 2 down the leg, and nothing in the notch
     assert inside.sum() == 10 + 6 and inside[20:22, 20:25].all() and inside[22:25, 20:22].all()
     assert not inside[22:25, 22:25].any()
     # a field off the grid, and one that is a sliver, hold none
-    assert not sv._whole_squares(box(west - 500, north + 100, west - 400, north + 200), plants.grid).any()
-    assert not sv._whole_squares(box(west + 300, north - 304, west + 400, north - 301), plants.grid).any()
+    assert not sv.whole_squares(box(west - 500, north + 100, west - 400, north + 200), plants.grid).any()
+    assert not sv.whole_squares(box(west + 300, north - 304, west + 400, north - 301), plants.grid).any()
 
 
 def test_what_was_said_of_an_outline_is_remembered_while_the_same_view_is_held(night, tmp_path, monkeypatch):

@@ -1403,7 +1403,7 @@ def _squares_around(outline: Any, grid: Grid) -> Optional[tuple[slice, slice, np
             shapely.box(c + cols * a, f + (rows + 1) * e, c + (cols + 1) * a, f + rows * e))
 
 
-def _whole_squares(outline: Any, grid: Grid) -> np.ndarray:
+def whole_squares(outline: Any, grid: Grid) -> np.ndarray:
     """The grid's squares that lie wholly inside an outline given in the grid's own coordinates: exact geometry on the
     squares around the outline, not a rule of thumb (a square's middle well inside the line misses squares that lie
     wholly inside along a straight edge: 35 of 69 Cyampirita plots lost squares that way, measured 2026-11-23)."""
@@ -1448,7 +1448,7 @@ def field_through(outline: dict[str, Any], grid: Grid, stack: np.ndarray, to_gri
     nan where that day saw nothing sharply; nan for a day that gives the field no figure."""
     none = np.full(stack.shape[0], np.nan)
     on_grid = shapely_transform(to_grid, make_valid(shape(outline)))
-    whole = _whole_squares(on_grid, grid)
+    whole = whole_squares(on_grid, grid)
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # a day that saw none of it
         if whole.sum() >= FIELD_SQUARES:
@@ -1481,14 +1481,14 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
         return None
     if outline.is_empty:
         return None
-    whole_squares, squares, ndvi, day, older, newer = 0, 0, None, None, False, False
+    in_all, squares, ndvi, day, older, newer = 0, 0, None, None, False, False
     neighbours, too_small = None, False
     plants = seen.plants
     if plants is not None:
         to_grid = to_grid or Transformer.from_crs("EPSG:4326", plants.grid.crs, always_xy=True).transform
         on_grid = shapely_transform(to_grid, outline)
-        inside = _whole_squares(on_grid, plants.grid)
-        whole_squares = int(inside.sum())
+        inside = whole_squares(on_grid, plants.grid)
+        in_all = int(inside.sum())
         too_small = on_grid.area < MIXED_FROM_M2
         main = 0
         sharp = inside & (plants.seen > 0) & ~plants.hazy & np.isfinite(plants.ndvi)
@@ -1497,16 +1497,16 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
             main = int(days[int(np.argmax(counts))])
             on_day = sharp & (plants.seen == main)
             squares = int(on_day.sum())
-            if _enough_seen(squares, whole_squares):
+            if _enough_seen(squares, in_all):
                 ndvi = float(np.median(plants.ndvi[on_day]))
-        if ndvi is None and whole_squares < FIELD_SQUARES and not too_small:
+        if ndvi is None and in_all < FIELD_SQUARES and not too_small:
             mixed = _mixed(on_grid, plants)
             too_small = mixed is not None and mixed[2] > MIXED_MOST_NEIGHBOURS
             if mixed is not None and not too_small:
                 main, ndvi, neighbours = mixed
         if newest is not None and (ndvi is None or newest[0].toordinal() >= main):
             main, ndvi, too_small, neighbours = newest[0].toordinal(), newest[1], False, None
-            if whole_squares < FIELD_SQUARES:
+            if in_all < FIELD_SQUARES:
                 shares = field_shares(on_grid, plants.grid)
                 neighbours = _other_land(shares[shares > 0])
         if main:
@@ -1523,7 +1523,7 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
             soil, period = float(seen.soil.percent[row, col]), seen.soil.period
     if plants is None and soil is None:
         return None
-    return FieldSeen(whole=whole_squares, squares=squares, ndvi=ndvi, day=day, older=older, soil=soil, period=period,
+    return FieldSeen(whole=in_all, squares=squares, ndvi=ndvi, day=day, older=older, soil=soil, period=period,
                      newer=newer, neighbours=neighbours, too_small=too_small, asked=plants is not None)
 
 

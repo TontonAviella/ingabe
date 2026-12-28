@@ -105,6 +105,9 @@ services:
       - EXAMPLE_FINDER=${EXAMPLE_FINDER:-0}
       # Field outlines from taps on a prepared drone photo (src/services/field_taps.py); off: its routes answer 404.
       - FIELD_TAPS=${FIELD_TAPS:-0}
+      # The National Land Authority's registered parcels, the level below the village (src/services/registered_parcels.py); off: its
+      # routes answer 404 and nothing is asked of geodata.rw.
+      - REGISTERED_PARCELS=${REGISTERED_PARCELS:-0}
       # Torch threads in the example finder's own process (src/services/example_finder_model.py).
       - FINDER_THREADS=${FINDER_THREADS:-4}
       - OWN_DETECTORS=${OWN_DETECTORS:-1}

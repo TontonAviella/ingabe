@@ -64,7 +64,9 @@ from pyproj import Transformer
 from shapely.ops import transform as shapely_transform
 
 from src import worldcover
-from src.services import background_jobs, clear_days, kept_files, raster_process, satellite_season, sentinel_passes, wapor_service
+from src.services import (
+    background_jobs, clear_days, kept_files, raster_process, registered_parcels, satellite_season, sentinel_passes, wapor_service,
+)
 from src.services import satellite_view as sv
 from src.services.sentinel_passes import GridParts
 
@@ -102,6 +104,7 @@ class Place:
     km2: float  # of the ground inside its border, water too
     water: float = 0.0  # the part of that ground that is open water
     within: str = ""  # where it lies ("Ruganda, Karongi"): 286 names of cells are shared by several
+    whole: bool = False  # its land is only the squares that lie wholly inside it (a parcel)
 
     @property
     def full_name(self) -> str:
@@ -187,9 +190,10 @@ def side_for(km2: float) -> int:
     return side
 
 
-def place(name: str, outline: Any, within: str = "") -> Place:
+def place(name: str, outline: Any, within: str = "", *, whole: bool = False) -> Place:
     """A place by its outline in longitude and latitude. The first time, where it is water is read from the archive of the land map.
-    Raises satellite_view.NoPicture when it is too large for a picture, or its water is not known."""
+    `whole`: only the squares that lie wholly inside it, for land so small that those on its edge would tell of its neighbours.
+    Raises satellite_view.NoPicture when it is too large or too small for a picture, or its water is not known."""
     outline = shapely.make_valid(outline)
     middle = outline.representative_point()
     zone = f"EPSG:{(32600 if middle.y >= 0 else 32700) + int((middle.x + 180) // 6) + 1}"
@@ -201,19 +205,31 @@ def place(name: str, outline: Any, within: str = "") -> Place:
     left, top = math.floor(west / side) * side, math.ceil(north / side) * side
     shape = (math.ceil((top - south) / side), math.ceil((east - left) / side))
     grid = sv.Grid(zone, (float(side), 0.0, float(left), 0.0, float(-side), float(top)), shape)
-    inside = rasterio.features.geometry_mask([ground], shape, rasterio.Affine(*grid.transform), invert=True)
+    inside = (sv.whole_squares(ground, grid) if whole else
+              rasterio.features.geometry_mask([ground], shape, rasterio.Affine(*grid.transform), invert=True))
+    if whole and (squares := int(inside.sum())) < sv.FIELD_SQUARES:
+        raise sv.NoPicture(f"{name} is too small for the satellite. It sees squares of {side} by {side} m: {squares or 'none'} of them "
+                           f"{'lies' if squares == 1 else 'lie'} wholly inside, and a figure takes {sv.FIELD_SQUARES}.")
     if not inside.any():
         raise sv.NoPicture("This place is smaller than one square of the satellite.")
     land = inside & ~open_water(outline, grid)
+    if whole and land.sum() < sv.FIELD_SQUARES:
+        raise sv.NoPicture(f"{name} lies on the water. Of the {side} by {side} m squares that lie wholly inside it "
+                           f"{int(land.sum()) or 'none'} {'is' if land.sum() == 1 else 'are'} land, and a figure takes {sv.FIELD_SQUARES}.")
     if not land.any():
         raise sv.NoPicture("This place is open water: there are no plants to measure.")
-    return Place(name, outline, grid, land, km2, 1 - float(land.sum() / inside.sum()), within)
+    return Place(name, outline, grid, land, km2, 1 - float(land.sum() / inside.sum()), within, whole)
+
+
+def called(unit: dict[str, Any]) -> str:
+    """A unit of the country by name: "Kivumu cell", "Parcel 3/01/11/04/1554"."""
+    return registered_parcels.named(unit["admin_name"]) if unit["admin_level"] == "parcel" else f"{unit['admin_name']} {unit['admin_level']}"
 
 
 def of_unit(unit: dict[str, Any]) -> Place:
     """The place of a unit of the country (admin_boundaries.resolve_admin_geometry), with where it lies, the nearest first."""
-    lies = ", ".join(unit["within"][level] for level in ("cell", "sector", "district") if unit["within"].get(level))
-    return place(f"{unit['admin_name']} {unit['admin_level']}", shapely.geometry.shape(unit["geometry"]), lies)
+    lies = ", ".join(unit["within"][level] for level in ("village", "cell", "sector", "district") if unit["within"].get(level))
+    return place(called(unit), shapely.geometry.shape(unit["geometry"]), lies, whole=unit["admin_level"] == "parcel")
 
 
 def open_water(outline: Any, grid: sv.Grid) -> np.ndarray:

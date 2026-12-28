@@ -5,6 +5,7 @@ import { Trouble } from '@/components/Trouble';
 import { ANSWER_PICKED } from '@/hooks/useAnswerPlots';
 import { type DroneCardAnswer, type PlotListData, type PutRight, useCheckPlot, usePutRight } from '@/hooks/useDroneCards';
 import { useFieldYear } from '@/hooks/useFieldYear';
+import { useFieldParcels } from '@/hooks/useParcels';
 import { useSpotlight } from '@/hooks/useSpotlight';
 import { TEXT_BUTTON } from '@/lib/landButtons';
 import { figureOn } from '@/lib/landMaps';
@@ -149,10 +150,11 @@ export function FoundLand({
   const plot = rows.find((row) => row.number === picked) ?? null;
   const land = plot && found.overlay?.geojson.features.find((f) => f.properties?.number === plot.number);
   const through = useFieldYear(layerId, land?.geometry);
+  const parcels = useFieldParcels(map, 'plot-parcels', layerId, land?.geometry, !moving);
   useSpotlight(map, land && !moving ? (land.geometry as GeoJSON.Polygon | GeoJSON.MultiPolygon) : null, ANSWER_PICKED);
   if (!plot || !land)
     return (
-      <FoundPlots said={found.what} rows={rows} all={all} onAll={onAll} lit={lit} onLight={onLight} onOpen={onOpen}>
+      <FoundPlots photo={layerId} said={found.what} rows={rows} all={all} onAll={onAll} lit={lit} onLight={onLight} onOpen={onOpen}>
         {right && <TakenOff layerId={layerId} right={right} />}
       </FoundPlots>
     );
@@ -193,6 +195,7 @@ export function FoundLand({
             countedByItself: right?.counted_by_itself,
             counting: plot.counting,
             through,
+            parcels,
           })}
           through={through}
           crops={right && { options: right.crops, most: right.most_crops, named: plot.facts?.crops ?? [] }}

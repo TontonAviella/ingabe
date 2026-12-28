@@ -132,7 +132,7 @@ def _told_of_place(seen: place_land.Seen, key: str, today: date) -> Optional[Tol
             "At 0% plants wilt, at 100% the soil holds all the water it can.",
             f"It is an estimate of the FAO from satellites, in squares of {satellite_view.SOIL_SQUARE_M} m" + (
                 "; the newest ten days are a first estimate that the FAO puts right later." if now.first_estimate else "."),
-            counted(seen.place)))
+            "Such a square is wider than most parcels, so the figure tells of the ground around this one too." if seen.place.whole else counted(seen.place)))
     when = month_words(now.when) if now.month else _on(now.when, today)
     seen_of_it = f"The satellite saw {_part(now.share)} of it" + (f", over {len(now.days)} clear days." if now.month and len(now.days) > 1 else ".")
     if key == "leaf_water":
@@ -152,7 +152,13 @@ def _two(value: float) -> str:
     return f"{value:.2f}".replace("-", "−")
 
 
+def _whole_squares(place: place_land.Place) -> str:
+    return f"{int(place.land.sum())} squares of {place.side} m that lie wholly inside it"
+
+
 def counted(place: place_land.Place) -> str:
+    if place.whole:
+        return f"The figure is of the {_whole_squares(place)}: those on its edge hold its neighbours' plants too."
     return "All its land is counted, forest and towns too" + (
         f"; open water, {_part(place.water)} of the ground inside its border, is not." if _has_water(place) else ".")
 
@@ -309,6 +315,7 @@ def _place_plan(land: Land, key: str, name: str) -> layers.Plan:
     }[key]
     one = BY_KEY[key]
     notes = [*([place.within] if place.within else []), *([layers.SOIL_ENDS] if key == "soil_moisture" else []), seen,
+             f"The {_whole_squares(place)}" if place.whole else
              "All its land, forest and towns too" + ("; water left out" if _has_water(place) else "")]
     return layers.Plan(
         one.kind, f"{called} - {name}", f"{layers.DRAWING}:{stamp}",

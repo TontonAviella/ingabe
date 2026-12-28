@@ -37,7 +37,8 @@ def test_every_live_tool_is_labelled():
 
 
 @pytest.mark.parametrize("other", ["telecom"])
-def test_other_industries_get_no_agriculture_tool(other):
+def test_other_industries_get_no_agriculture_tool(other, monkeypatch):
+    monkeypatch.setenv("REGISTERED_PARCELS", "1")  # its tool is offered to nobody while it is off
     tools = [{"function": {"name": n}} for n in CATALOG["model_tools"]]
     offered = {t["function"]["name"] for t in industry.tools_for(tools, other)}
     assert offered and not offered & AGRI_ONLY
@@ -726,12 +727,15 @@ def test_the_routing_eval_skips_tower_cases_while_towers_is_off(monkeypatch):
     cases = harness.load_cases()
     towers = {c["id"] for c in cases if set(c["expect"].get("any_of") or []) & {
         "get_tower_inspection_findings", "tower_photos_needing_review"}}
-    assert len(towers) >= 8
+    parcels = {c["id"] for c in cases if c["expect"].get("any_of") == ["show_registered_parcel"]}
+    assert len(towers) >= 8 and parcels
     monkeypatch.setenv("TOWERS", "0")
+    monkeypatch.setenv("REGISTERED_PARCELS", "0")
     monkeypatch.setenv("FIELD_TAPS", "0")
-    assert harness.check_industry_cases(cases) == towers
+    assert harness.check_industry_cases(cases) == towers | parcels
     assert not any(harness.feature_switches().values())
     monkeypatch.setenv("TOWERS", "1")
+    monkeypatch.setenv("REGISTERED_PARCELS", "1")
     monkeypatch.setenv("FIELD_TAPS", "1")  # every switch is recorded with a run, the ones without Sage tools too
     assert harness.check_industry_cases(cases) == set()
     assert all(harness.feature_switches().values())

@@ -174,6 +174,9 @@ export function drawerPadding(covered = openNow): { top: number; bottom: number;
   return room(covered);
 }
 
+/** How many pixels at the foot of a phone's map the open sheet covers; beside a wide screen's map nothing does. */
+export const coveredBelow = () => (openNow && WANTED && window.innerWidth < WIDE_PX ? Math.round(window.innerHeight * 0.5) + 70 : 0);
+
 const room = (covered: boolean) =>
   window.innerWidth < WIDE_PX ? roomOnPhone(covered) : { top: 60, bottom: 96, left: 60, right: keyed ? KEY_BESIDE_PX : 60 };
 

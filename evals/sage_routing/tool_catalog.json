@@ -56,6 +56,7 @@
     "set_layer_style",
     "show_plants_and_soil_from_satellite",
     "show_plants_of_a_place",
+    "show_registered_parcel",
     "tower_photos_needing_review",
     "zoom_to_bounds"
   ],
@@ -66,7 +67,8 @@
     "drone_cards",
     "show_admin_boundary",
     "show_plants_and_soil_from_satellite",
-    "show_plants_of_a_place"
+    "show_plants_of_a_place",
+    "show_registered_parcel"
   ],
   "bbox_or_point_tools": [
     "compute_spectral_index",

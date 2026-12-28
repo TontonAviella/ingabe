@@ -30,4 +30,12 @@ describe('what a question is about', () => {
     expect(asSent(question, chat)).toBe(question); // the chat has its subject
     expect(boxSays({ ...chat, tapped: 'photo' })).toBe('Ask about the photo you tapped…');
   });
+
+  it('is the parcel whose card stands on the map, under an open chat too', () => {
+    const parcel = { name: 'Parcel 12', about: 'Parcel 9/01/01/01/12:', tapped: true };
+    const chat: Asked = { ...map, land: parcel, inChat: true };
+    expect(boxSays(chat)).toBe('Ask about Parcel 12…');
+    expect(asSent('how green is it?', chat)).toBe('Parcel 9/01/01/01/12: how green is it?');
+    expect(asSent('how green is 9/01/01/01/13?', chat)).toBe('how green is 9/01/01/01/13?'); // another one
+  });
 });

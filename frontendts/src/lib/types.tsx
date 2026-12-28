@@ -136,6 +136,8 @@ export interface EphemeralUpdates {
   add_geojson_layer?: GeoJsonLayerUpdate;
   /** The map of this photo's land that Sage shows now, in place of the one before: its newest reading, or an earlier day (ISO). */
   show_land_map?: { photo: string; kind: string; day?: string };
+  /** The number of the registered parcel that Sage opens now, as a tap on it does. */
+  show_parcel?: string;
 }
 
 export interface EphemeralAction {

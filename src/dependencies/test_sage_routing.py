@@ -19,6 +19,7 @@ import pytest
 
 from src.dependencies.sage_routing import (
     build_project_fast_tool_call,
+    PARCEL_TOOL,
     PLACE_PLANTS_TOOL,
     SATELLITE_VIEW_TOOL,
     AGRICULTURE,
@@ -1598,3 +1599,63 @@ def test_the_plots_of_a_photo_are_no_place_called_plots(text):
     assert call is not None and call.tool_name == PHOTO_CARD and call.arguments["card_id"] == "field_outlines"
     place = build_project_fast_tool_call("show me Kirehe", "agriculture")
     assert place is not None and place.tool_name == "show_admin_boundary"
+
+
+@pytest.fixture
+def parcels_on(monkeypatch):
+    monkeypatch.setenv("REGISTERED_PARCELS", "1")
+
+
+@pytest.mark.parametrize("asked", [
+    "3/01/11/04/1554", "Where is parcel 3/01/11/04/1554?", "show me parcel 3/1/11/4/1554 on the map", "How big is the registered parcel UPI 3/01/11/04/1554?",
+    "find UPI: 3/01/11/04/1554", "Parcel 3/01/11/04/1554: how large is it?"])
+def test_a_parcel_asked_for_by_its_number_is_opened_without_a_model(parcels_on, asked):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 28))
+    assert fast is not None and (fast.tool_name, fast.arguments) == (PARCEL_TOOL, {"number": "3/01/11/04/1554"})
+    away = build_project_fast_tool_call(asked, "telecom", date(2026, 12, 28))
+    assert away is None or away.tool_name != PARCEL_TOOL
+
+
+@pytest.mark.parametrize("asked, show, months", [
+    ("How green is parcel 3/01/11/04/1554?", "plants", None), ("NDVI of 3/01/11/04/1554 last month", "plants", [1]),
+    ("How wet is the soil of parcel 3/01/11/04/1554", "soil_moisture", None),
+    ("Parcel 3/01/11/04/1554: How green is it?", "plants", None)])
+def test_the_plants_of_one_parcel_are_asked_for_as_those_of_a_cell(parcels_on, asked, show, months):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 28))
+    assert fast is not None and fast.tool_name == PLACE_PLANTS_TOOL
+    assert fast.arguments == {"name": "3/01/11/04/1554", "level": "parcel", "cell": None, "sector": None, "district": None, "show": show,
+                              "months_back": months, "day": None}
+
+
+@pytest.mark.parametrize("asked", [
+    "Who owns parcel 3/01/11/04/1554?", "Which fields are on parcel 3/01/11/04/1554?", "Compare 3/01/11/04/1554 and 3/01/11/04/1555",
+    "How green is the maize on parcel 3/01/11/04/1554?", "How green is parcel 3/01/11/04/1554 beside Kivumu cell?"])
+def test_a_question_that_asks_more_of_a_parcel_goes_to_the_model(parcels_on, asked):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 28))
+    assert fast is None or fast.tool_name not in (PARCEL_TOOL, PLACE_PLANTS_TOOL)
+
+
+@pytest.mark.parametrize("asked, tool, name", [
+    ("where is Gahondo cell?", "show_admin_boundary", "Gahondo"), ("show me Ruganda sector", "show_admin_boundary", "Ruganda"),
+    ("How green is Bugesera?", "show_plants_of_a_place", "Bugesera"), ("How green is it?", "show_plants_of_a_place", "3/01/11/04/1554"),
+])
+def test_a_question_that_names_a_place_is_about_it_while_a_parcel_is_open(parcels_on, asked, tool, name):
+    fast = build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28))
+    assert fast and (fast.tool_name, fast.arguments["name"]) == (tool, name)
+
+
+@pytest.mark.parametrize("asked", ["Where is it?", "How large is it?"])
+def test_a_question_about_the_open_parcel_is_answered_from_the_register(parcels_on, asked):
+    fast = build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28))
+    assert fast and (fast.tool_name, fast.arguments) == ("show_registered_parcel", {"number": "3/01/11/04/1554"})
+
+
+@pytest.mark.parametrize("asked", ["Which village is it in?", "How much rain fell in Bugesera?", "Who owns it?"])
+def test_the_model_gets_what_the_open_parcel_does_not_settle(parcels_on, asked):
+    assert build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28)) is None
+
+
+def test_without_the_land_register_no_parcel_is_opened(monkeypatch):
+    monkeypatch.delenv("REGISTERED_PARCELS", raising=False)
+    fast = build_project_fast_tool_call("Where is parcel 3/01/11/04/1554?", "agriculture", date(2026, 12, 28))
+    assert fast is None or fast.tool_name != PARCEL_TOOL

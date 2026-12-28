@@ -1,6 +1,6 @@
 import { apiFetch } from '@mundi/ee';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Camera, FileText, Map as MapIcon, Mountain, Plus, SignalLow, Upload } from 'lucide-react';
+import { Camera, FileText, LandPlot, Map as MapIcon, Mountain, Plus, SignalLow, Upload } from 'lucide-react';
 import { Map as MLMap } from 'maplibre-gl';
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -40,6 +40,8 @@ interface UploadingFile {
 export interface GroundChoices {
   borders: [on: boolean, set: (on: boolean) => void];
   hills: [on: boolean, set: (on: boolean) => void];
+  /** The land register's parcels; none in a project they are not for. */
+  parcels?: [on: boolean, set: (on: boolean) => void];
   background: React.ComponentProps<typeof BackgroundPicker>;
 }
 
@@ -468,6 +470,17 @@ const LayerList: React.FC<LayerListProps> = ({
             nameClassName={ground.borders[0] ? '' : 'text-fg-muted'}
             onToggleVisibility={() => ground.borders[1](!ground.borders[0])}
           />
+          {ground.parcels && (
+            <LayerListItem
+              layerId="parcels"
+              name="Parcels"
+              normalText="land register"
+              legendSymbol={<LandPlot className="size-4 text-fg-muted" aria-hidden="true" />}
+              isVisible={ground.parcels[0]}
+              nameClassName={ground.parcels[0] ? '' : 'text-fg-muted'}
+              onToggleVisibility={() => ground.parcels?.[1](!ground.parcels[0])}
+            />
+          )}
           <LayerListItem
             layerId="hills"
             name="Hills in 3D"

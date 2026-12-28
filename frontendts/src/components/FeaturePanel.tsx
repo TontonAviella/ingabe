@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, X, ZoomIn } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { GroundLook } from '@/components/GroundLook';
 import { featureFieldRows, featureReading } from '@/lib/featureFields';
@@ -11,6 +11,60 @@ import { photoRows } from '@/lib/inspectionPhoto';
 //
 // Roger, 2026-11-23: the panel (a white card with a table headed "Attribute | Value", the layer's type beside its
 // name) looked immature; everything must be professional and minimal.
+
+/** The card itself, for whatever was tapped: its small heading, the way to it and the way out. */
+export function TappedCard({
+  label,
+  heading,
+  title,
+  onZoom,
+  onClose,
+  children,
+}: {
+  /** What the card is, for whoever hears the page. */
+  label: string;
+  heading: ReactNode;
+  /** The heading in full, where it can be cut off. */
+  title?: string;
+  onZoom: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  // the Escape key closes it, unless it is meant for something being typed
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !(e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) close.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const button =
+    'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
+  return (
+    <section
+      aria-label={label}
+      className="absolute bottom-24 left-4 z-[1] flex max-lg:bottom-32 max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
+      style={{ fontFamily: PANEL_FONT }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={title}>
+          {heading}
+        </span>
+        <span className="-my-1 -mr-1 max-lg:-my-2.5 max-lg:-mr-2.5 flex">
+          <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>
+            <ZoomIn className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
+          </button>
+          <button type="button" className={button} aria-label="Close" title="Close" onClick={onClose}>
+            <X className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
+          </button>
+        </span>
+      </div>
+      {children}
+    </section>
+  );
+}
 
 export function FeaturePanel({
   layerName,
@@ -39,39 +93,16 @@ export function FeaturePanel({
     : photoUrl
       ? photoRows(properties)
       : featureFieldRows(properties).filter((row) => !reading?.said.includes(row.key));
-  // the Escape key closes it, unless it is meant for something being typed
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !(e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) close.current();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-  const button =
-    'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
   const beside =
     'absolute top-1/2 flex size-9 max-lg:size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80';
   return (
-    <section
-      aria-label="What you tapped"
-      className="absolute bottom-24 left-4 z-[1] flex max-lg:bottom-32 max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
-      style={{ fontFamily: PANEL_FONT }}
+    <TappedCard
+      label="What you tapped"
+      heading={photoUrl ? (among ? `Photo ${among.at + 1} of ${among.count}` : 'Photo') : (layerName ?? 'On the map')}
+      title={layerName}
+      onZoom={onZoom}
+      onClose={onClose}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={layerName}>
-          {photoUrl ? (among ? `Photo ${among.at + 1} of ${among.count}` : 'Photo') : (layerName ?? 'On the map')}
-        </span>
-        <span className="-my-1 -mr-1 max-lg:-my-2.5 max-lg:-mr-2.5 flex">
-          <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>
-            <ZoomIn className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
-          </button>
-          <button type="button" className={button} aria-label="Close" title="Close" onClick={onClose}>
-            <X className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
-          </button>
-        </span>
-      </div>
       {photoUrl && (
         <div className="relative">
           <a href={photoUrl} target="_blank" rel="noreferrer" title="Open the full photo">
@@ -112,6 +143,6 @@ export function FeaturePanel({
           ))}
         </dl>
       )}
-    </section>
+    </TappedCard>
   );
 }

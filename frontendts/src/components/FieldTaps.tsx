@@ -28,11 +28,13 @@ import { useFieldYear } from '@/hooks/useFieldYear';
 import type { LandDay } from '@/hooks/useLandDay';
 import { movingLine, useLineMove } from '@/hooks/useLineMove';
 import { LAND_COLOUR, OWN_FIELDS, outlineFill, PICKED_COLOUR, useOutlines } from '@/hooks/useOutlines';
+import { useFieldParcels } from '@/hooks/useParcels';
 import { useSpotlight } from '@/hooks/useSpotlight';
 import type { HandLine } from '@/lib/handLine';
 import { hectares as ha } from '@/lib/hectares';
 import { TEXT_BUTTON as link, PLAIN as plain, STRONG as strong } from '@/lib/landButtons';
 import { figureOn, figuresOf, landOnPhoto } from '@/lib/landMaps';
+import { useLandPlaces } from '@/lib/landPlaces';
 import { useMayEdit } from '@/lib/mayEdit';
 import type { ServerError } from '@/lib/serverError';
 import { showOutline } from '@/lib/showOutline';
@@ -41,6 +43,7 @@ import type { MapLayer } from '@/lib/types';
 import { CountCheck } from './CountCheck';
 import { FieldFlights } from './FieldFlights';
 import { FieldRecords } from './FieldRecords';
+import { InPlace } from './InPlace';
 import { LandCard, landAbout, landFacts } from './LandCard';
 import { useInDrawer } from './MapDrawer';
 import { MoveLine } from './MoveLine';
@@ -297,6 +300,7 @@ export function FieldTaps({
   useOutlines(map, SOURCE, prepared && !(answerOnPhoto && mode === 'off' && !selected) ? onLand : null);
   // a line that is being moved needs the land on both sides of it
   const through = useFieldYear(photo?.id, selected?.geometry);
+  const parcels = useFieldParcels(map, 'field-parcels', photo?.id, selected?.geometry, doing !== 'line');
   useSpotlight(map, selected && doing !== 'line' ? selected.geometry : null, outlineFill(SOURCE));
 
   const startAgain = useCallback(
@@ -414,6 +418,13 @@ export function FieldTaps({
     return () => onPicked?.(null);
   }, [pickedName, pickedAbout, pickedLon, pickedLat, onPicked]);
 
+  const listing = kept.length > 0 && mode === 'off' && (inDrawer ? !selected : listed && !doing);
+  const places = useLandPlaces(
+    layerId,
+    inDrawer && listing,
+    kept.map((k) => `Field ${k.number}`),
+  );
+
   if (plotPicked && inDrawer && !inUse) return null;
   if (layerId && state.data?.preparing) return <Preparing {...state.data.preparing} />;
   // without it the drawer says that fields cannot be outlined here, while nobody knows yet
@@ -471,6 +482,31 @@ export function FieldTaps({
   const docked = mode === 'off' && !selected;
   const drawing = mode === 'move' && pick === null;
 
+  const rows = kept.map((k) => (
+    <InPlace key={k.id} at={inDrawer ? places.of(`Field ${k.number}`) : undefined}>
+      <li className="-order-1">
+        <LandRow
+          name={k.facts?.name ?? fieldName(k)}
+          called={`Field ${k.number}`}
+          more={
+            [k.facts?.more, state.data?.plants_counting && !k.facts?.plants_said ? 'plants being counted…' : null]
+              .filter(Boolean)
+              .join(' · ') || null
+          }
+          size={sizeOf(k)}
+          lit={k.id === selectedId}
+          aria-pressed={k.id === selectedId}
+          onClick={() => {
+            setSelectedId(k.id);
+            setListed(false);
+            showOutline(map, k.geometry, k.centre); // the whole field lands beside (or above) this panel, not under it
+          }}
+        />
+      </li>
+    </InPlace>
+  ));
+  if (listing && inDrawer && places.oneOpen) return <>{rows}</>;
+
   return (
     <div
       className={
@@ -524,6 +560,7 @@ export function FieldTaps({
             counting: state.data?.plants_counting,
             cover: selected.green_cover,
             through,
+            parcels,
           })}
           through={through}
           crops={{
@@ -757,29 +794,9 @@ export function FieldTaps({
           )}
         </>
       )}
-      {kept.length > 0 && mode === 'off' && (inDrawer ? !selected : listed && !doing) && (
-        <ul className={`m-0 flex list-none flex-col p-0 ${inDrawer ? '-mx-2 -mb-3' : 'max-h-40 gap-1 overflow-y-auto'}`}>
-          {kept.map((k) => (
-            <li key={k.id}>
-              <LandRow
-                name={k.facts?.name ?? fieldName(k)}
-                called={`Field ${k.number}`}
-                more={
-                  [k.facts?.more, state.data?.plants_counting && !k.facts?.plants_said ? 'plants being counted…' : null]
-                    .filter(Boolean)
-                    .join(' · ') || null
-                }
-                size={sizeOf(k)}
-                lit={k.id === selectedId}
-                aria-pressed={k.id === selectedId}
-                onClick={() => {
-                  setSelectedId(k.id);
-                  setListed(false);
-                  showOutline(map, k.geometry, k.centre); // the whole field lands beside (or above) this panel, not under it
-                }}
-              />
-            </li>
-          ))}
+      {listing && (
+        <ul className={`m-0 flex list-none flex-col p-0 ${inDrawer ? '-mx-2 -mb-3 empty:hidden' : 'max-h-40 gap-1 overflow-y-auto'}`}>
+          {rows}
         </ul>
       )}
       {step && !drawing && !folded && (

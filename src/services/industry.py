@@ -39,7 +39,7 @@ import re
 from typing import Any, Callable, Optional
 
 from src.database.pool import get_request_industry
-from src.services import allowances, field_taps, tower_inspection
+from src.services import allowances, field_taps, registered_parcels, tower_inspection
 
 INDUSTRIES: dict[str, dict[str, str]] = {
     "agriculture": {"label": "Agriculture", "note": "Farms, plots and crops"},
@@ -115,11 +115,13 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     "predict_ndvi_from_sar": AGRICULTURE,
     "show_plants_and_soil_from_satellite": AGRICULTURE,
     "show_plants_of_a_place": AGRICULTURE,
+    "show_registered_parcel": AGRICULTURE,  # one parcel of the land register on the map (switch REGISTERED_PARCELS)
     # --- Automatic jobs on a drone photo ---
     "drone_first_look": AGRICULTURE,  # Sage's first message about green cover and plots
     "drone_cards": AGRICULTURE,  # the question cards: plots, crops, bare ground, the crop survey
     "land_maps": AGRICULTURE,  # the satellite's maps of a drone photo's land, and a field's year
     "field_taps": AGRICULTURE,  # tap a field on a drone photo for its outline and area (switch FIELD_TAPS)
+    "registered_parcels": AGRICULTURE,  # the land register's parcels under a drone photo (switch REGISTERED_PARCELS)
     "district_ndvi_map": AGRICULTURE,  # district vegetation colours and NDVI in the admin outlines tooltip
     # --- Telecom towers: the work on a photo inspection's photos (switch TOWERS) ---
     # marks, the finder's suggestions and their review (/api/towers/...). Farms had it for maize plants until
@@ -137,6 +139,7 @@ SWITCHES: dict[str, Callable[[], bool]] = {
     for name in ("tower_inspection", "tower_cards", "get_tower_inspection_findings", "tower_photos_needing_review")
 }
 SWITCHES["field_taps"] = field_taps.enabled
+SWITCHES["registered_parcels"] = SWITCHES["show_registered_parcel"] = registered_parcels.enabled
 
 
 def check_industry(industry: str) -> str:
