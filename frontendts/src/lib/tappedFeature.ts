@@ -45,6 +45,14 @@ export function tappedThing(map: MLMap, point: Point, land: string[]): MapGeoJSO
   return layerThings(map, point)[0] ?? null;
 }
 
+/** Marks a thing as the one whose card is open, for the styles that light it. MapLibre finds it by its id: a thing without
+ * one (a satellite's hexagon), or whose layer has left the map, can't be lit, and asking for it is reported as a part of the
+ * map that did not load, on a map where nothing is missing. */
+export function light(map: MLMap, { source, sourceLayer, id }: MapGeoJSONFeature, selected: boolean) {
+  if (id === undefined || !map.getSource(source)) return;
+  map.setFeatureState({ source, sourceLayer, id }, { selected });
+}
+
 /** Every photo whose dot lies under the tap, in the order they were taken: photos of one plant stand on one spot, and
  * only the topmost could be opened. */
 export function photosUnder(map: MLMap, point: Point): MapGeoJSONFeature[] {

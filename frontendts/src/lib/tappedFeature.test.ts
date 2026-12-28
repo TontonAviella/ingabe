@@ -1,6 +1,6 @@
-import type { Map as MLMap } from 'maplibre-gl';
-import { describe, expect, it } from 'vitest';
-import { drawnAtZoom, photosUnder, smallThingAt, tappedThing } from './tappedFeature';
+import type { MapGeoJSONFeature, Map as MLMap } from 'maplibre-gl';
+import { describe, expect, it, vi } from 'vitest';
+import { drawnAtZoom, light, photosUnder, smallThingAt, tappedThing } from './tappedFeature';
 
 const hexagon = (size: number, minzoom?: number, maxzoom?: number) => ({ size, layer: { minzoom, maxzoom } });
 
@@ -77,5 +77,27 @@ describe('photos on one spot', () => {
     const place = { source: 'LplacesAAAAA', layer: { id: 'x' }, geometry: { type: 'Point' }, properties: { name: 'Well' } };
     expect(photosUnder(map(later, alone, place, later, first), at)).toEqual([first, later, alone]);
     expect(photosUnder(map(place), at)).toEqual([]);
+  });
+});
+
+// The live site, 2026-12-28: every tap on a satellite's hexagon said "Part of the map did not load", on a whole map.
+describe('the thing whose card is open is lit', () => {
+  const setFeatureState = vi.fn();
+  const map = { getSource: (id: string) => (id === 'LhexagonAAAA' ? {} : undefined), setFeatureState } as unknown as MLMap;
+  const thing = (source: string, id?: number) => ({ source, sourceLayer: 'reprojectedfgb', id }) as unknown as MapGeoJSONFeature;
+
+  it('by its id, 0 as well', () => {
+    light(map, thing('LhexagonAAAA', 0), true);
+    expect(setFeatureState).toHaveBeenCalledExactlyOnceWith(
+      { source: 'LhexagonAAAA', sourceLayer: 'reprojectedfgb', id: 0 },
+      { selected: true },
+    );
+  });
+
+  it('or left as it is where it has no id, or its layer has left the map', () => {
+    setFeatureState.mockClear();
+    light(map, thing('LhexagonAAAA'), true);
+    light(map, thing('LdeletedAAAA', 7), false);
+    expect(setFeatureState).not.toHaveBeenCalled();
   });
 });

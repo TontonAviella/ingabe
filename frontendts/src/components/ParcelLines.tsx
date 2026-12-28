@@ -131,6 +131,7 @@ export function ParcelLines({
   onOpen,
   drawing,
   inFields,
+  card,
   numbered,
   onZoom,
 }: {
@@ -143,6 +144,8 @@ export function ParcelLines({
   drawing: boolean;
   /** Fields is open, and shows the card. */
   inFields: boolean;
+  /** A card lies over the lower half of a phone's map: this parcel's, or that of another thing. */
+  card: boolean;
   /** The parcels carry their numbers and sizes. Over a farm's own photo only while Fields is open: else the farm is what is looked at. */
   numbered: boolean;
   onZoom: (land: GeoJSON.Geometry) => void;
@@ -210,7 +213,8 @@ export function ParcelLines({
       {says && (
         <p
           role="status"
-          className="pointer-events-none absolute top-3 left-1/2 z-10 m-0 -translate-x-1/2 rounded-full border border-line bg-panel/90 px-3 py-1 text-[12px] whitespace-nowrap text-fg-soft shadow-md max-lg:top-20"
+          // on a phone the map's name and key are at the top: under the key's one line while a card is open, else over the question box
+          className={`pointer-events-none absolute top-3 left-1/2 z-10 m-0 -translate-x-1/2 rounded-full border border-line bg-panel/90 px-3 py-1 text-[12px] whitespace-nowrap text-fg-soft shadow-md ${card ? 'max-lg:top-38' : 'max-lg:top-auto max-lg:bottom-32'}`}
         >
           {says}
         </p>

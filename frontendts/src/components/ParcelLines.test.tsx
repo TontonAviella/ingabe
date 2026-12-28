@@ -72,6 +72,7 @@ function Lines({
       onOpen={setOpen}
       drawing={false}
       inFields={false}
+      card={false}
       numbered
       onZoom={() => undefined}
       {...more}

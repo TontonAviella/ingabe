@@ -332,7 +332,7 @@ function Block({
 }
 
 /** The key put away, for a map with a figure: the figure, its colours and what to do with it stay on the map; a tap opens the rest.
- * `brief`: a phone with a sheet over the lower half, where the farm needs the room: one line. */
+ * `brief`: a phone with a sheet or a card over the lower half, where the farm needs the room: one line. */
 function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: boolean; land: boolean; dates: LandDay | null }) {
   const strip = legend.scale && <Strip legend={legend} colors={legend.scale.colors} />;
   const picture = pictured(legend);
@@ -392,17 +392,20 @@ function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: 
   );
 }
 
-/** `sheet`: a tool's sheet covers the lower half of a phone's screen. `land`: one field is open, and its own figures are on its
- * card: the farm's then say that they are the farm's, and on a phone they leave the field the room. */
+const SIDEWAYS_PX = 500; // a phone held sideways is lower than this, one held upright is not
+
+/** `over`: what covers the lower half of a phone's screen, by name: a tool's sheet, or the card of one thing on the map. `land`: one
+ * field is open, and its own figures are on its card: the farm's then say that they are the farm's, and on a phone they leave the
+ * field the room. */
 export function MapLegends({
   map,
-  sheet = false,
+  over = null,
   land = false,
   dates = null,
   lands = null,
 }: {
   map: MLMap | null;
-  sheet?: boolean;
+  over?: string | null;
   land?: boolean;
   /** The map of the land that shows, and the days it can show. */
   dates?: LandDay | null;
@@ -416,11 +419,23 @@ export function MapLegends({
   const [choosing, setChoosing] = useState(false);
   // on a phone the map is small: the key waits behind its button until it is asked for
   const [open, setOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1024);
+  // Under a sheet or a card the whole key would hide the very thing that was opened: it is one line, until a reader opens
+  // it there, and one line again for the next thing. Once nothing is over the map, or the window is wide again, it is as it was left.
+  const [openThere, setOpenThere] = useState(false);
+  const [lastOver, setLastOver] = useState(over);
+  if (over !== lastOver) {
+    setLastOver(over);
+    setOpenThere(false);
+  }
+  const narrow = window.innerWidth < 1024;
+  const underSheet = (over !== null || land) && narrow;
+  const whole = underSheet ? openThere : open;
   // Putting the key away or bringing it back swaps one button for another: the keyboard's place goes with it.
   const byReader = useRef(false);
   const toggle = (next: boolean) => {
     byReader.current = true;
-    setOpen(next);
+    if (underSheet) setOpenThere(next);
+    else setOpen(next);
   };
   const takeFocus = (button: HTMLButtonElement | null) => {
     if (button && byReader.current) {
@@ -448,16 +463,16 @@ export function MapLegends({
     };
   }, [map]);
 
-  const narrow = window.innerWidth < 1024;
-  // an open field has a phone's room to itself, but figures of an earlier day never stand without their day
-  if (legends.length === 0 || (land && narrow && !dates?.day)) return null;
+  // an open field has a phone's room to itself, and so has whatever is open on one held sideways, where a line more would lie
+  // under it; but figures of an earlier day never stand without their day
+  const noRoom = land || (over !== null && window.innerHeight < SIDEWAYS_PX);
+  if (legends.length === 0 || (noRoom && narrow && !dates?.day)) return null;
   // Placed under the map's own column of buttons (zoom, north, outlines, hills, basemap: they end 214 px down) and in
   // line with it: 32 px higher, the last button lay over the card's corner and its hide button.
 
   // under the map's name on a phone, where the column of buttons leaves no room beside it
   const place = 'top-[5.25rem] left-3 max-w-[calc(100%-5.25rem)] lg:top-56 lg:right-2.5 lg:left-auto';
   const first = legends.find((legend) => legend.value);
-  const underSheet = (sheet || land) && narrow;
   const brief = underSheet || shortPhone();
   const ofTheLand = (legend: Shown) => dates !== null && (legend.from === dates.layerId || legend.from === LAND_ON_A_DAY);
   // a slope has no days, and is one of the land's maps all the same
@@ -471,7 +486,7 @@ export function MapLegends({
     <LandTabs {...lands} photo={dates.photo} layerId={dates.layerId} thatDay={thatDay} />
   );
 
-  if (!open && first) {
+  if (!whole && first) {
     const itsDates = datesOf(first);
     const card = (
       <button
@@ -485,7 +500,10 @@ export function MapLegends({
           .filter(Boolean)
           .join(' ')}
         ref={takeFocus}
-        onClick={() => toggle(true)}
+        onClick={() => {
+          if (underSheet) setChoosing(false); // a calendar left open before is not what this asks for
+          toggle(true);
+        }}
         className="flex w-full cursor-pointer flex-col gap-1.5 text-left"
         style={{ fontFamily: PANEL_FONT }}
       >
@@ -521,7 +539,7 @@ export function MapLegends({
     );
   }
 
-  if (!open) {
+  if (!whole) {
     return (
       <button
         type="button"

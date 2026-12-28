@@ -17,6 +17,7 @@ export function TappedCard({
   label,
   heading,
   title,
+  tall = false,
   onZoom,
   onClose,
   children,
@@ -26,6 +27,8 @@ export function TappedCard({
   heading: ReactNode;
   /** The heading in full, where it can be cut off. */
   title?: string;
+  /** The card is what is looked at (a photo), more than the place on the map it is about: it may take the place's room. */
+  tall?: boolean;
   onZoom: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -42,10 +45,12 @@ export function TappedCard({
   }, []);
   const button =
     'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
+  // on a phone: no higher than the room the map keeps for what was tapped (MapDrawer.roomOnPhone), and never under the map's name
+  const height = tall ? 'max-lg:max-h-[min(60vh,calc(100dvh-13.5rem))]' : 'max-lg:max-h-[calc(50dvh-2.5rem)]';
   return (
     <section
       aria-label={label}
-      className="absolute bottom-24 left-4 z-[1] flex max-lg:bottom-32 max-h-[60vh] w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
+      className={`absolute bottom-24 left-4 z-[1] flex max-lg:bottom-32 max-h-[60vh] ${height} w-64 max-w-[calc(100%-2rem)] flex-col gap-2 overflow-auto rounded-[14px] border border-white/10 bg-panel/90 p-3 text-[12px] text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
       style={{ fontFamily: PANEL_FONT }}
     >
       <div className="flex items-center justify-between gap-2">
@@ -100,6 +105,7 @@ export function FeaturePanel({
       label="What you tapped"
       heading={photoUrl ? (among ? `Photo ${among.at + 1} of ${among.count}` : 'Photo') : (layerName ?? 'On the map')}
       title={layerName}
+      tall={Boolean(photoUrl)}
       onZoom={onZoom}
       onClose={onClose}
     >

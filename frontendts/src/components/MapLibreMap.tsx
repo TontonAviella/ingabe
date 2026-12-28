@@ -181,7 +181,7 @@ import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
 import { sageStarters } from '@/lib/sageStarters';
 import { MOST_ZOOM } from '@/lib/showOutline';
-import { photosUnder, tappedThing } from '@/lib/tappedFeature';
+import { light, photosUnder, tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
 import { askAgainForCutTiles } from '../lib/cutTiles';
@@ -677,7 +677,9 @@ export default function MapLibreMap({
   const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped
   const [tappedPhotos, setTappedPhotos] = useState<MapGeoJSONFeature[]>([]); // the photos under that tap, it among them
   const landAt = picked?.at ?? openParcel?.parcel.properties.at ?? null;
-  useMapAboveSheet(mapRef, drawer.active ?? (selectedFeature || openParcel ? 'card' : null), selectedFeature ? tappedAt : landAt);
+  const itsCard = selectedFeature ? `tapped at ${tappedAt}` : (openParcel?.parcel.properties.upi ?? null);
+  const overMap = drawer.active ?? (itsCard === null ? null : 'card');
+  useMapAboveSheet(mapRef, overMap, selectedFeature ? tappedAt : landAt);
   usePickedDot(mapRef.current, selectedFeature);
   useSpotFigures(mapRef.current, drawer.active !== 'fields' && !tappingField);
   useCardPlace('fields', picked?.name ?? openParcel?.parcel.properties.upi ?? null, drawer);
@@ -689,18 +691,16 @@ export default function MapLibreMap({
 
       setSelectedFeature((prev: MapGeoJSONFeature | null) => {
         if (prev) {
-          // Source may have been removed (e.g. layer deleted → child map navigation).
+          // The style may be on its way to another one (e.g. layer deleted → child map navigation).
           // Guard so a stale prev doesn't block selecting the new feature.
           try {
-            newMap.setFeatureState({ source: prev.source, sourceLayer: prev.sourceLayer, id: prev.id }, { selected: false });
+            light(newMap, prev, false);
           } catch (_) {
-            // source gone — nothing to deselect
+            // no style now — nothing to deselect
           }
         }
 
-        if (feat) {
-          newMap.setFeatureState({ source: feat.source, sourceLayer: feat.sourceLayer, id: feat.id }, { selected: true });
-        }
+        if (feat) light(newMap, feat, true);
 
         return feat;
       });
@@ -1982,7 +1982,7 @@ export default function MapLibreMap({
             <MapLegends
               key={mapInstanceId}
               map={mapRef.current}
-              sheet={Boolean(oneDrawer && drawer.active)}
+              over={oneDrawer ? (drawer.active ?? itsCard) : null}
               land={picked !== null}
               dates={landDay}
               lands={mapData ? { map: mapData, land, onAdded: invalidateMapData } : null}
@@ -2083,6 +2083,7 @@ export default function MapLibreMap({
               onOpen={onOpenParcel}
               drawing={tappingField}
               inFields={inFields}
+              card={oneDrawer && overMap !== null}
               numbered={inFields || farmPhotoIds.length === 0}
               onZoom={zoomToLand}
             />
