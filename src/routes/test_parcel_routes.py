@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -41,7 +42,7 @@ def world(monkeypatch):
     async def districts_in(conn, bbox):
         return ["Karongi"]
 
-    def refresh(square, districts, today):
+    def read_and_keep(square, districts, today):
         state["read"].append((square, districts))
         if state["fails"]:
             raise rp.NotRead("away")
@@ -55,7 +56,7 @@ def world(monkeypatch):
     monkeypatch.setattr(routes.admin_boundaries, "districts_in", districts_in)
     monkeypatch.setattr(rp, "kept", lambda square: state["kept"])
     monkeypatch.setattr(rp, "fresh", lambda parcels, today: parcels is not None)
-    monkeypatch.setattr(rp, "refresh", refresh)
+    monkeypatch.setattr(rp, "_read_and_keep", read_and_keep)
     return state
 
 
@@ -125,6 +126,15 @@ async def test_a_photo_as_wide_as_a_district_does_not_ask_for_a_district(world):
     assert refused.value.status_code == 404 and world["read"] == []
 
 
+@pytest.mark.anyio
+async def test_an_outline_as_wide_as_the_earth_is_refused_at_once(world):
+    earth = {"type": "Polygon", "coordinates": [[[-180, -90], [180, -90], [180, 90], [-180, 90], [-180, -90]]]}
+    begun = time.monotonic()
+    with pytest.raises(HTTPException) as refused:
+        await routes.parcels_of_field(routes.OutlineIn(**earth), _photo())
+    assert refused.value.status_code == 404 and time.monotonic() - begun < 1
+
+
 def _client(monkeypatch) -> TestClient:
     app = FastAPI()
     app.include_router(routes.router, prefix="/api")
@@ -135,14 +145,18 @@ def _client(monkeypatch) -> TestClient:
 
 def test_a_parcel_is_asked_for_by_its_number(world, monkeypatch):
     parcels = {"3/01/11/04/1": _parcels(_row("3/01/11/04/1"))}
-    monkeypatch.setattr(rp, "find", lambda upi, today: parcels.get(upi))
+
+    async def find(upi, today):
+        return parcels.get(upi)
+
+    monkeypatch.setattr(rp, "find", find)
     client = _client(monkeypatch)
     ask = lambda upi: client.get("/api/rwanda/parcels/by-number", params={"upi": upi})  # noqa: E731
     assert [f["properties"]["number"] for f in ask(" 3/1/11/4/1 ").json()["features"]] == ["1"]
     assert ask("1554").status_code == 422 and "3/01/11/04/1554" in ask("1554").json()["detail"]
     assert ask("3/01/11/04/2").status_code == 404 and "3/01/11/04/2" in ask("3/01/11/04/2").json()["detail"]
 
-    def away(upi, today):
+    async def away(upi, today):
         raise rp.NotRead("away")
 
     monkeypatch.setattr(rp, "find", away)
@@ -161,6 +175,7 @@ def test_switched_off_there_is_no_such_route_whatever_is_sent(world, monkeypatch
     square = client.get("/api/rwanda/parcels/2950/-210")
     assert square.status_code == 200 and square.headers["cache-control"].startswith("private")
     assert client.get("/api/rwanda/parcels/99999/-210").status_code == 404
+    assert client.get(f"/api/rwanda/parcels/{'9' * 401}/-210").status_code == 404
     assert client.post("/api/layer/Lparcels/field-parcels", json=_square(29.5, -2.1)).json()["said"] == "9/1"
     assert client.post("/api/layer/Lparcels/field-parcels", json={"type": "Point"}).status_code == 422
     monkeypatch.setenv("REGISTERED_PARCELS", "0")

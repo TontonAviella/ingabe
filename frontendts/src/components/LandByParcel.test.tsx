@@ -33,9 +33,11 @@ const LANDS = [
 const asked = vi.fn();
 let byNumber: () => Response;
 let fields: LandWithFields[];
+let fieldsOf: (photo: string) => Promise<Response>;
 
 beforeEach(() => {
   fields = LANDS;
+  fieldsOf = async () => Response.json({ parcels: fields });
   byNumber = () =>
     Response.json({
       type: 'FeatureCollection',
@@ -46,7 +48,7 @@ beforeEach(() => {
     });
   vi.stubGlobal('fetch', async (url: string) => {
     asked(url);
-    return url.includes('by-number') ? byNumber() : Response.json({ parcels: fields });
+    return url.includes('by-number') ? byNumber() : fieldsOf(url.split('/')[3]);
   });
 });
 afterEach(() => {
@@ -61,6 +63,7 @@ const seen = (parcels: OpenParcel[], more: Partial<ParcelsInView> = {}): Parcels
   parcels,
   reading: false,
   away: false,
+  cut: false,
   ...more,
 });
 
@@ -74,17 +77,34 @@ const PAIRS = Array.from({ length: 7 }, (_, i) => ({
 }));
 
 /** A panel that lists the fields of a photo, as FieldTaps and FoundPlots do. */
-function Rows({ called }: { called: string[] }) {
-  const places = useLandPlaces('L1', true);
+function Rows({ called, photo = 'L1', list = 'Its own list' }: { called: string[]; photo?: string; list?: string }) {
+  const places = useLandPlaces(photo, true, called);
   return (
-    <ul aria-label="Its own list">
+    <ul aria-label={list}>
       {called.map((name) => (
         <InPlace key={name} at={places.of(name)}>
-          <li>{name}</li>
+          <li>
+            <button type="button" data-land={name}>
+              {name}
+            </button>
+          </li>
         </InPlace>
       ))}
     </ul>
   );
+}
+
+const type = (text: string) => {
+  const box = document.querySelector<HTMLInputElement>('[aria-label="Find a parcel by its number"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, text);
+  box?.dispatchEvent(new Event('input', { bubbles: true }));
+};
+/** Types a parcel's number and asks for it. */
+async function find(number: string) {
+  await vi.waitFor(() => expect(byButton('Find it')).not.toBeNull());
+  type(number);
+  await vi.waitFor(() => expect(byButton('Find it')?.disabled).toBe(false));
+  click(byButton('Find it') as Element);
 }
 
 const zoomed = vi.fn();
@@ -110,6 +130,7 @@ function Panel({
         open={open}
         onOpen={setOpen}
         lands={land.lands}
+        fieldsKnown={land.fieldsKnown}
         setPlace={land.setPlace}
         onZoom={zoomed}
         hidden={false}
@@ -162,6 +183,79 @@ it('opens a parcel with all the fields on it, and how much of one that lies on t
   await vi.waitFor(() => expect(under('Its own list')).toEqual(['Plot 9']));
 });
 
+it('says that there is no field on a parcel only once the land of every field is known, and keeps the fields in reach', async () => {
+  let answer: (response: Response) => void = () => undefined;
+  fieldsOf = () => new Promise((resolve) => (answer = resolve));
+  mount(<Panel view={seen([parcel('12'), parcel('99')])} />);
+  await find('9/01/01/01/12');
+  await vi.waitFor(() => expect(byText('Looking for the fields on it…')).not.toBeNull());
+  expect(byText('No field on it yet.')).toBeNull();
+  answer(Response.json({ parcels: LANDS }));
+  await vi.waitFor(() => expect(under('Parcel 12')).toEqual(['Field 1', 'Plot 3']));
+  unmountAll();
+
+  fieldsOf = async () => Response.json({ detail: 'You may not see this photo.' }, { status: 403 });
+  mount(<Panel view={seen([parcel('12')])} />);
+  await vi.waitFor(() => expect(under('Its own list')).toEqual(['Field 1', 'Plot 3', 'Plot 9']));
+  await find('9/01/01/01/12');
+  await vi.waitFor(() => expect(byText('Its fields cannot be looked up just now.')).not.toBeNull());
+});
+
+it('lists the fields of every photo by the land, each photo with its own Plot 3', async () => {
+  const other = [{ ...LANDS[1], covered: '100 m²', fields: [{ called: 'Plot 3', name: 'Plot 3', part: null, most: true }] }];
+  fieldsOf = async (photo) => Response.json({ parcels: photo === 'L1' ? LANDS : other });
+  mount(
+    <Panel photos={['L1', 'L2']} view={seen([parcel('13')])}>
+      <Rows called={['Field 1', 'Plot 3']} />
+      <Rows photo="L2" list="The other list" called={['Plot 3']} />
+    </Panel>,
+  );
+  await vi.waitFor(() => expect(under('Parcel 13')).toEqual(['Plot 3', 'Plot 3']));
+  expect(under('The other list')).toEqual([]);
+});
+
+it('asks for the land again when a list has a field that it does not know, once', async () => {
+  fields = [];
+  const asks = () => asked.mock.calls.filter(([url]) => url.endsWith('/parcels/fields')).length;
+  let add: (called: string[]) => void = () => undefined;
+  function Growing() {
+    const [called, setCalled] = useState<string[]>([]);
+    add = setCalled;
+    return <Rows called={called} />;
+  }
+  mount(
+    <Panel view={seen([])}>
+      <Growing />
+    </Panel>,
+  );
+  await vi.waitFor(() => expect(asks()).toBe(1));
+  fields = LANDS; // the plots of the photo were found in the meantime
+  add(['Field 1', 'Plot 3', 'Plot 9']);
+  await vi.waitFor(() => expect(under('Parcel 13')).toEqual(['Plot 3']));
+  expect(under('Its own list')).toEqual(['Plot 9']);
+  expect(asks()).toBeLessThanOrEqual(3); // Plot 9 stays unknown, and is asked for once
+});
+
+it('takes the keys back to the parcel that was open', async () => {
+  mount(<Panel view={seen([parcel('12'), parcel('13')])} />);
+  await vi.waitFor(() => expect(under('Parcel 13')).toEqual(['Plot 3']));
+  byButton(/^Parcel 13/)?.focus();
+  click(byButton(/^Parcel 13/) as Element);
+  await vi.waitFor(() => expect(document.activeElement?.tagName).toBe('H3'));
+  byButton('All land')?.focus();
+  click(byButton('All land') as Element);
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toMatch(/^Parcel 13/));
+});
+
+it.each([
+  [{ reading: true }, 'At least 1 farm parcel in view, 0.27 ha together. Reading the rest…'],
+  [{ away: true }, 'At least 1 farm parcel in view, 0.27 ha together. The land register does not answer for the rest just now.'],
+  [{ cut: true }, 'At least 1 farm parcel in view, 0.27 ha together. Zoom in to see them all.'],
+])('says that a count is not the whole one: %o', async (state, says) => {
+  mount(<Panel photos={[]} view={seen([parcel('12')], state)} />);
+  await vi.waitFor(() => expect(byText(says)).not.toBeNull());
+});
+
 it('counts the farm parcels in view and what they are together, and lists the largest where there is no field', async () => {
   const town = parcel('20', { farm: false, area_m2: 9000 });
   mount(
@@ -200,19 +294,11 @@ it.each([
   await vi.waitFor(() => expect(byText(says)).not.toBeNull());
 });
 
-const type = (text: string) => {
-  const box = document.querySelector<HTMLInputElement>('[aria-label="Find a parcel by its number"]');
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, text);
-  box?.dispatchEvent(new Event('input', { bubbles: true }));
-};
-
 it('finds a parcel by its number, or says in the server’s own line why it cannot', async () => {
   mount(<Panel photos={[]} view={seen([])} />);
   await vi.waitFor(() => expect(byText('No registered parcels here.')).not.toBeNull());
   byNumber = () => Response.json({ detail: 'The land register’s map has no parcel 9/01/01/01/99.' }, { status: 404 });
-  type('9/1/1/1/99');
-  await vi.waitFor(() => expect(byButton('Find it')?.disabled).toBe(false));
-  click(byButton('Find it') as Element);
+  await find('9/1/1/1/99');
   await vi.waitFor(() => expect(byText('The land register’s map has no parcel 9/01/01/01/99.')).not.toBeNull());
   expect(asked.mock.lastCall?.[0]).toContain('upi=9%2F1%2F1%2F1%2F99');
   byNumber = () =>

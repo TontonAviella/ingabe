@@ -213,6 +213,9 @@ def place(name: str, outline: Any, within: str = "", *, whole: bool = False) -> 
     if not inside.any():
         raise sv.NoPicture("This place is smaller than one square of the satellite.")
     land = inside & ~open_water(outline, grid)
+    if whole and land.sum() < sv.FIELD_SQUARES:
+        raise sv.NoPicture(f"{name} lies on the water. Of the {side} by {side} m squares that lie wholly inside it "
+                           f"{int(land.sum()) or 'none'} {'is' if land.sum() == 1 else 'are'} land, and a figure takes {sv.FIELD_SQUARES}.")
     if not land.any():
         raise sv.NoPicture("This place is open water: there are no plants to measure.")
     return Place(name, outline, grid, land, km2, 1 - float(land.sum() / inside.sum()), within, whole)

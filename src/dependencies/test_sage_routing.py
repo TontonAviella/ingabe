@@ -1635,6 +1635,26 @@ def test_a_question_that_asks_more_of_a_parcel_goes_to_the_model(parcels_on, ask
     assert fast is None or fast.tool_name not in (PARCEL_TOOL, PLACE_PLANTS_TOOL)
 
 
+@pytest.mark.parametrize("asked, tool, name", [
+    ("where is Gahondo cell?", "show_admin_boundary", "Gahondo"), ("show me Ruganda sector", "show_admin_boundary", "Ruganda"),
+    ("How green is Bugesera?", "show_plants_of_a_place", "Bugesera"), ("How green is it?", "show_plants_of_a_place", "3/01/11/04/1554"),
+])
+def test_a_question_that_names_a_place_is_about_it_while_a_parcel_is_open(parcels_on, asked, tool, name):
+    fast = build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28))
+    assert fast and (fast.tool_name, fast.arguments["name"]) == (tool, name)
+
+
+@pytest.mark.parametrize("asked", ["Where is it?", "How large is it?"])
+def test_a_question_about_the_open_parcel_is_answered_from_the_register(parcels_on, asked):
+    fast = build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28))
+    assert fast and (fast.tool_name, fast.arguments) == ("show_registered_parcel", {"number": "3/01/11/04/1554"})
+
+
+@pytest.mark.parametrize("asked", ["Which village is it in?", "How much rain fell in Bugesera?", "Who owns it?"])
+def test_the_model_gets_what_the_open_parcel_does_not_settle(parcels_on, asked):
+    assert build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28)) is None
+
+
 def test_without_the_land_register_no_parcel_is_opened(monkeypatch):
     monkeypatch.delenv("REGISTERED_PARCELS", raising=False)
     fast = build_project_fast_tool_call("Where is parcel 3/01/11/04/1554?", "agriculture", date(2026, 12, 28))

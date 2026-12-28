@@ -187,7 +187,11 @@ export function FoundPlots({
   children?: ReactNode;
 }) {
   const byNumber = [...rows].sort((a, b) => a.number - b.number);
-  const { of, first, oneOpen } = useLandPlaces(photo, true);
+  const { of, first, oneOpen } = useLandPlaces(
+    photo,
+    true,
+    byNumber.map((row) => `Plot ${row.number}`),
+  );
   const soon = byNumber.filter((row, i) => first(`Plot ${row.number}`) ?? i < ROWS_FIRST);
   const list = (all || oneOpen ? byNumber : soon).map((row) => (
     <InPlace key={row.number} at={of(`Plot ${row.number}`)}>

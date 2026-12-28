@@ -1,8 +1,9 @@
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOutlines } from '@/hooks/useOutlines';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askAgain } from '@/lib/serverAway';
 import { ServerError } from '@/lib/serverError';
 import type { EphemeralAction } from '@/lib/types';
 
@@ -64,6 +65,8 @@ export interface ParcelsInView {
   /** Part of the view is still being read, or could not be. */
   reading: boolean;
   away: boolean;
+  /** The view is wider than what is asked for: only the parcels around its middle are here. */
+  cut: boolean;
 }
 
 export interface FieldParcels {
@@ -86,42 +89,53 @@ export interface LandWithFields {
 }
 
 const A_DAY = 24 * 60 * 60_000; // the register changes slowly, and the server reads it again by itself
-// The land register can be away for a moment, and comes back by itself; a refusal (404: no parcels here) is final.
-const again = (failed: number, error: Error) => failed < 3 && !(error instanceof ServerError && error.status < 500);
-const once = { staleTime: A_DAY, retry: again } as const;
+const ASK_AGAIN_MS = 60_000; // the server leaves a land register that failed alone for as long
+// A refusal (404: no parcels here) is final. A land register that is away is asked again until it answers, by itself.
+const refused = (error: Error | null) => error instanceof ServerError && error.status >= 400 && error.status < 500;
+const once = {
+  staleTime: A_DAY,
+  retry: (failed: number, error: Error) => !refused(error) && askAgain(failed, error),
+  refetchInterval: ({ state }: { state: { status: string; error: Error | null } }) =>
+    state.status === 'error' && !refused(state.error) && ASK_AGAIN_MS,
+} as const;
+
+/** What the server says of its registered parcels; undefined where it has none, and on a map that is not a farm's. */
+function useAboutParcels(farm: boolean): { squares_a_degree: number } | undefined {
+  const { data } = useQuery({
+    queryKey: ['parcels-about'],
+    queryFn: () => getJson<{ squares_a_degree: number }>('/api/rwanda/parcels'),
+    enabled: farm,
+    ...once,
+  });
+  return farm ? data : undefined;
+}
 
 const NONE: string[] = [];
 
-/** The squares of the map in view, the nearest to its middle first. */
-function squaresInView(map: MLMap, aDegree: number): string[] {
+/** The squares of the map in view, or those nearest to its middle when there are too many (`cut`). By name: when the map moves,
+ * those that stay in view are the same. */
+function squaresInView(map: MLMap, aDegree: number): { squares: string[]; cut: boolean } {
   const [view, middle] = [map.getBounds(), map.getCenter()];
   const at = (v: number) => Math.floor(v * aDegree);
   const found: { name: string; far: number }[] = [];
   for (let x = at(view.getWest()); x <= at(view.getEast()); x++)
     for (let y = at(view.getSouth()); y <= at(view.getNorth()); y++)
       found.push({ name: `${x}/${y}`, far: Math.hypot(x + 0.5 - middle.lng * aDegree, y + 0.5 - middle.lat * aDegree) });
-  return found
-    .sort((a, b) => a.far - b.far)
-    .slice(0, MOST_SQUARES)
-    .map(({ name }) => name);
+  const near = found.sort((a, b) => a.far - b.far).slice(0, MOST_SQUARES);
+  return { squares: near.map(({ name }) => name).sort(), cut: found.length > near.length };
 }
 
 /** The registered parcels where the map is, while `on`. */
 export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean): ParcelsInView {
-  const about = useQuery({
-    queryKey: ['parcels-about'],
-    queryFn: () => getJson<{ squares_a_degree: number }>('/api/rwanda/parcels'),
-    enabled: farm,
-    ...once,
-  }).data;
+  const about = useAboutParcels(farm);
   const aDegree = about?.squares_a_degree;
-  const [view, setView] = useState<{ close: boolean; squares: string[] }>({ close: false, squares: NONE });
+  const [view, setView] = useState<{ close: boolean; squares: string[]; cut: boolean }>({ close: false, squares: NONE, cut: false });
   useEffect(() => {
     if (!map || !aDegree) return;
     const look = () => {
       const close = map.getZoom() >= PARCELS_FROM;
-      const squares = close ? squaresInView(map, aDegree) : NONE;
-      setView((was) => (was.close === close && was.squares.join() === squares.join() ? was : { close, squares }));
+      const { squares, cut } = close ? squaresInView(map, aDegree) : { squares: NONE, cut: false };
+      setView((was) => (was.close === close && was.cut === cut && was.squares.join() === squares.join() ? was : { close, squares, cut }));
     };
     look();
     map.on('moveend', look);
@@ -131,9 +145,9 @@ export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean):
   }, [map, aDegree]);
   const combine = useCallback(
     (all: { data?: ParcelMap; isPending: boolean; isError: boolean }[]) => ({
-      maps: all.flatMap(({ data }) => (data ? [data] : [])),
+      maps: new Set(all.flatMap(({ data }) => (data ? [data] : []))), // a list would be compared corner by corner with the last one
       reading: all.some((square) => square.isPending),
-      away: all.some((square) => square.isError),
+      away: all.some((square) => square.isError && !square.data),
     }),
     [],
   );
@@ -152,7 +166,7 @@ export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean):
       for (const parcel of features) once.set(parcel.properties.upi, { parcel, read_on, source, lines_m });
     return [...once.values()];
   }, [maps]);
-  return { there: !!about, close: view.close, parcels, reading, away };
+  return { there: !!about, close: view.close, parcels, reading, away, cut: on && view.cut };
 }
 
 /** The one parcel with this number, wherever it lies; rejects with the server's plain line. */
@@ -173,15 +187,33 @@ export function useParcelFromSage(actions: EphemeralAction[], onOpen: (parcel: O
   }, [id, upi]);
 }
 
-/** The parcels that a photo's fields lie on, each with its fields; undefined until that is known. Asked again when a field is
- * drawn, moved, named or removed (landChanged). */
-export function useLandWithFields(photoId: string | null | undefined, there: boolean): LandWithFields[] | undefined {
-  return useQuery({
-    queryKey: ['parcel-fields', photoId],
-    queryFn: () => getJson<{ parcels: LandWithFields[] }>(`/api/layer/${photoId}/parcels/fields`),
-    enabled: there && !!photoId,
-    ...once,
-  }).data?.parcels;
+const FIELDS_OF = 'parcel-fields';
+
+/** The parcels that the fields of these photos lie on, by photo, as far as that is known; `away`: it could not be asked for one of
+ * them. Asked again when a field is drawn, moved, named or removed (landChanged). */
+export function useLandWithFields(photos: string[], there: boolean): { known: Map<string, LandWithFields[]>; away: boolean } {
+  const combine = useCallback(
+    (all: { data?: { photo: string; parcels: LandWithFields[] }; isError: boolean }[]) => ({
+      known: new Map(all.flatMap(({ data }) => (data ? [[data.photo, data.parcels] as const] : []))),
+      away: all.some(({ data, isError }) => isError && !data),
+    }),
+    [],
+  );
+  return useQueries({
+    queries: photos.map((photo) => ({
+      queryKey: [FIELDS_OF, photo],
+      queryFn: async () => ({ photo, ...(await getJson<{ parcels: LandWithFields[] }>(`/api/layer/${photo}/parcels/fields`)) }),
+      enabled: there,
+      ...once,
+    })),
+    combine,
+  });
+}
+
+/** Asks again which parcels the fields of a photo lie on: a list has one that the answer did not know. */
+export function useAskForFieldsAgain() {
+  const client = useQueryClient();
+  return useCallback((photo: string) => void client.invalidateQueries({ queryKey: [FIELDS_OF, photo] }), [client]);
 }
 
 /** The parcels one open field lies on, with their lines drawn around it under `name`: each panel its own, since both are on the
@@ -193,10 +225,11 @@ export function useFieldParcels(
   outline: GeoJSON.Geometry | undefined,
   drawn: boolean,
 ) {
+  const there = !!useAboutParcels(!!photoId && !!outline);
   const on = useQuery({
     queryKey: ['field-parcels', photoId, outline],
     queryFn: () => sendJson<FieldParcels>(`/api/layer/${photoId}/field-parcels`, 'POST', outline),
-    enabled: !!photoId && !!outline,
+    enabled: there,
     ...once, // the card is whole without it
   }).data;
   const lines = useMemo<GeoJSON.FeatureCollection | null>(

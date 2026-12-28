@@ -10,7 +10,6 @@ import json
 import logging
 import re
 
-import asyncio
 import asyncpg
 from collections import OrderedDict
 from datetime import date
@@ -84,7 +83,7 @@ async def resolve_admin_geometry(
     places is never guessed.
     """
     if parcel:
-        return await asyncio.to_thread(registered_parcels.unit, parcel, date.today())
+        return await registered_parcels.unit(parcel, date.today())
     resolved = _resolve_admin_level(district, sector, cell, village)
     if resolved is None:
         return {"status": "error", "error": "No place given."}

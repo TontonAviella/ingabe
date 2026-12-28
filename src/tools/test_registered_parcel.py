@@ -28,7 +28,7 @@ def register(monkeypatch):
     """What the land register's map answers, and what the page was told."""
     state: dict[str, Any] = {"outline": WIDE, "told": []}
 
-    def find(upi, today):
+    async def find(upi, today):
         if isinstance(state["outline"], Exception):
             raise state["outline"]
         return state["outline"] and rp.Parcels(date(2026, 12, 28), [
@@ -97,3 +97,22 @@ def test_a_parcel_too_small_for_the_satellite_has_no_figure_and_says_why(registe
     result = asyncio.run(place_view.show_plants_of_a_place(asked, META))
     assert result["status"] == "error" and "too small for the satellite" in result["error"]
     assert [parcel for _, _, parcel in register["told"]] == [NUMBER]
+
+
+def test_a_parcel_that_is_mostly_water_has_no_figure(register, monkeypatch):
+    def water(outline, grid):
+        wet = np.ones(grid.shape, dtype=bool)
+        wet[:2, 1:3] = False
+        return wet
+
+    monkeypatch.setattr(place_land, "open_water", water)
+    unit = asyncio.run(admin_boundaries.resolve_admin_geometry(parcel=NUMBER))
+    with pytest.raises(sv.NoPicture, match=r"lies on the water\. .* are land, and a figure takes 4"):
+        place_land.of_unit(unit)
+
+
+def test_a_register_that_is_away_is_not_a_place_that_is_gone(register):
+    register["outline"] = rp.NotRead("away")
+    assert asyncio.run(admin_boundaries.resolve_admin_geometry(parcel=NUMBER))["away"] is True
+    register["outline"] = None
+    assert "away" not in asyncio.run(admin_boundaries.resolve_admin_geometry(parcel=NUMBER))

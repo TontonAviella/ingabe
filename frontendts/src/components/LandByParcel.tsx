@@ -6,6 +6,7 @@ import { ParcelFactsList, parcelName } from '@/components/ParcelCard';
 import { LandRow } from '@/components/PlotList';
 import { Trouble } from '@/components/Trouble';
 import { useCardFocus } from '@/hooks/useCardFocus';
+import type { FieldsKnown } from '@/hooks/useLandByParcel';
 import { type LandWithFields, type OpenParcel, type ParcelsInView, parcelByNumber } from '@/hooks/useParcels';
 import { hectares } from '@/lib/hectares';
 import { PLAIN } from '@/lib/landButtons';
@@ -61,7 +62,12 @@ function LandHeading({ land, onClick }: { land: LandWithFields; onClick: () => v
   const looks = 'flex min-h-9 w-full items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted tabular-nums sm:min-h-7';
   if (!land.upi) return <p className={`m-0 ${looks}`}>On no registered parcel</p>;
   return (
-    <button type="button" className={`${looks} cursor-pointer rounded-[8px] hover:bg-white/[0.06] hover:text-fg`} onClick={onClick}>
+    <button
+      type="button"
+      data-land={land.upi}
+      className={`${looks} cursor-pointer rounded-[8px] hover:bg-white/[0.06] hover:text-fg`}
+      onClick={onClick}
+    >
       <span className="font-semibold text-parcel">Parcel {land.number}</span>
       {land.size && <span>{land.size.split(' (')[0]}</span>}
       <ChevronRight className="ml-auto size-3.5" aria-hidden="true" />
@@ -103,9 +109,25 @@ function useLandInView(map: MLMap | null, seen: ParcelsInView) {
 /** Tells where the rows of a parcel's fields stand; the panel each field belongs to puts them there (lib/landPlaces.ts). */
 export type SetPlace = (upi: string | null, element: HTMLElement | null) => void;
 
+/** What the card says over the fields on it: that there is none only once every field's land is known. */
+function fieldsOn(land: LandWithFields | undefined, known: FieldsKnown): string {
+  if (land) return land.covered ? `Fields on it, covering ${land.covered}` : 'Fields on it';
+  if (known === 'all') return 'No field on it yet.';
+  return known === 'away' ? 'Its fields cannot be looked up just now.' : 'Looking for the fields on it…';
+}
+
+/** How many parcels are in view, and whether those are all. */
+function inViewSaid({ count, kind, size }: ReturnType<typeof useLandInView>, seen: ParcelsInView): string {
+  const counted = `${count.toLocaleString('en-US')} ${kind}${count === 1 ? '' : 's'} in view, ${size} together.`;
+  if (seen.reading) return `At least ${counted} Reading the rest…`;
+  if (seen.away) return `At least ${counted} The land register does not answer for the rest just now.`;
+  return seen.cut ? `At least ${counted} Zoom in to see them all.` : `${counted} Tap one to open it.`;
+}
+
 function OneParcel({
   open,
   land,
+  fieldsKnown,
   setPlace,
   onBack,
   onZoom,
@@ -113,6 +135,7 @@ function OneParcel({
 }: {
   open: OpenParcel;
   land: LandWithFields | undefined;
+  fieldsKnown: FieldsKnown;
   setPlace: SetPlace;
   onBack: () => void;
   onZoom: () => void;
@@ -134,7 +157,7 @@ function OneParcel({
       </h3>
       <ParcelFactsList open={open}>
         <div className="border-t border-white/[0.07] pt-2">
-          <p className="m-0 text-fg-muted">{land ? `Fields on it, covering ${land.covered}` : 'No field on it yet.'}</p>
+          <p className="m-0 text-fg-muted">{fieldsOn(land, fieldsKnown)}</p>
           <ul ref={(element) => setPlace(open.parcel.properties.upi, element)} className="-mx-2 my-0 flex list-none flex-col p-0" />
           {partly.length > 0 && (
             <p className="m-0 mt-1 text-[12px] leading-snug text-fg-muted">
@@ -160,6 +183,7 @@ export function LandByParcel({
   open,
   onOpen,
   lands,
+  fieldsKnown,
   setPlace,
   onZoom,
   hidden,
@@ -170,8 +194,9 @@ export function LandByParcel({
   on: boolean;
   open: OpenParcel | null;
   onOpen: (parcel: OpenParcel | null) => void;
-  /** The parcels that the listed fields lie on; empty where there is no field, undefined until that is known. */
-  lands: LandWithFields[] | undefined;
+  /** The parcels that the listed fields lie on, as far as that is known; empty where there is no field. */
+  lands: LandWithFields[];
+  fieldsKnown: FieldsKnown;
   setPlace: SetPlace;
   onZoom: (land: GeoJSON.Geometry) => void;
   /** A field's own card, or its line being drawn, has the panel. */
@@ -190,7 +215,8 @@ export function LandByParcel({
       <OneParcel
         key={upi}
         open={open}
-        land={lands?.find((land) => land.upi === upi)}
+        land={lands.find((land) => land.upi === upi)}
+        fieldsKnown={fieldsKnown}
         setPlace={setPlace}
         onBack={() => onOpen(null)}
         onZoom={() => onZoom(open.parcel.geometry)}
@@ -203,7 +229,6 @@ export function LandByParcel({
     if (here) goTo(here);
     else parcelByNumber(upi).then(goTo, (error: ServerError) => setProblem(error.message));
   };
-  const plural = listed.count === 1 ? '' : 's';
   return (
     <>
       <div className="order-first flex flex-col gap-2">
@@ -213,7 +238,7 @@ export function LandByParcel({
             {!seen.close
               ? 'Zoom in to see the registered parcels.'
               : listed.count > 0
-                ? `${listed.count.toLocaleString('en-US')} ${listed.kind}${plural} in view, ${listed.size} together. Tap one to open it.`
+                ? inViewSaid(listed, seen)
                 : seen.away
                   ? 'The land register is not answering just now.'
                   : seen.reading
@@ -224,7 +249,7 @@ export function LandByParcel({
         {problem && <Trouble>{problem}</Trouble>}
       </div>
       <div className="order-last flex flex-col gap-1">
-        {(lands ?? []).map((land) => (
+        {lands.map((land) => (
           // a parcel none of whose fields is in the list now has no place in it either
           <section
             key={land.upi ?? 'none'}
@@ -237,7 +262,7 @@ export function LandByParcel({
             <ul ref={(element) => setPlace(land.upi, element)} className="-mx-2 my-0 flex list-none flex-col p-0" />
           </section>
         ))}
-        {on && lands?.length === 0 && listed.largest.length > 0 && (
+        {on && fieldsKnown === 'all' && lands.length === 0 && listed.largest.length > 0 && (
           <ul aria-label="Parcels in view, the largest first" className="mx-1 my-0 flex list-none flex-col p-0">
             {listed.largest.map((one) => (
               <li key={one.parcel.properties.upi} className="-mx-2">

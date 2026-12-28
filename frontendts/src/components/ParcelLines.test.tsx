@@ -8,7 +8,7 @@ import { parcel } from '@/test/parcels';
 
 afterEach(unmountAll);
 
-const view = (...parcels: OpenParcel[]): ParcelsInView => ({ there: true, close: true, parcels, reading: false, away: false });
+const view = (...parcels: OpenParcel[]): ParcelsInView => ({ there: true, close: true, parcels, reading: false, away: false, cut: false });
 
 function fakeMap() {
   const layers: string[] = ['field-taps-fill'];
@@ -102,6 +102,12 @@ it('draws the parcels under the fields, again after a new background, and takes 
   m.sources.clear();
   m.heard.get('style.load')?.();
   expect(m.layers).toEqual(DRAWN);
+  m.tap(here);
+  await vi.waitFor(() => expect(m.drawn('parcel-open')).toHaveLength(1));
+  m.layers.splice(0, DRAWN.length - 1);
+  m.sources.clear();
+  m.heard.get('style.load')?.();
+  expect(m.drawn('parcel-open')).toHaveLength(1); // the one that is open is still the one that is lit
   unmountAll();
   expect(m.layers).toEqual(['field-taps-fill']);
   expect(m.sources.size).toBe(0);
@@ -117,6 +123,34 @@ it('writes a parcel’s short number and its size on it, and tells farm land fro
     { number: '3', size: '\n0.27 ha', farm: false },
   ]);
   expect(m.drawn('parcels').map((f) => f.properties?.farm)).toEqual([true, false, false]);
+});
+
+it('goes on while the map has lost its graphics, as a phone’s does', async () => {
+  const m = fakeMap();
+  const seen = view(parcel('1'));
+  let change: (more: { numbered: boolean }) => void = () => undefined;
+  function Page() {
+    const [more, setMore] = useState({ numbered: false });
+    change = setMore;
+    return (
+      <>
+        <p>{more.numbered ? 'Fields is open' : 'The map'}</p>
+        <Lines map={m.map} seen={seen} {...more} />
+      </>
+    );
+  }
+  mount(<Page />);
+  await vi.waitFor(() => expect(m.layers).toEqual(DRAWN));
+  const broken = () => {
+    throw new TypeError("Cannot read properties of null (reading 'getLayer')");
+  };
+  const { getLayer, getSource, style } = m.map;
+  Object.assign(m.map, { style: null, getLayer: broken, getSource: broken });
+  change({ numbered: true });
+  await vi.waitFor(() => expect(byText('Fields is open')).not.toBeNull());
+  Object.assign(m.map, { style, getLayer, getSource });
+  m.heard.get('styledata')?.();
+  expect(m.visibility['parcels-number']).toBe('visible');
 });
 
 it('leaves the numbers off the map where only the lines are wanted', async () => {

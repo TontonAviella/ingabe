@@ -240,9 +240,8 @@ def _on_their_land(fields: list[field_facts.FieldFacts], features: list[dict[str
     parcels = registered_parcels.kept_within(bounds)
     if parcels is None:
         return fields
-    outline = {f["properties"]["number"]: f["geometry"] for f in features}
-    return [replace(facts, land_said=registered_parcels.in_a_row(parcels, outline[facts.number])) if facts.number in outline else facts
-            for facts in fields]
+    said = registered_parcels.lands_said(parcels, {f["properties"]["number"]: f["geometry"] for f in features})
+    return [replace(facts, land_said=said.get(facts.number)) for facts in fields]
 
 
 async def long_cog_url(s3: Any, bucket: str, metadata: dict[str, Any]) -> str:

@@ -20,8 +20,12 @@ The registered parcel is the smallest level of places: province, district, secto
   under it. A field stands under the parcel that has most of it; the card of a parcel lists every field that lies on it, with how much
   of one that lies on several. Without a drone photo the largest parcels in view are listed.
 - **A field's card** says which parcel it lies on.
+- **What is not known is said.** "No field on it yet" is said only once it is known which parcels every listed field lies on; until
+  then the card says that it is looking, or that it cannot look just now, and the fields stand in their own list. A count of a view
+  that is not all there begins with "At least". The page asks a map that is away again by itself, every minute.
 - **Sage** opens a parcel by its number and says how green it is, how much water its leaves hold and how wet its soil is, as for a
-  cell. A question that asks no more than that is answered without a model. With a photo's facts she is told which parcels its fields
+  cell. A question that asks no more than that is answered without a model. While a parcel is open, a question is about it; one that
+  names a place itself ("where is Gahondo cell?") is about that place. With a photo's facts she is told which parcels its fields
   lie on, from what is kept only.
 
 ## Rules
@@ -38,13 +42,17 @@ The registered parcel is the smallest level of places: province, district, secto
 4. The public map does not say who owns, rents or insures the land, and Ingabe does not guess it. Sage says so when asked.
 5. A map that could not be read whole is said to be away. It is never "no parcels here", and nothing is kept of it.
 6. A square is read when somebody first looks there, once for everyone, and kept for 30 days on the cache volume, then read again;
-   while the map is away the kept one holds. A parcel in a kept square is found by its number without asking.
-7. Go easy on the service: at most two questions at once, and none for a minute after one fails. On 28 December 2026 it answered
+   while the map is away the kept one holds. A parcel in a kept square is found by its number without asking. One that nobody has
+   looked at for 180 days is cleared, and so are the oldest beyond 5,000.
+7. Go easy on the service: at most two questions at once, whoever asks. A question ends after 60 seconds, and nobody waits longer than
+   25 for it. After a failure nothing is asked for a minute: of the whole service when it does not answer, of one district's map when
+   it refuses. A view asks for at most 16 squares (`MOST_SQUARES`), a drone photo for at most 40 (`MAX_SQUARES`). On 28 December 2026 it answered
    nothing but errors after ten large counting questions sent together by a test of ours. Never count or read a whole layer from it.
 8. Shares are said to the nearest 5% ("about 20% of the field"): 2 m moves them by up to 20 points on a field of 200 m².
 9. The register's lines are never moved to fit a photo, nor a photo to fit them.
-10. A satellite figure of a parcel is made only of the 10 m squares that lie wholly inside it, at least four (`FIELD_SQUARES` in
-    `satellite_view.py`). A smaller parcel has none, and Sage says why: squares on its edge would tell of its neighbours.
+10. A satellite figure of a parcel is made only of the 10 m squares that lie wholly inside it, at least four of them on
+    land (`FIELD_SQUARES` in `satellite_view.py`). A smaller parcel has none, and one on the water has none, and Sage says why: squares
+    on its edge would tell of its neighbours.
 11. A parcel's number names its district by itself (`_DISTRICTS`, the statistics office's numbering). Checked on 28 December 2026 with
     one parcel read from each of the 30 districts: all 30 agree.
 

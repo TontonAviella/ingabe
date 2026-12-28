@@ -419,7 +419,11 @@ export function FieldTaps({
   }, [pickedName, pickedAbout, pickedLon, pickedLat, onPicked]);
 
   const listing = kept.length > 0 && mode === 'off' && (inDrawer ? !selected : listed && !doing);
-  const places = useLandPlaces(layerId, inDrawer && listing);
+  const places = useLandPlaces(
+    layerId,
+    inDrawer && listing,
+    kept.map((k) => `Field ${k.number}`),
+  );
 
   if (plotPicked && inDrawer && !inUse) return null;
   if (layerId && state.data?.preparing) return <Preparing {...state.data.preparing} />;

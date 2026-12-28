@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import threading
+import time
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Optional
 
 import httpx
 import pytest
@@ -44,12 +48,25 @@ def world(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rp.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(handle), **k))
     monkeypatch.setattr(rp, "_KEEP_DIR", tmp_path / "parcels")
-    monkeypatch.setattr(rp, "_away_until", 0.0)
+    monkeypatch.setattr(rp, "_away", {})
+    monkeypatch.setattr(rp, "_cleared_at", None)
     return state
 
 
+def _read(today: date = TODAY, square: rp.Square = SQUARE, districts: tuple[str, ...] = ("Karongi",)) -> rp.Parcels:
+    """The square as the app reads it."""
+    async def lies_in() -> tuple[str, ...]:
+        return districts
+
+    return asyncio.run(rp.of_square(square, lies_in, today))
+
+
+def _find(upi: str, today: date = TODAY) -> Optional[rp.Parcels]:
+    return asyncio.run(rp.find(upi, today))
+
+
 def test_a_place_is_read_once_and_kept_with_the_day(world):
-    first = rp.refresh(SQUARE, ["Karongi"], TODAY)
+    first = _read()
     assert [p["properties"] for p in first.features] == [{"upi": "9/01/01/01/1", "number": "1", "village": "Made up", "cell": None, "sector": None,
                                                           "district": None, "use": "Agriculture zone", "farm": True, "area_m2": 2725.4,
                                                           "size": "0.27 ha (2,725 m²)", "at": [29.5005, -2.0995]}]
@@ -66,47 +83,143 @@ def test_a_square_on_a_border_asks_every_district_and_kigalis_three_are_one_map(
         "Kigali_Parcels/FeatureServer/11/query", "Rutsiro_Parcels_Zoning/FeatureServer/0/query"]
 
 
-def test_a_second_page_is_read_and_a_square_with_no_end_of_parcels_is_refused(world):
-    def pages(request):
-        offset = int(request.url.params["resultOffset"])
-        return {"features": [_row(f"9/1/{offset}")], "exceededTransferLimit": offset == 0}
+@pytest.mark.parametrize("says_more", [lambda more: {"exceededTransferLimit": more}, lambda more: {"properties": {"exceededTransferLimit": more}}],
+                         ids=["on-top", "in-its-properties"])
+def test_all_pages_are_read_wherever_the_map_says_that_there_is_more(world, says_more):
+    world["answer"] = lambda request: {"features": [_row(f"9/1/{request.url.params['resultOffset']}")], **says_more(request.url.params["resultOffset"] == "0")}
+    assert [p["properties"]["upi"] for p in rp.read(SQUARE, ["Huye"])] == ["9/1/0", "9/1/1"]
 
-    world["answer"] = pages
-    assert [p["properties"]["upi"] for p in rp.read(SQUARE, ["Huye"])] == ["9/1/0", f"9/1/{rp.PAGE}"]
-    world["answer"] = lambda request: {"features": [_row("9/1/1")], "exceededTransferLimit": True}
-    with pytest.raises(rp.NotRead):
-        rp.read(SQUARE, ["Huye"])
+
+def test_a_full_page_is_never_taken_for_the_whole_square(world, monkeypatch):
+    monkeypatch.setattr(rp, "PAGE", 2)
+    rows = [_row(f"9/1/{n}") for n in range(4)]
+    world["answer"] = lambda request: {"features": rows[(at := int(request.url.params["resultOffset"])):at + 2]}  # says nothing of more
+    assert len(rp.read(SQUARE, ["Huye"])) == 4 and len(world["asked"]) == 3
 
 
 @pytest.mark.parametrize("answer", [
     lambda r: {"error": {"code": 400, "message": "Unable to complete operation."}},  # as the service refuses: with status 200
     lambda r: httpx.Response(502), lambda r: httpx.Response(200, text="<html>"), lambda r: httpx.Response(200, json=[1]),
-], ids=["refused", "away", "a-page", "a-list"])
+    lambda r: {"features": [], "exceededTransferLimit": True}, lambda r: {"features": [_row("9/1")] * rp.PAGE},
+    lambda r: {"features": [{**_row("9/1"), "properties": {"UPI": "9/1"}}]}, lambda r: {"features": [None]},
+], ids=["refused", "away", "a-page", "a-list", "more-that-does-not-come", "no-end-of-parcels", "another-form", "no-rows"])
 def test_a_map_that_cannot_be_read_is_said_to_be_so_and_what_was_kept_holds(world, answer):
     good = world["answer"]
     world["answer"] = answer
     with pytest.raises(rp.NotRead):
-        rp.refresh(SQUARE, ["Karongi"], TODAY)
+        _read()
     assert rp.kept(SQUARE) is None  # never "no parcels here"
-    world["answer"] = good
-    assert len(world["asked"]) == 1
+    world["answer"], asked = good, len(world["asked"])
     with pytest.raises(rp.NotRead):  # a public service that has just failed is left alone for a minute, whoever asks
-        rp.refresh(SQUARE, ["Karongi"], TODAY)
-    assert len(world["asked"]) == 1
-    rp._away_until = 0.0
-    before = rp.refresh(SQUARE, ["Karongi"], TODAY)
+        _read()
+    assert len(world["asked"]) == asked
+    rp._away.clear()
+    before = _read()
     world["answer"] = answer
-    assert rp.refresh(SQUARE, ["Karongi"], TODAY + timedelta(days=60)) == before
+    assert _read(TODAY + timedelta(days=60)) == before
+
+
+def test_one_districts_map_that_refuses_does_not_close_the_others_and_a_service_that_is_away_does(world):
+    good, world["answer"] = world["answer"], lambda request: {"error": {"code": 400}}
+    with pytest.raises(rp.NotRead):
+        rp.read(SQUARE, ["Gasabo"])
+    world["answer"] = good
+    assert len(rp.read(SQUARE, ["Karongi"])) == 1
+    world["answer"] = lambda request: httpx.Response(503)
+    with pytest.raises(rp.NotRead):
+        rp.read(SQUARE, ["Karongi"])
+    asked = len(world["asked"])
+    with pytest.raises(rp.NotRead):
+        rp.read(SQUARE, ["Huye"])
+    assert len(world["asked"]) == asked
+
+
+def test_at_most_two_questions_are_asked_at_once_and_nobody_waits_without_end(world, monkeypatch):
+    state = {"now": 0, "most": 0}
+    lock, go = threading.Lock(), threading.Event()
+
+    def slow(request):
+        with lock:
+            state["now"] += 1
+            state["most"] = max(state["most"], state["now"])
+        go.wait(5)
+        with lock:
+            state["now"] -= 1
+        return {"features": [_row(f"3/01/01/01/{len(world['asked'])}")]}
+
+    world["answer"] = slow
+    monkeypatch.setattr(rp, "WAIT_S", 0.3)
+
+    async def lies_in():
+        return ["Karongi"]
+
+    async def all_at_once():
+        asks = [rp.of_square((2950 + n, -210), lies_in, TODAY) for n in range(5)] + [rp.find(f"3/01/02/01/{n}", TODAY) for n in range(5)]
+        told = await asyncio.gather(*asks, return_exceptions=True)
+        go.set()
+        while len(world["asked"]) < 10 or state["now"]:  # what was asked for goes on, for whoever asks next
+            await asyncio.sleep(0.01)
+        return told
+
+    begun = time.monotonic()
+    assert all(isinstance(one, rp.NotRead) for one in asyncio.run(all_at_once())) and time.monotonic() - begun < 4
+    assert state["most"] == 2 and rp.kept((2950, -210)) is not None and rp._away == {}
+
+
+def test_an_answer_that_trickles_in_is_given_up(world, monkeypatch):
+    monkeypatch.setattr(rp, "DEADLINE_S", 0.05)
+
+    class Drops(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(200):
+                time.sleep(0.01)
+                yield b" "
+
+    world["answer"] = lambda request: httpx.Response(200, stream=Drops())
+    begun = time.monotonic()
+    with pytest.raises(rp.NotRead):
+        rp.read(SQUARE, ["Karongi"])
+    assert time.monotonic() - begun < 1
+
+
+def test_a_box_wider_than_a_photo_is_refused_before_its_squares_are_counted_out():
+    begun = time.monotonic()
+    assert rp.squares((-180, -90, 180, 90)) is None and rp.kept_within((-180, -90, 180, 90)) is None and time.monotonic() - begun < 0.1
+    assert len(rp.squares((29.5, -2.1, 29.549, -2.051)) or ()) == 25
+    assert rp.on_earth(SQUARE) and not rp.on_earth((10 ** 400, -210)) and not rp.on_earth((2950, -9001))
+
+
+def test_a_district_just_across_our_border_is_asked_too():
+    west, south, east, north = rp.border_box(SQUARE)
+    assert (west, south) == pytest.approx((29.498, -2.102)) and (east, north) == pytest.approx((29.512, -2.088))
+
+
+def test_old_squares_are_cleared_and_no_more_are_kept_than_the_disk_should_hold(world, monkeypatch):
+    monkeypatch.setattr(rp, "MOST_KEPT", 3)
+    for n in range(4):
+        rp._keep(f"square_{n}_0", _parcels(_row("9/1")))
+        os.utime(rp._path(f"square_{n}_0"), (time.time() - (4 - n) * 86_400,) * 2)
+    os.utime(rp._path("square_3_0"), (time.time() - (rp.CLEARED_DAYS + 1) * 86_400,) * 2)
+    rp._cleared_at = None
+    rp._keep("square_9_0", _parcels(_row("9/1")))
+    assert sorted(p.name for p in rp._KEEP_DIR.glob("*.json")) == ["square_1_0.3.json", "square_2_0.3.json", "square_9_0.3.json"]
 
 
 def test_without_a_district_nothing_is_asked_or_kept(world):
-    assert rp.refresh(SQUARE, [], TODAY).features == [] and world["asked"] == [] and rp.kept(SQUARE) is None
+    assert _read(districts=()).features == [] and world["asked"] == [] and rp.kept(SQUARE) is None
 
 
 def test_a_broken_kept_file_is_read_again(world):
-    rp.refresh(SQUARE, ["Karongi"], TODAY)
+    _read()
     rp._path(rp._name(SQUARE)).write_text("{")
-    assert rp.kept(SQUARE) is None
+    assert rp.kept(SQUARE) is None and _read().features
+
+
+@pytest.mark.parametrize("geometry", [{"type": "Polygon", "coordinates": []}, {"type": "Polygon"}, {"type": "Polygon", "coordinates": [[[None, 1]] * 4]},
+                                      {"type": "Polygon", "coordinates": [[[29.5, -2.1]]]}])
+def test_a_row_whose_outline_is_broken_does_not_take_the_others_with_it(world, geometry):
+    world["answer"] = lambda request: {"features": [_row("9/1"), _row("9/2", geometry=geometry)]}
+    assert [p["properties"]["upi"] for p in _read().features] == ["9/1"]
 
 
 def test_rows_without_a_number_or_an_outline_are_left_out_and_a_missing_size_is_not_zero():
@@ -201,18 +314,31 @@ def test_a_number_names_its_district_and_every_district_has_one():
 
 def test_a_parcel_is_found_by_its_number_without_asking_where_its_square_is_kept(world):
     world["answer"] = lambda request: {"features": [_row("3/01/11/04/1"), _row("3/01/11/04/2", west=29.501)]}
-    rp.refresh(SQUARE, ["Karongi"], TODAY)
-    found = rp.find("3/01/11/04/2", TODAY + timedelta(days=90))
+    _read()
+    found = _find("3/01/11/04/2", TODAY + timedelta(days=rp.KEPT_DAYS - 1))
     assert found and found.read_on == TODAY and [p["properties"]["number"] for p in found.features] == ["2"] and len(world["asked"]) == 1
+
+
+def test_a_parcel_that_was_read_long_ago_is_asked_for_again_and_holds_while_the_map_is_away(world):
+    world["answer"] = lambda request: {"features": [_row("3/01/11/04/1", size=900)]}
+    _read()
+    later = TODAY + timedelta(days=rp.KEPT_DAYS)
+    world["answer"] = lambda request: httpx.Response(503)
+    held = _find("3/01/11/04/1", later)
+    assert held and held.read_on == TODAY
+    rp._away.clear()
+    world["answer"] = lambda request: {"features": [_row("3/01/11/04/1", size=400)]}  # half of it was sold
+    now, again = _find("3/01/11/04/1", later), _find("3/01/11/04/1", later)
+    assert now == again and now and (now.read_on, now.features[0]["properties"]["size"]) == (later, "400 m²") and len(world["asked"]) == 3
 
 
 def test_a_parcel_nobody_looked_at_is_asked_for_once_by_its_number_alone(world):
     world["answer"] = lambda request: {"features": [_row("3/02/11/04/9")] if "3/02/11/04/9" in request.url.params["where"] else []}
-    assert [rp.find("3/02/11/04/9", TODAY) for _ in range(2)][1].features[0]["properties"]["upi"] == "3/02/11/04/9"
+    assert [_find("3/02/11/04/9") for _ in range(2)][1].features[0]["properties"]["upi"] == "3/02/11/04/9"
     [asked] = world["asked"]
     assert asked.url.path.endswith("/Rutsiro_Parcels_Zoning/FeatureServer/0/query") and asked.url.params["where"] == "upi='3/02/11/04/9'"
     assert "geometry" not in asked.url.params
-    assert rp.find("3/02/11/04/8", TODAY) is None and rp.find("3/09/11/04/8", TODAY) is None and len(world["asked"]) == 2
+    assert _find("3/02/11/04/8") is None and _find("3/09/11/04/8") is None and len(world["asked"]) == 2
 
 
 def test_squares_lie_side_by_side_and_a_parcel_across_a_side_is_there_once():
@@ -233,6 +359,15 @@ def test_the_land_use_is_said_in_words_and_farm_land_is_known(zone, use, farm):
     assert (said["use"], said["farm"]) == (use, farm)
 
 
+def test_the_lands_of_many_fields_are_said_with_the_map_made_ready_once(monkeypatch):
+    made = []
+    real = rp.STRtree
+    monkeypatch.setattr(rp, "STRtree", lambda shapes: made.append(1) or real(shapes))
+    said = rp.lands_said(_parcels(_row("9/1"), _row("9/2", west=29.501)), {1: _square(29.5002, -2.0998, 0.0004, 0.0004), 2: _square(29.6, -2.1), 3: _square(29.5012, -2.0998, 0.0004, 0.0004)})
+    assert said == {n: f"9/{k} (nearly all of the field; the parcel is 0.27 ha (2,725 m²) in the land register)" for n, k in ((1, 1), (3, 2))}
+    assert made == [1]
+
+
 def test_the_switch_is_off_until_it_is_set_and_the_parcels_are_for_farms(monkeypatch):
     monkeypatch.delenv("REGISTERED_PARCELS", raising=False)
     assert not industry.available("registered_parcels", "agriculture")
@@ -241,7 +376,7 @@ def test_the_switch_is_off_until_it_is_set_and_the_parcels_are_for_farms(monkeyp
 
 
 def test_what_is_kept_holds_no_more_than_the_public_map(world):
-    rp.refresh(SQUARE, ["Karongi"], TODAY)
+    _read()
     kept = json.loads(rp._path(rp._name(SQUARE)).read_text())
     assert set(kept) == {"read_on", "features"} and set(kept["features"][0]["properties"]) == {
         "upi", "number", "village", "cell", "sector", "district", "use", "farm", "area_m2", "size", "at"}

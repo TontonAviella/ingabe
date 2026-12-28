@@ -191,7 +191,7 @@ class FieldFacts:
     soil_said: Optional[str] = None
     on_map: dict[str, str] = field(default_factory=dict)  # its own figure on each map of the land, by the map's kind
     drawn: dict[str, float] = field(default_factory=dict)  # and how far along that map's strip it lies, 0 to 1
-    land_said: Optional[str] = None  # the registered parcels it lies on (registered_parcels.in_a_row)
+    land_said: Optional[str] = None  # the registered parcels it lies on (registered_parcels.lands_said)
     outline: Optional[str] = None  # what its outline is known by (field_health.key_of): its figure on an earlier day (land_days)
 
     def shown(self) -> dict[str, Any]:

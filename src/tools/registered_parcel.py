@@ -40,7 +40,7 @@ async def show_registered_parcel(args: ShowRegisteredParcelArgs, meta: IngabeToo
     number = next(iter(registered_parcels.numbers_in(args.number)), None)
     if number is None:
         return {"status": "error", "error": registered_parcels.NO_NUMBER}
-    unit = await asyncio.to_thread(registered_parcels.unit, number, date.today())
+    unit = await registered_parcels.unit(number, date.today())
     if unit["status"] != "success":
         return unit
     said, read_on = unit["parcel"], unit["read_on"]

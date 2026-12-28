@@ -1504,15 +1504,19 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
     """The fast path for a turn in a project of this industry: build_fast_tool_call, kept only when the project's
     industry may use its tool (industry.serves; an industry that could not be found gets only the tools every
     industry may use)."""
+    own = _OPEN_PARCEL.sub("", text)
     if industry.available(PLACE_PLANTS_TOOL, project_industry):
-        asked = _plants_of_a_place(text, today or date.today())
+        asked = _plants_of_a_place(own, today or date.today()) or _plants_of_a_place(text, today or date.today())
         if asked is not None:
             return FastToolCall(PLACE_PLANTS_TOOL, asked, "fast:plants_of_a_place")
     if industry.available(PARCEL_TOOL, project_industry):
         number = _parcel_asked_for(text)
         if number is not None:
             return FastToolCall(PARCEL_TOOL, {"number": number}, "fast:registered_parcel")
-    fast = build_fast_tool_call(text)
+    fast = build_fast_tool_call(own)
+    if own != text and (fast is None or fast.tool_name != ADMIN_BOUNDARY_TOOL):
+        fast = build_fast_tool_call(text)
+        fast = None if fast and fast.tool_name == ADMIN_BOUNDARY_TOOL else fast  # a place called "Parcel 3/01/11/04/1554: where"
     if fast is None or fast.tool_name == ADMIN_BOUNDARY_TOOL:  # "show me the plots" is no place called "plots"
         fast = _question_card(text, project_industry) or fast
     if fast is None:
@@ -1660,6 +1664,8 @@ _NO_NAMES = frozenset("""this that these those my our your his her their each ev
 
 # As people write it, and as the page does before a question asked with a parcel open: "Parcel 3/01/11/04/1554: How green is it?"
 _PARCEL_NAMED = re.compile(r"(?:\b(?:registered\s+)?(?:parcel|plot|land)\s+)?(?:\b(?:upi|number|no\.?)\s*:?\s*)?[1-5](?:\s*/\s*\d{1,6}){4}", re.IGNORECASE)
+# The page puts the parcel that is open on the map before a question (parcelAbout, ParcelCard.tsx). A question that names a place is about that place.
+_OPEN_PARCEL = re.compile(r"^Parcel [1-5](?:/\d{1,6}){4}:\s*(?=\S)")
 _PARCEL_WORDS = frozenset("where find open zoom go big large size tell about located location lie lies parcel number upi land".split())
 
 

@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useState } from 'react';
-import { type LandWithFields, type OpenParcel, useLandWithFields } from '@/hooks/useParcels';
+import { type LandWithFields, type OpenParcel, useAskForFieldsAgain, useLandWithFields } from '@/hooks/useParcels';
 import { type LandPlaces, ROWS_FIRST, type RowPlace } from '@/lib/landPlaces';
 
 const NO_PARCEL = 'none';
-const NO_FIELDS: LandWithFields[] = [];
+const NO_PHOTOS: string[] = [];
 
 const isFound = (called: string) => called.startsWith('Plot ');
 
@@ -18,18 +18,33 @@ function firstRows(lands: LandWithFields[]): Set<string> {
   return first;
 }
 
+/** The parcels of several photos as one list. How much of a parcel is covered is said of one photo: two can show the same ground. */
+function together(photos: LandWithFields[][]): LandWithFields[] {
+  const lands = new Map<string, LandWithFields>();
+  for (const land of photos.flat()) {
+    const [name, before] = [land.upi ?? NO_PARCEL, lands.get(land.upi ?? NO_PARCEL)];
+    lands.set(name, before ? { ...before, covered: null, fields: [...before.fields, ...land.fields] } : land);
+  }
+  const none = lands.get(NO_PARCEL);
+  return [...[...lands.values()].filter((land) => land !== none), ...(none ? [none] : [])];
+}
+
+/** Whether it is known which parcels the listed fields lie on: of all of them, not yet, or it cannot be asked just now. */
+export type FieldsKnown = 'all' | 'reading' | 'away';
+
 /** The list of Fields by the land: the parcels that the listed fields lie on, and the place of each field's row in it. `photos`:
  * the farm photos on the map. `wanted`: Fields or a parcel is open, so that is worth asking. */
 export function useLandByParcel(photos: string[], there: boolean, wanted: boolean, open: OpenParcel | null) {
   const [listing, setListing] = useState<Record<string, number>>({}); // how many panels list a photo's fields now
   const [slots, setSlots] = useState<Record<string, HTMLElement>>({});
-  const photo = Object.keys(listing).find((id) => listing[id] > 0) ?? photos[0] ?? null;
-  const known = useLandWithFields(wanted ? photo : null, there);
-  const lands = photo ? known : NO_FIELDS;
-  const list = useCallback<LandPlaces['list']>(
-    (id, listed) => setListing((now) => ({ ...now, [id]: (now[id] ?? 0) + (listed ? 1 : -1) })),
-    [],
-  );
+  const listed = Object.keys(listing).filter((id) => listing[id] > 0);
+  const of = (listed.length ? listed : photos.slice(0, 1)).join();
+  const asked = useMemo(() => (of ? of.split(',') : NO_PHOTOS), [of]);
+  const { known, away } = useLandWithFields(wanted ? asked : NO_PHOTOS, there);
+  const fieldsKnown: FieldsKnown = asked.every((photo) => known.has(photo)) ? 'all' : away ? 'away' : 'reading';
+  const lands = useMemo(() => together(asked.flatMap((photo) => [known.get(photo) ?? []])), [asked, known]);
+  const askAgain = useAskForFieldsAgain();
+  const list = useCallback<LandPlaces['list']>((id, on) => setListing((now) => ({ ...now, [id]: (now[id] ?? 0) + (on ? 1 : -1) })), []);
   // An element is kept once it is there: React hands a ref null and then the element again on every render, and answering the
   // null would render again, without end.
   const setPlace = useCallback((upi: string | null, element: HTMLElement | null) => {
@@ -38,17 +53,31 @@ export function useLandByParcel(photos: string[], there: boolean, wanted: boolea
   }, []);
   const openUpi = open?.parcel.properties.upi ?? null;
   const places = useMemo<LandPlaces>(() => {
-    const parcelOf = new Map<string, string>();
-    for (const land of known ?? NO_FIELDS)
-      for (const field of land.fields) if (openUpi ? land.upi === openUpi : field.most) parcelOf.set(field.called, land.upi ?? NO_PARCEL);
-    const of = (id: string, called: string): RowPlace => {
-      const parcel = id === photo ? parcelOf.get(called) : undefined;
-      if (parcel) return slots[parcel] ?? null;
-      return openUpi ? null : undefined; // a field that is not known yet stands in its panel's own list
+    const parcelOf = new Map<string, Map<string, string>>(); // by photo: each has its own "Plot 3"
+    const rows = new Map<string, Set<string>>();
+    for (const [photo, itsLands] of known) {
+      const its = new Map<string, string>();
+      for (const land of itsLands)
+        for (const field of land.fields) if (openUpi ? land.upi === openUpi : field.most) its.set(field.called, land.upi ?? NO_PARCEL);
+      parcelOf.set(photo, its);
+      rows.set(photo, firstRows(itsLands));
+    }
+    return {
+      of: (photo, called): RowPlace => {
+        const parcel = parcelOf.get(photo)?.get(called);
+        if (parcel) return slots[parcel] ?? null;
+        return openUpi ? null : undefined; // a field that is not known yet stands in its panel's own list
+      },
+      first: (photo, called) => (parcelOf.get(photo)?.has(called) ? rows.get(photo)?.has(called) : undefined),
+      unknown: (photo, called) => {
+        const its = known.get(photo);
+        const names = new Set(its?.flatMap(({ fields }) => fields.map((field) => field.called)));
+        return its ? called.filter((name) => !names.has(name)).join() : '';
+      },
+      askAgain,
+      list,
+      oneOpen: openUpi !== null,
     };
-    const rows = firstRows(known ?? NO_FIELDS);
-    const first = (id: string, called: string) => (id === photo && parcelOf.has(called) ? rows.has(called) : undefined);
-    return { of, first, list, oneOpen: openUpi !== null };
-  }, [known, openUpi, photo, slots, list]);
-  return { lands, places, setPlace };
+  }, [known, openUpi, slots, list, askAgain]);
+  return { lands, fieldsKnown, places, setPlace };
 }

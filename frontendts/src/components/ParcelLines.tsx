@@ -1,5 +1,5 @@
 import type { ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { TappedCard } from '@/components/FeaturePanel';
 import { ParcelFactsList, parcelName } from '@/components/ParcelCard';
 import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
@@ -150,10 +150,12 @@ export function ParcelLines({
   const outline = useMemo(() => outlineOf(open), [open]);
   const shown = on || open !== null; // one that was asked for by its number is shown with the others switched off
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: which one is open is drawn below, without drawing them all again
+  // which one is open is drawn below, without drawing them all again; drawn anew, it is the one that is open then
+  const openNow = useRef(outline);
+  openNow.current = outline;
   useEffect(() => {
     if (!map || !shown) return;
-    const apply = () => draw(map, drawn, outline);
+    const apply = () => draw(map, drawn, openNow.current);
     if (map.style && (map.getSource(SOURCE) || map.isStyleLoaded())) apply();
     else map.once('idle', apply);
     map.on('style.load', apply); // a new background takes them off
@@ -173,13 +175,13 @@ export function ParcelLines({
     };
   }, [map, shown]);
   useEffect(() => {
-    if (!map || !shown) return;
+    if (!map?.style || !shown) return; // a phone that lost its graphics has no style for a moment, and draws all of it after
     (map.getSource(OPEN) as GeoJSONSource | undefined)?.setData(outline);
   }, [map, shown, outline]);
 
   useEffect(() => {
     if (!map || !shown) return;
-    const apply = () => map.getLayer(NUMBER) && map.setLayoutProperty(NUMBER, 'visibility', numbered ? 'visible' : 'none');
+    const apply = () => map.style && map.getLayer(NUMBER) && map.setLayoutProperty(NUMBER, 'visibility', numbered ? 'visible' : 'none');
     apply();
     map.on('styledata', apply); // drawn a moment later, or again on a new background
     return () => {

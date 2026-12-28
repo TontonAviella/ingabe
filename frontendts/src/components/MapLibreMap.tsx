@@ -726,7 +726,7 @@ export default function MapLibreMap({
     useCallback(() => selectFeature(null), [selectFeature]),
     {
       tool: drawer.active,
-      land: picked?.name ?? null,
+      land: picked?.name ?? openParcel?.parcel.properties.upi ?? null, // one thing is open at a time, and a question is about it
       drawing: tappingField,
       gone: Boolean(itsLayer && mapData && (hiddenLayerIDs.includes(itsLayer) || !mapData.layers?.some((l) => l.id === itsLayer))),
     },
@@ -2096,6 +2096,7 @@ export default function MapLibreMap({
                 open={openParcel}
                 onOpen={setOpenParcel}
                 lands={landByParcel.lands}
+                fieldsKnown={landByParcel.fieldsKnown}
                 setPlace={landByParcel.setPlace}
                 onZoom={zoomToLand}
                 hidden={picked !== null || fieldInUse}

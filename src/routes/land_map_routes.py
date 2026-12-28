@@ -57,7 +57,7 @@ async def _place(layer: MapLayer, key: Optional[str] = None) -> Optional[land_ma
         raise HTTPException(404, "No such map")
     unit = await admin_boundaries.resolve_admin_geometry(**names)
     if unit["status"] != "success":
-        raise HTTPException(404, "This place is no longer known")
+        raise HTTPException(503, unit["error"]) if unit.get("away") else HTTPException(404, "This place is no longer known")
 
     def as_drawn() -> land_maps.Land:
         place = place_land.of_unit(unit)

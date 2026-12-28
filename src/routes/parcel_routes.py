@@ -19,7 +19,7 @@ from src.dependencies.session import UserContext, verify_session_required
 from src.routes.field_tap_routes import OutlineIn, Spot
 from src.routes.land_map_routes import farm_photo
 from src.routes.switched_routes import switched_route
-from src.services import admin_boundaries, background_jobs, field_facts, photo_context, photo_plots, registered_parcels
+from src.services import admin_boundaries, field_facts, photo_context, photo_plots, registered_parcels
 from src.structures import async_read_conn
 from src.utils import get_async_s3_client, get_bucket_name
 
@@ -28,7 +28,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(route_class=switched_route(registered_parcels.enabled))
 
 NO_PHOTO = "No parcels here: they are for drone photos of farms"
-_at_once = asyncio.Semaphore(2)  # questions to the land register's map: a public service, and one view is up to a dozen squares
 
 
 class PiecesIn(BaseModel):
@@ -40,20 +39,12 @@ class PiecesIn(BaseModel):
 
 
 async def _square(square: registered_parcels.Square) -> registered_parcels.Parcels:
-    """The parcels of one square: what is kept, or read now, once for however many ask."""
-    today = date.today()
-    before = await asyncio.to_thread(registered_parcels.kept, square)
-    if before is not None and registered_parcels.fresh(before, today):
-        return before
-
-    async def work() -> registered_parcels.Parcels:
+    async def districts() -> list[str]:
         async with async_read_conn("registered_parcels.district") as conn:
-            districts = await admin_boundaries.districts_in(conn, registered_parcels.bounds_of(square))
-        async with _at_once:
-            return await asyncio.to_thread(registered_parcels.refresh, square, districts, today)
+            return await admin_boundaries.districts_in(conn, registered_parcels.border_box(square))
 
     try:
-        return await background_jobs.shared(f"registered-parcels:{square}", work)
+        return await registered_parcels.of_square(square, districts, date.today())
     except registered_parcels.NotRead as why:
         logger.warning("registered parcels of square %s: %s", square, why)
         raise HTTPException(503, registered_parcels.NOT_NOW) from why
@@ -61,7 +52,7 @@ async def _square(square: registered_parcels.Square) -> registered_parcels.Parce
 
 async def _within(bounds: Iterable[float]) -> registered_parcels.Parcels:
     squares = registered_parcels.squares(list(bounds))
-    if len(squares) > registered_parcels.MAX_SQUARES:
+    if squares is None:
         raise HTTPException(404, "This is wider than one farm")
     return registered_parcels.joined(await asyncio.gather(*(_square(square) for square in squares)))
 
@@ -80,8 +71,7 @@ async def by_number(upi: str = Query(max_length=60), session: UserContext = Depe
     if number is None:
         raise HTTPException(422, registered_parcels.NO_NUMBER)
     try:
-        async with _at_once:
-            found = await asyncio.to_thread(registered_parcels.find, number, date.today())
+        found = await registered_parcels.find(number, date.today())
     except registered_parcels.NotRead as why:
         logger.warning("registered parcel by its number: %s", why)
         raise HTTPException(503, registered_parcels.NOT_NOW) from why
@@ -93,7 +83,7 @@ async def by_number(upi: str = Query(max_length=60), session: UserContext = Depe
 @router.get("/rwanda/parcels/{x}/{y}", operation_id="registered_parcels_of_square")
 async def of_square(x: int, y: int, response: Response, session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """The registered parcels that touch one square of the map, with the day they were read from the public parcel map."""
-    if not (-180 <= x / registered_parcels.SQUARES_A_DEGREE < 180 and -90 <= y / registered_parcels.SQUARES_A_DEGREE < 90):
+    if not registered_parcels.on_earth((x, y)):
         raise HTTPException(404, "No such place")
     parcels = await _square((x, y))
     response.headers["Cache-Control"] = "private, max-age=3600"
