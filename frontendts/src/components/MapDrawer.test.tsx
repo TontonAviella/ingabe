@@ -8,6 +8,7 @@ import {
   MapDrawer,
   MapDrawerProvider,
   type Tool as MapTool,
+  stripCovers,
   ToolSlot,
   useCardGivesWay,
   useCardPlace,
@@ -299,6 +300,19 @@ describe('the map on a phone', () => {
     keyOnMap(false);
     screenOf(375, 812);
     expect(room()).toEqual(without);
+  });
+
+  // Roger, 2026-12-28: "we can't see parcel right"
+  it('leaves a parcel over its strip most of the screen, with some of its neighbours, and moves for a card as before', () => {
+    const [strip, card] = [drawerPadding('strip'), drawerPadding(true)];
+    const high = (one: typeof strip) => 812 - (one?.top ?? 0) - (one?.bottom ?? 0);
+    expect([high(strip), high(card)]).toEqual([468, 246]);
+    expect([strip?.left, strip?.right]).toEqual([48, 48]);
+    screenOf(740, 360); // held sideways the strip stands beside the parcel, with the rest under it too
+    expect([stripCovers(false), stripCovers(true)]).toEqual(['strip', 'strip']);
+    const { top = 0, bottom = 0, left = 0, right = 0 } = drawerPadding('strip') ?? {};
+    expect([360 - top - bottom >= 150, 740 - left - right >= 300]).toEqual([true, true]);
+    drawerPadding(false); // the map stands in the whole of it again
   });
 
   it('is left alone beside the drawer of a wide screen', async () => {

@@ -52,7 +52,8 @@ export function useSpotlight(map: MLMap | null, land: Land | null, under: string
         before,
       );
     };
-    if (map.isStyleLoaded()) apply();
+    // not only once every picture of the map has come: it is dark for a land that is open, and light again when it closes
+    if (map.style && (map.getSource(name) || map.getLayer(under) || map.isStyleLoaded())) apply();
     else map.once('idle', apply);
     map.on('style.load', apply);
     return () => {

@@ -12,6 +12,19 @@ import { photoRows } from '@/lib/inspectionPhoto';
 // Roger, 2026-11-23: the panel (a white card with a table headed "Attribute | Value", the layer's type beside its
 // name) looked immature; everything must be professional and minimal.
 
+/** The Escape key closes a card, unless it is meant for something being typed. */
+export function useEscape(onClose: () => void) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !(e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) close.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+}
+
 /** The card itself, for whatever was tapped: its small heading, the way to it and the way out. */
 export function TappedCard({
   label,
@@ -33,16 +46,7 @@ export function TappedCard({
   onClose: () => void;
   children: ReactNode;
 }) {
-  // the Escape key closes it, unless it is meant for something being typed
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !(e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) close.current();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useEscape(onClose);
   const button =
     'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
   // on a phone: no higher than the room the map keeps for what was tapped (MapDrawer.roomOnPhone), and never under the map's name

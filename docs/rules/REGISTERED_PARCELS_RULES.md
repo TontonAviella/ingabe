@@ -11,11 +11,16 @@ everywhere in the country, as districts, sectors, cells and villages do. The Fie
 The registered parcel is the smallest level of places: province, district, sector, cell, village, **parcel**. In every farm project:
 
 - **On the map** the parcels are drawn from zoom 15.5, wherever in the country the reader is, farm land told apart by a quiet
-  green. Their numbers and sizes are written while Fields is open, or on a map without a drone photo; over a farm's own photo they
-  stay away otherwise. Layers has the switch "Parcels" (on until somebody turns it off).
+  green. Their numbers and sizes are written while Fields is open, while a parcel is open (not over an answer, which has
+  numbers of its own), or on a map without a drone photo; over a farm's own photo they stay away otherwise. Layers has the switch "Parcels" (on until somebody turns it off).
 - **A tap, or its number** (`3/01/11/04/1554`; `3/1/11/4/1554` is read too) opens its card: size first, then the number with a button
   that copies it, village, cell, sector, district, land use plan, centre, and the day the map was read. The line at the top of the map
-  ends with it, and the question box asks about it.
+  ends with it, and the question box asks about it. The land around the open one is dark.
+- **On a phone** (Roger, 2026-12-28: "we can't see parcel right") the land comes first: a tap brings the parcel up as large as the
+  room lets it, with a little of its neighbours, and what is known of it is one low strip (number, size, village and cell); a tap on
+  the strip shows the rest. Closing it leads back to where the reader was, unless they or Sage moved the map since; and a sheet that
+  closes does not bring the map back to the parcel then. The box with the name of a village stays away while a card is open, and lines
+  and numbers are larger than on a computer (`ParcelStrip.tsx`, `ParcelLines.tsx`).
 - **Fields** starts from the land: how many farm parcels are in view and how much that is together, then each parcel with its fields
   under it. A field stands under the parcel that has most of it; the card of a parcel lists every field that lies on it, with how much
   of one that lies on several. Without a drone photo the largest parcels in view are listed.

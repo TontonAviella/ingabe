@@ -220,6 +220,7 @@ function fakeMap() {
     queryRenderedFeatures: (point: { x: number; y: number }) => under(point),
     cameraForBounds: vi.fn((_: [[number, number], [number, number]]) => ({ center: [30, -2], zoom: 18 })),
     easeTo: vi.fn(),
+    getBearing: () => 0,
     flyTo: vi.fn(),
     fitBounds: vi.fn(),
     once: vi.fn(),

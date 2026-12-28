@@ -1,32 +1,40 @@
-import type { ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
+import type { CameraOptions, ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useMemo, useRef } from 'react';
 import { TappedCard } from '@/components/FeaturePanel';
+import { drawerPadding, OURS, sideways, standsAt, stripCovers } from '@/components/MapDrawer';
 import { ParcelFactsList, parcelName } from '@/components/ParcelCard';
+import { ParcelStrip } from '@/components/ParcelStrip';
+import { WIDE_PX } from '@/components/Rail';
 import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { OWN_FIELDS, outlineFill } from '@/hooks/useOutlines';
 import { PARCEL_COLOUR as FARM_LAND, type OpenParcel, PARCEL_NUMBERS_FROM, PARCELS_FROM, type ParcelsInView } from '@/hooks/useParcels';
+import { useSpotlight } from '@/hooks/useSpotlight';
+import { MOST_ZOOM, showOutline } from '@/lib/showOutline';
 import { tappedThing } from '@/lib/tappedFeature';
 
 // The registered parcels on the map, the smallest level of places: like the borders of the levels above they come by themselves
 // where the map is close enough, and Layers takes them off. Farm land is told apart from other land; close by each parcel has its
 // number and size. A tap opens a parcel's card: beside the map, or in Fields while that is open. A field on it opens its own.
+// The land around the one that is open is dark, as around a field; on a phone the map also goes to it, and its lines and numbers
+// are larger than on a computer: the same land is a third as wide there.
 
 const SOURCE = 'parcels';
 const NUMBERS = 'parcel-numbers';
 const OPEN = 'parcel-open';
-const [HIT, FARM, EDGE, LINE, OPEN_FILL, OPEN_EDGE, OPEN_LINE, NUMBER] = [
+const [HIT, FARM, EDGE, LINE, OPEN_EDGE, OPEN_LINE, NUMBER] = [
   'parcels-hit',
   'parcels-farm',
   'parcels-edge',
   'parcels-line',
-  'parcels-open-fill',
   'parcels-open-edge',
   'parcels-open-line',
   'parcels-number',
 ];
-const LAYERS = [HIT, FARM, EDGE, LINE, OPEN_FILL, OPEN_EDGE, OPEN_LINE, NUMBER];
+const LAYERS = [HIT, FARM, EDGE, LINE, OPEN_EDGE, OPEN_LINE, NUMBER];
 const [DARK, OTHER_LAND, OPENED] = ['#14160f', '#d8d5cc', '#f0c987'];
 const NOTHING: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+const onPhone = () => window.innerWidth < WIDE_PX;
 
 type Drawn = { lines: GeoJSON.FeatureCollection; numbers: GeoJSON.FeatureCollection };
 
@@ -45,6 +53,17 @@ function draw(map: MLMap, { lines, numbers }: Drawn, open: GeoJSON.FeatureCollec
   map.addSource(OPEN, { type: 'geojson', data: open });
   const under = map.getLayer(outlineFill(OWN_FIELDS)) ? outlineFill(OWN_FIELDS) : undefined; // fields are drawn over parcels
   const minzoom = PARCELS_FROM;
+  const more = onPhone() ? 0.6 : 0; // of a line's width
+  /** A line is wider the closer the land is looked at. */
+  const wide = (far: number, near: number): ExpressionSpecification => [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    16,
+    far + more,
+    18.5,
+    near + more,
+  ];
   const add = (layer: Parameters<MLMap['addLayer']>[0]) => map.addLayer(layer, under);
   // seen by a tap, not by the eye
   add({ id: HIT, type: 'fill', source: SOURCE, minzoom, paint: { 'fill-color': FARM_LAND, 'fill-opacity': 0 } });
@@ -62,18 +81,17 @@ function draw(map: MLMap, { lines, numbers }: Drawn, open: GeoJSON.FeatureCollec
     type: 'line',
     source: SOURCE,
     minzoom,
-    paint: { 'line-color': DARK, 'line-width': 2.4, 'line-opacity': 0.35, 'line-blur': 0.6 },
+    paint: { 'line-color': DARK, 'line-width': wide(2.4, 3.4), 'line-opacity': 0.35, 'line-blur': 0.6 },
   });
   add({
     id: LINE,
     type: 'line',
     source: SOURCE,
     minzoom,
-    paint: { 'line-color': byLand(FARM_LAND, OTHER_LAND), 'line-width': 1, 'line-opacity': byLand(0.85, 0.5) },
+    paint: { 'line-color': byLand(FARM_LAND, OTHER_LAND), 'line-width': wide(1, 1.5), 'line-opacity': byLand(0.9, 0.65) },
   });
-  add({ id: OPEN_FILL, type: 'fill', source: OPEN, paint: { 'fill-color': OPENED, 'fill-opacity': 0.14 } });
   add({ id: OPEN_EDGE, type: 'line', source: OPEN, paint: { 'line-color': DARK, 'line-width': 5, 'line-opacity': 0.4, 'line-blur': 1 } });
-  add({ id: OPEN_LINE, type: 'line', source: OPEN, paint: { 'line-color': OPENED, 'line-width': 2.6 } });
+  add({ id: OPEN_LINE, type: 'line', source: OPEN, paint: { 'line-color': OPENED, 'line-width': 3 } });
   add({
     id: NUMBER,
     type: 'symbol',
@@ -82,7 +100,7 @@ function draw(map: MLMap, { lines, numbers }: Drawn, open: GeoJSON.FeatureCollec
     layout: {
       'text-field': ['format', ['get', 'number'], {}, ['get', 'size'], { 'font-scale': 0.88 }],
       'text-font': ['Open Sans Semibold'],
-      'text-size': 11.5,
+      'text-size': onPhone() ? 14 : 11.5,
     },
     paint: { 'text-color': byLand(FARM_LAND, OTHER_LAND), 'text-halo-color': DARK, 'text-halo-width': 1.4 },
   });
@@ -131,7 +149,11 @@ export function ParcelLines({
   drawing,
   inFields,
   card,
+  sheet,
+  lit,
   numbered,
+  more,
+  onMore,
   onZoom,
 }: {
   map: MLMap | null;
@@ -145,8 +167,16 @@ export function ParcelLines({
   inFields: boolean;
   /** A card lies over the lower half of a phone's map: this parcel's, or that of another thing. */
   card: boolean;
-  /** The parcels carry their numbers and sizes. Over a farm's own photo only while Fields is open: else the farm is what is looked at. */
+  /** A tool's sheet lies over the lower half of a phone's map, and this card is under it. */
+  sheet: boolean;
+  /** The land around the open one is dark: not while a field is picked, which has the dark around itself. */
+  lit: boolean;
+  /** The parcels carry their numbers and sizes. Over a farm's own photo only while Fields or a parcel is open, and not over an
+   * answer, which has numbers of its own: else the farm is what is looked at. */
   numbered: boolean;
+  /** On a phone: whether all that is known of the open one is shown, or its strip alone. */
+  more: boolean;
+  onMore: (more: boolean) => void;
   onZoom: (land: GeoJSON.Geometry) => void;
 }) {
   const drawn = useMemo(() => drawnOf(parcels), [parcels]);
@@ -192,13 +222,68 @@ export function ParcelLines({
     };
   }, [map, shown, numbered]);
 
+  useSpotlight(map, lit ? (open?.parcel.geometry ?? null) : null, OPEN_EDGE);
+
+  // A phone shows the open one as large as the room over its strip lets it; beside a computer's map there is room for both.
+  const goTo = () => {
+    if (open) showOutline(map, open.parcel.geometry, open.parcel.properties.at, MOST_ZOOM, stripCovers(more));
+  };
+  const goToIt = useRef(goTo);
+  goToIt.current = goTo;
+  const goneTo = useRef<string | null>(null); // the parcel, and the room it was shown in: the map goes there once
+  // Where the reader was before the first of them: closing it leads back there, unless the map was moved since, by them or by Sage.
+  const cameFrom = useRef<CameraOptions | null>(null);
+  const upi = open?.parcel.properties.upi;
+  useEffect(() => {
+    if (!map || !upi) {
+      goneTo.current = null;
+      cameFrom.current = null;
+      return;
+    }
+    const room = () => `${upi} ${stripCovers(more)} ${sideways()}`;
+    const go = () => {
+      if (sheet || !onPhone() || goneTo.current === room()) return;
+      goneTo.current = room();
+      if (!map.isMoving()) cameFrom.current ??= standsAt(map);
+      goToIt.current();
+    };
+    const size = () => `${map.getContainer().clientWidth} ${map.getContainer().clientHeight}`;
+    let was = size();
+    const onMove = (e: object) => {
+      const turned = size() !== was; // the map says that it moves then, too
+      was = size();
+      if (turned || 'ours' in e) return;
+      goneTo.current = room(); // somewhere else was chosen: it is not brought back when a sheet closes
+      cameFrom.current = null;
+    };
+    go();
+    map.on('movestart', onMove);
+    map.on('resize', go);
+    return () => {
+      map.off('movestart', onMove);
+      map.off('resize', go);
+    };
+  }, [map, upi, sheet, more]);
+  const closeIt = () => {
+    if (map && cameFrom.current && !sheet) {
+      drawerPadding(false); // nothing lies over the map there
+      map.easeTo({ ...cameFrom.current, duration: 600 }, OURS);
+    }
+    onOpen(null);
+  };
+  const closing = useRef(closeIt);
+  closing.current = closeIt;
+
   useEffect(() => {
     if (!map || !shown || drawing) return;
     const onClick = (e: MapMouseEvent) => {
       const lands = [ANSWER_FILL, outlineFill(OWN_FIELDS)].filter((id) => map.getLayer(id));
       const taken = (lands.length && map.queryRenderedFeatures(e.point, { layers: lands }).length) || tappedThing(map, e.point, []);
       const hit = taken || !map.getLayer(HIT) ? undefined : map.queryRenderedFeatures(e.point, { layers: [HIT] })[0]?.properties.upi;
-      onOpen(parcels.find(({ parcel }) => parcel.properties.upi === hit) ?? null); // one tap opens one card
+      const next = parcels.find(({ parcel }) => parcel.properties.upi === hit);
+      if (next || taken)
+        onOpen(next ?? null); // one tap opens one card
+      else closing.current();
     };
     map.on('click', onClick);
     return () => {
@@ -218,7 +303,8 @@ export function ParcelLines({
           {says}
         </p>
       )}
-      {open && !inFields && (
+      {open && !inFields && onPhone() && <ParcelStrip open={open} more={more} onMore={onMore} onZoom={goTo} onClose={closeIt} />}
+      {open && !inFields && !onPhone() && (
         <TappedCard
           label={parcelName(open)}
           heading="Registered parcel"

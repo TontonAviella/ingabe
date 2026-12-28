@@ -25,7 +25,8 @@ it("lies under the field's own line, and the map is light again when the field c
   let drawn: GeoJSON.FeatureCollection | undefined;
   const addLayer = vi.fn();
   const map = {
-    isStyleLoaded: () => true,
+    style: {},
+    isStyleLoaded: () => false, // pictures of the map are still coming
     getSource: () => drawn && { setData: (next: GeoJSON.FeatureCollection) => (drawn = next) },
     addSource: (_: string, { data }: { data: GeoJSON.FeatureCollection }) => (drawn = data),
     getLayer: () => true,
