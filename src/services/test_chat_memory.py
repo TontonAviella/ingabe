@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import urllib.error
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -10,7 +9,7 @@ import asyncpg
 import pytest
 
 from src.database.pool import get_async_db_connection
-from src.services import brain_embeddings, chat_memory
+from src.services import chat_memory, gbrain
 from src.services.chat_memory import said_in_other_chats
 
 NOW = datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)
@@ -29,28 +28,39 @@ CHATS = [
 
 
 class Asked:
-    """A database that keeps what it was asked for; `near` is how close each talk is in meaning."""
+    """A database that keeps what it was asked for; `near` is how close GBrain finds each talk that it has."""
 
     def __init__(self, rows=CHATS, near=None):
         self.rows, self.near, self.args = rows, near or {}, None
 
+    async def fetchrow(self, sql, *args):
+        return {"industry": "agriculture", "company": None}
+
     async def fetch(self, sql, *args):
-        if "FROM chat_meanings" in sql:
-            return [{"question_id": number, "near": near} for number, near in self.near.items() if number in args[2]]
+        if "FROM gbrain_pages" in sql:
+            FOUND.clear()
+            FOUND.update(self.near)
+            return [{"ref": number} for number in self.near if number in args[1]]
         assert "WHERE c.owner_uuid = $1::uuid AND c.soft_deleted_at IS NULL AND c.id <> $3" in sql
         assert "p.industry = now_on.industry AND p.partner_id IS NOT DISTINCT FROM now_on.partner_id" in sql
         self.args = args
         return self.rows
 
 
-@pytest.fixture(autouse=True)
-def our_own_server(monkeypatch):
-    """The meaning of a text is made by Ollama on our server; here every text has the same one."""
-    async def embed(texts):
-        return [[0.1] * 768 for _ in texts], "nomic-embed-text"
+FOUND: dict[int, float] = {}
+ASKED: list[tuple] = []
 
-    monkeypatch.setattr(brain_embeddings, "model_on_our_server", lambda: "nomic-embed-text")
-    monkeypatch.setattr(brain_embeddings, "embed_texts", embed)
+
+@pytest.fixture(autouse=True)
+def the_real_gbrain(monkeypatch):
+    """GBrain, as src/services/test_gbrain.py holds it to the program; here it finds what a test says."""
+    async def find(kind, question, reader, project="", waits=3.0):
+        ASKED.append((kind, question, reader, project))
+        return {} if project else dict(FOUND)
+
+    ASKED.clear()
+    monkeypatch.setenv("GBRAIN_TOKEN", "x")
+    monkeypatch.setattr(gbrain, "find", find)
 
 
 async def _look(question: str, conn=None, person: str | None = ME) -> list[str]:
@@ -76,9 +86,9 @@ async def test_an_earlier_talk_is_found_by_its_subject(question) -> None:
 @pytest.mark.anyio
 async def test_other_words_find_the_talk_by_its_meaning() -> None:
     question = "what did you tell me about showers?"
-    [line] = await _look(question, Asked(near={3: 0.66, 2: 0.41, 1: 0.57}))
+    [line] = await _look(question, Asked(near={3: 0.66, 2: 0.41, 1: 0.53}))
     assert "12 mm" in line, "what is not close enough is not told"
-    assert await _look(question, Asked(near={3: 0.57, 2: 0.41})) == NONE_CLOSE
+    assert await _look(question, Asked(near={3: 0.53, 2: 0.41})) == NONE_CLOSE
 
 
 @pytest.mark.anyio
@@ -90,40 +100,30 @@ async def test_the_map_of_the_question_comes_first() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("trouble", [None, urllib.error.URLError("refused"), RuntimeError("no numbers"), ValueError("no numbers")])
-async def test_when_our_server_is_busy_or_away_the_words_do(monkeypatch, trouble) -> None:
-    async def slow(texts):
-        if trouble:
-            raise trouble
-        await asyncio.sleep(5)
-
-    monkeypatch.setattr(brain_embeddings, "embed_texts", slow)
-    monkeypatch.setattr(brain_embeddings, "_MEANING_WAITS_S", 0.01)
-    assert "Busasamana" in (await _look("What did you tell me about Gahondo?"))[0]
+async def test_gbrain_is_asked_as_the_person_on_this_map_and_on_all() -> None:
+    await _look("what did you tell me about nutrients in plot 5?", Asked(near={3: 0.7}))
+    me = gbrain.reader(ME, "agriculture")
+    assert ASKED == [("talk", "nutrients in plot 5", me, "Pmine"), ("talk", "nutrients in plot 5", me, "")]
 
 
 @pytest.mark.anyio
-async def test_no_chat_is_sent_out_for_its_meaning(monkeypatch) -> None:
-    async def sent(texts):
-        raise AssertionError("sent out")
-
-    monkeypatch.setattr(brain_embeddings, "model_on_our_server", lambda: None)
-    monkeypatch.setattr(brain_embeddings, "embed_texts", sent)
-    assert await chat_memory.learn_meanings(None) == 0
-    assert "Busasamana" in (await _look("What did you tell me about Gahondo?"))[0]
+async def test_a_talk_gbrain_gives_that_is_not_the_persons_is_never_told() -> None:
+    """The second lock: the words come from our own tables, which hold nothing of anybody else."""
+    assert await _look("what did you tell me about showers?", Asked(near={99: 0.95})) == NONE_CLOSE
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("address, ours", [("http://ollama:11434", True), ("http://127.0.0.1:11434", True), ("http://10.0.0.4:11434", True),
-                                           ("http://host.docker.internal:11434", True), ("https://ollama.example.com", False), ("http://8.8.8.8:11434", False)])
-async def test_only_a_server_of_our_own_is_ours(monkeypatch, address, ours) -> None:
-    monkeypatch.undo()
-    monkeypatch.setenv("BRAIN_EMBEDDINGS_BASE_URL", address)
-    for name in ("BRAIN_EMBEDDINGS_PROVIDER", "BRAIN_EMBEDDINGS_DISABLED"):
-        monkeypatch.delenv(name, raising=False)
-    assert bool(brain_embeddings.model_on_our_server()) is ours
-    monkeypatch.setenv("BRAIN_EMBEDDINGS_DISABLED", "1")
-    assert brain_embeddings.model_on_our_server() is None
+@pytest.mark.parametrize("trouble", ["away", "not set up", "has nothing yet"])
+async def test_when_gbrain_is_away_the_words_do(monkeypatch, trouble) -> None:
+    async def away(*_):
+        raise gbrain.GBrainAway("refused")
+
+    monkeypatch.setattr(gbrain, "find", away)
+    if trouble == "not set up":
+        monkeypatch.delenv("GBRAIN_TOKEN")
+    conn = Asked(near={} if trouble == "has nothing yet" else {1: 0.0, 2: 0.0, 3: 0.0})
+    assert "Busasamana" in (await _look("What did you tell me about Gahondo?", conn))[0]
+    assert await _look("What did you tell me about coffee prices?", conn) == NONE_CLOSE
 
 
 @pytest.mark.anyio
@@ -137,39 +137,9 @@ async def test_no_word_of_a_chat_ends_the_note_it_stands_in() -> None:
 async def test_a_look_back_that_fails_holds_up_no_answer() -> None:
     class Broken:
         async def fetch(self, *_):
-            raise asyncpg.UndefinedTableError("chat_meanings")
+            raise asyncpg.UndefinedTableError("conversations")
 
     assert await chat_memory.note_for_sage(Broken(), "What did you tell me about Gahondo?", person=ME, project_id="Pmine", chat_id=7) is None
-
-
-class ToLearn:
-    """Five talks to learn; what is kept."""
-
-    def __init__(self):
-        self.kept = []
-
-    async def fetch(self, sql, limit, model):
-        return [{"id": number, "words": f"talk {number}"} for number in (5, 4, 3, 2, 1)]
-
-    async def execute(self, sql, number, model, meaning):
-        self.kept.append(number)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("bad, kept", [({"talk 5"}, [4, 3, 2, 1]), ({f"talk {n}" for n in range(6)}, [])])
-async def test_one_talk_that_cannot_be_learned_does_not_stop_the_others(monkeypatch, bad, kept) -> None:
-    tried = []
-
-    async def embed(texts):
-        tried.extend(texts)
-        if texts[0] in bad:
-            raise urllib.error.URLError("refused")
-        return [[0.1] * 768], "nomic-embed-text"
-
-    monkeypatch.setattr(brain_embeddings, "embed_texts", embed)
-    conn = ToLearn()
-    assert await chat_memory.learn_meanings(conn) == len(kept) and conn.kept == kept
-    assert len(tried) == (5 if kept else 3), "a server that is away is not asked sixty times"
 
 
 @pytest.mark.anyio
@@ -283,16 +253,31 @@ async def test_sage_looks_back_into_the_askers_chats_only(shared_map) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_deleted_chat_leaves_nothing(shared_map) -> None:
-    """Neither its meanings nor the notes that quoted it, and only for its owner."""
+async def test_a_deleted_chat_leaves_nothing(shared_map, monkeypatch) -> None:
+    """Neither at GBrain nor in the notes that quoted it, and only for its owner."""
     people, project, chats = shared_map
     ids = list(chats.values())
-    held = "SELECT DISTINCT conversation_id FROM chat_meanings WHERE conversation_id = ANY($1::int[])"
+    held = "SELECT DISTINCT chat_id FROM gbrain_pages WHERE chat_id = ANY($1::int[]) AND NOT gone"
+    at_gbrain: dict[tuple, gbrain.Page] = {}
+
+    async def keep(page):
+        at_gbrain[page.reader, page.ref] = page
+
+    async def drop(kind, reader, ref):
+        return at_gbrain.pop((reader, ref), None) is not None
+
+    monkeypatch.setattr(gbrain, "_keep", keep)
+    monkeypatch.setattr(gbrain, "_drop", drop)
     notes = "SELECT count(*) FROM chat_completion_messages WHERE conversation_id = $1 AND message_json->>'content' LIKE '<OtherChats%'"
     async with get_async_db_connection() as conn:
-        while await chat_memory.learn_meanings(conn):
+        while await chat_memory.learn_talks(conn):
             pass
         assert {r[0] for r in await conn.fetch(held, ids)} == {chats[name] for name in chats if name != "deleted"}
+        ours = {name: [page for page in at_gbrain.values() if page.chat == chats[name]] for name in chats}
+        assert all("first look" not in page.text and f"The soil of {name} is wet." in page.text for name in ours for page in ours[name])
+        readers = {name: {page.reader for page in ours[name]} for name in ours}
+        assert readers["owner"] == readers["elsewhere"], "one person, one industry, one company: one reader"
+        assert len(set.union(*readers.values())) == 5, "nobody else, nor the owner in another company or in Telecom, is the same reader"
         for quoted in (f"{chats['elsewhere']},{chats['telecom']}", str(chats["telecom"]), f"{chats['elsewhere']}9"):
             await _say(conn, project, people["owner"], chats["owner"], {"role": "system", "content": f'<OtherChats chats="{quoted}">\n- x\n</OtherChats>'})
     async with get_async_db_connection(user_id=people["editor"]) as conn:
@@ -302,5 +287,12 @@ async def test_a_deleted_chat_leaves_nothing(shared_map) -> None:
         assert await conn.fetchval(notes, chats["owner"]) == 3
         await chat_memory.forget(conn, chats["elsewhere"])
         assert await conn.fetchval(notes, chats["owner"]) == 2, "only the note that quoted it"
+        assert await gbrain.take_back(conn) == 1
+    assert not any(page.chat == chats["elsewhere"] for page in at_gbrain.values()), "taken back"
     async with get_async_db_connection() as conn:
         assert {r[0] for r in await conn.fetch(held, ids)} == {chats[name] for name in chats if name not in ("deleted", "elsewhere")}
+        await conn.execute("UPDATE conversations SET soft_deleted_at = now() WHERE id = $1", chats["telecom"])  # by whatever way
+        await gbrain.mark_gone(conn)
+        await gbrain.take_back(conn)
+        assert not await conn.fetchval("SELECT count(*) FROM gbrain_pages WHERE chat_id = $1", chats["telecom"])
+        await conn.execute("DELETE FROM gbrain_pages WHERE chat_id = ANY($1::int[])", ids)

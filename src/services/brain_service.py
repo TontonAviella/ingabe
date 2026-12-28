@@ -1,8 +1,8 @@
 """Brain service: Python port of gbrain BrainEngine for mundi.ai.
 
-Ported from github.com/garrytan/gbrain (MIT, v0.9.2). gbrain is a program of its own for one person's notes (v0.60.890 on
-2026-12-26), so its newer rules are brought over one by one: what a chat is given to remember (`pages_about` here,
-src/services/brain_context.py) is that version's.
+Ported from github.com/garrytan/gbrain (MIT, v0.9.2). These are the pages about places and fields, and the notes people ask Sage to
+keep. Since 2026-12-28 the real GBrain runs beside the app and finds a person's notes and earlier talks (src/services/gbrain.py);
+this copy keeps the pages and still searches those about places.
 Uses asyncpg directly against the brain_* tables created by the Alembic migration.
 All queries use brain_ prefixed table names and include owner_uuid for RLS.
 
@@ -25,6 +25,8 @@ from typing import Any, Optional
 
 import asyncpg
 
+from src.services import gbrain
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -35,6 +37,7 @@ PLACE_REPORT = "insurance_intelligence"  # the type of a report about one place 
 MAX_SEARCH_LIMIT = 100
 _DEFAULT_LIMIT = 20
 _NOTE_CLOSE = 0.6  # how close in meaning a person's note must be to their question: 1 is the same
+_NOTES_WAIT_S = 1.5  # for GBrain, which takes 0.5 s; all that Brain brings to a question has 5 s together
 _NOTES_TOLD = 5  # the newest of a page
 # A page of this session's own person that holds something they asked Sage to note (`add_note`).
 _IS_A_NOTE = "p.frontmatter ? 'noted' AND p.owner_uuid::text = current_setting('app.user_id', true)"
@@ -760,25 +763,55 @@ class BrainService:
             await self.delete_chunks(conn, slug)  # `embed_all_stale` makes them, should it fail to be done at once
         return entry_id
 
-    async def notes_for(self, conn: asyncpg.Connection, question: str, meaning: Optional[str], limit: int = 3) -> list[tuple[Page, str]]:
-        """This person's notes that the question is about, each page with its newest notes: the pages it names first, then those
-        that hold all its words, then those close in meaning.
+    async def learn_notes(self, conn: asyncpg.Connection, slug: Optional[str] = None, limit: int = 100) -> int:
+        """Give GBrain the pages with notes it does not have as they are now (one of them, by its `slug`); how many it took."""
+        if not gbrain.in_use():
+            return 0
+        rows = await conn.fetch(
+            """
+            SELECT * FROM (
+                SELECT p.id, p.title, p.owner_uuid::text AS person, p.updated_at, n.notes, n.day, md5(p.title || n.notes) AS stamp
+                FROM brain_pages p CROSS JOIN LATERAL (
+                    SELECT max(e.date) AS day, string_agg(e.date || ': ' || concat_ws(' ', e.summary, nullif(e.detail, '')), E'\n\n'
+                                                          ORDER BY e.date DESC, e.id DESC) AS notes
+                    FROM (SELECT * FROM brain_timeline_entries WHERE page_id = p.id ORDER BY date DESC, id DESC LIMIT 50) e
+                ) n
+                WHERE p.frontmatter ? 'noted' AND p.owner_uuid IS NOT NULL AND ($2::text IS NULL OR p.slug = $2)
+            ) noted
+            WHERE notes IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM gbrain_pages k WHERE k.kind = $1 AND k.ref = noted.id AND k.stamp = noted.stamp)
+            ORDER BY updated_at DESC LIMIT $3
+            """,
+            gbrain.NOTE, slug, limit,
+        )
+        return await gbrain.hand_over(conn, [
+            gbrain.Page(gbrain.NOTE, r["id"], r["person"], gbrain.reader(r["person"]), title=r["title"], text=r["notes"], day=r["day"], stamp=r["stamp"])
+            for r in rows])
 
-        gbrain's rule for what somebody asked it to remember (v0.60.890): the newest word counts, so each note has its day."""
+    async def notes_for(self, conn: asyncpg.Connection, question: str, limit: int = 3) -> list[tuple[Page, str]]:
+        """This person's notes that the question is about, each page with its newest notes: the pages it names first, then those
+        that hold all its words, then those close in meaning, as GBrain finds them. When GBrain is away, names and words must do.
+
+        gbrain's rule for what somebody asked it to remember: the newest word counts, so each note has its day."""
+        near: dict[int, float] = {}
+        person = await conn.fetchval("SELECT current_setting('app.user_id', true)")
+        if person and gbrain.in_use():
+            try:
+                near = await gbrain.find(gbrain.NOTE, question, gbrain.reader(person), waits=_NOTES_WAIT_S)
+            except gbrain.GBrainAway:
+                logger.warning("GBrain could not look through a person's notes", exc_info=True)
         rows = await conn.fetch(
             f"""
             SELECT * FROM (
                 SELECT p.*, to_tsvector('english', $1) @@ plainto_tsquery('english', p.title) AS named,
-                       p.search_vector @@ websearch_to_tsquery('english', $1) AS worded,
-                       coalesce((SELECT max(1 - (cc.embedding <=> $2::vector)) FROM brain_content_chunks cc
-                                 WHERE cc.page_id = p.id AND cc.embedding IS NOT NULL), 0) AS near
-                FROM brain_pages p
+                       p.search_vector @@ websearch_to_tsquery('english', $1) AS worded, coalesce(found.near, 0) AS near
+                FROM brain_pages p LEFT JOIN unnest($2::bigint[], $3::float8[]) AS found(id, near) ON found.id = p.id
                 WHERE {_IS_A_NOTE} {PAGE_SCOPE_FILTER.format(a="p.")}
             ) notes
-            WHERE named OR worded OR near >= $3
-            ORDER BY named DESC, worded DESC, near DESC, updated_at DESC LIMIT $4
+            WHERE named OR worded OR near >= $4
+            ORDER BY named DESC, worded DESC, near DESC, updated_at DESC LIMIT $5
             """,
-            question, meaning, _NOTE_CLOSE, limit,
+            question, list(near), list(near.values()), _NOTE_CLOSE, limit,
         )
         found = []
         for row in rows:

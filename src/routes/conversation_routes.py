@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime
@@ -7,7 +7,7 @@ import json
 from src.dependencies.session import UserContext, verify_session_required
 from src.dependencies.conversation import get_conversation
 from src.database.models import Conversation, MundiChatCompletionMessage
-from src.services import chat_memory
+from src.services import chat_memory, gbrain
 from src.structures import (
     async_conn,
     async_read_conn,
@@ -154,6 +154,7 @@ async def get_conversation_messages(
 
 @router.delete("/conversations/{conversation_id}", status_code=204, operation_id="delete_conversation")
 async def delete_conversation(
+    after: BackgroundTasks,
     conversation: Conversation = Depends(get_conversation),
     session: UserContext = Depends(verify_session_required),
 ) -> Response:
@@ -166,4 +167,10 @@ async def delete_conversation(
                 conversation.id, session.get_user_id(),
             )
             await chat_memory.forget(conn, conversation.id)
+    after.add_task(_take_back_from_gbrain, session.get_user_id())
     return Response(status_code=204)
+
+
+async def _take_back_from_gbrain(person: str) -> None:
+    async with async_conn("delete_conversation.gbrain", user_id=person) as conn:
+        await gbrain.take_back(conn)

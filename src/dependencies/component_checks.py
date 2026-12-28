@@ -34,6 +34,7 @@ from datetime import date, timedelta
 from typing import Any, Awaitable, Callable
 
 from src.dependencies.redis_client import get_async_redis
+from src.services import gbrain
 
 logger = logging.getLogger(__name__)
 
@@ -392,6 +393,7 @@ CHECKS: tuple[Check, ...] = (
     Check("dask", "Dask", "core", 1800, 30, check_dask),
     Check("ollama_embeddings", "Ollama embeddings", "ai", 600, 45, check_ollama_embeddings),
     Check("ai_model", "AI model", "ai", 3600, 45, check_ai_model),
+    Check("gbrain", "GBrain memory", "ai", 600, 45, gbrain.check),
     Check("deafrica_stac", "Digital Earth Africa STAC", "feed", 1800, 40, check_deafrica_stac),
     Check("planetary_computer", "Planetary Computer", "feed", 1800, 30, check_planetary_computer),
     Check("earth_search", "Earth Search STAC", "feed", 3600, 30, check_earth_search),

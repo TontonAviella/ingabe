@@ -1,15 +1,13 @@
 """What a person and Sage said in that person's other chats, for a question that asks about it ("what did you tell me yesterday?").
 
-Every chat begins empty, so Sage said she could not see an earlier answer. A talk is one question and Sage's last words on it. It
-is found by gbrain's search: by its meaning and its words together (v0.60.890, docs/guides/conversation-archive.md). "Nutrients in
-the ground" finds the talk about phosphorus. Measured on 2026-12-28 with the 140 talks of the live site: of 41 questions written
-beforehand 35 were answered right (22 of 27 said on this map, 4 of 4 on another map, 9 of 10 never said); of an earlier set of 38,
-33, and by words alone 24. The rules are in docs/rules/SAGE_MEMORY_RULES.md.
+Every chat begins empty, so Sage said she could not see an earlier answer. A talk is one question and Sage's last words on it. The
+real GBrain finds it, by its meaning and its words together (src/services/gbrain.py): "nutrients in the ground" finds the talk about
+phosphorus. Measured on 2026-12-28 with the 140 talks of the live site: of the 38 questions the limit was chosen on 34 were answered
+right, of 41 others written beforehand 35; by words alone, as when GBrain is away, 29 and 30. The rules are in
+docs/rules/SAGE_MEMORY_RULES.md.
 
-Unlike gbrain's archive, which is off on a brain that several people share, no chat is copied there. A person reads their own chats
-only, where they are; what is kept beside them is each talk's meaning, as numbers made on our own server (table chat_meanings).
-That, and the lines that were quoted to Sage in another chat of theirs, go when the chat is deleted. The database holds the same
-rule (migrations d7f1b4e8a2c5 and e8a2c5d7f1b4).
+A person reads their own chats only, and what Sage is told is read here, from our own tables; from GBrain comes no more than which
+talks are close. Its copies go when the chat is deleted, and so do the lines that were quoted to Sage in another chat of theirs.
 """
 
 import asyncio
@@ -22,7 +20,7 @@ from typing import NamedTuple, Optional
 
 import asyncpg
 
-from src.services import brain_embeddings
+from src.services import gbrain
 from src.services.card_memory import DAY_ZONE
 
 logger = logging.getLogger(__name__)
@@ -43,9 +41,9 @@ _TODAY = re.compile(r"\b(?:today|this (?:morning|afternoon|evening)|aujourd'hui|
 # Words of such a question that say nothing about what the talk was about.
 _NO_SUBJECT = frozenset(
     "about again already answer answered answers asked before chat chats conversation conversations could did discuss discussed earlier "
-    "from give have just last message messages mention mentioned more must once other past please previous question questions remember "
+    "from give have just last me message messages mention mentioned more must once other past please previous question questions remember "
     "remind reply said same should show some spoke talk talked tell that their them then there these they this those time today told "
-    "until very want were what when where which will with would yesterday your".split())
+    "until very want were what when where which will with would yesterday you your".split())
 _TALKS_READ = 400  # the newest of a person's other chats
 _TALKS_TOLD = 3
 _LOOK_BACK_S = 4.0
@@ -53,11 +51,10 @@ _NOTE = "<OtherChats"  # how a note begins; `forget` finds those that quote a de
 _QUESTION_CHARS, _ANSWER_CHARS = 200, 400
 # How close a talk must be to the question: 1 is the same meaning. Chosen on 38 questions, checked on 41 others. What is not close
 # is not told: without this limit a question about coffee prices brought three talks about rain.
-_CLOSE = 0.58
+_CLOSE = 0.54
 _SAME_WORDS = 0.1  # for a talk that holds every word of the question's subject
 _SAME_MAP = 0.1
-_LEARNED_AT_ONCE = 60  # 0.5 s each on the server
-_FAILURES_IN_A_ROW = 3  # then the server is away: the next time will do
+_LEARNED_AT_ONCE = 200  # 0.2 to 0.7 s each on the server
 
 # Each question with Sage's answer: the first she wrote after it that is not a word between two steps of her work. The messages are
 # read once: looked up question by question, one chat of 8,000 messages took 23 s.
@@ -98,49 +95,51 @@ async def _other_talks(conn: asyncpg.Connection, person: str, project_id: str, c
             for r in rows]
 
 
-async def _nearness(conn: asyncpg.Connection, question: str, talks: list[_Talk]) -> dict[int, float]:
-    """How close each talk is to the question in meaning; without those not learned yet, and empty when our own server is busy."""
-    meaning = await brain_embeddings.meaning_of(question)
-    if meaning is None:
+async def _nearness(conn: asyncpg.Connection, question: str, talks: list[_Talk], person: str, project_id: str) -> dict[int, float]:
+    """How close each talk that GBrain has is to the question in meaning, 0 for one it did not find. Without the talks it was not
+    given yet, and empty when it is away: then the words must do."""
+    if not gbrain.in_use():
         return {}
-    rows = await conn.fetch("SELECT question_id, 1 - (meaning <=> $1::vector) AS near FROM chat_meanings WHERE model = $2 AND question_id = ANY($3::int[])",
-                            meaning, brain_embeddings.model_on_our_server(), [talk.id for talk in talks])
-    return {r["question_id"]: r["near"] for r in rows}
+    has = await conn.fetch("SELECT ref FROM gbrain_pages WHERE kind = $1 AND stamp IS NOT NULL AND NOT gone AND ref = ANY($2::bigint[])",
+                           gbrain.TALK, [talk.id for talk in talks])
+    here = await conn.fetchrow("SELECT industry, partner_id::text AS company FROM user_mundiai_projects WHERE id = $1", project_id)
+    if not has or here is None:
+        return {}
+    reader = gbrain.reader(person, here["industry"], here["company"])
+    about = " ".join(word for word in re.findall(r"[^\W_]+", question) if word.lower() not in _NO_SUBJECT)
+    try:
+        # Asked twice, because of 40 talks about rain the one on this map should be among the first.
+        on_this_map, anywhere = await asyncio.gather(gbrain.find(gbrain.TALK, about, reader, project_id), gbrain.find(gbrain.TALK, about, reader))
+    except gbrain.GBrainAway:
+        logger.warning("GBrain could not look back; the words must do", exc_info=True)
+        return {}
+    found = anywhere | on_this_map
+    return {row["ref"]: found.get(row["ref"], 0.0) for row in has}
 
 
-async def learn_meanings(conn: asyncpg.Connection, limit: int = _LEARNED_AT_ONCE) -> int:
-    """Keep the meaning of the newest talks that have none yet; how many. Run in the background, on a connection without a user.
-    Nothing is done when meanings are made anywhere but on our own server: a chat is never sent out for this."""
-    model = brain_embeddings.model_on_our_server()
-    if model is None:
+async def learn_talks(conn: asyncpg.Connection, limit: int = _LEARNED_AT_ONCE) -> int:
+    """Give GBrain the newest talks it does not have; how many it took. Run in the background, on a connection without a user."""
+    if not gbrain.in_use():
         return 0
     rows = await conn.fetch(
-        "SELECT t.id, left(t.asked, 300) || E'\\n' || left(t.answered, 900) AS words FROM ("
+        "SELECT * FROM (SELECT t.id, t.conversation_id, t.created_at, left(t.asked, 1500) AS asked, left(t.answered, 6000) AS answered, "
+        "c.owner_uuid::text AS person, c.project_id, p.industry, p.partner_id::text AS company, "
+        "concat_ws('|', p.industry, p.partner_id, c.project_id) AS stamp FROM ("
         + _TALKS.format(chats="WHERE c.soft_deleted_at IS NULL")
-        + ") t WHERE NOT EXISTS (SELECT 1 FROM chat_meanings k WHERE k.question_id = t.id AND k.model = $2) ORDER BY t.id DESC LIMIT $1", limit, model)
-    learned = failures = 0
-    for row in rows:
-        try:
-            [meaning], _ = await brain_embeddings.embed_texts([row["words"]])
-            # The chat may have been deleted while its meaning was made.
-            await conn.execute(
-                "INSERT INTO chat_meanings (question_id, conversation_id, model, meaning) SELECT q.id, c.id, $2, $3::vector "
-                "FROM chat_completion_messages q JOIN conversations c ON c.id = q.conversation_id AND c.soft_deleted_at IS NULL WHERE q.id = $1 "
-                "ON CONFLICT (question_id) DO UPDATE SET model = EXCLUDED.model, meaning = EXCLUDED.meaning, made_at = now()",
-                row["id"], model, brain_embeddings.as_vector(meaning))
-        except (OSError, RuntimeError, ValueError, asyncpg.PostgresError):
-            failures += 1
-            logger.warning("The meaning of talk %s could not be kept", row["id"], exc_info=True)
-            if failures == _FAILURES_IN_A_ROW:
-                break
-        else:
-            learned, failures = learned + 1, 0
-    return learned
+        + ") t JOIN conversations c ON c.id = t.conversation_id JOIN user_mundiai_projects p ON p.id = c.project_id AND p.soft_deleted_at IS NULL) told "
+        "WHERE NOT EXISTS (SELECT 1 FROM gbrain_pages k WHERE k.kind = $1 AND k.ref = told.id AND k.stamp = told.stamp) ORDER BY id DESC LIMIT $2",
+        gbrain.TALK, limit)
+    return await gbrain.hand_over(conn, [
+        gbrain.Page(gbrain.TALK, r["id"], r["person"], gbrain.reader(r["person"], r["industry"], r["company"]), title=r["asked"],
+                    text=f"The person asked: {r['asked']}\n\nSage answered: {r['answered']}", day=r["created_at"].astimezone(DAY_ZONE).date(),
+                    stamp=r["stamp"], project=r["project_id"], chat=r["conversation_id"]) for r in rows])
 
 
 async def forget(conn: asyncpg.Connection, chat_id: int) -> None:
-    """A deleted chat leaves nothing: neither its meanings nor the notes in which it was quoted to Sage in the owner's other chats."""
-    await conn.execute("DELETE FROM chat_meanings WHERE conversation_id = $1", chat_id)
+    """A deleted chat leaves nothing: neither what GBrain has of it (`gbrain.take_back` fetches what is marked here) nor the notes in
+    which it was quoted to Sage in the owner's other chats."""
+    await conn.execute("UPDATE gbrain_pages SET gone = true WHERE kind = $1 AND chat_id = $2", gbrain.TALK, chat_id)
+    await conn.execute("DELETE FROM chat_meanings WHERE conversation_id = $1", chat_id)  # filled until 2026-12-28; its table goes next
     await conn.execute("DELETE FROM chat_completion_messages m USING conversations deleted, conversations c "
                        "WHERE deleted.id = $1 AND c.owner_uuid = deleted.owner_uuid AND m.conversation_id = c.id "
                        "AND m.message_json->>'role' = 'system' AND starts_with(m.message_json->>'content', $2) "
@@ -169,7 +168,7 @@ async def _found(conn: asyncpg.Connection, question: str, person: str, project_i
         return on_the_day
     if not talks:
         return []
-    near = await _nearness(conn, question, talks)
+    near = await _nearness(conn, question, talks, person, project_id)
     found: dict[_Talk, float] = {}
     for talk in talks:
         same_words = len(subject & _subject(f"{talk.asked} {talk.answered}")) / len(subject)

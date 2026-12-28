@@ -91,6 +91,10 @@ services:
       - SAGE_QUESTIONS_A_DAY=${SAGE_QUESTIONS_A_DAY:-}
       - UPLOAD_ALLOWANCE_GB=${UPLOAD_ALLOWANCE_GB:-}
       - BRAIN_QUERY_EXPANSION_MODEL=${BRAIN_QUERY_EXPANSION_MODEL:-}
+      # The real GBrain, `gbrain` below. Without its key Sage looks back into other chats by words only.
+      - GBRAIN_URL=${GBRAIN_URL:-}
+      - GBRAIN_TOKEN=${GBRAIN_TOKEN:-}
+      - GBRAIN_ADMIN_TOKEN=${GBRAIN_ADMIN_TOKEN:-}
       # Retry once with a tool when Sage answers in prose but a tool fits (src/dependencies/sage_turn_request.py).
       - SAGE_ABDICATION_GUARD=${SAGE_ABDICATION_GUARD:-0}
       # Answer levels for objects in a picture: count / check / estimate / rough / area / can't tell
@@ -371,6 +375,32 @@ services:
   #     - S3_DEFAULT_REGION=us-east-1
   #     - S3_ENDPOINT_URL=http://minio:9000
   #     - S3_BUCKET=test-bucket
+
+  # The real GBrain (src/services/gbrain.py): it finds a person's earlier talks with Sage and their notes. Set up and started by
+  # scripts/gbrain.sh. It has its own database in postgresdb, makes meanings with our own Ollama, and is reached by the app only.
+  gbrain:
+    image: mundi-gbrain:0.60.891.0
+    build: ./deploy/gbrain
+    container_name: mundi-gbrain
+    profiles: [gbrain]
+    restart: unless-stopped
+    mem_limit: 1g
+    # It can look up no name but those of our own containers, so it finds nothing outside to send anything to.
+    dns: ["127.0.0.1"]
+    # No key of an AI provider is ever given here: without one it makes no paid call.
+    environment:
+      - GBRAIN_DATABASE_URL=postgresql://gbrain:${GBRAIN_DB_PASSWORD:-}@${POSTGRES_HOST:-postgresdb}:5432/gbrain?sslmode=disable
+      - GBRAIN_ADMIN_BOOTSTRAP_TOKEN=${GBRAIN_ADMIN_TOKEN:-}
+      - GBRAIN_SELF_UPGRADE_MODE=off
+      - GBRAIN_TELEMETRY=off
+      - GBRAIN_TELEMETRY_URL=
+      - GBRAIN_NO_AUTOPILOT_INSTALL=1
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3131"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
 
   # --- Dagster pipeline orchestration ---
   # dagster-webserver removed — monitor via: dagster run list / dagster run logs <run_id>
