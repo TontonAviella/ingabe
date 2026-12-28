@@ -62,7 +62,7 @@ The colours are calm and go one way, from sand to deep green for plants (Roger, 
 Roger, 2026-12-23, on the colours alone on a phone: "you can't see numbers and know what's the purpose in few seconds", and then "you need check that again in computers". So:
 
 - Each of the smallest hexagons has its figure written on it from the zoom at which a hexagon is 26 pixels wide (`FIGURE_PIXELS_ACROSS`): a farm of 3 ha held whole on a phone.
-- The map's key leads with the map's name, one large figure for the whole farm, what that figure means ("Thick plants") and what the map measures ("How much of the ground green plants cover."). It is never behind a button, on a phone or a computer. On a phone it is one line while a tool's sheet is open, and gone while one field is open.
+- The map's key leads with the map's name, one large figure for the whole farm, what that figure means ("Thick plants") and what the map measures ("How much of the ground green plants cover."). It is never behind a button, on a phone or a computer. On a phone it is one line while a tool's sheet or the card of a thing on the map is open (on a phone held sideways it steps aside for them), and gone while one field is open.
 - While Fields is open each field carries its own figure and the hexagons' figures step aside (`useSpotFigures.ts`). While one field is open the rest of the map is dark, and the key says that its figure is the whole farm's.
 - Every figure is the same number everywhere: the map, the key, the card and Sage read one reading.
 

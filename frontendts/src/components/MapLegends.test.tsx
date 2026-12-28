@@ -1,4 +1,5 @@
 import type { Map as MLMap } from 'maplibre-gl';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type LayerLegend, MapLegends } from '@/components/MapLegends';
 import type { LandDay } from '@/hooks/useLandDay';
@@ -160,12 +161,12 @@ describe("the map's key", () => {
 
     it('is one line while a sheet covers half the phone, and leaves an open field the room', async () => {
       window.innerWidth = 390;
-      mount(<MapLegends map={mapWith([GROWTH])} sheet />);
+      mount(<MapLegends map={mapWith([GROWTH])} over="layers" />);
       await findText('+0.25');
       expect(text()).toContain('greener since 29 Nov');
       expect(text()).not.toContain('How much greener');
       unmountAll();
-      const host = mount(<MapLegends map={mapWith([GROWTH])} sheet land />);
+      const host = mount(<MapLegends map={mapWith([GROWTH])} over="fields" land />);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(host.textContent).toBe('');
     });
@@ -305,10 +306,81 @@ describe("the map's key", () => {
 
     it('is one line with a small drawing while a sheet covers half the phone', async () => {
       window.innerWidth = 390;
-      mount(<MapLegends map={mapWith([DRAWN])} sheet />);
+      mount(<MapLegends map={mapWith([DRAWN])} over="layers" />);
       await findText('Thick plants');
       expect(document.querySelector('[data-testid="scene-plants"]')).toBeNull();
       expect(text()).not.toContain('How much of the ground');
+    });
+
+    // Roger, 2026-12-28: the whole key and a parcel's card hid the parcel between them
+    describe('opened whole', () => {
+      const whole = () => document.querySelector('[data-testid="scene-plants"]') !== null;
+      /** A page on which things can be opened over the map and closed again, at a width that can change. */
+      const Page = ({ map }: { map: MLMap }) => {
+        const [over, setOver] = useState<string | null>(null);
+        const [, again] = useState(0);
+        return (
+          <>
+            {['parcel 1', 'parcel 2'].map((name) => (
+              <button key={name} type="button" onClick={() => setOver(name)}>
+                Tap {name}
+              </button>
+            ))}
+            <button type="button" onClick={() => setOver(null)}>
+              Close it
+            </button>
+            <button type="button" onClick={() => again((n) => n + 1)}>
+              Draw again
+            </button>
+            <MapLegends map={map} over={over} />
+          </>
+        );
+      };
+
+      it('on a phone is one line over each thing that opens, and whole again only when asked or when nothing is open', async () => {
+        window.innerWidth = 390;
+        mount(<Page map={mapWith([DRAWN])} />);
+        click(await findButton(/^Legend: Plants/));
+        await findButton('Hide the legend');
+        click(await findButton('Tap parcel 1'));
+        click(await findButton(/^Legend: Plants/)); // one line now, opened over parcel 1
+        await findButton('Hide the legend');
+        expect(whole()).toBe(true);
+        click(await findButton('Tap parcel 2'));
+        await findButton(/^Legend: Plants/);
+        expect(whole()).toBe(false);
+        click(await findButton(/^Legend: Plants/));
+        await findButton('Hide the legend');
+        click(await findButton('Close it'));
+        await findButton('Hide the legend'); // as it was left
+        click(await findButton('Tap parcel 2')); // the same one once more
+        await findButton(/^Legend: Plants/);
+      });
+
+      it('is whole again on a computer whose window was narrow for a moment', async () => {
+        window.innerWidth = 1280;
+        mount(<Page map={mapWith([DRAWN])} />);
+        click(await findButton('Tap parcel 1'));
+        await findButton('Hide the legend'); // a card lies beside it there
+        window.innerWidth = 700;
+        click(await findButton('Draw again'));
+        await findButton(/^Legend: Plants/);
+        window.innerWidth = 1280;
+        click(await findButton('Draw again'));
+        await findButton('Hide the legend');
+      });
+    });
+
+    it('gives what is open its room on a phone held sideways', async () => {
+      const upright = window.innerHeight;
+      [window.innerWidth, window.innerHeight] = [844, 390];
+      const host = mount(<MapLegends map={mapWith([DRAWN])} over="layers" />);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(host.textContent).toBe('');
+      unmountAll();
+      mount(<MapLegends map={mapWith([DRAWN])} />);
+      await findText('Thick plants');
+      window.innerHeight = upright;
     });
 
     it('is one line on a phone too short for the farm under it, and says its day', async () => {
