@@ -45,8 +45,8 @@ The registered parcel is the smallest level of places: province, district, secto
    while the map is away the kept one holds. A parcel in a kept square is found by its number without asking. One that nobody has
    looked at for 180 days is cleared, and so are the oldest beyond 5,000.
 7. Go easy on the service: at most two questions at once, whoever asks. A question ends after 60 seconds, and nobody waits longer than
-   25 for it. After a failure nothing is asked for a minute: of the whole service when it does not answer, of one district's map when
-   it refuses. A view asks for at most 16 squares (`MOST_SQUARES`), a drone photo for at most 40 (`MAX_SQUARES`). On 28 December 2026 it answered
+   25 for it; one whose turn comes later than that is not asked any more. After a failure nothing is asked for a minute: of the whole
+   service when it is not there, of one district's map when that map fails or one square is too heavy for it. A view asks for at most 16 squares (`MOST_SQUARES`), a drone photo for at most 40 (`MAX_SQUARES`). On 28 December 2026 it answered
    nothing but errors after ten large counting questions sent together by a test of ours. Never count or read a whole layer from it.
 8. Shares are said to the nearest 5% ("about 20% of the field"): 2 m moves them by up to 20 points on a field of 200 m².
 9. The register's lines are never moved to fit a photo, nor a photo to fit them.

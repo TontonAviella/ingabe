@@ -101,8 +101,8 @@ def test_a_full_page_is_never_taken_for_the_whole_square(world, monkeypatch):
     lambda r: {"error": {"code": 400, "message": "Unable to complete operation."}},  # as the service refuses: with status 200
     lambda r: httpx.Response(502), lambda r: httpx.Response(200, text="<html>"), lambda r: httpx.Response(200, json=[1]),
     lambda r: {"features": [], "exceededTransferLimit": True}, lambda r: {"features": [_row("9/1")] * rp.PAGE},
-    lambda r: {"features": [{**_row("9/1"), "properties": {"UPI": "9/1"}}]}, lambda r: {"features": [None]},
-], ids=["refused", "away", "a-page", "a-list", "more-that-does-not-come", "no-end-of-parcels", "another-form", "no-rows"])
+    lambda r: {"features": [{**_row("9/1"), "properties": {"UPI": "9/1"}}]}, lambda r: {"features": [None]}, lambda r: httpx.Response(500),
+], ids=["refused", "away", "a-page", "a-list", "more-that-does-not-come", "no-end-of-parcels", "another-form", "no-rows", "an-error"])
 def test_a_map_that_cannot_be_read_is_said_to_be_so_and_what_was_kept_holds(world, answer):
     good = world["answer"]
     world["answer"] = answer
@@ -119,13 +119,37 @@ def test_a_map_that_cannot_be_read_is_said_to_be_so_and_what_was_kept_holds(worl
     assert _read(TODAY + timedelta(days=60)) == before
 
 
-def test_one_districts_map_that_refuses_does_not_close_the_others_and_a_service_that_is_away_does(world):
-    good, world["answer"] = world["answer"], lambda request: {"error": {"code": 400}}
+def test_parcels_that_cannot_be_drawn_are_not_said_to_be_none(world):
+    world["answer"] = lambda request: {"features": [_row("9/01/01/01/7", geometry=None)]}
+    with pytest.raises(rp.NotRead):
+        _read()
+    assert rp.kept(SQUARE) is None
+    with pytest.raises(rp.NotRead):  # the register has it: never "no such parcel"
+        _find("3/01/01/01/7")
+    assert rp._away == {}  # one such parcel does not close its district
+
+
+def _silent(request):
+    raise httpx.ReadTimeout("nothing came", request=request)
+
+
+def _unreachable(request):
+    raise httpx.ConnectError("no route", request=request)
+
+
+@pytest.mark.parametrize("fails", [lambda request: {"error": {"code": 400}}, lambda request: httpx.Response(500), _silent],
+                         ids=["refuses", "an-error", "too-heavy-a-square"])
+def test_one_districts_map_that_fails_does_not_close_the_others(world, fails):
+    good, world["answer"] = world["answer"], fails
     with pytest.raises(rp.NotRead):
         rp.read(SQUARE, ["Gasabo"])
     world["answer"] = good
     assert len(rp.read(SQUARE, ["Karongi"])) == 1
-    world["answer"] = lambda request: httpx.Response(503)
+
+
+@pytest.mark.parametrize("gone", [lambda request: httpx.Response(503), _unreachable], ids=["its-gateway-says-so", "no-connection"])
+def test_a_service_that_is_not_there_is_left_alone_for_every_district(world, gone):
+    world["answer"] = gone
     with pytest.raises(rp.NotRead):
         rp.read(SQUARE, ["Karongi"])
     asked = len(world["asked"])
@@ -157,13 +181,15 @@ def test_at_most_two_questions_are_asked_at_once_and_nobody_waits_without_end(wo
         asks = [rp.of_square((2950 + n, -210), lies_in, TODAY) for n in range(5)] + [rp.find(f"3/01/02/01/{n}", TODAY) for n in range(5)]
         told = await asyncio.gather(*asks, return_exceptions=True)
         go.set()
-        while len(world["asked"]) < 10 or state["now"]:  # what was asked for goes on, for whoever asks next
+        while rp.kept((2950, -210)) is None:  # what is being read is read to its end, for whoever asks next
             await asyncio.sleep(0.01)
+        # those whose turn had not come are not asked after everybody left: the next one does not stand behind them
+        assert (await rp.of_square((2960, -210), lies_in, TODAY)).features
         return told
 
     begun = time.monotonic()
     assert all(isinstance(one, rp.NotRead) for one in asyncio.run(all_at_once())) and time.monotonic() - begun < 4
-    assert state["most"] == 2 and rp.kept((2950, -210)) is not None and rp._away == {}
+    assert state["most"] == 2 and len(world["asked"]) == 3 and rp._away == {}
 
 
 def test_an_answer_that_trickles_in_is_given_up(world, monkeypatch):

@@ -40,8 +40,8 @@ export function useLandByParcel(photos: string[], there: boolean, wanted: boolea
   const listed = Object.keys(listing).filter((id) => listing[id] > 0);
   const of = (listed.length ? listed : photos.slice(0, 1)).join();
   const asked = useMemo(() => (of ? of.split(',') : NO_PHOTOS), [of]);
-  const { known, away } = useLandWithFields(wanted ? asked : NO_PHOTOS, there);
-  const fieldsKnown: FieldsKnown = asked.every((photo) => known.has(photo)) ? 'all' : away ? 'away' : 'reading';
+  const { known, asking, away } = useLandWithFields(wanted ? asked : NO_PHOTOS, there);
+  const fieldsKnown: FieldsKnown = away ? 'away' : asking || !asked.every((photo) => known.has(photo)) ? 'reading' : 'all';
   const lands = useMemo(() => together(asked.flatMap((photo) => [known.get(photo) ?? []])), [asked, known]);
   const askAgain = useAskForFieldsAgain();
   const list = useCallback<LandPlaces['list']>((id, on) => setListing((now) => ({ ...now, [id]: (now[id] ?? 0) + (on ? 1 : -1) })), []);

@@ -201,6 +201,30 @@ it('says that there is no field on a parcel only once the land of every field is
   await vi.waitFor(() => expect(byText('Its fields cannot be looked up just now.')).not.toBeNull());
 });
 
+it('does not say so while it asks about a field that was just drawn, nor when that cannot be told', async () => {
+  fields = [];
+  let add: (called: string[]) => void = () => undefined;
+  function Growing() {
+    const [called, setCalled] = useState<string[]>([]);
+    add = setCalled;
+    return <Rows called={called} />;
+  }
+  mount(
+    <Panel view={seen([parcel('12')])}>
+      <Growing />
+    </Panel>,
+  );
+  await find('9/01/01/01/12');
+  await vi.waitFor(() => expect(byText('No field on it yet.')).not.toBeNull());
+  let answer: (response: Response) => void = () => undefined;
+  fieldsOf = () => new Promise((resolve) => (answer = resolve));
+  add(['Field 1']);
+  await vi.waitFor(() => expect(byText('Looking for the fields on it…')).not.toBeNull());
+  answer(Response.json({ detail: 'No.' }, { status: 403 }));
+  await vi.waitFor(() => expect(byText('Its fields cannot be looked up just now.')).not.toBeNull());
+  expect(byText('No field on it yet.')).toBeNull();
+});
+
 it('lists the fields of every photo by the land, each photo with its own Plot 3', async () => {
   const other = [{ ...LANDS[1], covered: '100 m²', fields: [{ called: 'Plot 3', name: 'Plot 3', part: null, most: true }] }];
   fieldsOf = async (photo) => Response.json({ parcels: photo === 'L1' ? LANDS : other });
@@ -288,6 +312,7 @@ it.each([
   [{ close: false }, 'Zoom in to see the registered parcels.'],
   [{ reading: true }, 'Reading the land register…'],
   [{ away: true }, 'The land register is not answering just now.'],
+  [{ cut: true }, 'No registered parcels around the middle of the map.'],
   [{}, 'No registered parcels here.'],
 ])('says why no parcel is listed: %o', async (state, says) => {
   mount(<Panel photos={[]} view={seen([], state)} />);

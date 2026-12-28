@@ -243,7 +243,9 @@ export function LandByParcel({
                   ? 'The land register is not answering just now.'
                   : seen.reading
                     ? 'Reading the land register…'
-                    : 'No registered parcels here.'}
+                    : seen.cut
+                      ? 'No registered parcels around the middle of the map.'
+                      : 'No registered parcels here.'}
           </p>
         )}
         {problem && <Trouble>{problem}</Trouble>}

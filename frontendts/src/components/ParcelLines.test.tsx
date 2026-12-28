@@ -12,7 +12,7 @@ const view = (...parcels: OpenParcel[]): ParcelsInView => ({ there: true, close:
 
 function fakeMap() {
   const layers: string[] = ['field-taps-fill'];
-  const sources = new Map<string, { data: GeoJSON.FeatureCollection }>();
+  const sources = new Map<string, { data: GeoJSON.FeatureCollection; setData: (next: GeoJSON.FeatureCollection) => void }>();
   const heard = new Map<string, (e?: unknown) => void>();
   const visibility: Record<string, string> = {};
   /** What lies under a tap, by the layer that is asked. */
@@ -145,12 +145,17 @@ it('goes on while the map has lost its graphics, as a phone’s does', async () 
     throw new TypeError("Cannot read properties of null (reading 'getLayer')");
   };
   const { getLayer, getSource, style } = m.map;
+  m.tap(here);
+  await vi.waitFor(() => expect(m.drawn('parcel-open')).toHaveLength(1));
   Object.assign(m.map, { style: null, getLayer: broken, getSource: broken });
   change({ numbered: true });
   await vi.waitFor(() => expect(byText('Fields is open')).not.toBeNull());
   Object.assign(m.map, { style, getLayer, getSource });
+  m.sources.get('parcel-open')?.setData({ type: 'FeatureCollection', features: [] }); // the map puts back what it had before
+  m.heard.get('style.load')?.();
   m.heard.get('styledata')?.();
   expect(m.visibility['parcels-number']).toBe('visible');
+  expect(m.drawn('parcel-open')).toHaveLength(1);
 });
 
 it('leaves the numbers off the map where only the lines are wanted', async () => {

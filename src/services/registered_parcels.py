@@ -207,26 +207,44 @@ def _ask(district: str, **which: Any) -> list[dict[str, Any]]:
                 if more and not page:
                     raise NotRead("the parcel map has more and does not give it")
                 if not more and len(page) < PAGE:
-                    if len(found) < rows:
-                        logger.warning("registered parcels: %d of %d rows of %s have no number or no outline", rows - len(found), rows, layer)
-                    return found
-        raise NotRead(f"more than {MOST_PARCELS} parcels in one square")
+                    break
+            else:
+                raise NotRead(f"more than {MOST_PARCELS} parcels in one square")
     except (httpx.HTTPError, ValueError, NotRead) as why:
-        # a service that does not answer is left alone; one map of it that cannot be used does not close the others
-        refused = isinstance(why, httpx.HTTPStatusError) and why.response.status_code < 500
-        _away["" if isinstance(why, httpx.HTTPError) and not refused else layer] = time.monotonic() + AWAY_S
+        # a service that is not there is left alone; one map of it that fails, or one square too heavy for it, does not close the others
+        gone = isinstance(why, (httpx.NetworkError, httpx.ConnectTimeout)) or (
+            isinstance(why, httpx.HTTPStatusError) and why.response.status_code in (502, 503))
+        _away["" if gone else layer] = time.monotonic() + AWAY_S
         raise NotRead(f"the parcel map could not be read: {type(why).__name__}: {why}") from why
+    if len(found) < rows:
+        logger.warning("registered parcels: %d of %d rows of %s have no number or no outline", rows - len(found), rows, layer)
+        if not found:  # there are parcels, and none can be shown: that is not "no parcels here"
+            raise NotRead("no row of the parcel map has an outline that can be drawn")
+    return found
+
+
+def _in_turn(until: float, work: Callable[..., T], *args: Any) -> T | NotRead:
+    """The work once its turn comes, unless whoever asked has given up by then: the line would be full of questions nobody waits for."""
+    if time.monotonic() > until:
+        return NotRead("its turn came too late")
+    try:
+        return work(*args)
+    except NotRead as why:
+        return why  # given back, not raised: with nobody left to hear it, it would be logged as an error of ours
 
 
 async def _asked(what: str, work: Callable[..., T], *args: Any) -> T:
     """What `work` reads from the service: once for however many ask at a time, and in line behind the two questions before it."""
-    async def run() -> T:
-        return await asyncio.get_running_loop().run_in_executor(_asking, work, *args)
+    async def run() -> T | NotRead:
+        return await asyncio.get_running_loop().run_in_executor(_asking, _in_turn, time.monotonic() + WAIT_S, work, *args)
 
     try:
-        return await background_jobs.shared(f"registered-parcels:{what}", run, wait_s=WAIT_S)
+        said = await background_jobs.shared(f"registered-parcels:{what}", run, wait_s=WAIT_S)
     except background_jobs.StillRunning as why:
-        raise NotRead("the parcel map takes long; what it says is kept for whoever asks next") from why
+        raise NotRead("the parcel map takes long; what it is reading is kept for whoever asks next") from why
+    if isinstance(said, NotRead):
+        raise NotRead(str(said)) from said
+    return said
 
 
 def read(square: Square, districts: Iterable[str]) -> list[dict[str, Any]]:

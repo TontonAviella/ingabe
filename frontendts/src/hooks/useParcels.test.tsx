@@ -107,7 +107,9 @@ it('says that a wide view is not all there', async () => {
   asked = [];
   mount(<View map={fakeMap(5)} />);
   await vi.waitFor(() => expect([seen.parcels.length, seen.reading, seen.cut]).toEqual([1, false, true]));
-  expect(squaresAsked()).toBe(16);
+  const squares = asked.filter((url) => !isAbout(url)).map((url) => url.split('/parcels/')[1]);
+  expect(squares).toHaveLength(16);
+  expect(squares[0]).toBe('3002/-203'); // the land that is looked at is read first
 });
 
 it('has no parcels on a map that is not a farm’s, also when the server said that it has them', async () => {

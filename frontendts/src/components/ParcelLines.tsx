@@ -38,6 +38,7 @@ function draw(map: MLMap, { lines, numbers }: Drawn, open: GeoJSON.FeatureCollec
   if (source) {
     source.setData(lines);
     (map.getSource(NUMBERS) as GeoJSONSource).setData(numbers);
+    (map.getSource(OPEN) as GeoJSONSource).setData(open);
     return;
   }
   map.addSource(SOURCE, { type: 'geojson', data: lines });

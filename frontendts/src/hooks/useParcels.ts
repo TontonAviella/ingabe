@@ -112,8 +112,7 @@ function useAboutParcels(farm: boolean): { squares_a_degree: number } | undefine
 
 const NONE: string[] = [];
 
-/** The squares of the map in view, or those nearest to its middle when there are too many (`cut`). By name: when the map moves,
- * those that stay in view are the same. */
+/** The squares of the map in view, the nearest to its middle first: they are read in that order. `cut`: there are more. */
 function squaresInView(map: MLMap, aDegree: number): { squares: string[]; cut: boolean } {
   const [view, middle] = [map.getBounds(), map.getCenter()];
   const at = (v: number) => Math.floor(v * aDegree);
@@ -122,8 +121,9 @@ function squaresInView(map: MLMap, aDegree: number): { squares: string[]; cut: b
     for (let y = at(view.getSouth()); y <= at(view.getNorth()); y++)
       found.push({ name: `${x}/${y}`, far: Math.hypot(x + 0.5 - middle.lng * aDegree, y + 0.5 - middle.lat * aDegree) });
   const near = found.sort((a, b) => a.far - b.far).slice(0, MOST_SQUARES);
-  return { squares: near.map(({ name }) => name).sort(), cut: found.length > near.length };
+  return { squares: near.map(({ name }) => name), cut: found.length > near.length };
 }
+const sameSquares = (a: string[], b: string[]) => a.length === b.length && a.every((name) => b.includes(name));
 
 /** The registered parcels where the map is, while `on`. */
 export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean): ParcelsInView {
@@ -135,7 +135,7 @@ export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean):
     const look = () => {
       const close = map.getZoom() >= PARCELS_FROM;
       const { squares, cut } = close ? squaresInView(map, aDegree) : { squares: NONE, cut: false };
-      setView((was) => (was.close === close && was.cut === cut && was.squares.join() === squares.join() ? was : { close, squares, cut }));
+      setView((was) => (was.close === close && was.cut === cut && sameSquares(was.squares, squares) ? was : { close, squares, cut }));
     };
     look();
     map.on('moveend', look);
@@ -189,13 +189,14 @@ export function useParcelFromSage(actions: EphemeralAction[], onOpen: (parcel: O
 
 const FIELDS_OF = 'parcel-fields';
 
-/** The parcels that the fields of these photos lie on, by photo, as far as that is known; `away`: it could not be asked for one of
- * them. Asked again when a field is drawn, moved, named or removed (landChanged). */
-export function useLandWithFields(photos: string[], there: boolean): { known: Map<string, LandWithFields[]>; away: boolean } {
+/** The parcels that the fields of these photos lie on, by photo, as they were last told. Asked again when a field is drawn, moved,
+ * named or removed (landChanged): meanwhile (`asking`), and when that failed (`away`), what was told before may lack a field. */
+export function useLandWithFields(photos: string[], there: boolean) {
   const combine = useCallback(
-    (all: { data?: { photo: string; parcels: LandWithFields[] }; isError: boolean }[]) => ({
+    (all: { data?: { photo: string; parcels: LandWithFields[] }; isError: boolean; isFetching: boolean; isPending: boolean }[]) => ({
       known: new Map(all.flatMap(({ data }) => (data ? [[data.photo, data.parcels] as const] : []))),
-      away: all.some(({ data, isError }) => isError && !data),
+      asking: all.some(({ isFetching, isPending }) => isFetching || isPending),
+      away: all.some(({ isError }) => isError),
     }),
     [],
   );
