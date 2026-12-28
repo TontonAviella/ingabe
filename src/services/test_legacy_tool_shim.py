@@ -417,3 +417,30 @@ async def test_agri_indices_layer_leaves_out_a_district_too_cloudy_to_tell(monke
     assert {r["name"]: r["ndvi_mean"] for r in result["agri_indices"]} == {"Bugesera": 0.5, "Nyabihu": None}
     insert = next(c.args for c in ctx.conn.execute.await_args_list if "INSERT INTO map_layers" in c.args[0])
     assert any("Bugesera" in str(a) for a in insert) and not any("Nyabihu" in str(a) for a in insert)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clear_share, kept", [(0.29, None), (0.3, 0.6)])
+async def test_a_week_that_saw_a_sliver_of_a_district_is_not_kept_as_its_figure(monkeypatch, clear_share, kept):
+    """What a question reads is stored with the nightly job's weeks, so it has the job's bar too."""
+    from contextlib import asynccontextmanager
+
+    from src.routes import message_routes, websocket
+    from src.services import satellite_analytics
+
+    @asynccontextmanager
+    async def nothing(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr(message_routes, "_ensure_rwanda_postgis_connection", AsyncMock(return_value=None))
+    monkeypatch.setattr(websocket, "kue_ephemeral_action", nothing)
+    one = {i: {"mean": 0.6, "valid_pixels": 1000} for i in ("ndvi", "evi", "ndwi", "savi", "ndre", "ndbi")}
+    monkeypatch.setattr(satellite_analytics, "get_agri_stats", lambda **_: {"intervals": [one], "clear_share": clear_share})
+    ctx = _make_ctx({"admin_level": "district"})
+    ctx.conn.fetch = AsyncMock(side_effect=[[{"name": "Nyabihu", "geom": "{}"}], []])
+
+    result = await execute_legacy_tool("get_agri_indices", ctx)
+
+    assert [r["ndvi_mean"] for r in result["agri_indices"]] == [kept]
+    stored = next(c.args for c in ctx.conn.execute.await_args_list if "INSERT INTO agri_indices_cache" in c.args[0])
+    assert stored[5] == kept

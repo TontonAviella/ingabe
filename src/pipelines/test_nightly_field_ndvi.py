@@ -76,7 +76,8 @@ def test_below_the_bar_the_week_is_unknown_and_at_it_the_mean_is_kept(run):
     cloudy, clear = written["agri_indices_cache"]
     # The cloudy district still gets its row (the freshness alarm reads the newest one), with no index in it.
     assert cloudy[1] == "Nyabihu" and set(cloudy[4:16]) == {None} and cloudy[16] == 41_388
-    assert clear[1] == "Bugesera" and clear[4] == pytest.approx(0.45)
+    # every clear pixel counts alike: the scene that saw more weighs more
+    assert clear[1] == "Bugesera" and clear[4] == pytest.approx((0.4 * 900_000 + 0.5 * 800_000) / 1_700_000, abs=1e-4)
     assert [row[0] for row in written["ndvi_field_cache"]] == ["Bugesera"]
     assert result["too_cloudy"] == ["Nyabihu"] and result["districts_processed"] == 2
 

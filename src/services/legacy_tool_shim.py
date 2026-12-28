@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 import asyncpg
 
+from src.services.deafrica_stac import NDVI_MIN_CLEAR, over_scenes
 from src.services.insurance_engine import season_rainfall_sentence, status_shown
 from src.services.numbers import round_or_none
 from src.services import farm_emissions, industry, land_surface_temperature, ndvi_classes
@@ -1866,7 +1867,6 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
         from src.routes.message_routes import _ensure_rwanda_postgis_connection
         from src.routes.websocket import kue_ephemeral_action
         from src.utils import generate_id
-        import numpy as _np
 
         AGRI_INDICES = ["ndvi", "evi", "ndwi", "savi", "ndre", "ndbi"]
         CACHE_TTL_DAYS = 7  # Sentinel-2 revisit ~5 days
@@ -1986,6 +1986,8 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
                     intervals = stats.get("intervals", [])
                     if not intervals:
                         continue
+                    # As the nightly job: a few gaps in the cloud do not describe a place, and this answer is kept for others.
+                    known = stats.get("clear_share", 1.0) >= NDVI_MIN_CLEAR
 
                     row: Dict[str, Any] = {"admin_level": level, "name": aname}
                     if aparent:
@@ -1995,17 +1997,7 @@ async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
 
                     total_px = 0
                     for idx in AGRI_INDICES:
-                        means = [
-                            iv[idx]["mean"]
-                            for iv in intervals
-                            if idx in iv and iv[idx].get("valid_pixels", 0) > 0
-                        ]
-                        if means:
-                            row[f"{idx}_mean"] = round(float(_np.mean(means)), 4)
-                            row[f"{idx}_std"] = round(float(_np.std(means)), 4)
-                        else:
-                            row[f"{idx}_mean"] = None
-                            row[f"{idx}_std"] = None
+                        row[f"{idx}_mean"], row[f"{idx}_std"] = over_scenes(stats, idx) if known else (None, None)
                     for iv in intervals:
                         if "ndvi" in iv:
                             total_px += iv["ndvi"].get("valid_pixels", 0)
