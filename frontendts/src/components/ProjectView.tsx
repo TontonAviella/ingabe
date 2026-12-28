@@ -1257,7 +1257,7 @@ export default function ProjectView() {
   // expired or never signed in), show a sign-in prompt instead of an infinite spinner.
   if (isSignedOut) {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-background">
+      <div className="flex items-center justify-center min-h-svh bg-background">
         <div className="text-center max-w-md px-6">
           <h1 className="text-xl font-medium mb-4">You're signed out</h1>
           <button
@@ -1279,7 +1279,7 @@ export default function ProjectView() {
   if (loadState.kind === 'error') {
     return (
       // Why it failed is in loadState.message (and the browser's error log); a person can only go back.
-      <div role="alert" className="flex min-h-screen w-full flex-col items-center justify-center gap-4 bg-canvas p-6 text-center">
+      <div role="alert" className="flex min-h-svh w-full flex-col items-center justify-center gap-4 bg-canvas p-6 text-center">
         <h1 className="text-xl font-medium">Couldn't open this map</h1>
         <a href="/" className="text-sm text-caramel hover:text-caramel-hi">
           Back to maps

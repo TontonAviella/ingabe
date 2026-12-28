@@ -98,6 +98,15 @@ def accepts_forced_tool_call(model: str | None) -> bool:
     return model_base(model, _NO_FORCED_TOOL_CALL) is None
 
 
+# Claude models that read a million tokens in one request (Anthropic's model list, 2026-12-28).
+_READ_A_MILLION = ("claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5")
+
+
+def context_window(model: str | None, otherwise: int) -> int:
+    """How many tokens one request to this model may hold, question and answer together; `otherwise` for a model not known here."""
+    return 1_000_000 if model_base(model, _READ_A_MILLION) else otherwise
+
+
 def usage_extra_body(base_url: Any) -> dict[str, Any]:
     """Request fields that make the provider report each call's tokens and cost (llm_cache.record logs them).
 

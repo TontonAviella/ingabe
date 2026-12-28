@@ -419,6 +419,12 @@ def test_explicit_satellite_place_keeps_satellite_tools() -> None:
             "show me the cells of Busasamana",
             {"admin_level": "cell", "name": "*", "sector": "Busasamana"},
         ),
+        # The live site, 2026-12-27: the whole of "Gahondo from Nyanza on map" was looked up as one name.
+        ("Show me Gahondo from Nyanza on map", {"admin_level": "auto", "name": "Gahondo", "district": "Nyanza"}),
+        ("please show Kimironko, Gasabo on my map", {"admin_level": "auto", "name": "Kimironko", "district": "Gasabo"}),
+        ("could you please take me to Karongi District", {"admin_level": "district", "name": "Karongi"}),
+        ("show me Gahondo cell from Nyanza district on a map", {"admin_level": "cell", "name": "Gahondo", "district": "Nyanza"}),
+        ("show me the cells of Busasamana from Nyanza on map", {"admin_level": "cell", "name": "*", "sector": "Busasamana", "district": "Nyanza"}),
     ],
 )
 def test_build_admin_boundary_tool_args(msg: str, expected: dict[str, object]) -> None:

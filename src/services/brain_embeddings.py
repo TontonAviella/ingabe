@@ -14,12 +14,14 @@ the box. Override path remains for any future cloud swap.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +46,8 @@ from src.services.brain_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+_MEANING_WAITS_S = 1.5  # for the meaning of a question; it takes 0.2 s when our server is not busy
 
 _auth_failed_at: float = 0.0
 _AUTH_BACKOFF_SECONDS = 600
@@ -135,6 +139,42 @@ def _resolve_embed_config() -> dict:
             or _OLLAMA_DEFAULT_DIMS
         ),
     }
+
+
+def model_on_our_server() -> Optional[str]:
+    """The model that tells the meaning of a text without the text leaving us; None when it is made elsewhere or switched off.
+    Ours is an Ollama on this machine, in our own containers (a name without a dot) or in a private network."""
+    config = _resolve_embed_config()
+    if config["provider"] != "ollama" or _switched_off():
+        return None
+    host = urllib.parse.urlsplit(config["base_url"]).hostname or ""
+    try:
+        ours = ipaddress.ip_address(host).is_private
+    except ValueError:
+        ours = "." not in host or host == "host.docker.internal"
+    return config["model"] if ours else None
+
+
+async def meaning_of(text: str) -> Optional[str]:
+    """What a question means, as a database vector; None when our own server is too slow or away: then the words must do. A
+    question is never sent out for this."""
+    if model_on_our_server() is None:
+        return None
+    try:
+        async with asyncio.timeout(_MEANING_WAITS_S):
+            [meaning], _ = await embed_texts([text])
+    except (OSError, RuntimeError, ValueError):  # too slow, away, or no numbers in its answer
+        logger.warning("A question's meaning could not be made; its words must do", exc_info=True)
+        return None
+    return as_vector(meaning)
+
+
+def as_vector(meaning: list[float]) -> str:
+    return "[" + ",".join(map(str, meaning)) + "]"
+
+
+def _switched_off() -> bool:
+    return os.environ.get("BRAIN_EMBEDDINGS_DISABLED", "").strip().lower() in ("1", "true", "yes")
 
 
 def get_embed_dims() -> int:
@@ -361,7 +401,7 @@ async def _get_embeddings(texts: list[str]) -> tuple[list[list[float]], str]:
 
     # Hard-disable flag: short-circuits all provider calls. Set this if you
     # ever need to silence the embedding path (e.g. provider outage, debugging).
-    if os.environ.get("BRAIN_EMBEDDINGS_DISABLED", "").strip().lower() in ("1", "true", "yes"):
+    if _switched_off():
         raise RuntimeError("Embeddings disabled via BRAIN_EMBEDDINGS_DISABLED env")
 
     if _auth_failed_at and (time.monotonic() - _auth_failed_at) < _AUTH_BACKOFF_SECONDS:
@@ -561,7 +601,7 @@ async def embed_all_stale(
 
     Returns: {embedded: int, skipped: int, errors: int}
     """
-    if os.environ.get("BRAIN_EMBEDDINGS_DISABLED", "").strip().lower() in ("1", "true", "yes"):
+    if _switched_off():
         return {"embedded": 0, "skipped": 0, "errors": 0, "disabled_by_env": True}
     if _auth_failed_at and (time.monotonic() - _auth_failed_at) < _AUTH_BACKOFF_SECONDS:
         return {"embedded": 0, "skipped": 0, "errors": 0, "auth_disabled": True}

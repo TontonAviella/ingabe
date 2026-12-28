@@ -58,7 +58,7 @@ const TEXT = {
 } as const;
 
 function Shell({ children }: React.PropsWithChildren) {
-  return <div className="flex min-h-screen w-full items-center justify-center bg-canvas p-4">{children}</div>;
+  return <div className="flex min-h-svh w-full items-center justify-center bg-canvas p-4">{children}</div>;
 }
 
 export default function RequestAccess() {

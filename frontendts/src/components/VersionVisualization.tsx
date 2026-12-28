@@ -529,7 +529,7 @@ export default function VersionVisualization({
   }
 
   return (
-    <div className={`z-30 max-h-screen h-full w-full flex flex-col ${PANEL}`} style={{ fontFamily: PANEL_FONT }}>
+    <div className={`z-30 max-h-dvh h-full w-full flex flex-col ${PANEL}`} style={{ fontFamily: PANEL_FONT }}>
       {conversationId === null ? (
         <>
           <div className="flex flex-col gap-1 px-2.5 pt-3 pb-1">

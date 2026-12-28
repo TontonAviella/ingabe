@@ -8,13 +8,17 @@ read too (2026-12-23). These tests run the real SQL under row-level security.
 
 import uuid
 from datetime import date
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
 import pytest_asyncio
 
 from src.database.pool import _build_postgres_url
+from src.services import brain_embeddings
+from src.services.brain_context import build_brain_context_packet
 from src.services.brain_service import BrainService, PageInput, TimelineInput
+from src.services.legacy_tool_shim import _handle_add_observation
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -85,3 +89,47 @@ async def test_another_persons_note_page_is_not_found_or_written_to(conn):
     assert how == "made" and theirs != mine
     # and the first person's slug, handed over as if known, is not written to
     assert await brain.note_page(conn, HAIL, STRANGER, slug=mine) == (theirs, "found")
+
+
+def _axis(which: int) -> list[float]:
+    return [1.0 if i == which else 0.0 for i in range(768)]
+
+
+async def _asked(conn: asyncpg.Connection, question: str) -> str:
+    return await build_brain_context_packet(conn, BrainService(), query_text=question) or ""
+
+
+async def test_what_a_person_asked_to_remember_comes_back_in_another_chat(conn, monkeypatch):
+    """gbrain's own check: tell it something, open a new chat, ask. Until 2026-12-28 the note was saved, and Sage was given only
+    "Notes about plot 4, as people reported them."."""
+    async def meaning(texts):
+        return [_axis(1 if "sowed" in text or "planted" in text else 0) for text in texts], "nomic-embed-text"
+
+    monkeypatch.setattr(brain_embeddings, "_get_embeddings", meaning)
+    monkeypatch.setattr(brain_embeddings, "model_on_our_server", lambda: "nomic-embed-text")
+    plot = f"Plot {RUN_TAG}"
+
+    async def remember(summary: str, day: str) -> dict:
+        return await _handle_add_observation(SimpleNamespace(
+            user_id=USER, partner_id=PARTNER, arguments={"about": plot, "summary": summary, "date": day}))
+
+    await _as(conn, USER, PARTNER)
+    assert "a note this person asked you to keep" not in await _asked(conn, f"When was {plot} planted?")
+    assert (await remember("The farmer planted maize", "2026-10-03"))["status"] == "success"
+    assert (await remember("The farmer planted beans instead", "2026-10-20"))["status"] == "success"
+
+    for question in (f"What grows on {plot.lower()}?", "farmer beans", "What was sowed there?"):  # by its name, words, meaning
+        told = await _asked(conn, question)
+        assert "2026-10-20: The farmer planted beans instead; 2026-10-03: The farmer planted maize" in told, question
+        assert "the newest day holds" in told
+    assert plot not in await _asked(conn, "How wet is the soil?")
+
+    async def away(texts):
+        raise OSError("refused")
+
+    monkeypatch.setattr(brain_embeddings, "_get_embeddings", away)
+    assert (await remember("It hailed", "2026-11-02"))["status"] == "success", "a note is kept while meanings cannot be made"
+    assert "2026-11-02: It hailed" in await _asked(conn, f"What happened on {plot}?")
+
+    await _as(conn, STRANGER, OTHER_PARTNER)
+    assert plot not in await _asked(conn, f"What grows on {plot}?")

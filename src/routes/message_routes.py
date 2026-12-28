@@ -55,6 +55,7 @@ from src.utils import get_chat_client_for_model, get_openai_client
 from src.llm_defaults import supports_strict_tool_schema, usage_extra_body
 from src.models.messages import ANSWER_CARD, _parse_tool_args as _clean_tool_args, read_tool_args
 from src.routes.postgres_routes import get_map_description
+from src.services.brain_context import extract_user_message_text
 from src.services.claude_chat import with_prompt_cache
 from src.services.map_service import (
     generate_id,
@@ -69,9 +70,9 @@ from src.services.life_harness import (
 from src.services.tool_call_scrubber import _ToolCallTextScrubber
 from src.services.posthog_analytics import capture_for_session, elapsed_ms
 from src.dependencies import health_metrics
-from src.services.admin_boundaries import resolve_admin_boundary
+from src.services.admin_boundaries import place_asked_for
 from src.services.sage_flight_recorder import sage_turn_trace
-from src.services import card_questions, data_coverage, industry, llm_cache, project_partner
+from src.services import card_questions, chat_memory, data_coverage, industry, llm_cache, project_partner
 from src.database.pool import get_request_industry, set_request_industry
 from src.database.rwanda_reader import READER_ROLES, RWANDA_INTERNAL_CONNECTION_NAME, reader_uri, tables_for
 from src.services.sage_result_checks import apply_result_checks
@@ -108,6 +109,7 @@ from src.dependencies.sage_turn_request import (
     abdication_guard_enabled,
     add_tool_call_delta,
     apply_tool_shortlist,
+    fit_request,
     build_sage_tools_payload,
     guard_request,
     guard_tool_calls,
@@ -1051,7 +1053,8 @@ async def _maybe_run_fast_admin_boundary_turn(
     }:
         return False
 
-    fast_call = build_project_fast_tool_call(extract_last_user_text(openai_messages), get_request_industry())
+    user_text = extract_last_user_text(openai_messages)
+    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != ADMIN_BOUNDARY_TOOL:
         return False
 
@@ -1075,7 +1078,10 @@ async def _maybe_run_fast_admin_boundary_turn(
         if not pgc_id:
             return False
 
-        result = await resolve_admin_boundary(conn, fast_call.arguments)
+        result = await place_asked_for(conn, user_text, fast_call.arguments)
+        if result is None:  # not known to be about a place: the model reads the question itself
+            logger.info("Sage fast admin boundary route: conv=%s left to the model", conversation.id)
+            return False
         # Only exactly what was asked is drawn; an ambiguous name draws nothing.
         if result.get("status") == "success" and result.get("query"):
             layer_id = generate_id(prefix="L")
@@ -2660,72 +2666,8 @@ async def process_chat_interaction_task(
                     len(_last_user_text),
                 )
 
-            _llm_messages = [
-                {
-                    "role": "system",
-                    "content": _system_prompt_content,
-                }
-            ] + openai_messages
-
-            # --- Context window overflow protection ---
-            # chars/3 underestimates real token counts by 1.5-1.7x for JSON-heavy
-            # content (observed ratios: 1.498, 1.616). Factor 2.0 guarantees
-            # no overflow for any realistic content composition.
-            _MODEL_CONTEXT_LIMIT = int(os.environ.get(
-                "LLM_CONTEXT_LIMIT", "131072"
-            ))
-            _DESIRED_OUTPUT_TOKENS = 4096
-            _UNDERESTIMATE_FACTOR = 2.0
-            _TOOLS_TOKEN_ESTIMATE = (
-                len(json.dumps(tools_payload)) // 3
-                if tools_payload else 0
-            )
-
-            def _estimate_tokens_for_messages(msgs: list) -> int:
-                return sum(len(json.dumps(m)) // 3 for m in msgs)
-
-            # Max estimated input (msgs+tools) that won't overflow when
-            # real tokens are up to 2x our estimate:
-            #   est_input <= (limit - output) / 2.0
-            _max_estimated_input = int(
-                (_MODEL_CONTEXT_LIMIT - _DESIRED_OUTPUT_TOKENS) / _UNDERESTIMATE_FACTOR
-            )
-            _budget = _max_estimated_input - _TOOLS_TOKEN_ESTIMATE
-            _system = _llm_messages[:1]
-            _history = _llm_messages[1:]
-            _kept: list = []
-            _kept_tokens = _estimate_tokens_for_messages(_system)
-            for msg in reversed(_history):
-                msg_tokens = len(json.dumps(msg)) // 3
-                if _kept_tokens + msg_tokens > _budget:
-                    break
-                _kept.insert(0, msg)
-                _kept_tokens += msg_tokens
-            if len(_kept) < len(_history):
-                _llm_messages = _system + _kept if _kept else _system
-                logger.info(
-                    "Context truncation: %d→%d messages, ~%d est tokens "
-                    "(limit %d, budget %d, max_est_input %d)",
-                    len(_system) + len(_history),
-                    len(_llm_messages),
-                    _kept_tokens + _TOOLS_TOKEN_ESTIMATE,
-                    _MODEL_CONTEXT_LIMIT,
-                    _budget,
-                    _max_estimated_input,
-                )
-
-            _input_est = (
-                _estimate_tokens_for_messages(_llm_messages)
-                + _TOOLS_TOKEN_ESTIMATE
-            )
-            _max_tokens = max(
-                512,
-                min(
-                    _DESIRED_OUTPUT_TOKENS,
-                    _MODEL_CONTEXT_LIMIT - int(_input_est * _UNDERESTIMATE_FACTOR),
-                ),
-            )
-
+            _fitted = fit_request(_system_prompt_content, openai_messages, tools_payload, chat_completions_args.get("model"))
+            _llm_messages = _fitted.messages
             if _answer_now:
                 _llm_messages = [*_llm_messages, {"role": "user", "content": ANSWER_NOW}]
             _tool_choice = "none" if _answer_now else _turn_plan.tool_choice
@@ -2734,7 +2676,7 @@ async def process_chat_interaction_task(
                 messages=_llm_messages,
                 tools=tools_payload if tools_payload else None,
                 tool_choice=_tool_choice,
-                max_tokens=_max_tokens,
+                max_tokens=_fitted.max_tokens,
             )
 
             turn_id = str(_uuid.uuid4())
@@ -2822,9 +2764,9 @@ async def process_chat_interaction_task(
                             step=i,
                             attempt=_model_idx,
                             parameters={
-                                "max_tokens": _max_tokens,
+                                "max_tokens": _fitted.max_tokens,
                                 "tool_choice": _attempt_kwargs["tool_choice"],
-                                "input_tokens_estimate": _input_est,
+                                "input_tokens_estimate": _fitted.input_tokens_estimate,
                             },
                         )
                         try:
@@ -3438,7 +3380,7 @@ class MessageSendResponse(BaseModel):
 
 
 async def _save_model_context(description: str, said_before: list[dict], body: MessageSendRequest, *, map_id: str, user_id: str, partner_id: str | None,
-                              conversation_id: int, asked_at: datetime, map_state: MapStateProvider) -> None:
+                              project_id: str, conversation_id: int, asked_at: datetime, map_state: MapStateProvider) -> None:
     """What the model is told beside the question: the map and what the person looks at, and what Brain knows of it. Saved as if it
     had come just before the question (`asked_at`): the model reads the conversation in the order of time."""
     # viewport_bounds lets the provider anchor every spatial tool call to where the person looks (selected_feature → viewport → country).
@@ -3451,7 +3393,6 @@ async def _save_model_context(description: str, said_before: list[dict], body: M
         from src.database.pool import get_async_db_connection
         from src.services.brain_context import (
             build_brain_context_packet,
-            extract_user_message_text,
         )
 
         brain_svc = get_brain_service()
@@ -3471,6 +3412,7 @@ async def _save_model_context(description: str, said_before: list[dict], body: M
                     brain_conn,
                     brain_svc,
                     query_text=extract_user_message_text(body.message),
+                    said_before=said_before,
                     viewport_bounds=body.viewport_bounds,
                     visible_layer_ids=visible_layer_ids,
                 ),
@@ -3482,6 +3424,12 @@ async def _save_model_context(description: str, said_before: list[dict], body: M
         logger.warning("Brain memory skipped for map %s: took longer than %.0f s", map_id, BRAIN_PACKET_TIMEOUT_SECONDS)
     except Exception:
         logger.warning("Brain memory skipped for map %s", map_id, exc_info=True)
+
+    async with async_conn("send_map_message.other_chats", user_id=user_id) as conn:
+        other_chats = await chat_memory.note_for_sage(conn, extract_user_message_text(body.message), person=user_id, project_id=project_id,
+                                                      chat_id=conversation_id)
+    if other_chats:
+        system_messages.append({"role": "system", "content": other_chats})
 
     async with async_conn("send_map_message.model_context", user_id=user_id) as conn:
         await conn.executemany(
@@ -3595,7 +3543,7 @@ async def send_map_message(
             connection_manager=connection_manager,
         )
         await _save_model_context(bytes(description.body).decode("utf-8"), said_before, body, map_id=map_id, user_id=user_id, partner_id=partner_id,
-                                  conversation_id=conversation.id, asked_at=user_msg.created_at, map_state=map_state)
+                                  project_id=str(conversation.project_id), conversation_id=conversation.id, asked_at=user_msg.created_at, map_state=map_state)
 
     # Start processing either synchronously (await_end=True) or in background
     if await_end:

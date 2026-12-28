@@ -1,0 +1,30 @@
+# What stands in front of the app on the server: a visitor who comes while the app starts waits a few seconds instead of reading
+# "502". scripts/release.sh points it to the new version, once that answers, with `APP=... caddy reload`; started again by
+# itself, it points to the app. HTTPS ends at Cloudflare, so there is none here.
+{
+	auto_https off
+	persist_config off
+	servers {
+		# Cloudflare's program on this server says who the visitor is and that they came by https: pass it on.
+		trusted_proxies static private_ranges
+	}
+	log default {
+		level WARN
+	}
+}
+
+:8000 {
+	reverse_proxy {$APP:mundi-app}:8000 {
+		# Only for an app that does not take the call at all: a question that reached it is never sent twice.
+		# Cloudflare itself gives up after 100 s.
+		lb_try_duration 90s
+		lb_try_interval 500ms
+		# Sage's words and the progress of an upload go through as they come.
+		flush_interval -1
+		# An open chat is not cut when the way changes: it ends with the version it talks to.
+		stream_close_delay 10m
+		transport http {
+			dial_timeout 3s
+		}
+	}
+}
