@@ -1065,7 +1065,7 @@ def test_season_moments_follow_the_calendar():
 def _plots(*areas):
     features = [{"type": "Feature", "geometry": None, "properties": {"number": n + 1, "area_ha": area}}
                 for n, area in enumerate(areas)]
-    return types.SimpleNamespace(count=len(features), source="found", plots=lambda: [f["properties"] for f in features],
+    return types.SimpleNamespace(count=len(features), source="found", by_parcel=False, plots=lambda: [f["properties"] for f in features],
                                  geojson={"type": "FeatureCollection", "features": features})
 
 

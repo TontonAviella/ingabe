@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from src.dependencies.dag import get_layer
 from src.dependencies.session import verify_session_required
 from src.routes import land_map_routes, parcel_routes as routes
-from src.services import drone_plots, registered_parcels as rp
+from src.services import drone_plots, photo_parcels, registered_parcels as rp
 from src.services.test_registered_parcels import SQUARE, _parcels, _row, _square
 
 BOX = [29.5, -2.1, 29.509, -2.091]  # inside that square
@@ -52,8 +52,8 @@ def world(monkeypatch):
     monkeypatch.setenv("REGISTERED_PARCELS", "1")
     monkeypatch.setattr(land_map_routes, "async_read_conn", read_conn)
     monkeypatch.setattr(land_map_routes.industry, "industry_of_layer", industry_of_layer)
-    monkeypatch.setattr(routes, "async_read_conn", read_conn)
-    monkeypatch.setattr(routes.admin_boundaries, "districts_in", districts_in)
+    monkeypatch.setattr(photo_parcels, "async_read_conn", read_conn)
+    monkeypatch.setattr(photo_parcels.admin_boundaries, "districts_in", districts_in)
     monkeypatch.setattr(rp, "kept", lambda square: state["kept"])
     monkeypatch.setattr(rp, "fresh", lambda parcels, today: parcels is not None)
     monkeypatch.setattr(rp, "_read_and_keep", read_and_keep)
@@ -75,14 +75,16 @@ async def test_a_plot_in_pieces_has_its_parcel_too(world):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("found", [True, False], ids=["plots-found", "only-drawn-fields"])
-async def test_a_parcel_is_told_the_fields_on_it_by_the_names_they_have_everywhere(world, monkeypatch, found):
+@pytest.mark.parametrize("goes_by", ["plots", "drawn", "parcels"])
+async def test_a_parcel_is_told_the_fields_on_it_by_the_names_they_have_everywhere(world, monkeypatch, goes_by):
     def plots(source, *props):
         features = [{"type": "Feature", "geometry": _square(29.5002, -2.0998, 0.0004), "properties": p} for p in props]
         return drone_plots.PlotSet({"type": "FeatureCollection", "features": features}, "2026-12-28T00:00:00+00:00", 0.0, source, 0.5)
 
     async def current(*_):
-        return plots("found", {"number": 3}, {"number": 10_001, "field": 1, "field_name": "Block A"}) if found else None
+        if goes_by == "parcels":
+            return plots(drone_plots.PARCELS, {"number": 1, "parcel": "9/1", "parcel_name": "1", "field_name": "Hill"})
+        return plots("found", {"number": 3}, {"number": 10_001, "field": 1, "field_name": "Block A"}) if goes_by == "plots" else None
 
     async def drawn(*_):
         return plots(drone_plots.OUTLINED_FIELDS_NAME, {"number": 4})
@@ -96,8 +98,12 @@ async def test_a_parcel_is_told_the_fields_on_it_by_the_names_they_have_everywhe
     monkeypatch.setattr(routes.photo_plots, "current_plots", current)
     monkeypatch.setattr(routes.photo_plots, "outlined_plots", drawn)
     [parcel] = (await routes.fields_by_parcel(_photo()))["parcels"]
-    assert parcel["upi"] == "9/1" and [(f["called"], f["name"]) for f in parcel["fields"]] == (
-        [("Field 1", "Block A · field 1"), ("Plot 3", "Plot 3")] if found else [("Field 4", "Field 4")])
+    assert parcel["upi"] == "9/1" and [(f["called"], f["name"], f.get("itself")) for f in parcel["fields"]] == {
+        "plots": [("Field 1", "Block A · field 1", None), ("Plot 3", "Plot 3", None)],
+        "drawn": [("Field 4", "Field 4", None)],
+        # the parcel is a row itself, with the field a person outlined on it: only that covers a part of it
+        "parcels": [("Parcel 1", "Hill · parcel 1", "9/1"), ("Field 4", "Field 4", None)]}[goes_by]
+    assert parcel["covered"] is not None
 
 
 @pytest.mark.anyio

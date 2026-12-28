@@ -78,7 +78,7 @@ def plot_list(stand: Stand, others: Sequence[tuple[str, Sequence[FieldFacts]]] =
     shares = _shares(stand)
     apart = [(NO_NUMBER_SAID[why], plots) for why, plots in stand.without.items()]
     return {"columns": ["Plants a square metre", "Plants"],
-            "rows": [{"number": f.number, "name": f.name, "share": shares[f.number],
+            "rows": [{"number": f.number, "name": f.name, "called": f.called, "share": shares[f.number],
                       "rate": rate_said(f.plants_per_m2 or 0), "value": f"{f.plants_about or 0:,}"} for f in stand.counted],
             "apart": [{"label": label[0].upper() + label[1:], "plots": [{"number": f.number, "name": f.name} for f in plots]}
                       for label, plots in [*apart, *others] if plots]}

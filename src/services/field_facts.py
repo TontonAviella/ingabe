@@ -69,9 +69,42 @@ def own_name(props: dict[str, Any]) -> Optional[str]:
 
 def name_of(props: dict[str, Any], of_outlined: bool = False) -> str:
     """What a plot of a set is called (`name`). A field a person outlined is "Field 7" among the plots Ingabe found too,
-    where it has joined them under a number of its own (plot_corrections)."""
+    where it has joined them under a number of its own (plot_corrections). A registered parcel is "Parcel 1554"."""
+    if parcel := props.get("parcel_name"):
+        return f"{own} · parcel {parcel}" if (own := own_name(props)) else f"Parcel {parcel}"
     field = props.get("field")
     return name(field or props["number"], of_outlined or field is not None, own_name(props))
+
+
+def land_ha(props: dict[str, Any]) -> float:
+    """How large a plot is: a registered parcel that lies partly beyond the photo is said with all of its land."""
+    return props.get("land_ha") or props["area_ha"]
+
+
+def size_of(props: dict[str, Any]) -> str:
+    """A plot's size as it is said; a registered parcel's in the land register's own figure, as it stands on the map."""
+    return props["registered"].split(" (")[0] if props.get("registered") else area_said(land_ha(props))
+
+
+def part_said(props: dict[str, Any]) -> Optional[str]:
+    """What of a registered parcel its answers on this photo are not about; None where they are about all of it."""
+    said = [f"about {round(props['on_photo'] * 20) * 5}% of it is on the photo"] if props.get("on_photo") else []
+    if n := props.get("smaller_on_it"):
+        said.append(f"without the land of {'a smaller parcel' if n == 1 else f'{n} smaller parcels'} on it")
+    return ", ".join(said) or None
+
+
+def share_counted(props: dict[str, Any], counted_share: Optional[float]) -> Optional[float]:
+    """The share of a plot whose plants were counted: of a registered parcel at the photo's edge, of all of it."""
+    on_photo = props.get("on_photo")
+    return counted_share if on_photo is None else round(on_photo * (1.0 if counted_share is None else counted_share), 3)
+
+
+def from_above(land: dict[str, Any]) -> dict[str, Any]:
+    """The outline a satellite figure of this land is made of: a plot of a set, or a kept field's row, which has no properties. A
+    registered parcel at a photo's edge is seen whole from there, so it has the figure that it has everywhere; all else is its own
+    outline."""
+    return (land.get("properties") or {}).get("all_of_it") or land["geometry"]
 
 
 def kept_field(rows: Sequence[dict[str, Any]], feature: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -192,7 +225,16 @@ class FieldFacts:
     on_map: dict[str, str] = field(default_factory=dict)  # its own figure on each map of the land, by the map's kind
     drawn: dict[str, float] = field(default_factory=dict)  # and how far along that map's strip it lies, 0 to 1
     land_said: Optional[str] = None  # the registered parcels it lies on (registered_parcels.lands_said)
+    part_said: Optional[str] = None  # of a registered parcel: what of it this photo's figures are not about
+    measured_ha: Optional[float] = None  # and the size of the part they are about, where that is not all of it
+    parcel: Optional[str] = None  # its whole number, where it is a registered parcel itself (photo_parcels)
     outline: Optional[str] = None  # what its outline is known by (field_health.key_of): its figure on an earlier day (land_days)
+
+    @property
+    def called(self) -> str:
+        """What it is known by whatever its own name: "Plot 5", "Field 1", "Parcel 1554"."""
+        known = self.name.split(" · ")[-1]
+        return f"{known[0].upper()}{known[1:]}"
 
     def shown(self) -> dict[str, Any]:
         return asdict(self)
@@ -217,7 +259,7 @@ def for_card(facts: FieldFacts, crops: Sequence[str] = ()) -> dict[str, Any]:
 
 def said(facts: FieldFacts) -> str:
     """One line for a field, the same on every surface: "Field 7 · 0.18 ha · beans and Irish potato · green cover 62% · about 700 plants · green plants on 19 Nov (satellite NDVI 0.52)"."""
-    return " · ".join(part for part in (facts.name, facts.area_said, known(facts)) if part)
+    return " · ".join(part for part in (facts.name, facts.area_said, facts.part_said, known(facts)) if part)
 
 
 def known(facts: FieldFacts) -> str:
@@ -337,14 +379,23 @@ async def of_plots(s3: Any, bucket: str, photo_key: str, layer_id: str, plots: A
         props = feature["properties"]
         row = kept_field(rows, feature)
         count = _count_of(counts, _numbers_of(props), feature["geometry"])
-        out.append(_facts(props["number"], name_of(props, of_outlined), props["area_ha"], row,
-                          field_taps.cover_share(row) if row is not None and covered else None, count,
-                          await _check(s3, bucket, photo_key, layer_id, row, count), records,
-                          (health or {}).get(field_health.key_of(feature["geometry"])),
-                          (flights or {}).get(field_health.key_of(feature["geometry"])), this_photo,
-                          (satellite or {}).get(field_health.key_of(feature["geometry"])), crops,
-                          props.get("bare_share"), field_health.key_of(feature["geometry"])))
-    return _in_one_unit(out)
+        if count is not None and props.get("on_photo"):
+            count = {**count, "counted_share": share_counted(props, count.get("counted_share"))}
+        facts = _facts(props["number"], name_of(props, of_outlined), land_ha(props), row,
+                       field_taps.cover_share(row) if row is not None and covered else None, count,
+                       await _check(s3, bucket, photo_key, layer_id, row, count), records,
+                       (health or {}).get(field_health.key_of(feature["geometry"])),
+                       (flights or {}).get(field_health.key_of(feature["geometry"])), this_photo,
+                       (satellite or {}).get(field_health.key_of(feature["geometry"])), crops,
+                       props.get("bare_share"), field_health.key_of(feature["geometry"]))
+        if upi := props.get("parcel"):
+            size = f"{props['registered']} in the land register" if props.get("registered") else "no size in the land register"
+            facts = replace(facts, parcel=upi, land_said=f"{upi}, {size}", area_said=size_of(props), part_said=(part := part_said(props)),
+                            measured_ha=props["area_ha"] if part else None)
+            if props.get("on_photo") and not props.get("all_of_it") and facts.satellite_said:
+                facts = replace(facts, satellite_note=", ".join(n for n in (facts.satellite_note, "the part on the photo") if n))
+        out.append(facts)
+    return out if getattr(plots, "by_parcel", False) else _in_one_unit(out)
 
 
 async def of_kept(s3: Any, bucket: str, photo_key: str, layer_id: str,

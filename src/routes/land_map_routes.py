@@ -17,7 +17,7 @@ from src.database.models import LAYER_TYPE_RASTER, MapLayer, MundiMap
 from src.dependencies.dag import edit_map, get_layer
 from src.dependencies.session import UserContext, verify_session_required
 from src.routes.field_tap_routes import OutlineIn
-from src.services import (admin_boundaries, background_jobs, industry, land_days, land_maps, photo_context, photo_plots, place_land,
+from src.services import (admin_boundaries, background_jobs, field_health, industry, land_days, land_maps, photo_context, photo_plots, place_land,
                           satellite_view)
 from src.structures import async_read_conn
 from src.utils import get_async_s3_client, get_bucket_name
@@ -218,5 +218,12 @@ async def field_through_the_year(outline: OutlineIn, layer: MapLayer = Depends(g
                                  session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """One field through the year, and its slope, from what is kept: nothing is read from a satellite and nothing is written.
     Both are null until the night, or the list of maps, has made them."""
-    bounds = await farm_photo(layer)
-    return await asyncio.to_thread(land_maps.of_field, bounds, outline.model_dump())
+    bounds, asked = await farm_photo(layer), outline.model_dump()
+    try:
+        s3, bucket = await get_async_s3_client(), get_bucket_name()
+        _, photo_url = await photo_context.stored_photo(s3, bucket, layer.metadata_dict)
+        known = await photo_plots.outlines(s3, bucket, str(layer.layer_id), layer.metadata_dict or {}, photo_url or "")
+        asked = known.get(field_health.key_of(asked), asked)  # a parcel at the photo's edge, whole
+    except Exception:  # its line through the year still shows, of the outline that was sent
+        logger.exception("land maps: the plots of %s could not be read for a field's year", layer.layer_id)
+    return await asyncio.to_thread(land_maps.of_field, bounds, asked)

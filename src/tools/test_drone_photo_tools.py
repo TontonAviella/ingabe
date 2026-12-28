@@ -75,7 +75,7 @@ def test_a_count_must_say_whether_the_number_is_a_field_or_a_plot():
 
 
 def _field(number, area_ha):
-    return types.SimpleNamespace(name=f"Plot {number}", area_ha=area_ha)
+    return types.SimpleNamespace(name=f"Plot {number}", area_ha=area_ha, measured_ha=None)
 
 
 def test_sage_is_given_sizes_it_cannot_rank_wrongly():
@@ -83,6 +83,11 @@ def test_sage_is_given_sizes_it_cannot_rank_wrongly():
     told = tools._sizes([_field(8, 0.048), _field(2, 0.102), _field(15, 0.028)])
     assert told == {"largest": "Plot 2, 1,020 m² (0.10 ha)", "smallest": "Plot 15, 280 m²",
                     "largest_first": ["Plot 2", "Plot 8", "Plot 15"], "total": "1,780 m² (0.18 ha)"}
+    # a parcel of 0.60 ha with 0.36 ha of it on the photo: its size is the register's, the total is of what the photo shows
+    cut = types.SimpleNamespace(name="Parcel 13", area_ha=0.60, measured_ha=0.36)
+    told = tools._sizes([_field(8, 0.048), cut])
+    assert told is not None and told["largest"].startswith("Parcel 13, 6,000 m²") and "total" not in told
+    assert told["total_on_the_photo"] == "4,080 m² (0.41 ha)"
     assert tools._sizes([]) is None
 
 
@@ -225,7 +230,7 @@ async def test_a_card_is_answered_in_the_chat_with_what_the_page_needs_to_bring_
         return answer
 
     report = types.SimpleNamespace(kind=farm_records.SOIL_REPORT)
-    here = types.SimpleNamespace(fields=(FieldFacts(5, "Plot 5", 0.062, "620 m²", plants_said="about 3,400 plants"),), records=(report,))
+    here = types.SimpleNamespace(fields=(FieldFacts(5, "Plot 5", 0.062, "620 m²", plants_said="about 3,400 plants"),), records=(report,), plots=None)
     asked = []
 
     def card(card_id, analysis, given):

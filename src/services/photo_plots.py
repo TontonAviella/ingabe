@@ -1,5 +1,5 @@
-"""The plots of a drone photo: those Ingabe found, as people left them (plot_corrections), the fields they outlined among
-them. Who drew a line does not matter to a reader, so there is one set, and every question, Sage and the downloads use it.
+"""The plots of a drone photo: its registered parcels (photo_parcels) or, where there are none, those Ingabe found with the fields
+people outlined among them; either way as people left them (plot_corrections). Who drew a line does not matter to a reader, so there is one set, and every question, Sage and the downloads use it.
 Until 2026-12-22 a person could choose a map of their own, or their own fields alone, for everyone who opens the photo; in
 two weeks nobody did, and what a choice left out was missing from every answer.
 """
@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from shapely.geometry import shape
 
-from src.services import drone_plots, drone_vision, field_facts, field_health, field_taps, plot_corrections
+from src.services import drone_plots, drone_vision, field_facts, field_health, field_taps, photo_parcels, plot_corrections
 
 logger = logging.getLogger(__name__)
 
@@ -57,16 +57,18 @@ async def outlined_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str
 
 async def current_plots(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any], cog_url: str,
                         found: Optional[drone_plots.PlotSet] = None) -> Optional[drone_plots.PlotSet]:
-    """The photo's plots, as the people of this layer left them; None while none were looked for yet."""
-    found = found or await drone_plots.load_plots(s3, bucket, photo_key(metadata))
+    """The photo's plots, as the people of this layer left them: its registered parcels where the land register has them, else the plots
+    Ingabe found; None while there is neither."""
+    found = found or await photo_parcels.land_of(s3, bucket, photo_key(metadata), cog_url)
     return None if found is None else await plot_corrections.as_left(s3, bucket, photo_key(metadata), layer_id, found, cog_url)
 
 
 async def outlines(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any], cog_url: str) -> dict[str, dict[str, Any]]:
-    """field_health.key_of -> the outline of every plot of this photo and of every field people outlined on it."""
+    """field_health.key_of -> the outline a satellite figure is made of, for every plot of this photo and every field people outlined
+    on it (field_facts.from_above)."""
     rows = await field_taps.kept(s3, bucket, photo_key(metadata), layer_id) if field_taps.enabled() else []
     plots = await current_plots(s3, bucket, layer_id, metadata, cog_url)
-    return {field_health.key_of(one["geometry"]): one["geometry"] for one in [*rows, *(plots.geojson["features"] if plots else [])]}
+    return {field_health.key_of(one["geometry"]): field_facts.from_above(one) for one in [*rows, *(plots.geojson["features"] if plots else [])]}
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,16 @@ async def asked_for(s3: Any, bucket: str, layer_id: str, metadata: dict[str, Any
         numbers = ", ".join(str(f["properties"]["number"]) for f in plots.geojson["features"][:20])
         return Asked(None, plots, own, f"The person outlined no Field {number} on this photo (their fields: {numbers}).")
     if number in plots.taken_off:
-        return Asked(None, plots, own, f"Plot {number} is taken off: a person said it is no field. It can be put back in Fields.")
+        return Asked(None, plots, own, f"{drone_plots.called_off(plots, number)} is taken off: a person said it is no field. It can be put back in Fields.")
+    if plots.by_parcel:
+        same = [(p["parcel"], str(p["number"])) for p in plots.plots() if p["parcel"].endswith(f"/{number}")]
+        same += [(gone.removeprefix("Parcel "), "taken off by a person") for n in plots.taken_off
+                 if (gone := drone_plots.called_off(plots, n)).endswith(f"/{number}")]
+        if same:  # of two cells
+            return Asked(None, plots, own, f"More than one registered parcel {number} lies on this photo: ask which one is meant, then call again "
+                                           f"with its plot_number: {', '.join(f'{upi} is {n}' for upi, n in same)}.")
+        return Asked(None, plots, own, f"No registered parcel {number} lies on this photo by half or more. The answers of this photo go by "
+                                       "its registered parcels, not by plot numbers.")
     last = max((p["number"] for p in plots.plots() if not p.get("field")), default=0)
     return Asked(None, plots, own, f"No plot {number} on this photo " + (f"(plots 1-{last})." if last else "(it has no plot)."))
 

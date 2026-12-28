@@ -252,12 +252,12 @@ def test_rows_without_a_number_or_an_outline_are_left_out_and_a_missing_size_is_
     rows = [_row(None), _row("9/2", geometry=None), _row(" 9/3 ", size=None)]
     kept = _parcels(*rows)
     assert [p["properties"]["upi"] for p in kept.features] == ["9/3"] and kept.features[0]["properties"]["area_m2"] is None
-    assert rp.of_field(kept, _square(29.5, -2.1))["note"] == "No size in the land register"
+    assert rp.of_field(kept, _square(29.5, -2.1))["note"] == "No size in the land register. Agriculture zone"
 
 
 def test_a_field_inside_one_parcel_is_told_its_number_and_the_registers_size():
     told = rp.of_field(_parcels(_row("9/01/01/01/1"), _row("9/01/01/01/2", west=29.501)), _square(29.5002, -2.0998, 0.0005, 0.0005))
-    assert told["said"] == "9/01/01/01/1" and told["note"] == "0.27 ha (2,725 m²) in the land register"
+    assert told["said"] == "9/01/01/01/1" and told["note"] == "0.27 ha (2,725 m²) in the land register. Agriculture zone"
     assert told["parcels"] == [{"upi": "9/01/01/01/1", "number": "1", "size": "0.27 ha (2,725 m²)", "part": "nearly all of the field",
                                 "share": 1.0, "at": [29.5005, -2.0995], "geometry": _square(29.5, -2.1)}]
 
@@ -271,11 +271,11 @@ def test_a_field_over_two_parcels_is_told_both_with_the_larger_part_first():
 
 def test_a_strip_under_a_twentieth_is_the_two_maps_lines_not_a_second_parcel():
     told = rp.of_field(_parcels(_row("9/1"), _row("9/2", west=29.501)), _square(29.50004, -2.1))  # 4% over the line
-    assert told["said"] == "9/1" and told["note"] == "0.27 ha (2,725 m²) in the land register"
+    assert told["said"] == "9/1" and told["note"] == "0.27 ha (2,725 m²) in the land register. Agriculture zone"
 
 
 @pytest.mark.parametrize("over_m, said, note", [
-    (2.5, "9/1", "0.27 ha (2,725 m²) in the land register. Close to the line with 2"),  # 2.5 m of 20: gone when the photo is 2 m off
+    (2.5, "9/1", "0.27 ha (2,725 m²) in the land register. Agriculture zone. Close to the line with 2"),  # 2.5 m of 20: gone when the photo is 2 m off
     (3.2, "On 2 parcels", None),  # 1.2 m of 20 stay whatever the photo does
 ])
 def test_a_strip_that_two_metres_can_take_away_is_a_line_that_is_close_not_a_parcel(over_m, said, note):
@@ -293,7 +293,7 @@ def test_a_field_smaller_than_the_doubt_keeps_its_parcel_and_says_so():
 
 def test_a_field_partly_on_registered_land_says_how_much():
     told = rp.of_field(_parcels(_row("9/1")), _square(29.5005, -2.1))
-    assert told["said"] == "9/1" and told["note"] == "0.27 ha (2,725 m²) in the land register. About half of the field is on it"
+    assert told["said"] == "9/1" and told["note"] == "0.27 ha (2,725 m²) in the land register. Agriculture zone. About half of the field is on it"
 
 
 def test_a_field_on_no_parcel_and_a_line_that_crosses_itself():

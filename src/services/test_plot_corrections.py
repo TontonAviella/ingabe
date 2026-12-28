@@ -47,8 +47,8 @@ class _Farm:
         monkeypatch.setattr(plot_corrections, "_in_use", {})
         monkeypatch.setattr(field_taps, "enabled", lambda: True)
 
-    def say(self, number: int, **said) -> bool:
-        return asyncio.run(plot_corrections.put_right(self.s3, "b", KEY, self.layer, self.url, number, said, "roger"))
+    def say(self, number: int, of_parcel: bool = False, **said) -> bool:
+        return asyncio.run(plot_corrections.put_right(self.s3, "b", KEY, self.layer, self.url, number, said, "roger", of_parcel))
 
     def outline(self, *lands, names=()) -> None:
         rows = [{"id": f"f{n}", "number": n, "geometry": mapping(land), "area_ha": 0.1,

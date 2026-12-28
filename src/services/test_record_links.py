@@ -31,6 +31,19 @@ def _harvests(*rows):
         harvests=[farm_records.Harvest(plot, None, "maize", "2026A", None, 600, area, where) for plot, area, where in rows])
 
 
+def test_a_row_linked_to_a_field_stays_with_it_where_the_photo_goes_by_its_parcels():
+    def row(n, field=None, suggest=None):
+        return record_links.Linked(record_links.rows([_harvests(*[(str(i), 0.1, None) for i in range(4)])])[n], number=field, suggest=suggest)
+
+    on_fields = [row(0, field=-7), row(1), row(2, suggest=-7), row(3)]
+    on_parcels = [row(0, field=1554), row(1, field=1554), row(2), row(3, suggest=1554)]
+    said = record_links.on_fields_first(on_fields, on_parcels)
+    assert [(one.number, one.suggest) for one in said] == [(-7, None), (1554, None), (None, -7), (None, 1554)]
+    square = {"type": "Polygon", "coordinates": [[[29.5, -2.1], [29.501, -2.1], [29.501, -2.101], [29.5, -2.101], [29.5, -2.1]]]}
+    [field] = record_links.beside_parcels([{"id": "f7", "number": 7, "geometry": square, "area_ha": 0.1, "name": "Block A"}])
+    assert field["properties"] == {"number": -7, "field": 7, "kept_id": "f7", "area_ha": 0.1, "field_name": "Block A", "lon": 29.5005, "lat": -2.1005}
+
+
 def test_a_printed_position_is_read_in_the_ways_documents_print_it():
     assert record_links.positions("1.9536 S, 30.0605 E") == [(30.0605, -1.9536)]
     assert record_links.positions("30.0605E 1.9536S") == [(30.0605, -1.9536)]

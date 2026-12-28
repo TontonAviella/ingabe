@@ -8,6 +8,9 @@ The plots Ingabe found are never changed (drone_plots keeps them for the image),
 That is why this is not in drone_plots: corrections belong to one photo layer, never to the image, which the copies of a
 layer share across projects; and to one search for plots (`found_at`), since a new search gives new outlines under the
 old numbers. A plot keeps its number whatever its line, so what people said of it (its crop, its name) stays with it.
+
+A registered parcel (photo_parcels) can be named or taken off too. Its line is the land register's and nobody moves it here, and a
+field outlined on it takes no land from it: the field is a part of that parcel.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
-from src.services import drone_plots, field_taps, ground_area, stored_files
+from src.services import drone_plots, field_taps, ground_area, photo_parcels, stored_files
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +42,27 @@ _RULES = 1  # raise it when these rules give other outlines for the same words: 
 LINE, OFF, NAME = "line", "off", "name"  # what a person can change of a plot
 
 
+class OtherLand(Exception):
+    """What a person said is of land that this photo does not go by any more."""
+
+
+NOW_BY = {True: "This photo now goes by its registered parcels. The list has them: say it there again.",
+          False: "The registered parcels cannot be read just now. Try again in a minute."}
+
+
 def _key(photo_key: str, layer_id: str, found_at: str) -> str:
     of = hashlib.sha256(json.dumps([photo_key, layer_id, found_at]).encode()).hexdigest()[:32]
     return f"{_STORE_PREFIX}/{of}.json"
 
 
 async def _load(s3: Any, bucket: str, key: str) -> dict[int, dict[str, Any]]:
-    """What people changed, by plot number: {"line": {"geometry"}, "off": {}, "name": {"name"}}, each with who and when."""
+    """What people changed, by what their plot is kept under (_kept_as): {"line": {"geometry"}, "off": {}, "name": {"name"}}, each with who and when."""
     return {int(number): changed for number, changed in (await stored_files.load_json(s3, bucket, key) or {}).items()}
+
+
+def _kept_as(props: dict[str, Any]) -> int:
+    """What people say of a plot is kept under its number; of a registered parcel, under its whole one."""
+    return drone_plots.parcel_key(props["parcel"]) if props.get("parcel") else props["number"]
 
 
 # per record: what the land is now is asked, changed and written as one step (one process serves the app)
@@ -54,11 +70,16 @@ _locks: dict[str, asyncio.Lock] = {}
 
 
 async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url: str, number: int,
-                    said: dict[str, Any], user_id: str) -> bool:
-    """Keep what a person says of a plot Ingabe found; False when it found no such plot. `said` holds LINE (the corners of
+                    said: dict[str, Any], user_id: str, of_parcel: bool = False) -> bool:
+    """Keep what a person says of a plot Ingabe found; False when it found no such plot. `of_parcel`: whether a registered parcel was on
+    their screen; OtherLand when the photo goes by the other kind now, since Plot 3 is not Parcel 3. `said` holds LINE (the corners of
     its line, moved by hand), OFF (true: it is no field) or NAME; None, false or "" takes their word back. TapError when
     it cannot be a line or a name."""
-    found = await drone_plots.load_plots(s3, bucket, photo_key)
+    found = await photo_parcels.land_of(s3, bucket, photo_key, cog_url)
+    if found is not None and found.by_parcel != of_parcel:
+        raise OtherLand(NOW_BY[found.by_parcel])
+    if found is not None and found.by_parcel and said.get(LINE) is not None:
+        raise field_taps.TapError("A registered parcel's line is the land register's. Outline a field on it instead.")
     as_found = {f["properties"]["number"]: f for f in found.geojson["features"]} if found is not None else {}
     if found is None or number not in as_found:
         return False
@@ -74,12 +95,15 @@ async def put_right(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_url
             words[OFF] = {} if said[OFF] else None
         if NAME in said:
             name = field_taps.clean_name(said[NAME] or "")
-            field_taps.refuse_taken(name, _names_of(f["properties"] for f in now if f["properties"]["number"] != number))
+            beside = await field_taps.kept(s3, bucket, photo_key, layer_id) if found.by_parcel and field_taps.enabled() else []
+            field_taps.refuse_taken(name, _names_of([*(f["properties"] for f in now if f["properties"]["number"] != number),
+                                                     *({"field": row["number"], "field_name": row.get("name")} for row in beside)]))
             words[NAME] = {"name": name} if name else None
         by = {"by": user_id, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
         record = await _load(s3, bucket, key)
-        kept = {**record.get(number, {}), **{what: value if value is None else {**value, **by} for what, value in words.items()}}
-        record[number] = {what: value for what, value in kept.items() if value is not None}
+        under = _kept_as(as_found[number]["properties"])
+        kept = {**record.get(under, {}), **{what: value if value is None else {**value, **by} for what, value in words.items()}}
+        record[under] = {what: value for what, value in kept.items() if value is not None}
         body = json.dumps({str(n): changed for n, changed in sorted(record.items()) if changed})
         await s3.put_object(Bucket=bucket, Key=key, Body=body.encode(), ContentType="application/json")
     return True
@@ -96,7 +120,7 @@ def _moved(line: Sequence[Sequence[float]], was: dict[str, Any]) -> dict[str, An
 
 def _names_of(land: Iterable[dict[str, Any]]) -> Iterator[tuple[str, str]]:
     """(what it is called by number, its name) of each piece of land that has a name."""
-    return ((f"Field {p['field']}" if p.get("field") else f"Plot {p['number']}", p["field_name"])
+    return ((f"Field {p['field']}" if p.get("field") else f"Parcel {p['parcel_name']}" if p.get("parcel") else f"Plot {p['number']}", p["field_name"])
             for p in land if p.get("field_name"))
 
 
@@ -104,7 +128,7 @@ async def name_field(s3: Any, bucket: str, photo_key: str, layer_id: str, cog_ur
                      name: str) -> Optional[dict[str, Any]]:
     """field_taps.name_field, on a photo whose plots have names too: no two pieces of land on the map share one."""
     clean = field_taps.clean_name(name)
-    found = await drone_plots.load_plots(s3, bucket, photo_key) if clean else None
+    found = await photo_parcels.land_of(s3, bucket, photo_key, cog_url) if clean else None
     if found is None:
         return await field_taps.name_field(s3, bucket, photo_key, layer_id, outline_id, clean)
     async with _locks.setdefault(_key(photo_key, layer_id, found.found_at), asyncio.Lock()):  # no plot is named meanwhile
@@ -178,9 +202,10 @@ _in_use: dict[str, str] = {}  # per photo layer: the version last made; the one 
 
 async def as_left(s3: Any, bucket: str, photo_key: str, layer_id: str, found: drone_plots.PlotSet,
                   cog_url: str) -> drone_plots.PlotSet:
-    """The plots Ingabe found on this photo, as people left them; `found` itself while nobody changed anything."""
-    changed = await _load(s3, bucket, _key(photo_key, layer_id, found.found_at))
-    fields = await field_taps.kept(s3, bucket, photo_key, layer_id) if field_taps.enabled() else []
+    """The plots of this photo (`found`: photo_parcels.land_of), as people left them; `found` itself while nobody changed anything."""
+    said_of = await _load(s3, bucket, _key(photo_key, layer_id, found.found_at))
+    changed = {p["number"]: said_of[_kept_as(p)] for p in found.plots() if _kept_as(p) in said_of}
+    fields = await field_taps.kept(s3, bucket, photo_key, layer_id) if field_taps.enabled() and not found.by_parcel else []
     moved = sorted(((number, of_plot[LINE]) for number, of_plot in changed.items() if LINE in of_plot),
                    key=lambda one: one[1]["at"])
     lines = {number: line["geometry"] for number, line in moved}
@@ -191,7 +216,8 @@ async def as_left(s3: Any, bucket: str, photo_key: str, layer_id: str, found: dr
 
     if not (lines or off or fields):
         return with_names(found)
-    said = json.dumps([_RULES, found.found_at, list(lines.items()), sorted(off),
+    # the register can move a parcel's line under the same number: `version` is of the lines themselves
+    said = json.dumps([_RULES, found.version or found.found_at, list(lines.items()), sorted(off),
                        [[row["id"], row["number"], row["geometry"]] for row in fields]], sort_keys=True)
     version = hashlib.sha256(said.encode()).hexdigest()[:16]
 

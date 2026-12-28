@@ -54,6 +54,10 @@ export interface PlotListData {
   rows: {
     number: number;
     name: string;
+    /** What it is known by, whatever its name: "Plot 5", "Parcel 1554". */
+    called: string;
+    /** Its whole number in the land register, where the photo's answers go by its registered parcels. */
+    upi?: string | null;
     share: number;
     rate: string | null;
     value: string;
@@ -235,7 +239,8 @@ export function useCheckPlot(layerId: string | null) {
     mutationFn: async ({ href, number, crops: [crop, ...also] }) => {
       await sendJson(href.replace('{number}', String(number)), 'POST', { crop, also });
     },
-    onSuccess: () => landChanged(queryClient, layerId, 'drone-card-answer'),
+    // also when it was refused: the photo may go by other land since this list was read
+    onSettled: () => landChanged(queryClient, layerId, 'drone-card-answer'),
   });
 }
 
@@ -247,6 +252,7 @@ export function usePutRight(layerId: string | null) {
     mutationFn: async ({ href, number, ...right }) => {
       await sendJson(href.replace('{number}', String(number)), 'PATCH', right);
     },
-    onSuccess: () => landChanged(queryClient, layerId, 'drone-card-answer'),
+    // also when it was refused: the photo may go by other land since this list was read
+    onSettled: () => landChanged(queryClient, layerId, 'drone-card-answer'),
   });
 }

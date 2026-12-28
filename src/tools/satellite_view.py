@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 
 from src.routes.websocket import kue_ephemeral_action
-from src.services import land_days, land_maps, photo_context, photo_plots, satellite_view
+from src.services import field_facts, land_days, land_maps, photo_context, photo_plots, satellite_view
 from src.structures import get_async_read_connection
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.utils import get_async_s3_client, get_bucket_name
@@ -151,7 +151,7 @@ async def show_plants_and_soil_from_satellite(
     field = None
     if asked is not None and asked.feature is not None:
         outline = asked.feature["geometry"]
-        field = {"name": asked.name, **await asyncio.to_thread(land_maps.field_told, bounds, outline, date.today())}
+        field = {"name": asked.name, **await asyncio.to_thread(land_maps.field_told, bounds, field_facts.from_above(asked.feature), date.today())}
         go_to: Optional[list[float]] = list(shape(outline).bounds)
     else:
         go_to = bounds

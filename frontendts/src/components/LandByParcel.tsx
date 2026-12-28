@@ -57,6 +57,12 @@ function FindParcel({ onFound }: { onFound: (parcel: OpenParcel) => void }) {
   );
 }
 
+/** Whether a parcel is a row of the list itself (the photo's answers go by it), with the fields outlined on it under it. */
+const isLand = (land: LandWithFields): boolean => land.fields.some(({ itself }) => itself);
+/** The row stands in place of the heading once its panel has put it there: first, with the fields on it set in under it. */
+const ITS_FIELDS =
+  '[&>li:has([data-land^="Parcel_"])]:order-first [&:has([data-land^="Parcel_"])>li:not(:has([data-land^="Parcel_"]))]:pl-4';
+
 /** The land that the fields under it lie on: quieter than they are, and the way to its card. */
 function LandHeading({ land, onClick }: { land: LandWithFields; onClick: () => void }) {
   const looks = 'flex min-h-9 w-full items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted tabular-nums sm:min-h-7';
@@ -209,6 +215,9 @@ export function LandByParcel({
     onZoom(parcel.parcel.geometry);
   };
   if (hidden) return null;
+  // the photo's answers go by these parcels: each is a row itself, and how many there are is said with them. Until that is known
+  // nothing is counted here, or a second count shows for a moment
+  const counted = fieldsKnown !== 'reading' && !lands.some(isLand);
   if (open) {
     const { upi } = open.parcel.properties;
     return (
@@ -233,7 +242,7 @@ export function LandByParcel({
     <>
       <div className="order-first flex flex-col gap-2">
         <FindParcel onFound={goTo} />
-        {on && (
+        {on && counted && (
           <p className="mx-1 my-0 text-[13px] leading-snug text-fg-muted">
             {!seen.close
               ? 'Zoom in to see the registered parcels.'
@@ -258,10 +267,10 @@ export function LandByParcel({
             aria-label={land.upi ? `Parcel ${land.number}` : 'On no registered parcel'}
             className="mx-1 border-t border-white/[0.07] pt-1 not-has-[li]:hidden"
           >
-            <div className="-mx-2">
+            <div className="-mx-2 has-[+ul_[data-land^='Parcel_']]:hidden">
               <LandHeading land={land} onClick={() => land.upi && openLand(land.upi)} />
             </div>
-            <ul ref={(element) => setPlace(land.upi, element)} className="-mx-2 my-0 flex list-none flex-col p-0" />
+            <ul ref={(element) => setPlace(land.upi, element)} className={`-mx-2 my-0 flex list-none flex-col p-0 ${ITS_FIELDS}`} />
           </section>
         ))}
         {on && fieldsKnown === 'all' && lands.length === 0 && listed.largest.length > 0 && (

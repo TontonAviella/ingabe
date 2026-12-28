@@ -190,15 +190,15 @@ export function FoundPlots({
   const { of, first, oneOpen } = useLandPlaces(
     photo,
     true,
-    byNumber.map((row) => `Plot ${row.number}`),
+    byNumber.map((row) => row.called),
   );
-  const soon = byNumber.filter((row, i) => first(`Plot ${row.number}`) ?? i < ROWS_FIRST);
+  const soon = byNumber.filter((row, i) => first(row.called) ?? i < ROWS_FIRST);
   const list = (all || oneOpen ? byNumber : soon).map((row) => (
-    <InPlace key={row.number} at={of(`Plot ${row.number}`)}>
+    <InPlace key={row.number} at={of(row.called)}>
       <li>
         <LandRow
           name={row.name}
-          called={`Plot ${row.number}`}
+          called={row.called}
           more={row.more}
           size={row.value}
           lit={lit === row.number}
@@ -211,7 +211,7 @@ export function FoundPlots({
   return (
     <>
       <p className="order-first mx-1 my-0 text-[14px] leading-snug text-fg-soft">{said}</p>
-      <section aria-label="Plots" className="order-last mx-1 flex flex-col text-fg">
+      <section aria-label="Land on this photo" className="order-last mx-1 flex flex-col text-fg">
         <ul className="-mx-2 my-0 flex list-none flex-col p-0">{list}</ul>
         <div className="-mx-2 flex flex-col">
           <AllPlots all={all} rest={rows.length - soon.length} onChange={onAll} />

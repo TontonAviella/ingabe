@@ -508,7 +508,7 @@ def of_field(parcels: Parcels, outline: dict[str, Any]) -> dict[str, Any]:
     if len(on) > 1:
         return {"parcels": listed, "said": f"On {len(on)} parcels", "note": close}
     size = on[0].said["size"]
-    says = [f"{size} in the land register" if size else "No size in the land register"]
+    says = [f"{size} in the land register" if size else "No size in the land register", *([use] if (use := on[0].said["use"]) else [])]
     if on[0].share + sum(n.share for n in near) < WHOLE_SHARE:
         says.append(f"{_part(on[0].share)[0].upper()}{_part(on[0].share)[1:]} is on it")
     return {"parcels": listed, "said": listed[0]["upi"], "note": ". ".join([*says, *([close] if close else [])])}
@@ -528,17 +528,21 @@ def lands_said(parcels: Parcels, outlines: Mapping[K, dict[str, Any]]) -> dict[K
 def by_parcel(parcels: Parcels, fields: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> list[dict[str, Any]]:
     """The parcels that these fields lie on, for a list that goes by the land: each with its number, its size, how much of it they
     cover (`covered`), and its fields as they were given, with the part of the field that is on it (`part`) and whether most of the
-    field is (`most`). In the order of the fields; those on no parcel come last, under a parcel of None."""
+    field is (`most`). In the order of the fields; those on no parcel come last, under a parcel of None. A field with `itself` is the
+    parcel, which a photo's answers go by (photo_parcels): it stands with the fields on it and covers nothing."""
     ground, on, covered = _Ground(parcels), {}, {}
     none: list[dict[str, Any]] = []
     for field, outline in fields:
         under = ground.under(outline)[0]
+        if itself := field.get("itself"):  # and not under a smaller or larger one that shares its land in the register
+            under = [one for one in under if one.said["upi"] == itself] or under[:1]
         if not under:
             none.append({**field, "part": None, "most": True})
         for k, one in enumerate(under):
             upi = one.said["upi"]
             on.setdefault(upi, {"upi": upi, "number": one.said["number"], "size": one.said["size"], "fields": []})["fields"].append(
                 {**field, "part": _part(one.share), "most": k == 0})
-            covered[upi] = covered.get(upi, 0.0) + one.ha
-    return [*({**row, "covered": field_facts.area_said(covered[upi])} for upi, row in on.items()),
+            if not field.get("itself"):
+                covered[upi] = covered.get(upi, 0.0) + one.ha
+    return [*({**row, "covered": field_facts.area_said(covered[upi]) if upi in covered else None} for upi, row in on.items()),
             *([{"upi": None, "number": None, "size": None, "covered": None, "fields": none}] if none else [])]

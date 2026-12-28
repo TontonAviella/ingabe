@@ -32,6 +32,7 @@ from src.services import (
     field_taps,
     industry,
     land_maps,
+    photo_parcels,
     photo_plots,
     place_readings,
     plant_finder,
@@ -227,7 +228,7 @@ async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> di
     if not bounds or not features:
         return {}
     try:
-        outlines = {field_health.key_of(f["geometry"]): f["geometry"] for f in features}
+        outlines = {field_health.key_of(f["geometry"]): field_facts.from_above(f) for f in features}
         return await asyncio.to_thread(land_maps.words_of_fields, [float(v) for v in bounds], outlines)
     except Exception:
         logger.exception("photo context: the satellite figures of the fields could not be read")
@@ -277,12 +278,14 @@ async def cog_url(s3: Any, bucket: str, metadata: dict[str, Any], seconds: int =
 
 async def _found_plots(s3: Any, bucket: str, metadata: dict[str, Any], *, start: bool,
                        retry_failed: bool) -> tuple[Optional[drone_plots.PlotSet], Optional[background_jobs.Job]]:
+    """(the photo's registered parcels, else the plots Ingabe found, without what people said of them; the search for plots, which
+    runs only for a photo without parcels)."""
     key = photo_plots.photo_key(metadata)
 
     async def count(found: drone_plots.PlotSet) -> None:
         await _counts(s3, bucket, metadata, start=True, features=found.geojson["features"])
 
-    plots = await drone_plots.load_plots(s3, bucket, key)
+    plots = await photo_parcels.land_of(s3, bucket, key, await cog_url(s3, bucket, metadata))
     job = drone_plots.job(key)
     if start and plots is None and (job is None or (retry_failed and job.state == "failed")):
         job = drone_plots.start_finding(s3, bucket, key, await cog_url(s3, bucket, metadata, LONG_URL_SECONDS),
@@ -291,7 +294,7 @@ async def _found_plots(s3: Any, bucket: str, metadata: dict[str, Any], *, start:
 
 
 async def start_after_upload(layer_id: str) -> None:
-    """Once a farm photo's optimised file is ready: find its plots and prepare its field outlines, so Questions, Fields
+    """Once a farm photo's optimised file is ready: read its registered parcels, or find its plots where there are none and prepare its field outlines, so Questions, Fields
     and Sage have their answers when someone opens them. Each runs in the background, once per photo; what fails here
     is started again when the tool is opened."""
     try:
@@ -302,7 +305,7 @@ async def start_after_upload(layer_id: str) -> None:
 
 async def _start_after_upload(layer_id: str) -> None:
     async with async_read_conn("photo_context.after_upload") as conn:
-        row = await conn.fetchrow("SELECT type, metadata FROM map_layers WHERE layer_id = $1", layer_id)
+        row = await conn.fetchrow("SELECT type, metadata, bounds FROM map_layers WHERE layer_id = $1", layer_id)
         project_industry = await industry.industry_of_layer(conn, layer_id)
     metadata = (row["metadata"] if row else None) or {}
     metadata = json.loads(metadata) if isinstance(metadata, str) else dict(metadata)
@@ -311,7 +314,11 @@ async def _start_after_upload(layer_id: str) -> None:
     s3, bucket = await get_async_s3_client(), get_bucket_name()
     key = photo_plots.photo_key(metadata)
     if industry.available("drone_cards", project_industry):
-        await _found_plots(s3, bucket, metadata, start=True, retry_failed=False)
+        if row["bounds"]:
+            await photo_parcels.read_soon([float(v) for v in row["bounds"]], wait_s=60)
+        plots, _ = await _found_plots(s3, bucket, metadata, start=True, retry_failed=False)
+        if plots is not None and plots.by_parcel:
+            await _counts(s3, bucket, metadata, start=True, features=plots.geojson["features"])
     if industry.available("field_taps", project_industry) and await field_taps.grid(s3, bucket, key) is None:
         field_prepare.ensure(key, metadata["cog_key"])
 
@@ -435,6 +442,8 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
     records = await farm_records.load_records(s3, bucket, project_id) if project_id else []
     # Finding plots, fingerprints and looks all need a true-colour picture; a photo without one starts none of them.
     start_jobs = start_jobs and analysis.look.bands.picture
+    if start_jobs:
+        await photo_parcels.read_soon([float(v) for v in analysis.bounds])
     plots, plot_job = await _found_plots(s3, bucket, metadata, start=start_jobs, retry_failed=retry_failed)
     if plots is not None:
         plots = await photo_plots.current_plots(s3, bucket, layer_id, metadata, url, plots)
@@ -444,10 +453,14 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
              if plots is not None else PlotLooks())
     # the documents' rows on the fields they belong to, by place: read here once, for the cards, Sage and the fields
     linked: list[record_links.Linked] = []
+    on_parcels: list[dict[str, Any]] = []
     if project_id and records:
         try:
-            linked = record_links.resolve(records, await record_links.load(s3, bucket, project_id),
-                                          plots.geojson["features"] if plots is not None else [])
+            said = await record_links.load(s3, bucket, project_id)
+            linked = record_links.resolve(records, said, plots.geojson["features"] if plots is not None else [])
+            if plots is not None and plots.by_parcel and field_taps.enabled():
+                on_parcels = record_links.beside_parcels(await field_taps.kept(s3, bucket, photo_plots.photo_key(metadata), layer_id))
+                linked = record_links.on_fields_first(record_links.resolve(records, said, on_parcels), linked)
         except Exception:  # the cards still answer; the records are then shown as not linked to a field
             logger.exception("photo context: the documents could not be placed on the fields of layer %s", layer_id)
             linked = record_links.resolve(records, {}, [])
@@ -492,7 +505,7 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
                                                 record_links.by_field(linked), health, flights, this_photo,
                                                 await satellite_of_fields(bounds, plots.geojson["features"]),
                                                 {n: field_checks.said(crops) for n, crops in looks.crops_named.items()})
-            if industry.switched_on("registered_parcels") and bounds:
+            if industry.switched_on("registered_parcels") and bounds and not plots.by_parcel:
                 fields = await asyncio.to_thread(_on_their_land, fields, plots.geojson["features"], [float(v) for v in bounds])
             zoned = [(f["properties"]["number"], field_facts.name_of(f["properties"]), health[field_health.key_of(f["geometry"])])
                      for f in plots.geojson["features"] if field_health.key_of(f["geometry"]) in health]
@@ -528,7 +541,8 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
                             zones=zones, fields=tuple(fields), photos=max(1, int(photos_here or 0)), plots=plots, plot_job=plot_job,
                             survey=looks.survey, survey_job=looks.survey_job,
                             vision_looks=drone_vision.survey_enabled(), seed=seed,
-                            records=tuple(records), linked=tuple(linked), checked=looks.checked,
+                            records=tuple(records), linked=tuple(linked), on_parcels=tuple(f["properties"] for f in on_parcels),
+                            checked=looks.checked,
                             crops_named=looks.crops_named, record=looks.record,
                             picture_record=looks.picture_record, fingerprinted=looks.fingerprinted,
                             fingerprint_job=looks.fingerprint_job, count_job=count_job, look=look)
