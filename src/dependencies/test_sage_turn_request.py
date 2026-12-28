@@ -10,7 +10,7 @@ import pytest
 
 from src.dependencies.pydantic_tools import get_pydantic_tool_calls
 from src.dependencies.sage_routing import FAST_PATH_TOOLS, SMALL_TALK_SYSTEM_PROMPT
-from src.dependencies.sage_turn_request import build_sage_tools_payload, plan_sage_turn
+from src.dependencies.sage_turn_request import SHORTEST_RESULT_CHARS, build_sage_tools_payload, fit_request, plan_sage_turn
 from src.dependencies import sage_turn_request
 
 CATALOG = Path(__file__).resolve().parents[2] / "evals" / "sage_routing" / "tool_catalog.json"
@@ -501,3 +501,80 @@ def test_signature_goes_back_only_to_google() -> None:
     assert sage_turn_request.tool_call_for_provider(call, google) is call
     assert "extra_content" not in sage_turn_request.tool_call_for_provider(call, "https://openrouter.ai/api/v1")
     assert "extra_content" in call  # the stored call is not changed
+
+
+# fit_request: 2026-12-27, a list of 420 villages (31,477 characters) pushed the first question and Sage's own answer out of the
+# chat; asked "That's not true", she said "I can't see an earlier answer in this chat".
+
+def _round(call_id: str, result: str, said: str = "") -> list[dict]:
+    call = {"id": call_id, "type": "function", "function": {"name": "list_places", "arguments": "{}"}}
+    return [{"role": "assistant", "content": said, "tool_calls": [call]}, {"role": "tool", "tool_call_id": call_id, "content": result}]
+
+
+def _said(messages: list[dict]) -> list[str]:
+    return [m["content"] for m in messages if m["role"] in ("user", "assistant") and m["content"]]
+
+
+GAHONDO = [{"role": "user", "content": "Show me Gahondo from Nyanza on map"}, {"role": "assistant", "content": "There is no such place."},
+           {"role": "system", "content": "<MapState> " + "m" * 41_000}, {"role": "user", "content": "That's not true"}]
+VILLAGES = json.dumps([{"village": f"Village {n}", "cell": "Gahondo"} for n in range(1_200)])
+TOOLS = [{"type": "function", "function": {"name": "list_places", "description": "d" * 88_000}}]
+
+
+def _paired(messages: list[dict]) -> bool:
+    calls = [c["id"] for m in messages for c in m.get("tool_calls") or []]
+    return calls == [m["tool_call_id"] for m in messages if m["role"] == "tool"]
+
+
+def test_what_was_said_stays_when_a_result_is_long(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_CONTEXT_LIMIT", "131072")
+    chat = [*GAHONDO, *_round("a", '{"status": "success"}'), *_round("b", VILLAGES)]
+    fitted = fit_request("You are Sage.", chat, TOOLS, "some-model")
+    assert _said(fitted.messages) == _said(chat)
+    assert "<MapState>" in fitted.messages[3]["content"] and _paired(fitted.messages)
+    cut = fitted.messages[-1]["content"]
+    assert SHORTEST_RESULT_CHARS < len(cut) < len(VILLAGES) and f"of {len(VILLAGES):,} characters" in cut
+    assert fitted.input_tokens_estimate * 2 + fitted.max_tokens <= 131_072 and fitted.max_tokens == 4096
+    assert chat[-1]["content"] == VILLAGES, "the chat itself is left as it was"
+
+
+def test_a_small_model_keeps_what_was_fetched_for_this_question(monkeypatch) -> None:
+    """The map's description was longer than all it could read: it is cut, never the results Sage has just asked for."""
+    monkeypatch.setenv("LLM_CONTEXT_LIMIT", "131072")
+    chat = [*GAHONDO[:2], {"role": "system", "content": "<MapState> " + "m" * 87_000}, GAHONDO[3], *_round("a", "a" * 31_000), *_round("b", "b" * 2_000)]
+    fitted = fit_request("s" * 25_000, chat, TOOLS, "some-model")
+    assert _said(fitted.messages) == _said(chat) and _paired(fitted.messages)
+    assert [m["role"] for m in fitted.messages[1:]] == [m["role"] for m in chat]
+    assert fitted.input_tokens_estimate * 2 + fitted.max_tokens <= 131_072
+
+
+def test_a_model_that_is_dearer_for_long_questions_is_sent_no_more_than_before(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_CONTEXT_LIMIT", "131072")
+    fitted = fit_request("You are Sage.", [*GAHONDO, *_round("b", VILLAGES)], TOOLS, "claude-haiku-5-5")
+    assert fitted.input_tokens_estimate * 2 <= 131_072 and _said(fitted.messages) == _said(GAHONDO)
+
+
+def test_a_model_that_reads_more_gets_the_whole_result(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_CONTEXT_LIMIT", "131072")
+    chat = [*GAHONDO, *_round("b", VILLAGES)]
+    fitted = fit_request("You are Sage.", chat, TOOLS, "claude-sonnet-5-6")
+    assert fitted.messages[1:] == chat and fitted.max_tokens == 4096
+
+
+def test_calls_of_earlier_questions_go_before_anything_said(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_CONTEXT_LIMIT", "20000")
+    earlier = [m for n in range(30) for m in _round(f"old{n}", "r" * 900, said=f"Looking at {n}.")]
+    chat = [{"role": "user", "content": "First question"}, *earlier, {"role": "assistant", "content": "First answer"},
+            {"role": "user", "content": "Second question"}, *_round("new", "fresh result")]
+    fitted = fit_request("You are Sage.", chat, [], "some-model")
+    assert _said(fitted.messages) == _said(chat)
+    assert fitted.messages[-1]["content"] == "fresh result" and _paired(fitted.messages)
+    assert len(fitted.messages) < len(chat)
+
+
+def test_a_chat_no_model_could_read_loses_its_oldest_words_last(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_CONTEXT_LIMIT", "20000")
+    chat = [{"role": "user" if n % 2 == 0 else "assistant", "content": f"{n} " + "w" * 3_000} for n in range(41)]
+    fitted = fit_request("You are Sage.", chat, [], "some-model")
+    assert fitted.messages[0]["role"] == "system" and fitted.messages[1:] == chat[-(len(fitted.messages) - 1):]
+    assert fitted.input_tokens_estimate * 2 + fitted.max_tokens <= 20_000

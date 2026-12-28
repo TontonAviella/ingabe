@@ -39,7 +39,7 @@ from typing import Iterable
 
 from src.llm_defaults import DEFAULT_SMALL_TALK_MODEL
 from src.services import card_questions, industry, photo_context
-from src.services.admin_boundaries import RWANDA_DISTRICTS
+from src.services.admin_boundaries import ON_THE_MAP, RWANDA_DISTRICTS
 from src.services.raster_object_candidates import DEFAULT_MAX_SAMPLE_PIXELS
 
 logger = logging.getLogger(__name__)
@@ -559,6 +559,7 @@ _ADMIN_UNITS_RE = r"(?:villages|cells|sectors)"
 # Order matters: language translations first, then request shapes. Names are
 # kept verbatim. Kinyarwanda and French terms need native-speaker review.
 _ADMIN_PROMPT_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)^(?:(?:please|kindly|(?:can|could)\s+you)\s+)+"), ""),
     # French: "Montre-moi les secteurs de Huye sur la carte"
     (re.compile(r"(?i)\b(?:montre[sz]?|affiche[sz]?)(?:[-\s]moi)?\b"), "show me"),
     (re.compile(r"(?i)\bsur\s+la\s+carte\b"), "on the map"),
@@ -594,6 +595,8 @@ def _normalize_admin_prompt(text: str) -> str:
     prompt = " ".join(str(text or "").strip().split())
     for pattern, replacement in _ADMIN_PROMPT_REWRITES:
         prompt = pattern.sub(replacement, prompt)
+    # Only these words go: "Ngoma on map from Huye" still says Huye.
+    prompt = " ".join(ON_THE_MAP.sub(" ", prompt).split())
     # "Karushuga, Nyagatare": a place name followed by a known district.
     place_in_district = re.match(r"^([A-Za-z][A-Za-z' -]{1,40}?)\s*,\s*([A-Za-z'-]+)\s*[?.!]*$", prompt)
     if place_in_district and place_in_district.group(2).lower() in _DISTRICTS_LOWER:
@@ -655,12 +658,15 @@ _ADMIN_PLACEHOLDER_NAMES = {
     "any",
     "every",
     "me",
+    "my",
+    "our",
     "please",
     "show",
     "that",
     "the",
     "this",
     "us",
+    "your",
 }
 
 
@@ -680,14 +686,14 @@ def _admin_parents(rest: str, level: str) -> dict[str, str]:
     larger = _ADMIN_SIZE_ORDER[_ADMIN_SIZE_ORDER.index(level) + 1:]
     parents: dict[str, str] = {}
     for match in re.finditer(
-        r"(?i)(?:\b(?:in|of|within|inside|under)\b|,)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9' -]*?)\s+(cell|sector|district)\b",
+        r"(?i)(?:\b(?:in|of|from|within|inside|under)\b|,)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9' -]*?)\s+(cell|sector|district)\b",
         rest,
     ):
         parent_level = match.group(2).lower()
         if parent_level in larger and parent_level not in parents:
             parents[parent_level] = match.group(1).strip()
     if "district" in larger and "district" not in parents:
-        for match in re.finditer(r"(?i)(?:\b(?:in|of)\b|,)\s+([A-Za-z'-]+)\b", rest):
+        for match in re.finditer(r"(?i)(?:\b(?:in|of|from)\b|,)\s+([A-Za-z'-]+)\b", rest):
             if match.group(1).lower() in _DISTRICTS_LOWER:
                 parents["district"] = match.group(1)
                 break
@@ -729,7 +735,7 @@ def build_admin_boundary_tool_args(text: str) -> dict[str, object] | None:
         child_level = implicit_child_match.group(1).lower().rstrip("s")
         parent_name = _clean_admin_boundary_candidate(implicit_child_match.group(2))
         # "the cells of Busasamana in Nyanza": the district says which Busasamana.
-        in_district = re.match(r"(?i)^(.+?)\s+(?:in|,)\s+([A-Za-z'-]+)$", parent_name)
+        in_district = re.match(r"(?i)^(.+?)\s+(?:in|from|,)\s+([A-Za-z'-]+)$", parent_name)
         if in_district and in_district.group(2).lower() in _DISTRICTS_LOWER and child_level != "sector":
             return {
                 "admin_level": child_level,
@@ -751,7 +757,7 @@ def build_admin_boundary_tool_args(text: str) -> dict[str, object] | None:
         if explicit:
             name = _clean_admin_boundary_candidate(explicit.group(1))
             # "Murambi in Rangiro sector": the level word names the parent, not the unit.
-            inside = re.match(r"(?i)^(.+?)\s+(?:in|of|within|inside|under)\s+(.+)$", name)
+            inside = re.match(r"(?i)^(.+?)\s+(?:in|of|from|within|inside|under)\s+(.+)$", name)
             if inside and level in _ADMIN_PARENT_LEVELS and not _is_admin_boundary_placeholder_name(inside.group(1)):
                 unit, unit_level = inside.group(1).strip(), "auto"
                 # "Remera sector in Kimironko cell": the unit says its own level.
@@ -785,7 +791,7 @@ def build_admin_boundary_tool_args(text: str) -> dict[str, object] | None:
         name = _clean_admin_boundary_candidate(simple.group(1))
         # "Busasamana in Nyanza": the tool matches names exactly, so pass the
         # district as a filter instead of inside the name.
-        within = re.match(r"(?i)^(.+?)\s+(?:in|,)\s+([A-Za-z'-]+)$", name)
+        within = re.match(r"(?i)^(.+?)\s+(?:in|from|,)\s+([A-Za-z'-]+)$", name)
         if within and within.group(2).lower() in _DISTRICTS_LOWER:
             return {"admin_level": "auto", "name": within.group(1).strip(), "district": within.group(2)}
         if name and not _is_admin_boundary_placeholder_name(name):

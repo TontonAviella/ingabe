@@ -1905,8 +1905,8 @@ export default function MapLibreMap({
   return (
     <MapDrawerProvider drawer={drawer}>
       {oneDrawer && <MapDrawer drawer={drawer} />}
-      <div className={`relative map-container ${className} grow min-w-0 max-h-screen`} style={{ width, height }}>
-        <div ref={mapContainerRef} style={{ width: '100%', height: '100%', minHeight: '100vh' }} className="bg-slate-950" />
+      <div className={`relative map-container ${className} grow min-w-0 max-h-dvh`} style={{ width, height }}>
+        <div ref={mapContainerRef} style={{ width: '100%', height: '100%', minHeight: '100dvh' }} className="bg-slate-950" />
         <AdminLevelsOverlay
           key={`admin-${mapInstanceId}`}
           map={mapRef.current}

@@ -1120,7 +1120,7 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
         if result.get("status") == "ok" and not compare_level:
             try:
                 from src.dependencies.brain_dep import get_brain_service
-                from src.services.brain_service import PageInput, TimelineInput
+                from src.services.brain_service import PLACE_REPORT, PageInput, TimelineInput
                 brain = get_brain_service()
                 slug = result.get("slug", "insurance-report").lower()
                 geom = result.get("geometry")
@@ -1129,11 +1129,11 @@ async def _handle_get_insurance_intelligence(ctx: LegacyToolContext) -> Dict[str
                 # not the raw arguments; `data` was read before result["data"]
                 # was removed from the model-facing result.
                 page_input = PageInput(
-                    type="insurance_intelligence",
+                    type=PLACE_REPORT,
                     title=f"Insurance: {data.get('location', '')} Season {data.get('season', '')}",
                     compiled_truth=result.get("_report_for_brain", ""),
                     frontmatter={
-                        "type": "insurance_intelligence",
+                        "type": PLACE_REPORT,
                         "crop": data.get("crop"),
                         "season": data.get("season"),
                         "location": data.get("location"),
@@ -3224,6 +3224,7 @@ async def _handle_add_observation(ctx: LegacyToolContext) -> Dict[str, Any]:
         from src.dependencies.brain_dep import get_brain_service
         from src.database.pool import get_async_db_connection
         from datetime import date as _date_type
+        from src.services.brain_embeddings import embed_page  # lazy: as the rest of this tool
         from src.services.brain_service import TimelineInput
 
         _brain_svc = get_brain_service()
@@ -3244,9 +3245,11 @@ async def _handle_add_observation(ctx: LegacyToolContext) -> Dict[str, Any]:
         async with get_async_db_connection(user_id=ctx.user_id, partner_id=ctx.partner_id) as _brain_conn:
             _slug, _how = await _brain_svc.note_page(
                 _brain_conn, str(args.get("about") or ""), ctx.user_id, slug=args.get("slug") or None)
-            _entry_id = await _brain_svc.add_timeline_entry(
-                _brain_conn, _slug, _entry, owner_uuid=ctx.user_id
-            )
+            _entry_id = await _brain_svc.add_note(_brain_conn, _slug, _entry, owner_uuid=ctx.user_id)
+            try:
+                await embed_page(_brain_conn, _brain_svc, _slug)
+            except (OSError, RuntimeError, ValueError):
+                logger.warning("The meaning of a note could not be made now; the next round of upkeep does it", exc_info=True)
         return {
             "status": "success",
             "entry_id": _entry_id,

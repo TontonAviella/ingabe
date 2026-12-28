@@ -7,6 +7,7 @@ import json
 from src.dependencies.session import UserContext, verify_session_required
 from src.dependencies.conversation import get_conversation
 from src.database.models import Conversation, MundiChatCompletionMessage
+from src.services import chat_memory
 from src.structures import (
     async_conn,
     async_read_conn,
@@ -159,8 +160,10 @@ async def delete_conversation(
     """Delete one of your own chats (Roger, 2026-10-26: chats could not be deleted). It is hidden everywhere, as a
     deleted chat already was; its messages stay in the database. get_conversation lets only its owner reach it."""
     async with async_conn("delete_conversation", user_id=session.get_user_id()) as conn:
-        await conn.execute(
-            "UPDATE conversations SET soft_deleted_at = now() WHERE id = $1 AND owner_uuid = $2::uuid",
-            conversation.id, session.get_user_id(),
-        )
+        async with conn.transaction():
+            await conn.execute(
+                "UPDATE conversations SET soft_deleted_at = now() WHERE id = $1 AND owner_uuid = $2::uuid",
+                conversation.id, session.get_user_id(),
+            )
+            await chat_memory.forget(conn, conversation.id)
     return Response(status_code=204)

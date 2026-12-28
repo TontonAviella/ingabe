@@ -33,6 +33,12 @@ class AllInScope:
     async def slugs_in_user_scope(self, conn, slugs):
         return set(slugs)
 
+    async def pages_about(self, conn, names, limit=3):
+        return []
+
+    async def has_notes(self, conn):
+        return False
+
 
 class LayerOnlyBrain(AllInScope):
     async def search_hybrid(self, conn, query, embedding=None, limit=None, type=None):
@@ -48,7 +54,7 @@ class LayerOnlyBrain(AllInScope):
             )
         ]
 
-    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None):
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
         return [
             _page(
                 "layer-lold123-f0",
@@ -75,7 +81,7 @@ class FakeBrain(AllInScope):
             )
         ]
 
-    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None):
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
         return [_page("field-gasabo", "Gasabo maize field", "Field is inside the active viewport.")]
 
     async def list_pages(self, conn, limit=100, offset=0, type=None, tag=None):
@@ -83,17 +89,10 @@ class FakeBrain(AllInScope):
 
 
 class FakeConn:
+    """A register of places with nothing in it."""
+
     async def fetch(self, query, *args):
-        return [
-            {
-                "slug": "raster-rgb-1",
-                "title": "RGB drone flight",
-                "frontmatter": {
-                    "layer_id": "layer-rgb-1",
-                },
-                "updated_at": datetime(2026, 6, 9, tzinfo=timezone.utc),
-            }
-        ]
+        return []
 
 
 def test_extract_user_message_text_supports_content_parts():
@@ -162,7 +161,7 @@ LEFTOVER_TEST_PAGES = [
 ]
 
 
-class OrthophotoBrain:
+class OrthophotoBrain(AllInScope):
     """The 2026-10-07 turn: the question matched no page, and the only page in
     the viewport was the orthophoto of a layer on the current map. None of the
     pages is in the user's scope by ownership (the layer page counts because
@@ -174,7 +173,7 @@ class OrthophotoBrain:
     async def search_hybrid(self, conn, query, embedding=None, limit=None, type=None):
         return []
 
-    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None):
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
         return [
             _page(
                 "raster-lrrlzvhe5zj1",
@@ -221,7 +220,7 @@ class NothingMatchesBrain(AllInScope):
     async def search_hybrid(self, conn, query, embedding=None, limit=None, type=None):
         return []
 
-    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None):
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
         return []
 
     async def list_pages(self, conn, limit=100, offset=0, type=None, tag=None):
@@ -244,17 +243,14 @@ async def test_brain_context_returns_nothing_when_nothing_matches():
 class MixedOwnersBrain:
     """Query and viewport both return the user's page and a stranger's."""
 
+    async def has_notes(self, conn):
+        return False
+
+    async def pages_about(self, conn, names, limit=3):
+        return [(_page("insurance-gatsibo-a-20261006", "Insurance: Gatsibo Season A", "Rain this season: 58mm, 93% of normal."), "Gatsibo district")]
+
     async def search_hybrid(self, conn, query, embedding=None, limit=None, type=None):
         return [
-            SearchResult(
-                slug="insurance-gatsibo-a-20261006",
-                page_id=20,
-                title="Insurance: Gatsibo Season A",
-                type="insurance_intelligence",
-                chunk_text="Rain this season: 58mm, 93% of normal.",
-                chunk_source="compiled_truth",
-                score=0.7,
-            ),
             SearchResult(
                 slug="test-field-001-c955b58a",
                 page_id=21,
@@ -266,7 +262,7 @@ class MixedOwnersBrain:
             ),
         ]
 
-    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None):
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
         return [_page("test-spatial-kigali-c955b58a", "Kigali Spatial Field", "A test field in Kigali.")]
 
     async def slugs_in_user_scope(self, conn, slugs):
@@ -296,11 +292,66 @@ async def test_brain_context_keeps_only_pages_in_the_users_scope():
     }
 
 
+# 2026-12-27, the live site: "Show me Gahondo from Nyanza on map" was answered "There is no ...", and "That's not true" brought six
+# drought reports about Kanyangese, Karama and Gatsibo, because the word "true" stands in them, and not a word about Gahondo.
+
+class DroughtReportsBrain(AllInScope):
+    async def pages_about(self, conn, names, limit=3):
+        self.names = names
+        return [(_page("insurance-karama-a", "Insurance: Karama Season A", "Rain below normal."), "Karama cell, Huye district")] if "karama" in names else []
+
+    async def search_hybrid(self, conn, query, embedding=None, limit=None, type=None):
+        return [SearchResult(slug=f"insurance-{place}-a", page_id=n, title=f"Insurance: {place} Season A", type="insurance_intelligence",
+                             chunk_text="It is true that rain is late.", chunk_source="compiled_truth", score=0.03)
+                for n, place in enumerate(("kanyangese", "karama", "gatsibo"))]
+
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
+        self.without_type = without_type
+        return []
+
+
+@pytest.fixture
+def _gahondo(monkeypatch):
+    async def places_named(conn, text):
+        if "Gahondo" in text:
+            return ["Gahondo, Nyanza = Gahondo cell, Busasamana sector, Nyanza district"], ["gahondo", "nyanza"]
+        return (["Karama = Karama cell, Huye district"], ["karama"]) if "Karama" in text else ([], [])
+
+    monkeypatch.setattr("src.services.brain_context.places_named", places_named)
+
+
+@pytest.mark.asyncio
+async def test_a_short_answer_is_about_the_place_named_just_before(_gahondo):
+    brain = DroughtReportsBrain()
+    packet = await build_brain_context_packet(
+        FakeConn(), brain, query_text="That's not true", visible_layer_ids=[], viewport_bounds=[28.8, -2.9, 30.9, -1.0],
+        said_before=[{"role": "system", "content": "<MapState> Karama"}, {"role": "user", "content": "Show me Gahondo from Nyanza on map"},
+                     {"role": "assistant", "content": "There is no such place."}],
+    )
+    assert "Gahondo, Nyanza = Gahondo cell, Busasamana sector, Nyanza district" in packet
+    assert "insurance-" not in packet, "a report about a place nobody named"
+    assert brain.names == ["gahondo", "nyanza"], "only what was said is looked at, never the map's description"
+    assert brain.without_type == "insurance_intelligence", "a map of the whole country holds every report"
+
+
+@pytest.mark.asyncio
+async def test_a_report_is_given_when_its_place_is_named_and_says_its_day(_gahondo):
+    packet = await build_brain_context_packet(FakeConn(), DroughtReportsBrain(), query_text="is the rain late in Karama?", visible_layer_ids=[])
+    assert packet.count("slug=insurance-") == 1 and "source=named; slug=insurance-karama-a" in packet
+    assert "(Karama cell, Huye district)" in packet, "several places are called Karama"
+    assert "; written=" in packet
+
+
+@pytest.mark.asyncio
+async def test_nothing_named_and_nothing_seen_gives_no_packet(_gahondo):
+    assert await build_brain_context_packet(FakeConn(), DroughtReportsBrain(), query_text="That's not true", visible_layer_ids=[]) is None
+
+
 class RecordingBrain(AllInScope):
     async def search_hybrid(self, conn, query, embedding=None, limit=None, type=None):
         return []
 
-    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None):
+    async def get_pages_in_bbox(self, conn, bbox, limit=50, type=None, layer_ids=None, without_type=None):
         self.layer_ids = layer_ids
         return []
 

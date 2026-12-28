@@ -13,8 +13,8 @@ Five assertions, mirroring tests/brain/test_partner_isolation.py:
   3. User A's session cannot SELECT User B's map_layer_styles row
      (policy joins through user_mundiai_maps).
   4. User A's session cannot SELECT User B's chat_completion_messages row
-     (policy joins through user_mundiai_maps; sender_id is system identity,
-     not row owner — using sender_id for isolation would be wrong).
+     (policy: the chat is the user's own, on a map they may work on; sender_id
+     is system identity, not row owner — using it for isolation would be wrong).
   5. User A's session cannot SELECT User B's project_postgres_connections row.
 
 Plus mutation checks: UPDATE / DELETE issued from User A's session against
@@ -186,21 +186,25 @@ async def seeded():
             map_id, layer_id, style_id,
         )
 
-    # ---- chat_completion_messages (RLS via map_id) ----------------------
+    # ---- chat_completion_messages (RLS via the chat's owner) -------------
     # sender_id is the LLM/system identity, NOT the owner. We pick the user
     # uuid as sender_id only because it's a convenient valid uuid; the RLS
-    # policy looks at map_id only.
-    for map_id, sender in (
-        (ids["map_a"], USER_A),
-        (ids["map_b"], USER_B),
+    # policy looks at the chat's owner and the map.
+    for map_id, project_id, sender in (
+        (ids["map_a"], ids["proj_a"], USER_A),
+        (ids["map_b"], ids["proj_b"], USER_B),
     ):
+        chat_id = await admin.fetchval(
+            "INSERT INTO conversations (project_id, owner_uuid, title) VALUES ($1, $2::uuid, 'isolation seed') RETURNING id",
+            project_id, sender,
+        )
         await admin.execute(
             """
             INSERT INTO chat_completion_messages
-                (map_id, sender_id, message_json)
-            VALUES ($1, $2::uuid, $3::jsonb)
+                (map_id, sender_id, message_json, conversation_id)
+            VALUES ($1, $2::uuid, $3::jsonb, $4)
             """,
-            map_id, sender, '{"role": "user", "content": "isolation seed"}',
+            map_id, sender, '{"role": "user", "content": "isolation seed"}', chat_id,
         )
 
     # ---- project_postgres_connections -----------------------------------
@@ -224,6 +228,10 @@ async def seeded():
     await admin.execute(
         "DELETE FROM chat_completion_messages WHERE map_id = ANY($1::text[])",
         [ids["map_a"], ids["map_b"]],
+    )
+    await admin.execute(
+        "DELETE FROM conversations WHERE project_id = ANY($1::text[])",
+        [ids["proj_a"], ids["proj_b"]],
     )
     await admin.execute(
         "DELETE FROM map_layer_styles WHERE map_id = ANY($1::text[])",
@@ -340,7 +348,7 @@ async def test_map_layer_styles_select_isolation(conn_a, conn_b, seeded):
 @pytest.mark.postgres
 async def test_chat_messages_select_isolation(conn_a, conn_b, seeded):
     """Critical: sender_id can be the LLM's UUID, not the row owner. Policy
-    must isolate via map_id → user_mundiai_maps.owner_uuid."""
+    must isolate via the chat's owner."""
     row_a_sees_b = await conn_a.fetchrow(
         "SELECT id FROM chat_completion_messages WHERE map_id = $1",
         seeded["map_b"],

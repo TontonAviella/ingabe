@@ -1,6 +1,8 @@
 """Brain service: Python port of gbrain BrainEngine for mundi.ai.
 
-Ported from github.com/garrytan/gbrain (MIT, v0.9.2).
+Ported from github.com/garrytan/gbrain (MIT, v0.9.2). gbrain is a program of its own for one person's notes (v0.60.890 on
+2026-12-26), so its newer rules are brought over one by one: what a chat is given to remember (`pages_about` here,
+src/services/brain_context.py) is that version's.
 Uses asyncpg directly against the brain_* tables created by the Alembic migration.
 All queries use brain_ prefixed table names and include owner_uuid for RLS.
 
@@ -29,8 +31,13 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
+PLACE_REPORT = "insurance_intelligence"  # the type of a report about one place (rain, plants, soil)
 MAX_SEARCH_LIMIT = 100
 _DEFAULT_LIMIT = 20
+_NOTE_CLOSE = 0.6  # how close in meaning a person's note must be to their question: 1 is the same
+_NOTES_TOLD = 5  # the newest of a page
+# A page of this session's own person that holds something they asked Sage to note (`add_note`).
+_IS_A_NOTE = "p.frontmatter ? 'noted' AND p.owner_uuid::text = current_setting('app.user_id', true)"
 
 # The session's user owns the page or was shared on it. NULLIF: an empty
 # app.user_id (worker context) must never be cast to uuid
@@ -708,6 +715,81 @@ class BrainService:
             slugs,
         )
         return {r["slug"] for r in rows}
+
+    async def pages_about(self, conn: asyncpg.Connection, names: list[str], limit: int = 3) -> list[tuple[Page, str]]:
+        """The reports about the places called `names` (lower case), the newest of each place and season, with what each
+        is about: "Kivumu cell, Karongi district". A report keeps only the bare name of its place, which several places
+        may share, so its district is read from where it lies.
+
+        The rule is gbrain's retrieval reflex (v0.60.890, core/context/retrieval-reflex.ts): an exact name or nothing,
+        and three pages at most.
+        """
+        if not names:
+            return []
+        rows = await conn.fetch(
+            f"""
+            SELECT * FROM (
+                SELECT DISTINCT ON (lower(p.frontmatter->>'location'), p.frontmatter->>'admin_level', d.district,
+                                    p.frontmatter->>'season') p.*, d.district AS in_district
+                FROM brain_pages p
+                LEFT JOIN LATERAL (
+                    SELECT b.district FROM rwanda_district_boundaries b
+                    WHERE ST_Intersects(b.geom, ST_PointOnSurface(p.geom)) LIMIT 1
+                ) d ON TRUE
+                WHERE p.type = $1 AND lower(p.frontmatter->>'location') = ANY($2::text[])
+                {PAGE_SCOPE_FILTER.format(a="p.")}
+                ORDER BY lower(p.frontmatter->>'location'), p.frontmatter->>'admin_level', d.district,
+                         p.frontmatter->>'season', p.updated_at DESC
+            ) newest ORDER BY updated_at DESC LIMIT $3
+            """,
+            PLACE_REPORT, names, limit,
+        )
+        found = []
+        for row in rows:
+            page = _row_to_page(row)
+            unit = " ".join(str(page.frontmatter[key]) for key in ("location", "admin_level") if page.frontmatter.get(key))
+            found.append((page, f"{unit}, {row['in_district']} district" if row["in_district"] else unit))
+        return found
+
+    async def add_note(self, conn: asyncpg.Connection, slug: str, entry: TimelineInput, owner_uuid: str) -> int:
+        """`add_timeline_entry` for a person's note: the page's text for the search by meaning is made anew, because it holds the
+        page's notes. The search by words has the note at once."""
+        async with conn.transaction():
+            entry_id = await self.add_timeline_entry(conn, slug, entry, owner_uuid=owner_uuid)
+            await conn.execute("UPDATE brain_pages SET frontmatter = frontmatter || '{\"noted\": true}' WHERE slug = $1", slug)
+            await self.delete_chunks(conn, slug)  # `embed_all_stale` makes them, should it fail to be done at once
+        return entry_id
+
+    async def notes_for(self, conn: asyncpg.Connection, question: str, meaning: Optional[str], limit: int = 3) -> list[tuple[Page, str]]:
+        """This person's notes that the question is about, each page with its newest notes: the pages it names first, then those
+        that hold all its words, then those close in meaning.
+
+        gbrain's rule for what somebody asked it to remember (v0.60.890): the newest word counts, so each note has its day."""
+        rows = await conn.fetch(
+            f"""
+            SELECT * FROM (
+                SELECT p.*, to_tsvector('english', $1) @@ plainto_tsquery('english', p.title) AS named,
+                       p.search_vector @@ websearch_to_tsquery('english', $1) AS worded,
+                       coalesce((SELECT max(1 - (cc.embedding <=> $2::vector)) FROM brain_content_chunks cc
+                                 WHERE cc.page_id = p.id AND cc.embedding IS NOT NULL), 0) AS near
+                FROM brain_pages p
+                WHERE {_IS_A_NOTE} {PAGE_SCOPE_FILTER.format(a="p.")}
+            ) notes
+            WHERE named OR worded OR near >= $3
+            ORDER BY named DESC, worded DESC, near DESC, updated_at DESC LIMIT $4
+            """,
+            question, meaning, _NOTE_CLOSE, limit,
+        )
+        found = []
+        for row in rows:
+            page = _row_to_page(row)
+            entries = await conn.fetch("SELECT date, summary, detail FROM brain_timeline_entries WHERE page_id = $1 "
+                                       "ORDER BY date DESC, id DESC LIMIT $2", page.id, _NOTES_TOLD)
+            found.append((page, "; ".join(f"{e['date']}: {' '.join(filter(None, (e['summary'], e['detail'])))}" for e in entries)))
+        return [(page, notes) for page, notes in found if notes]
+
+    async def has_notes(self, conn: asyncpg.Connection) -> bool:
+        return bool(await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM brain_pages p WHERE {_IS_A_NOTE})"))
 
     # ── Search ──────────────────────────────────────────────────
 
@@ -1532,11 +1614,13 @@ class BrainService:
         limit: int = 50,
         type: Optional[str] = None,
         layer_ids: Optional[list[str]] = None,
+        without_type: Optional[str] = None,
     ) -> list[Page]:
         """Get brain pages whose geometry intersects a bounding box.
 
         Args:
             bbox: (lon_min, lat_min, lon_max, lat_max)
+            without_type: pages of this type are left out, before the LIMIT.
             layer_ids: when given, pages about a layer (`raster-<id>`,
                 `layer-<id>`, `layer-<id>-fN`, as brain_hook_processor names
                 them) are returned only for these layers; other pages are
@@ -1551,6 +1635,9 @@ class BrainService:
         if type:
             args.append(type)
             type_filter = f"AND type = ${len(args)}"
+        if without_type:
+            args.append(without_type)
+            type_filter += f" AND type <> ${len(args)}"
         layer_filter = ""
         if layer_ids is not None:
             ids = [_validate_slug(i) for i in layer_ids if i and i.strip()]

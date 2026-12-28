@@ -7,6 +7,7 @@ model request with the same code instead of a copy that drifts (H2).
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import os
 import re
@@ -28,13 +29,14 @@ from src.dependencies.sage_routing import (
     route_chat,
 )
 from src.geoprocessing.dispatch import get_tools
-from src.llm_defaults import accepts_forced_tool_call, supports_strict_tool_schema
+from src.llm_defaults import accepts_forced_tool_call, context_window, supports_strict_tool_schema
 from src.services.brain_embeddings import embed_texts
 from src.services.industry import DEFAULT_INDUSTRY
 from src.services.life_harness import (
     apply_life_harness_system_prompt,
     apply_life_harness_tool_contracts,
 )
+from src.services.llm_cache import dearer_when_long
 from src.services.sage_tool_shortlist import Embedder, ToolEmbeddingCache, hybrid_shortlist
 from src.tools.pyd import tool_from as tool_from_pyd
 
@@ -273,6 +275,87 @@ def plan_sage_turn(
         tools=tools,
         model_override=None,
     )
+
+
+# ── What one request holds ──────────────────────────────────────────
+
+ANSWER_TOKENS = 4096
+SHORTEST_RESULT_CHARS = 1_500  # a tool result is never cut shorter than this
+_CUT_NOTE = " … [cut here: the first {shown:,} of {whole:,} characters]"
+_ASK_LESS = " Ask the tool about a smaller area, or one thing, for the rest."
+# Three characters a token is up to 1.7 times too few tokens for JSON (measured 1.50 and 1.62): twice as many always hold it.
+_TOKENS_AT_MOST = 2.0
+# What we send at most to a model that reads far more: every token is paid for.
+_LARGEST_REQUEST = 262_144
+
+
+@dataclass(frozen=True)
+class FittedRequest:
+    messages: list[dict]
+    max_tokens: int
+    input_tokens_estimate: int
+
+
+def _tokens(value: Any) -> int:
+    return len(json.dumps(value)) // 3
+
+
+def _cut_longest(messages: list[dict], role: str, over: int) -> bool:
+    """Cuts the longest message of `role` that is still whole by about `over` tokens; False when none can be made shorter."""
+    lengths = {i: len(m["content"]) for i, m in enumerate(messages)
+               if i and m.get("role") == role and isinstance(m.get("content"), str) and _CUT_NOTE[:12] not in m["content"]}
+    at = max(lengths, key=lengths.__getitem__, default=0)
+    note = _CUT_NOTE + (_ASK_LESS if role == "tool" else "")
+    if not at or lengths[at] <= SHORTEST_RESULT_CHARS + 2 * len(note):
+        return False
+    whole = messages[at]["content"]
+    shown = max(SHORTEST_RESULT_CHARS, len(whole) - 3 * over - 2 * len(note))
+    messages[at] = {**messages[at], "content": whole[:shown] + note.format(shown=shown, whole=len(whole))}
+    return True
+
+
+def _without_first_calls(messages: list[dict]) -> list[dict]:
+    """The messages without the first tool calls and their results; what Sage said beside them stays."""
+    at = next((i for i, m in enumerate(messages) if m.get("tool_calls")), None)
+    if at is None:
+        return messages
+    ids = {call.get("id") for call in messages[at]["tool_calls"]}
+    said = [{"role": "assistant", "content": messages[at]["content"]}] if messages[at].get("content") else []
+    return messages[:at] + said + [m for m in messages[at + 1:] if m.get("role") != "tool" or m.get("tool_call_id") not in ids]
+
+
+def fit_request(system_prompt: str, chat: list[dict], tools: list[dict], model: str | None) -> FittedRequest:
+    """The request, made to fit. What the person and Sage said is not left out to make room: the longest tool results are cut
+    first, then the calls of earlier questions go. Only a request the model could not read at all has the description of the map
+    cut, then loses this question's calls, then the oldest words. On 2026-12-27 a list of 420 villages pushed the first question
+    and Sage's own answer out of a chat, and she said "I can't see an earlier answer in this chat"."""
+    limit_when_unknown = int(os.environ.get("LLM_CONTEXT_LIMIT", "131072"))
+    window = context_window(model, limit_when_unknown)
+    tools_tokens = _tokens(tools) if tools else 0
+    messages = [{"role": "system", "content": system_prompt}, *chat]
+
+    def too_many(limit: int) -> int:
+        """How many tokens, by our count, are over what surely fits in `limit`."""
+        return sum(map(_tokens, messages)) + tools_tokens - int((limit - ANSWER_TOKENS) / _TOKENS_AT_MOST)
+
+    wanted = min(window, limit_when_unknown if dearer_when_long(model) else _LARGEST_REQUEST)
+    before = too_many(wanted)
+    while (over := too_many(wanted)) > 0 and _cut_longest(messages, "tool", over):
+        pass
+    since_question = len(messages) - max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+    while too_many(wanted) > 0 and any(m.get("tool_calls") for m in messages[:-since_question]):
+        messages = _without_first_calls(messages)
+    while (over := too_many(window)) > 0 and _cut_longest(messages, "system", over):
+        pass
+    while too_many(window) > 0 and any(m.get("tool_calls") for m in messages):
+        messages = _without_first_calls(messages)
+    while too_many(window) > 0 and len(messages) > 2:
+        del messages[1]
+    if before > 0:
+        logger.warning("Sage request made to fit: about %d tokens over, %d after; %d of %d messages kept (limit %d)",
+                       before, max(0, too_many(wanted)), len(messages) - 1, len(chat), wanted)
+    estimate = sum(map(_tokens, messages)) + tools_tokens
+    return FittedRequest(messages, max(512, min(ANSWER_TOKENS, window - int(estimate * _TOKENS_AT_MOST))), estimate)
 
 
 # Tool-description embeddings, shared across turns in this process.

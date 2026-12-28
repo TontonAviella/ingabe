@@ -85,6 +85,12 @@ def price(model: Optional[str], prompt_tokens: int, output_tokens: int, cached: 
     return (full_price_tokens * per_input + output_tokens * per_output) / 1_000_000
 
 
+def dearer_when_long(model: Optional[str]) -> bool:
+    """Whether every token of a prompt costs more once it is long."""
+    base = model_base(model, _PRICES_PER_MILLION)
+    return base is not None and _PRICES_PER_MILLION[base][1] is not None
+
+
 def cost_known(endpoint: ChatEndpoint) -> bool:
     """Whether `record` can tell what a call to this model costs: it runs on our own machine, its provider says, or its
     price is listed here. A spending limit can only stop calls whose cost is known."""

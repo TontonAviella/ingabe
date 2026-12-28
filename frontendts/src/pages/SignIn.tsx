@@ -67,7 +67,7 @@ export default function SignIn() {
   }, [status, returnTo]);
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center bg-canvas p-4">
+    <div className="flex min-h-svh w-full items-center justify-center bg-canvas p-4">
       <div className="w-full max-w-sm rounded-xl border border-line bg-panel p-6 text-fg">
         <IngabeIcon className="mx-auto mb-4 h-10 w-10" />
         <h1 className="text-center font-medium">{t.title}</h1>

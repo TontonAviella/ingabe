@@ -149,7 +149,7 @@ export function WorkOSRequireAuth({ children }: React.PropsWithChildren) {
     const text =
       notice === 'failed' ? { title: "Sign-in didn't finish", action: 'Try again' } : { title: "You're signed out", action: 'Sign in' };
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas p-4">
+      <div className="flex min-h-svh items-center justify-center bg-canvas p-4">
         <div className="w-full max-w-sm rounded-xl border border-line bg-panel p-6 text-center text-fg">
           <IngabeIcon className="mx-auto mb-4 h-10 w-10" />
           <h1 className="font-medium">{text.title}</h1>

@@ -4,24 +4,35 @@ The goal is to keep gbrain-style memory as the control-plane spine without
 dumping recent pages or full GeoJSON into every turn. A page enters the packet
 only when it matches the question or sits in the viewport, and is in the
 user's own scope; an empty packet beats unrelated memory.
+
+Since 2026-12-28 by the rules of gbrain v0.60.890 (retrieval-reflex.ts,
+entity-salience.ts; MIT): a page about a place is given only when that place is
+named, and names are looked for in the turns just before too. "That's not true",
+said about Gahondo, had brought six drought reports about other places, because
+the word "true" stands in them, and nothing about Gahondo.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 import asyncpg
 
-from src.services.brain_service import BrainService, Page, SearchResult
+from src.services.admin_boundaries import places_named
+from src.services.brain_embeddings import meaning_of
+from src.services.brain_service import PLACE_REPORT, BrainService, Page, SearchResult
 
 logger = logging.getLogger(__name__)
 
 
 _DEFAULT_MAX_CHARS = 4500
+OWN_NOTE = "a note this person asked you to keep"
+_FACT_CHARS, _NOTE_CHARS = 260, 700
+_TURNS_BEFORE = 4  # how many of the messages just before the question are looked at for names
 
 
 @dataclass(frozen=True)
@@ -32,6 +43,7 @@ class _MemoryEntry:
     type: str
     text: str
     score: Optional[float] = None
+    written: Optional[datetime] = None
 
 
 def _layer_id_from_slug(slug: str) -> str | None:
@@ -133,6 +145,7 @@ def _page_entry(page: Page, source: str) -> _MemoryEntry:
         title=page.title,
         type=page.type,
         text=text,
+        written=page.updated_at,
     )
 
 
@@ -158,11 +171,30 @@ def _row_get(row: Any, key: str, default: Any = None) -> Any:
     return value if value is not None else default
 
 
+def _said_just_before(chat: Sequence[Any]) -> list[tuple[str, str]]:
+    """(role, words) of the last messages the person and Sage wrote, the newest first."""
+    said = [(str(m.get("role")), text) for m in reversed(chat)
+            if isinstance(m, Mapping) and m.get("role") in ("user", "assistant") and (text := extract_user_message_text(m))]
+    return said[:_TURNS_BEFORE]
+
+
+async def _places_in_chat(conn: asyncpg.Connection, question: str, before: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """What the places are that the chat is about, by the country's register, and their names: those of the question; without
+    one, those the person named just before, then those Sage did."""
+    by_person, by_sage = ([text for role, text in before if (role == "user") is mine] for mine in (True, False))
+    for text in (question, *by_person, *by_sage):
+        places, names = await places_named(conn, text)
+        if names:
+            return places, names
+    return [], []
+
+
 async def build_brain_context_packet(
     conn: asyncpg.Connection,
     brain: BrainService,
     *,
     query_text: str,
+    said_before: Sequence[Any] = (),
     viewport_bounds: Optional[list[float] | tuple[float, float, float, float]] = None,
     visible_layer_ids: Optional[list[str] | tuple[str, ...] | set[str]] = None,
     max_chars: int = _DEFAULT_MAX_CHARS,
@@ -172,8 +204,12 @@ async def build_brain_context_packet(
     The packet combines keyword/hybrid Brain retrieval for the user's actual
     question with spatial Brain pages intersecting the visible map viewport,
     kept only when they are in the user's scope (`slugs_in_user_scope`) or
-    describe a layer on the current map. Nothing else is added when both come
-    back empty: no packet is returned rather than unrelated pages.
+    describe a layer on the current map. `said_before` is the chat until now: a
+    place named there is still what a short answer ("That's not true") is about.
+    A report about a place comes by the place's name only: not by a word in it,
+    and not because the map in view is large enough to hold it.
+    Nothing else is added when all come back empty: no packet is returned
+    rather than unrelated pages.
     """
     query = _clip(query_text, 500)
     visible_layer_id_set = (
@@ -183,8 +219,24 @@ async def build_brain_context_packet(
     )
     entries: list[_MemoryEntry] = []
     gaps: list[str] = []
+    before = _said_just_before(said_before)
+    places: list[str] = []
 
     if query:
+        try:
+            places, names = await _places_in_chat(conn, query, before)
+            entries.extend(replace(_page_entry(page, "named"), title=f"{page.title} ({about})")
+                           for page, about in await brain.pages_about(conn, names))
+        except Exception:
+            logger.warning("Looking up the places named in the chat failed", exc_info=True)
+            gaps.append("The places named in the chat could not be looked up.")
+        try:
+            if await brain.has_notes(conn):
+                entries.extend(replace(_page_entry(page, OWN_NOTE), text=notes)
+                               for page, notes in await brain.notes_for(conn, query, await meaning_of(query)))
+        except Exception:
+            logger.warning("Looking up the person's own notes failed", exc_info=True)
+            gaps.append("Their own notes could not be read.")
         try:
             query_results = await brain.search_hybrid(
                 conn, query, embedding=None, limit=6
@@ -192,11 +244,11 @@ async def build_brain_context_packet(
             entries.extend(
                 entry
                 for r in query_results
-                if r.chunk_text
+                if r.chunk_text and r.type != PLACE_REPORT
                 for entry in [_search_entry(r)]
                 if _entry_matches_visible_layers(entry, visible_layer_id_set)
             )
-            if not query_results:
+            if not query_results and not entries:
                 gaps.append("No query-matching Brain pages found.")
         except Exception:
             logger.warning("Brain query retrieval failed", exc_info=True)
@@ -209,6 +261,7 @@ async def build_brain_context_packet(
                 conn,
                 tuple(float(v) for v in viewport_bounds),
                 limit=8,
+                without_type=PLACE_REPORT,
                 layer_ids=(
                     sorted(visible_layer_id_set) if visible_layer_id_set is not None else None
                 ),
@@ -239,7 +292,7 @@ async def build_brain_context_packet(
     )
     memory = [e for e in deduped if e.slug in on_map or e.slug in in_scope]
 
-    if not memory:
+    if not memory and not places:
         return None
 
     lines = [
@@ -253,14 +306,17 @@ async def build_brain_context_packet(
         )
     if query:
         lines.append(f"User query: {_clip(query, 220)}")
+    if places:
+        lines.append("Places named in this chat, by Rwanda's register (the largest unit of that name): " + ". ".join(places) + ".")
 
     if memory:
-        lines.append("Memory:")
+        lines.append("Memory:" + (" where notes disagree, the newest day holds." if any(e.source == OWN_NOTE for e in memory) else ""))
         for entry in memory:
             score = f", score={entry.score:.3f}" if entry.score is not None else ""
+            written = f"; written={entry.written:%Y-%m-%d}" if entry.written is not None else ""
             lines.append(
                 f"- source={entry.source}{score}; slug={entry.slug}; type={entry.type}; "
-                f"title={_clip(entry.title, 90)}; fact={_clip(entry.text, 260)}"
+                f"title={_clip(entry.title, 90)}{written}; fact={_clip(entry.text, _NOTE_CHARS if entry.source == OWN_NOTE else _FACT_CHARS)}"
             )
 
     if gaps:

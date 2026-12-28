@@ -8,10 +8,11 @@ other module that needs admin boundary geometries.
 import difflib
 import json
 import logging
+import re
 
 import asyncpg
 from collections import OrderedDict
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from src.database.pool import get_async_read_connection
 
@@ -269,10 +270,14 @@ async def _nearest_parent_places(
     return nearest, place_cols, places
 
 
-async def _close_names(conn, table: str, name_col: str, value: str) -> list[str]:
-    """Up to three real names in `table` closest to `value` (a misspelling)."""
-    by_lower = {r[0].lower(): r[0] for r in await conn.fetch(f"SELECT DISTINCT {name_col} FROM {table}") if r[0]}
-    return [by_lower[m] for m in difflib.get_close_matches(value.lower(), list(by_lower), n=3, cutoff=0.6)]
+async def _close_names(
+    conn, table: str, name_col: str, value: str, *, cutoff: float = 0.6, within: Optional[dict[str, str]] = None
+) -> list[str]:
+    """Up to three real names in `table` closest to `value` (a misspelling), `within` the parents given by column."""
+    where = " AND ".join(f"lower({col}) = lower(${i})" for i, col in enumerate(within or {}, 1)) or "TRUE"
+    rows = await conn.fetch(f"SELECT DISTINCT {name_col} FROM {table} WHERE {where}", *(within or {}).values())
+    by_lower = {r[0].lower(): r[0] for r in rows if r[0]}
+    return [by_lower[m] for m in difflib.get_close_matches(value.lower(), list(by_lower), n=3, cutoff=cutoff)]
 
 
 async def _unknown_parent_message(conn, level: str, given: dict[str, str]) -> str:
@@ -486,6 +491,7 @@ async def _not_found_message(conn, levels: list[str], name: str, given: dict[str
     """Why nothing matched: a named parent that does not exist, the places a unit of that name
     really is in, or the closest real names."""
     level_text = " or ".join(levels) if len(levels) < 3 else ", ".join(levels[:-1]) + " or " + levels[-1]
+    nowhere = f"There is no Rwanda {level_text} named {name!r}."
     parents = {col: value for col, value in given.items() if col.removesuffix("_name") in _LIST_SPEC}
     if parents:
         for col, value in parents.items():
@@ -507,11 +513,181 @@ async def _not_found_message(conn, levels: list[str], name: str, given: dict[str
                     name,
                 )
                 elsewhere += [f"{row[name_col]} {level} ({_parents_text(row, parent_cols)})" for row in rows]
-            found = f" Elsewhere: {'; '.join(elsewhere[:6])}{'; ...' if len(elsewhere) > 6 else ''}." if elsewhere else ""
-            return f"There is no {level_text} named {name!r} in {where_text}.{found}"
+            nowhere = f"There is no {level_text} named {name!r} in {where_text}."
+            if elsewhere:
+                return f"{nowhere} Elsewhere: {'; '.join(elsewhere[:6])}{'; ...' if len(elsewhere) > 6 else ''}."
     close: list[str] = []
     for level in levels:
-        table, name_col, _ = _SHOW_SPEC[level]
-        close += [n for n in await _close_names(conn, table, name_col, name) if n not in close]
-    hint = f" Did you mean {', '.join(close[:3])}?" if close else ""
-    return f"There is no Rwanda {level_text} named {name!r}.{hint}"
+        table, name_col, parent_cols = _SHOW_SPEC[level]
+        within = {col: value for col, value in parents.items() if col in parent_cols}
+        close += [n for n in await _close_names(conn, table, name_col, name, within=within) if n not in close]
+    # The nearest of all levels first: for "Gahondoo" the cell Gahondo, not the sector Muhondo.
+    close.sort(key=lambda near: -difflib.SequenceMatcher(None, near.lower(), name.lower()).ratio())
+    return nowhere + (f" Did you mean {', '.join(close[:3])}?" if close else "")
+
+
+# ── A place in a person's own words ──────────────────────────────────
+#
+# A sentence is read against the register's own names, never cut into a name by guess: "Show me Gahondo from Nyanza on map" was
+# looked up as one name, and the answer was "There is no ... named 'Gahondo from Nyanza on map'" (the live site, 2026-12-27).
+# The way of GBrain's retrieval reflex (github.com/garrytan/gbrain, MIT, v0.60): exact names only, longest first, what a name
+# does not settle is left open, and nothing is said when nothing is named.
+
+# "on my map" says where to show a place, not where it lies.
+ON_THE_MAP = re.compile(r"(?i)\b(?:on|onto|in)\s+(?:(?:the|a|my|our|this|your)\s+)?map\b")
+# What a drone map or file is called is no place, though it may be named after one: "Murambi field map", Cyampirita_Orthophoto.
+_FILE_NAMES = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d|\S*_\S*")
+# So with a picture, a park or a tower beside its name: "Akagera park", "Lake Kivu", "the Rebero tower".
+_OTHER_THINGS = frozenset("map photo orthophoto picture image park forest wetland lake river marsh tower cooperative".split())
+_WORD = re.compile(r"[^\W_](?:[^\W_]|['-])*")
+_MOST_WORDS = 4  # the longest names of the register: "Nyamata y' Umujyi"
+_MOST_NESTED = 4  # a village, its cell, its sector and its district
+_LEVEL_WORDS = frozenset(_SIZE_ORDER)
+_DISTRICTS_LOWER = frozenset(d.lower() for d in RWANDA_DISTRICTS)
+_LIES_IN = frozenset("from in of within inside under at".split())
+_SEVERAL = frozenset("and or vs versus with to near between than".split())  # between two names: two places, not one inside the other
+# Words of a request to see a place, which name none.
+_ASKING = frozenset(
+    "show display locate find draw outline map maps put zoom go to where is see view look at take bring me us i we please again the a an "
+    "on onto this that want wanna would like love can could you for it its location boundary boundaries "
+    "border borders called named now just also rwanda rwandan".split()) | _LIES_IN
+# Names of the register that are also everyday words: read as a place only with a capital inside a sentence, or their level beside them.
+_ALSO_WORDS = frozenset("bare base hope maya muse peru plage saga sake save site sure triangle".split())
+
+
+class _Named(NamedTuple):
+    name: str  # as the person wrote it
+    level: Optional[str]  # the level said beside it: "Gahondo cell", "the cell of Gahondo"
+    start: int  # its first word, counted in the sentence
+    end: int  # the word after its last
+    level_at: Optional[int]  # where its level stands
+    sure: bool  # a capital, its level, or a sector or larger: "amahoro" and hundreds of other everyday words are villages
+
+
+async def _names_in(conn, text: str) -> tuple[list[_Named], list[str]]:
+    """The names of the register in `text`, in its order, and its words (lower case)."""
+    written = _WORD.findall(text.replace("\u2019", "'"))
+    written = [word if len(word) < 3 else word.removesuffix("'s").strip("'-") for word in written]  # "y'" is part of a name
+    words = [word.lower() for word in written]
+    runs = {" ".join(words[i:i + n]) for n in range(1, _MOST_WORDS + 1) for i in range(len(words) - n + 1)}
+    runs = {run for run in runs if run and not all(word in _ASKING or word in _LEVEL_WORDS for word in run.split())}
+    if not runs:
+        return [], words
+    try:
+        rows = await conn.fetch(" UNION ".join(
+            f"SELECT lower({name_col}) AS name, '{level}' AS level FROM {table} WHERE lower({name_col}) = ANY($1::text[])"
+            for level, (table, name_col, _) in _SHOW_SPEC.items()), sorted(runs))
+    except asyncpg.exceptions.UndefinedTableError:
+        logger.warning("The register of places is not in this database: no place is read in the question")
+        return [], words
+    known = {row["name"] for row in rows}
+    large = {row["name"] for row in rows if row["level"] not in ("cell", "village")}
+    named: list[_Named] = []
+    said: set[int] = set()  # the level words that belong to a name already
+    at = 0
+    while at < len(words):
+        size = next((n for n in range(min(_MOST_WORDS, len(words) - at), 0, -1) if " ".join(words[at:at + n]) in known), 0)
+        if not size:
+            at += 1
+            continue
+        end = at + size
+        before = at - 2 if at > 1 and words[at - 1] in ("of", "called", "named") else at - 1
+        beside = next((i for i in (before, end) if 0 <= i < len(words) and words[i] in _LEVEL_WORDS and i not in said), None)
+        capital = at > 0 and written[at][0].isupper()  # the first word of a sentence has one anyway
+        if beside is not None or size > 1 or words[at] not in _ALSO_WORDS or capital:
+            sure = beside is not None or capital or " ".join(words[at:end]) in large
+            named.append(_Named(" ".join(written[at:end]), None if beside is None else words[beside], at, end, beside, sure))
+            said |= {beside} if beside is not None else set()
+        at = end
+    return named, words
+
+
+async def _unit_among(conn, unit: _Named, others: list[_Named]) -> Optional[dict[str, object]]:
+    """The place called `unit` that lies in all the `others`, as resolve_admin_boundary tells it ("success", or "ambiguous" when
+    several do); None when none does. The largest level that has one is meant, as when a name stands alone."""
+    for level, (table, name_col, parent_cols) in _SHOW_SPEC.items():
+        lies_in = [[f"lower({col})" for col in parent_cols if other.level in (None, col.removesuffix("_name"))] for other in others]
+        if (unit.level and unit.level != level) or not all(lies_in):
+            continue
+        params = [unit.name.lower(), *(other.name.lower() for other in others)]
+        filters = [f"lower({name_col}) = $1", *(f"${i} IN ({', '.join(columns)})" for i, columns in enumerate(lies_in, 2))]
+        cols = (name_col, *parent_cols)
+        rows = await conn.fetch(
+            f"SELECT {', '.join(cols)}, COUNT(*) OVER() AS match_count FROM {table} WHERE {' AND '.join(filters)} "
+            f"GROUP BY {', '.join(cols)} ORDER BY {', '.join(cols)} LIMIT 12", *params)
+        if len(rows) == 1:
+            place = _place(rows[0], cols)
+            return await resolve_admin_boundary(conn, {"admin_level": level, **place})
+        if rows:
+            return {"status": "ambiguous", "admin_level": level, "admin_name": rows[0][name_col], "given": {},
+                    "match_count": int(rows[0]["match_count"]), "candidates": [_place(row, cols) for row in rows]}
+    return None
+
+
+async def _read_together(conn, named: list[_Named], words: list[str]) -> Optional[dict[str, object]]:
+    """The one unit that all the names of a sentence speak of: "Gahondo from Nyanza" is what is called Gahondo and lies in a
+    Nyanza. With "from", "in" and the like the first name is the unit; without them any may be, but only one reading may fit."""
+    between = [words[a.end:b.start] for a, b in zip(named, named[1:])]
+    if len(named) > _MOST_NESTED or any(word in _SEVERAL for gap in between for word in gap):
+        return None
+    joined = bool(between) and any(word in _LIES_IN for word in between[0])
+    if not joined and sum(n.name.lower() in _DISTRICTS_LOWER for n in named) > 1:
+        return None  # "Nyanza, Huye": two districts, though a village of Huye is called Nyanza
+    units = named[:1] if joined or len(named) == 1 else named
+    found = [place for unit in units if (place := await _unit_among(conn, unit, [n for n in named if n is not unit]))]
+    return found[0] if len(found) == 1 else None
+
+
+async def place_asked_for(conn, text: str, args: dict[str, object]) -> Optional[dict[str, object]]:
+    """What to answer a request to see a place: `args` is what its wording says (sage_routing), `text` its words, read against the
+    register when that does not come out as one place, or left out a place that was named. None when it is not known to be about a
+    place at all: only a question that says a level, or a name one letter or two from a real one, may be told that there is no such
+    place."""
+    name = str(args.get("name") or "")
+    known_only_by_name = args.get("admin_level") == "auto"
+    if known_only_by_name and name in _ALSO_WORDS and not any(args.get(level) for level in _SIZE_ORDER):
+        return None  # "show me site": no place unless written as a name
+    found = await resolve_admin_boundary(conn, args)
+    named, words = await _names_in(conn, ON_THE_MAP.sub(" ", text))
+    told = " ".join(str(value) for value in args.values()).lower()
+    all_told = all(n.name.lower() in told for n in named)
+    if found["status"] == "success" and all_told:
+        return found
+    # Every word must be a name, its level or a word of asking: "my village in Nyanza" is not Nyanza.
+    taken = {i for n in named for i in (*range(n.start, n.end), n.level_at)}
+    whole = bool(named) and name != "*" and all(i in taken or word in _ASKING for i, word in enumerate(words))
+    read = await _read_together(conn, named, words) if whole else None
+    if found["status"] == "success" or (read and (read["status"] == "success" or found["status"] == "not_found")):
+        return read
+    if found["status"] == "ambiguous" or not known_only_by_name:
+        return found if all_told else None
+    like_a_name = len(name.split()) <= 2 and any(
+        [await _close_names(conn, table, name_col, name, cutoff=0.8) for table, name_col, _ in _SHOW_SPEC.values()])
+    return found if like_a_name else None
+
+
+async def places_named(conn, text: str, most: int = 3) -> tuple[list[str], list[str]]:
+    """The places that a message of a chat names, for Sage to know before she looks anything up: what each is ("Gahondo, Nyanza =
+    Gahondo cell, Busasamana sector, Nyanza district"), and their names in lower case. The name of a drone map or a file is none."""
+    named, words = await _names_in(conn, _FILE_NAMES.sub(" , ", text))
+    named = [n for n in named if not _OTHER_THINGS.intersection((*words[max(n.start - 1, 0):n.start], *words[n.end:n.end + 1]))
+             and words[n.end:n.end + 2] != ["field", "map"]]
+    together = await _read_together(conn, named, words) if len(named) > 1 else None
+    if together:
+        return [f"{', '.join(n.name for n in named)} = {_what_it_is(together)}"], [n.name.lower() for n in named]
+    sure = list({n.name.lower(): n for n in named if n.sure}.values())[:most]
+    told = [f"{n.name} = {_what_it_is(place)}" for n in sure if (place := await _unit_among(conn, n, []))]
+    return told, [n.name.lower() for n in sure]
+
+
+def _what_it_is(place: dict[str, object]) -> str:
+    level, name = str(place["admin_level"]), str(place["admin_name"])
+    if place["status"] == "ambiguous":
+        candidates = place["candidates"]
+        assert isinstance(candidates, list)
+        shown = "; ".join(", ".join(f"{c[p]} {p}" for p in _SIZE_ORDER if c.get(p)) or str(c["name"]) for c in candidates[:4])
+        return f"{place['match_count']} {level}s are called {name}: {shown}{'; ...' if len(candidates) > 4 else ''}"
+    within = place.get("within")
+    assert isinstance(within, dict)
+    unit = name if name.lower().endswith(level) else f"{name} {level}"
+    return ", ".join([unit, *(f"{within[p]} {p}" for p in _SIZE_ORDER if within.get(p))])

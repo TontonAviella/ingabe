@@ -34,6 +34,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from src.database.pool import get_async_db_connection
+from src.services import chat_memory
 from src.services.brain_ingestion import normalizer, registry
 from src.services.brain_ingestion.feature_flags import partner_internal_enabled
 from src.services.brain_ingestion.html_fetcher import HTMLFetcher
@@ -244,6 +245,10 @@ async def _run_maintenance_cycle() -> None:
         embed_result = await embed_all_stale(conn, brain, limit=20)
         if embed_result.get("embedded", 0) > 0:
             log.info("maintenance_embedded", extra=embed_result)
+
+        learned = await chat_memory.learn_meanings(conn)
+        if learned:
+            log.info("maintenance_talks_learned", extra={"talks": learned})
 
         # Links are made by put_page on every write, scoped to what the note's author may read. The old "rebuild
         # auto-links" phase never inserted anything (it passed (slug, context) tuples as the slug) and, fixed as

@@ -171,4 +171,5 @@ async def test_packet_is_empty_when_only_strangers_pages_match(seeded):
         visible_layer_ids=[],
     )
 
-    assert packet is None
+    # What Gatsibo is stands in the country's register, which everybody may read; of the strangers' pages there is nothing.
+    assert packet is None or "Memory:" not in packet and "slug=" not in packet
