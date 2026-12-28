@@ -118,6 +118,8 @@ OUTLINED_FIELDS_NAME = "Your outlined fields"
 # Among the plots Ingabe found (plot_corrections), an outlined field goes by a number no found plot can have, and is said
 # by its own: "Field 7".
 FIELDS_FROM = 10_000
+# The registered parcels of a photo, where it has them (photo_parcels): the name that plot set carries (PlotSet.source).
+PARCELS = "parcels"
 TAG_CHARS = 10  # a plot's own name shows on the photo when it is this short; otherwise its number does
 _GEOD = Geod(ellps="WGS84")
 _STORE_PREFIX = "drone_plots/v1"
@@ -156,6 +158,11 @@ class PlotSet:
     def outlines_id(self) -> str:
         """Names these very outlines among all the sets of one photo."""
         return f"{self.source}|{self.found_at}" + (f"|{self.version}" if self.version else "")
+
+    @property
+    def by_parcel(self) -> bool:
+        """Whether these are the photo's registered parcels, not plots that somebody or something outlined."""
+        return self.source == PARCELS
 
     @property
     def yours(self) -> int:
@@ -352,7 +359,7 @@ def tag(props: dict[str, Any]) -> str:
     name = props.get("field_name")
     if name and len(name) <= TAG_CHARS:
         return name
-    return f"Field {props['field']}" if props.get("field") else str(props["number"])
+    return f"Field {props['field']}" if props.get("field") else str(props.get("parcel_name") or props["number"])
 
 
 def named(plots: PlotSet, names: Mapping[int, str]) -> PlotSet:
@@ -701,6 +708,7 @@ def start_finding(s3: Any, bucket: str, photo_key: str, cog_url: str,
 GROUP_LABELS = {MOSTLY_SOIL: "Mostly soil showing", LEAST_GREEN: "Least green fifth", BETWEEN: "In between",
                 GREENEST: "Greenest fifth", UNKNOWN: "Not measured"}
 
+_REGISTERED = [("Parcel", "parcel", "upi"), ("In the land register", "registered", "registered"), ("On the photo (share)", "on_photo", "on_photo")]
 _COLUMNS = [  # (heading, property, Shapefile field of 10 characters at most)
     ("Plot", "said_number", "plot"),
     ("Name", "own_name", "name"),
@@ -715,13 +723,22 @@ _COLUMNS = [  # (heading, property, Shapefile field of 10 characters at most)
 ]
 
 
-def _row(props: dict[str, Any]) -> list[Any]:
+def _columns(plots: PlotSet) -> list[tuple[str, str, str]]:
+    """Those of the registered parcels begin with the whole number, which is what the land is known by outside Ingabe."""
+    if not plots.by_parcel:
+        return _COLUMNS
+    return [*_REGISTERED, *(one for one in _COLUMNS if one[1] not in ("said_number", "outline", "confidence"))]
+
+
+def _row(props: dict[str, Any], columns: Sequence[tuple[str, str, str]]) -> list[Any]:
     """A plot as the files give it. A field a person outlined has its own number, as everywhere else it is said."""
     said = {**props, "said_number": f"Field {props['field']}" if props.get("field") else props["number"],
             "own_name": props.get("field_name"), "group": GROUP_LABELS[props["group"]],
             "outline": "By hand" if props.get("line") == "yours" else "Ingabe's, beside one by hand" if props.get("gave_to")
                        else "Ingabe's"}
-    return [said.get(key) for _, key, _ in _COLUMNS]
+    if props.get("parcel"):
+        said = {**said, "on_photo": props.get("on_photo") or 1.0}
+    return [said.get(key) for _, key, _ in columns]
 
 
 def to_xlsx(plots: PlotSet, photo_name: str) -> bytes:
@@ -731,31 +748,43 @@ def to_xlsx(plots: PlotSet, photo_name: str) -> bytes:
     out = io.BytesIO()
     book = xlsxwriter.Workbook(out, {"in_memory": True})
     bold = book.add_format({"bold": True})
-    sheet = book.add_worksheet("Plots")
-    for col, (heading, _, _) in enumerate(_COLUMNS):
+    columns = _columns(plots)
+    sheet = book.add_worksheet("Parcels" if plots.by_parcel else "Plots")
+    for col, (heading, _, _) in enumerate(columns):
         sheet.write(0, col, heading, bold)
     for r, props in enumerate(plots.plots(), start=1):
-        for col, value in enumerate(_row(props)):
+        for col, value in enumerate(_row(props, columns)):
             if value is not None:
                 sheet.write(r, col, value)
-    sheet.set_column(0, len(_COLUMNS) - 1, 18)
+    sheet.set_column(0, len(columns) - 1, 18)
     sheet.freeze_panes(1, 0)
     about = book.add_worksheet("How it was made")
-    lines = [
-        ("Photo", photo_name),
+    of_parcels = [
+        ("Parcels", "the registered parcels of the National Land Authority's public map (geodata.rw) that lie on the photo by half or more"),
+        ("Outlines", "the land register's. They can lie about 2 m off on the photo"),
+        ("Area", "the land register's size where the whole parcel is on the photo, else measured on the part that is"),
+        ("On the photo", "the share of the parcel that the photo shows: what is measured is measured there"),
+        ("What is measured", "the whole parcel, with the houses, paths and trees on it"),
+    ]
+    of_plots = [
         ("Plots", "found in the photo by Ingabe" + (", with what people corrected" if plots.version else "")),
         ("Found on", plots.found_at),
         ("Outlines", f"{FIELD_MODEL_NAME}, a field-outlining model, reading the photo at {plots.read_m_per_px} m "
                      "per pixel. Checked by eye, not against surveyed edges: some plots are missed or joined."
                      + (" The outlines marked 'By hand' are the ones a person drew or moved." if plots.version else "")),
         ("Area", "measured on the ellipsoid from each outline"),
+    ]
+    one, bare = ("parcel", "without plants (soil, houses or paths)") if plots.by_parcel else ("plot", "just prepared, just planted or harvested")
+    lines = [
+        ("Photo", photo_name),
+        *(of_parcels if plots.by_parcel else of_plots),
         ("Greenness", f"mean GRVI = (green - red) / (green + red), read at {STATS_M_PER_PX} m per pixel. "
                       "Greenness, not health: a colour camera cannot see stress that still looks green."),
-        ("Bare ground", f"share of the plot with GRVI below {BARE_PIXEL}"),
-        ("Group", f"plots with {round(MOSTLY_BARE * 100)}% or more bare soil are 'mostly soil showing' (just "
-                  "prepared, just planted or harvested). The others, with a crop, are split into the least green "
+        ("Bare ground", f"share of the {one} with GRVI below {BARE_PIXEL}"),
+        ("Group", f"{one}s with {round(MOSTLY_BARE * 100)}% or more bare ground are 'mostly soil showing' ({bare}). "
+                  "The others, with a crop, are split into the least green "
                   "fifth, the greenest fifth and those in between, compared within this photo."),
-        ("Empty cells", "not measured: too little of the plot is on the photo"),
+        ("Empty cells", f"not measured: too little of the {one} is on the photo"),
     ]
     for r, (label, text) in enumerate(lines):
         about.write(r, 0, label, bold)
@@ -770,8 +799,9 @@ def to_shapefile_zip(plots: PlotSet, file_stem: str) -> bytes:
     """The plots as a zipped Shapefile (WGS84) with the same columns as the spreadsheet."""
     import geopandas as gpd
 
-    rows = [dict(zip((name for _, _, name in _COLUMNS), _row(p))) for p in plots.plots()]
-    if any(isinstance(row["plot"], str) for row in rows):  # "7" beside "Field 1": a column holds one kind of value
+    columns = _columns(plots)
+    rows = [dict(zip((name for _, _, name in columns), _row(p, columns))) for p in plots.plots()]
+    if any(isinstance(row.get("plot"), str) for row in rows):  # "7" beside "Field 1": a column holds one kind of value
         rows = [{**row, "plot": str(row["plot"])} for row in rows]
     frame = gpd.GeoDataFrame(rows, geometry=[shape(f["geometry"]) for f in plots.geojson["features"]],
                              crs="EPSG:4326")

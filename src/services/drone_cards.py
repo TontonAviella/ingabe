@@ -48,14 +48,16 @@ from src.services import (
     drone_plots,
     drone_vision,
     farm_records,
-    record_links,
     field_checks,
     field_facts,
     field_health,
     field_taps,
     ground_area,
+    parcel_words,
     place_readings,
     plant_finder,
+    record_links,
+    registered_parcels,
     satellite_view,
     sharp_plants,
     stand_count,
@@ -906,7 +908,7 @@ def _least_green(plots: drone_plots.PlotSet) -> list[dict[str, Any]]:
 def _plot_name(plot: dict[str, Any]) -> str:
     """A plot in a list of plots ("plots 3, 5 and 9"): the reader's own name for it when it has one, else its number, or
     "Field 7" for a field they outlined among the plots Ingabe found."""
-    return field_facts.own_name(plot) or (f"Field {plot['field']}" if plot.get("field") else str(plot["number"]))
+    return field_facts.own_name(plot) or (f"Field {plot['field']}" if plot.get("field") else plot.get("parcel_name") or str(plot["number"]))
 
 
 def _plots_said(plots: Sequence[dict[str, Any]]) -> str:
@@ -938,8 +940,17 @@ def _count(n: int, thing: str, more: Optional[str] = None) -> str:
     return f"{n} {thing if n == 1 else more or thing + 's'}"
 
 
+def _by_parcel(here: Here) -> bool:
+    return here.plots is not None and here.plots.by_parcel
+
+
 def build_deck(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     """The photo's summary, the cards to show first, and every card grouped by service."""
+    deck = _deck(analysis, here)
+    return parcel_words.of_parcels(deck) if _by_parcel(here) else deck
+
+
+def _deck(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     cards = [_card(card.id, analysis, here) for card in _asked_here(here)]
     learn = next(card for card in cards if card["status"] == LEARN)
     ranked = sorted((card for card in cards if card is not learn),
@@ -1312,6 +1323,18 @@ def _plot_downloads(analysis: PhotoAnalysis) -> list[dict[str, str]]:
             {"label": "GeoJSON", "href": f"{base}.geojson"}]
 
 
+def _reaching_said(plots: drone_plots.PlotSet) -> str:
+    """The parcels that only reach onto the photo: too little of them is seen to answer for them."""
+    more = plots.geojson.get("reaching") or 0
+    return f" {more} more {'reaches' if more == 1 else 'reach'} onto its edge by less than half and {'is' if more == 1 else 'are'} left out." if more else ""
+
+
+# What a parcel's figures hold besides its crop, said with every answer that this changes.
+PARCEL_IS_LAND = "A parcel is measured whole, with the houses, paths and trees on it"
+PARCEL_LINES = (f"The lines are the land register's. They can lie about {registered_parcels.LINES_M:g} m off on the photo, which matters most "
+                "for the smallest parcels")
+
+
 def _plot_source(plots: drone_plots.PlotSet) -> str:
     return (f"The lines were drawn by a computer model ({drone_plots.FIELD_MODEL_NAME}) that read the photo at "
             f"{plots.read_m_per_px:g} m a pixel" + ("; the lines a person drew or moved are theirs" if plots.version else ""))
@@ -1321,26 +1344,27 @@ def _outlined_of_the_photo(analysis: PhotoAnalysis, plots: drone_plots.PlotSet) 
     """How much of the photo the plots cover. On Murambi they were 0.86 of 2.9 ha, and "17 plots" alone read as every
     plot there is (2026-12-21)."""
     area = analysis.look.area_ha
-    return (f"{_count(plots.count, 'plot')}: {_ha(plots.total_ha)} "
+    return (f"{_count(plots.count, 'registered parcel' if plots.by_parcel else 'plot')}: {_ha(plots.total_ha)} "
             + (f"of the {_ha(area)} in this photo." if area is not None else "in all."))
 
 
 def _plot_rows(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) -> list[dict[str, Any]]:
     """The plots as the list beside the map shows them, the largest first: each with its size, what else is known of it,
     and, for a plot Ingabe found, what a person can put right."""
-    largest = max((p["area_ha"] for p in plots.plots()), default=0.0)
+    largest = max((field_facts.land_ha(p) for p in plots.plots()), default=0.0)
     facts = {f.number: f for f in here.fields}
     rows = []
-    for p in sorted(plots.plots(), key=lambda p: -p["area_ha"]):
-        known = facts.get(p["number"]) or field_facts.FieldFacts(p["number"], _plot_label(p), p["area_ha"], _ha(p["area_ha"]))
+    for p in sorted(plots.plots(), key=lambda p: -field_facts.land_ha(p)):
+        known = facts.get(p["number"]) or field_facts.FieldFacts(p["number"], _plot_label(p), field_facts.land_ha(p), field_facts.size_of(p))
         counting = _running(here.count_job) and known.plants_said is None and p["area_ha"] <= plant_finder.MAX_PLOT_HA
         more = [field_facts.in_a_row(known), "plants being counted…" if counting else ""]
         rows.append({
-            "number": p["number"], "name": _plot_label(p), "share": round(p["area_ha"] / largest, 3) if largest else 0.0,
+            "number": p["number"], "name": _plot_label(p), "share": round(field_facts.land_ha(p) / largest, 3) if largest else 0.0,
             "rate": None, "value": known.area_said, "more": " · ".join(part for part in more if part), "counting": counting,
             "facts": field_facts.for_card(known, here.crops_named.get(p["number"], ())),
             "own_name": field_facts.own_name(p), "field_id": p.get("kept_id"),
-            "line_moved": _line_moved(p), "size_note": _size_note(p)})
+            "line_moved": _line_moved(p), "size_note": _size_note(p), "upi": p.get("parcel"),
+            "called": f"Parcel {p['parcel_name']}" if p.get("parcel") else f"Plot {p['number']}"})
     return rows
 
 
@@ -1350,7 +1374,10 @@ def _line_moved(plot: dict[str, Any]) -> bool:
 
 
 def _size_note(plot: dict[str, Any]) -> Optional[str]:
-    """What a person's hand has done to a plot's size, for its card: the line is theirs, or some of its land is in another."""
+    """What a person's hand has done to a plot's size, for its card: the line is theirs, or some of its land is in another. Of a
+    registered parcel: how much of it the photo shows, where that is not all of it."""
+    if plot.get("on_photo"):
+        return f"About {round(plot['on_photo'] * 20) * 5}% of it is on the photo"
     said = ["line drawn by hand"] if _line_moved(plot) else []
     if plot.get("pieces", 1) > 1:
         said.append(f"in {plot['pieces']} pieces")
@@ -1362,26 +1389,27 @@ def _size_note(plot: dict[str, Any]) -> Optional[str]:
 
 def _put_right(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet) -> dict[str, Any]:
     """What a person can put right in the plots, and where it is sent (plot_corrections)."""
-    return {"href": f"/api/layer/{analysis.layer_id}/plots/{{number}}", "lines": field_taps.enabled(),
+    return {"href": f"/api/layer/{analysis.layer_id}/plots/{{number}}", "lines": field_taps.enabled() and not plots.by_parcel,
             "crops": field_checks.options(), "most_crops": field_checks.MAX_CROPS,
             "counted_by_itself": counted_by_itself(analysis),
             "counting": _running(here.count_job),
-            "taken_off": [{"number": n, "name": field_facts.name(n, False)} for n in plots.taken_off]}
+            "taken_off": [{"number": n, "name": f"Parcel {n}" if plots.by_parcel else field_facts.name(n, False)} for n in plots.taken_off]}
 
 
 def _field_outlines(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     plots = here.plots
     if plots is None:
         return _plots_pending("field_outlines", analysis, here)
-    areas = sorted(p["area_ha"] for p in plots.plots())
-    what = f"{_outlined_of_the_photo(analysis, plots)} The rest is homes, paths, trees and plots not outlined yet."
+    areas = sorted(field_facts.land_ha(p) for p in plots.plots())
+    what = _outlined_of_the_photo(analysis, plots) + (_reaching_said(plots) if plots.by_parcel else
+                                                      " The rest is homes, paths, trees and plots not outlined yet.")
     if len(areas) > 1:
         what += f" Half the plots are smaller than {field_facts.sizes_said(areas)[len(areas) // 2]}."
     sizes = {"columns": ["", "Size"], "apart": [], "rows": _plot_rows(analysis, here, plots)}
     told = {facts.number: field_facts.said(facts) for facts in here.fields}  # one line a field, as on every surface
     features = [{**f, "properties": {**f["properties"],
                                      "label": told.get(f["properties"]["number"])
-                                     or f"{_plot_label(f['properties'])} · {_ha(f['properties']['area_ha'])}"}}
+                                     or f"{_plot_label(f['properties'])} · {field_facts.size_of(f['properties'])}"}}
                 for f in plots.geojson["features"]]
     because = ["Some plots are missed or joined, mostly where neighbours look alike",
                "Checked by eye on one photo, not against surveyed edges", "Sizes are measured from the lines",
@@ -1389,11 +1417,15 @@ def _field_outlines(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     why = "Every answer can then be given plot by plot, each with its own size."
     todo = ("Check the outlines of plots you know. Where one is not right, open Fields and pick the plot: you can move its "
             "line, or take it off when it is no field. Where one is missing, outline it there. Every answer then follows you.")
+    if plots.by_parcel:
+        because = [PARCEL_LINES, PARCEL_IS_LAND, "The sizes are the land register's, where the whole parcel is on the photo"]
+        todo = ("Tap a parcel to see what is known of it. In Fields you can say what grows on it, or take it off when it is no farm "
+                "land. To follow one crop on it, outline that field.")
     return _answer(
         "field_outlines", analysis, here, what=what, why=why, todo=todo,
         how_sure=_how_sure("medium", because, "Walk the edges of a few plots with a phone GPS and compare."),
         terms=["hectare"], downloads=_plot_downloads(analysis),
-        overlay={"kind": "plots", "legend": "Plots, numbered from the north-west",
+        overlay={"kind": "plots", "legend": "Registered parcels" if plots.by_parcel else "Plots, numbered from the north-west",
                  "geojson": {"type": "FeatureCollection", "features": features}},
         plot_list=sizes, put_right=_put_right(analysis, here, plots))
 
@@ -1411,7 +1443,7 @@ def _plots_green(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
                    drone_plots.UNKNOWN: "not measured"}
 
     features = [{**f, "properties": {**(p := f["properties"]),
-                                     "label": f"{_plot_label(p)} · {_ha(p['area_ha'])} · {group_label[p['group']]}"}}
+                                     "label": f"{_plot_label(p)} · {field_facts.size_of(p)} · {group_label[p['group']]}"}}
                 for f in plots.geojson["features"]]
     for f in features:
         if f["properties"]["group"] == drone_plots.LEAST_GREEN:
@@ -1433,16 +1465,18 @@ def _plots_green(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
             f"({_ha(least_ha)}), filled on the photo{'' if len(least) == 1 else '. Least green first'}: {_plots_said(least[:5])}.")
     if soil:
         one = len(soil) == 1
-        what += (f" {len(soil)} more {'plot shows' if one else 'plots show'} mostly bare soil (just prepared, planted or harvested) "
+        what += (f" {len(soil)} more {'plot shows' if one else 'plots show'} mostly bare "
+                 f"{'ground (soil, houses or paths)' if plots.by_parcel else 'soil (just prepared, planted or harvested)'} "
                  f"and {'is' if one else 'are'} shaded lightly; the bare-ground question covers {'it' if one else 'them'}.")
     why = ("Less green can mean plants short of water or food, missing plants, or weeds cleared. A crop planted later than its "
            "neighbours is also less green, and so is one just harvested, so look before acting.")
     todo = f"Walk to {_plots_said(first)} first and look at the plants and the soil. Tap a plot to see its name."
-    items = [_plot_item(analysis, p, f"{_ha(p['area_ha'])}" + (f" · {_plot_bare(p)} bare soil" if p["bare_share"] else ""))
+    items = [_plot_item(analysis, p, field_facts.size_of(p) + (f" · {_plot_bare(p)} bare {'ground' if plots.by_parcel else 'soil'}" if p["bare_share"] else ""))
              for p in least[:5]]
     return _answer(
         "plots_green", analysis, here, what=what, why=why, todo=todo,
         how_sure=_how_sure("medium", [
+            *([PARCEL_IS_LAND] if plots.by_parcel else []),
             "Greenness from a colour camera, not health",
             "Compared only with the other plots with a crop in this photo",
             "Not checked on the ground",
@@ -1682,7 +1716,7 @@ def _flag_overlay(analysis: PhotoAnalysis, plots: drone_plots.PlotSet, flagged: 
     for f in plots.geojson["features"]:
         p = f["properties"]
         reason = flagged.get(p["number"])
-        label = f"{_plot_label(p)} · {_ha(p['area_ha'])}" + (f" · {reason}" if reason else "")
+        label = f"{_plot_label(p)} · {field_facts.size_of(p)}" + (f" · {reason}" if reason else "")
         props = {**p, "flag": reason is not None, "label": label}
         if p["number"] in badges:
             props["badge"] = badges[p["number"]]
@@ -1785,7 +1819,7 @@ def _crop_types(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
         stage = f" · {look.stage.replace('_', ' ')}" if look and look.stage not in (None, "unsure") else ""
         named = (" or ".join(drone_vision.CROP_LABELS[c] for c in look.candidates) + "?" if look and look.candidates
                  else drone_vision.CROP_LABELS[crop])
-        label = (f"{_plot_label(p)} · {named}{extra}{stage} · {_ha(p['area_ha'])}"
+        label = (f"{_plot_label(p)} · {named}{extra}{stage} · {field_facts.size_of(p)}"
                  + (" · checked on the ground" if checked else ""))
         props = {**p, "crop": crop, "label": label, "checked": checked}
         if crop not in _NOT_A_CROP:
@@ -1898,7 +1932,7 @@ def _weeds(analysis: PhotoAnalysis, here: Here) -> dict[str, Any]:
     else:
         what = f"No plot with a crop looks very weedy; {some} of {len(cropped)} have a few weeds."
         todo = "No urgent weeding seen from the air. Check again after the next rains."
-    items = [_plot_item(analysis, p, f"{_ha(p['area_ha'])}" + (f" · {look.note}" if look.note else "")) for p, look in weedy[:5]]
+    items = [_plot_item(analysis, p, field_facts.size_of(p) + (f" · {look.note}" if look.note else "")) for p, look in weedy[:5]]
     return _answer(
         "weeds", analysis, here, what=what, why=why, todo=todo,
         how_sure=_vision_how_sure(survey, 0, ["Young weeds and young crop can look alike from above"], here),
@@ -2068,21 +2102,25 @@ def _stand_count(analysis: PhotoAnalysis, here: Here, plots: drone_plots.PlotSet
     if waiting and counting:
         parts.append(f"{_count(len(waiting), 'plot')} {'is' if len(waiting) == 1 else 'are'} being counted now.")
     thin = stand_count.fewest(stand)
-    todo = "Compare this with the seeds you sowed a square metre."
+    # of a parcel the square metres hold its houses and paths too: no figure to set beside the seeds that were sown
+    todo = "" if plots.by_parcel else "Compare this with the seeds you sowed a square metre."
     if thin:
         todo += (f" {_listed([f.name for f in thin])} {'has' if len(thin) == 1 else 'have'} the fewest on each square metre: look "
-                 "there first. It can be gaps, wider rows or another crop.")
+                 f"there first. It can be {'a house or a path on it, ' if plots.by_parcel else ''}gaps, wider rows or another crop.")
+    todo = todo.strip() or "Tap a parcel to see its own number."
     told = {f.number: field_facts.said(f) for f in here.fields}
     return _answer(
         "plant_count", analysis, here, what=" ".join(parts),
         why="Knowing early how many plants came up tells you whether to fill the gaps while there is time.", todo=todo,
         how_sure=_how_sure("medium", [
-            f"Counted from the photo. On one farm, nine plots came within {sharp_plants.MEASURED_WITHIN:.0%} of careful "
+            f"Counted from the photo. On one farm, nine fields came within {sharp_plants.MEASURED_WITHIN:.0%} of careful "
             "counting by eye",
             "A plot gets a number only when at least half of its green is known to be crop plants",
+            *([f"{PARCEL_IS_LAND}: they make the number to the square metre smaller", "Not measured on whole parcels yet"]
+              if plots.by_parcel else []),
         ], "A count of a few rows on the ground."),
         terms=["hectare"],
-        overlay={"kind": "plant_density", "legend": "Plants a square metre",
+        overlay={"kind": "plant_density", "legend": "Plants a square metre of the whole parcel" if plots.by_parcel else "Plants a square metre",
                  "geojson": stand_count.on_the_photo(stand, plots.geojson["features"], told)},
         plot_list=stand_count.plot_list(stand, [
             ("being counted now" if counting else "not counted yet", waiting),
@@ -2506,7 +2544,7 @@ def answer_card(card_id: str, analysis: PhotoAnalysis, here: Here) -> dict[str, 
               else _ANSWERS[card_id](analysis, here) if card_id in _ANSWERS
               else _coming(card_id, analysis, here))
     answer["ask_sage"] = _asks(card_id, analysis, here, answer["items"])
-    return answer
+    return parcel_words.of_parcels(answer) if _by_parcel(here) else answer
 
 
 _DOCUMENT_CARDS = {"soil": farm_records.SOIL_REPORT, "history": farm_records.HARVEST_RECORDS}

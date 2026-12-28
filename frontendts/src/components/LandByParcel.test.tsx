@@ -148,9 +148,40 @@ it('stands each field under the parcel that has most of it, and one that is not 
   expect(under('Its own list')).toEqual(['Plot 9']);
 });
 
+it('gives a parcel that the photo goes by one row, with the fields outlined on it under it', async () => {
+  const itself = { called: 'Parcel 12', name: 'Parcel 12', part: 'nearly all of the field', most: true, itself: true };
+  fields = [{ ...LANDS[0], fields: [LANDS[0].fields[0], itself] }, LANDS[1]];
+  const view = seen([parcel('12'), parcel('13')]);
+  const heading = (name: string) => document.querySelector<HTMLElement>(`[aria-label="${name}"] > div`);
+  mount(
+    <Panel view={view}>
+      <Rows called={['Field 1']} />
+    </Panel>,
+  );
+  await vi.waitFor(() => expect(under('Parcel 12')).toEqual(['Field 1']));
+  expect(heading('Parcel 12')).not.toBeNull(); // its own row is not there yet: the heading says whose land the field is on
+  unmountAll();
+  mount(
+    <Panel view={view}>
+      <Rows called={['Field 1']} />
+      <Rows called={['Parcel 12']} list="The photo's parcels" />
+    </Panel>,
+  );
+  await vi.waitFor(() => expect(under('Parcel 12')).toEqual(['Field 1', 'Parcel 12']));
+  // how many there are is said with them (drone_cards), not a second count of what is in view
+  expect(document.body.textContent).not.toContain('in view');
+});
+
 it('lists a parcel with all of its plots before "more", or not at all', async () => {
   fields = PAIRS;
-  const rows = Array.from({ length: 14 }, (_, i) => ({ number: i + 1, name: `Plot ${i + 1}`, value: ' 300 m²', share: 0, rate: null }));
+  const rows = Array.from({ length: 14 }, (_, i) => ({
+    number: i + 1,
+    name: `Plot ${i + 1}`,
+    called: `Plot ${i + 1}`,
+    value: ' 300 m²',
+    share: 0,
+    rate: null,
+  }));
   function Plots() {
     const [all, setAll] = useState(false);
     const nothing = () => undefined;

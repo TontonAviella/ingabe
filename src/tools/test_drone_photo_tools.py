@@ -225,7 +225,7 @@ async def test_a_card_is_answered_in_the_chat_with_what_the_page_needs_to_bring_
         return answer
 
     report = types.SimpleNamespace(kind=farm_records.SOIL_REPORT)
-    here = types.SimpleNamespace(fields=(FieldFacts(5, "Plot 5", 0.062, "620 m²", plants_said="about 3,400 plants"),), records=(report,))
+    here = types.SimpleNamespace(fields=(FieldFacts(5, "Plot 5", 0.062, "620 m²", plants_said="about 3,400 plants"),), records=(report,), plots=None)
     asked = []
 
     def card(card_id, analysis, given):

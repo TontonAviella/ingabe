@@ -7,7 +7,7 @@ const question = 'is it weedy?';
 
 describe('what a question is about', () => {
   it('is the whole map, until something on it is picked', () => {
-    expect(boxSays(map)).toBe('Ask about this photo, a plot or a place…');
+    expect(boxSays(map)).toBe('Ask about this photo, parcel or place…');
     expect(boxSays({ ...map, farm: false })).toBe('Ask about this photo, the map or a place…');
     expect(asSent(question, map)).toBe(question);
   });

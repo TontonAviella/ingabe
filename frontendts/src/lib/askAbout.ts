@@ -23,7 +23,7 @@ export function boxSays(asked: Asked): string {
   const land = landMeant(asked);
   if (land) return `Ask about ${land.name}…`;
   if (inChat) return 'Continue this chat…';
-  return farm ? 'Ask about this photo, a plot or a place…' : 'Ask about this photo, the map or a place…';
+  return farm ? 'Ask about this photo, parcel or place…' : 'Ask about this photo, the map or a place…';
 }
 
 const NAMES_A_PARCEL = /\b\d(\s*\/\s*\d+){4}\b/;

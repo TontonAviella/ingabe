@@ -54,6 +54,10 @@ export interface PlotListData {
   rows: {
     number: number;
     name: string;
+    /** What it is known by, whatever its name: "Plot 5", "Parcel 1554". */
+    called: string;
+    /** Its whole number in the land register, where the photo's answers go by its registered parcels. */
+    upi?: string | null;
     share: number;
     rate: string | null;
     value: string;

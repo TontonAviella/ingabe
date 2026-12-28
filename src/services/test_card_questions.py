@@ -31,6 +31,17 @@ def test_every_wording_of_the_cards_own_questions_is_known():
     ("How big are my plots?", "field_outlines", None),
     ("how big is plot 12?", "field_outlines", "Plot 12"),
     ("tell me about plot 7", "field_outlines", "Plot 7"),
+    # a photo's answers go by its registered parcels (photo_parcels): their numbers are the land register's
+    ("how many parcels are there", "field_outlines", None),
+    ("How big are my parcels?", "field_outlines", None),
+    ("which parcels are the least green", "plots_green", None),
+    ("How many plants does each parcel hold?", "plant_count", None),
+    ("what crop is growing on parcel 1554?", "crop_types", "Parcel 1554"),
+    ("how big is parcel no. 1554", "field_outlines", "Parcel 1554"),
+    ("how many plants are in parcel 3/01/11/04/1554?", "plant_count", "Parcel 3/01/11/04/1554"),  # that one, and no other cell's 1554
+    ("Parcel 3/01/11/04/1554: how many plants are here?", "plant_count", "Parcel 3/01/11/04/1554"),  # as the page writes the open one
+    ('About Parcel 1554, a registered parcel on the drone photo "Hill" (land register number 3/01/11/04/1554; 0.27 ha, centred at '
+     "latitude -2.2, longitude 29.5): how many plants are in this parcel?", "plant_count", "Parcel 1554"),
     ("what is growing here", "crop_types", None),
     ("what’s planted in field 1", "crop_types", "Field 1"),
     ("which plots are the least green", "plots_green", None),
@@ -72,9 +83,9 @@ def test_a_plain_question_finds_its_card(text, card_id, land):
     "is the soil good for maize",
     "is the soil wet",
     "how many plots are in Kivumu cell",
-    "what crop is growing on parcel 12?",  # a parcel of the land register
-    "how many parcels are there",
     "where are the weeds in plot 5",
+    "How big is parcel 3/01/11/04/1554?", "where is parcel 3/01/11/04/1554",  # any parcel of the country is found and opened by its number
+    "how many plants are in parcel 1554 and parcel 1555",
     "delete plot 5",
     # what to plant, what is right, and what was: the card says what stands there on the day of the photo
     "what crop do I plant now", "which crop do I plant in plot 5", "what soil pH is right for these crops", "is the plant density right",
@@ -88,7 +99,7 @@ def test_a_plain_question_finds_its_card(text, card_id, land):
     # which plot, which crop for it, by crop, or what a word means
     "which plot is bare", "which plots are bare", "which plot is acid", "which plots have acid soil", "which crop for my field",
     "what crop for this land", "which crop for plot 5", "how many plants of each crop", "what is ph", "what is acid soil", "what is a weak spot",
-    "how many parcels", pytest.param("x" * 3000, id="3,000 letters"), pytest.param("plot" + " " * 900 + "5", id="a plot 900 blanks from its number"),
+    pytest.param("x" * 3000, id="3,000 letters"), pytest.param("plot" + " " * 900 + "5", id="a plot 900 blanks from its number"),
     "about plot 5: how many plants are in plot 6",
     'About Plot 5, a plot Ingabe found on the drone photo "Hill" (640 m²): why is it pale?',
     "how many plants came up? " + "Tell me more about them. " * 9,

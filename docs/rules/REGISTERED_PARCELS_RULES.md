@@ -30,8 +30,10 @@ The registered parcel is the smallest level of places: province, district, secto
 
 ## Rules
 
-1. A parcel is not a field. One parcel can hold several fields and one field can lie on several parcels, so a field never takes a
-   parcel's size, and a parcel's lines never become a field.
+1. **The land of a drone photo is its registered parcels** (Roger, 28 December 2026: "Cards should work on valid parcel as well
+   instead of working on invalid plots"). Every card, list, download and answer of Sage goes by them; see "On a drone photo" below.
+   A field that a person outlined is a different thing: one parcel can hold several and one can lie on several parcels, so a field
+   never takes a parcel's size, and a parcel is never counted beside the fields on it.
 2. The two maps can lie 2 m apart (`LINES_M`, measured below). A field is said to lie on a parcel when 5% of it (`MIN_SHARE`) is on
    it and stays on it wherever within 2 m the photo may lie. A strip that can vanish with that is no part of the field: the card
    says "Close to the line with 1558". The parcel with most of the field is always named; one that 2 m can take away as well is
@@ -55,6 +57,28 @@ The registered parcel is the smallest level of places: province, district, secto
     on its edge would tell of its neighbours.
 11. A parcel's number names its district by itself (`_DISTRICTS`, the statistics office's numbering). Checked on 28 December 2026 with
     one parcel read from each of the 30 districts: all 30 agree.
+
+## On a drone photo (`src/services/photo_parcels.py`)
+
+Until 28 December 2026 Ingabe looked for plots on the photo and numbered them itself. Nobody else knew "Plot 5", and an insurer
+insures parcel 3/01/11/04/1554.
+
+1. The photo's parcels are the registered ones with at least half of their land on it (`ON_PHOTO`), roads left out. Those that reach
+   on by less are counted and said ("15 more reach onto its edge by less than half and are left out"), never half answered.
+2. A parcel's size is the register's own figure, the one on its card everywhere. What is measured on the photo is of the part the photo
+   shows, and that share is said when it is not all of it ("About 60% of it is on the photo"). The satellite sees the parcel whole, so
+   its figure is of the whole parcel (`field_facts.from_above`), the same one that Sage gives for it; where the parcel goes on beyond the
+   satellite's picture of the photo the card says "the part on the photo".
+3. A parcel goes by its short number ("Parcel 1554"), and by its whole one where two parcels of a photo share the short one. Sage takes
+   either; a whole number from another cell is never this photo's parcel of the same short number.
+4. Its line is the register's: nobody moves it here. A person names a parcel, says what grows on it, or says that it is no farm land,
+   and that stays with the parcel's number when the register or the photo's edge changes; what was measured is measured again then.
+5. A field that a person outlined stands under its parcel, with its own size, and takes no land from it. It is not a parcel's part in
+   any total.
+6. Where the register cannot be read, and in places it does not cover, the plots Ingabe found stand in as before, and are called plots.
+   They are never mixed with parcels on one photo.
+7. The words are changed in one place (`parcel_words.of_parcels`): a card is written once, for plots, and read out for parcels. What a
+   person wrote is never changed.
 
 ## How well the maps fit (measured 28 December 2026, one farm: Murambi)
 

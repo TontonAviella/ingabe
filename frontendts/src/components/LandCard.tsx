@@ -83,6 +83,7 @@ export function LandCard({
   ownName,
   nameNote,
   off,
+  back = 'All fields',
   onBack,
   onCrops,
   onMoveLine,
@@ -110,6 +111,8 @@ export function LandCard({
   nameNote: string;
   /** Taking it off: its button and, where that cannot be undone, what is asked first and the button that does it. */
   off: { button: string; sure?: { ask: string; yes: string } };
+  /** What the way back to the list is called. */
+  back?: string;
   onBack?: () => void;
   // Each resolves once the server has it, and rejects with the server's reason; without one the card has no such button.
   onCrops?: (crops: string[]) => Promise<unknown>;
@@ -160,7 +163,7 @@ export function LandCard({
           onClick={onBack}
           className="-mb-2 -ml-1 inline-flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-full pr-3 text-[14px] font-semibold text-caramel hover:bg-white/5 sm:min-h-9"
         >
-          <ChevronLeft className="size-5" aria-hidden="true" /> All fields
+          <ChevronLeft className="size-5" aria-hidden="true" /> {back}
         </button>
       )}
       <div>

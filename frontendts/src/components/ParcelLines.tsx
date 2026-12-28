@@ -4,7 +4,7 @@ import { TappedCard } from '@/components/FeaturePanel';
 import { ParcelFactsList, parcelName } from '@/components/ParcelCard';
 import { ANSWER_FILL } from '@/hooks/useAnswerPlots';
 import { OWN_FIELDS, outlineFill } from '@/hooks/useOutlines';
-import { PARCEL_COLOUR as FARM_LAND, type OpenParcel, PARCELS_FROM, type ParcelsInView } from '@/hooks/useParcels';
+import { PARCEL_COLOUR as FARM_LAND, type OpenParcel, PARCEL_NUMBERS_FROM, PARCELS_FROM, type ParcelsInView } from '@/hooks/useParcels';
 import { tappedThing } from '@/lib/tappedFeature';
 
 // The registered parcels on the map, the smallest level of places: like the borders of the levels above they come by themselves
@@ -25,7 +25,6 @@ const [HIT, FARM, EDGE, LINE, OPEN_FILL, OPEN_EDGE, OPEN_LINE, NUMBER] = [
   'parcels-number',
 ];
 const LAYERS = [HIT, FARM, EDGE, LINE, OPEN_FILL, OPEN_EDGE, OPEN_LINE, NUMBER];
-const NUMBERS_FROM = 17.3; // closer than this a parcel is wide enough for its number
 const [DARK, OTHER_LAND, OPENED] = ['#14160f', '#d8d5cc', '#f0c987'];
 const NOTHING: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 
@@ -79,7 +78,7 @@ function draw(map: MLMap, { lines, numbers }: Drawn, open: GeoJSON.FeatureCollec
     id: NUMBER,
     type: 'symbol',
     source: NUMBERS,
-    minzoom: NUMBERS_FROM,
+    minzoom: PARCEL_NUMBERS_FROM,
     layout: {
       'text-field': ['format', ['get', 'number'], {}, ['get', 'size'], { 'font-scale': 0.88 }],
       'text-font': ['Open Sans Semibold'],

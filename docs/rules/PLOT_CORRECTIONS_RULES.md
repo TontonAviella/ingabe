@@ -6,6 +6,10 @@ Roger, 2026-12-22: a field must be modifiable by a person, "in case there's some
 what's on field physically". Until then a person could add a field, name it, say its crop and remove it. They could
 not move the line of a field once it was kept, and could correct nothing in the plots Ingabe found.
 
+On a photo that goes by registered parcels (`docs/rules/REGISTERED_PARCELS_RULES.md`, "On a drone photo") a person names a parcel, says
+its crop or takes it off, as below; its line is the land register's and is not moved, and a field outlined on it takes no land from it.
+Rules 3 and 5 to 7 are of plots that Ingabe found.
+
 ## Rules
 
 1. **The person's word wins.** Every answer, Sage and the downloads read the plots as people left them

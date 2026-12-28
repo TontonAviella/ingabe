@@ -224,8 +224,8 @@ READY = {"cog_status": "ready", "cog_key": "cog/x.tif", "band_count": 3}
 
 
 @pytest.mark.parametrize("row, prepared, offered, plots, fields", [
-    ({"type": "raster", "metadata": json.dumps(READY)}, False, True, 1, 1),
-    ({"type": "raster", "metadata": json.dumps(READY)}, True, True, 1, 0),  # already prepared
+    ({"type": "raster", "metadata": json.dumps(READY), "bounds": None}, False, True, 1, 1),
+    ({"type": "raster", "metadata": json.dumps(READY), "bounds": None}, True, True, 1, 0),  # already prepared
     ({"type": "raster", "metadata": json.dumps(READY)}, False, False, 0, 0),  # not a farm project
     ({"type": "raster", "metadata": json.dumps({**READY, "cog_status": "failed"})}, False, True, 0, 0),
     ({"type": "raster", "metadata": json.dumps({**READY, "band_count": 1})}, False, True, 0, 0),  # an elevation map
@@ -240,6 +240,7 @@ def test_an_upload_starts_the_work_every_panel_needs(monkeypatch, row, prepared,
 
     async def found_plots(*_, start, retry_failed):
         started["plots"] += start
+        return None, None
 
     def ensure(*_):
         started["fields"] += 1

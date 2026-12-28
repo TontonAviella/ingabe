@@ -19,8 +19,7 @@ from src.dependencies.session import UserContext, verify_session_required
 from src.routes.field_tap_routes import OutlineIn, Spot
 from src.routes.land_map_routes import farm_photo
 from src.routes.switched_routes import switched_route
-from src.services import admin_boundaries, field_facts, photo_context, photo_plots, registered_parcels
-from src.structures import async_read_conn
+from src.services import field_facts, photo_context, photo_parcels, photo_plots, registered_parcels
 from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
@@ -38,15 +37,11 @@ class PiecesIn(BaseModel):
         Field(min_length=1, max_length=50))
 
 
-async def _square(square: registered_parcels.Square) -> registered_parcels.Parcels:
-    async def districts() -> list[str]:
-        async with async_read_conn("registered_parcels.district") as conn:
-            return await admin_boundaries.districts_in(conn, registered_parcels.border_box(square))
-
+async def _read(squares: list[registered_parcels.Square]) -> registered_parcels.Parcels:
     try:
-        return await registered_parcels.of_square(square, districts, date.today())
+        return await photo_parcels.read_squares(squares)
     except registered_parcels.NotRead as why:
-        logger.warning("registered parcels of square %s: %s", square, why)
+        logger.warning("registered parcels of squares %s: %s", squares, why)
         raise HTTPException(503, registered_parcels.NOT_NOW) from why
 
 
@@ -54,7 +49,7 @@ async def _within(bounds: Iterable[float]) -> registered_parcels.Parcels:
     squares = registered_parcels.squares(list(bounds))
     if squares is None:
         raise HTTPException(404, "This is wider than one farm")
-    return registered_parcels.joined(await asyncio.gather(*(_square(square) for square in squares)))
+    return await _read(squares)
 
 
 @router.get("/rwanda/parcels", operation_id="registered_parcels_about")
@@ -85,13 +80,15 @@ async def of_square(x: int, y: int, response: Response, session: UserContext = D
     """The registered parcels that touch one square of the map, with the day they were read from the public parcel map."""
     if not registered_parcels.on_earth((x, y)):
         raise HTTPException(404, "No such place")
-    parcels = await _square((x, y))
+    parcels = await _read([(x, y)])
     response.headers["Cache-Control"] = "private, max-age=3600"
     return registered_parcels.told(parcels)
 
 
 def _called(props: dict[str, Any], of_outlined: bool) -> dict[str, Any]:
-    """A field by what its row in Fields is found by ("Plot 12"), and by the name it has everywhere."""
+    """A field by what its row in Fields is found by ("Plot 12"), and by the name it has everywhere; `itself`: it is a parcel."""
+    if props.get("parcel"):
+        return {"called": f"Parcel {props['parcel_name']}", "name": field_facts.name_of(props), "itself": True}
     field = props.get("field")
     return {"called": field_facts.name(field or props["number"], of_outlined or field is not None),
             "name": field_facts.name_of(props, of_outlined)}
@@ -103,14 +100,15 @@ async def fields_by_parcel(layer: MapLayer = Depends(get_layer)) -> dict[str, li
     bounds = await farm_photo(layer, "registered_parcels", NO_PHOTO)
     s3, bucket, metadata = await get_async_s3_client(), get_bucket_name(), layer.metadata_dict or {}
     photo_url = await photo_context.cog_url(s3, bucket, metadata)
-    plots: Optional[Any] = (await photo_plots.current_plots(s3, bucket, str(layer.layer_id), metadata, photo_url)
-                            or await photo_plots.outlined_plots(s3, bucket, str(layer.layer_id), metadata, photo_url))
-    if plots is None:
+    plots: Optional[Any] = await photo_plots.current_plots(s3, bucket, str(layer.layer_id), metadata, photo_url)
+    own = (await photo_plots.outlined_plots(s3, bucket, str(layer.layer_id), metadata, photo_url)
+           if plots is None or plots.by_parcel else None)  # else they are among the plots
+    # the reader's own fields first, as everywhere in Fields; where the photo goes by its parcels, those are the list
+    features = sorted(plots.geojson["features"] if plots else [], key=lambda f: f["properties"].get("field") is None)
+    fields = [*((_called(f["properties"], False), f["geometry"]) for f in features),
+              *((_called(f["properties"], True), f["geometry"]) for f in (own.geojson["features"] if own else []))]
+    if not fields:
         return {"parcels": []}
-    of_outlined = field_facts.outlined(plots)
-    # the reader's own fields first, as everywhere in Fields
-    features = sorted(plots.geojson["features"], key=lambda f: f["properties"].get("field") is None)
-    fields = [(_called(f["properties"], of_outlined), f["geometry"]) for f in features]
     return {"parcels": await asyncio.to_thread(registered_parcels.by_parcel, await _within(bounds), fields)}
 
 

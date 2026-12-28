@@ -15,6 +15,7 @@ import type { EphemeralAction } from '@/lib/types';
 export const PARCEL_COLOUR = '#cfe3bd';
 /** From this zoom the parcels are drawn: about a hundred of them across, as with the levels above (lib/adminLevels.ts). */
 export const PARCELS_FROM = 15.5;
+export const PARCEL_NUMBERS_FROM = 17.3; // closer than this a parcel is wide enough for its number
 const MOST_SQUARES = 16; // of one view: a map tilted for the hills sees as far as the horizon
 
 type Land = GeoJSON.Polygon | GeoJSON.MultiPolygon;
@@ -84,8 +85,9 @@ export interface LandWithFields {
   size: string | null;
   /** How much of it its fields cover. */
   covered: string | null;
-  /** `called`: "Field 7" or "Plot 12"; `most`: this parcel has the most of it. */
-  fields: { called: string; name: string; part: string | null; most: boolean }[];
+  /** `called`: "Field 7" or "Plot 12"; `most`: this parcel has the most of it; `itself`: the parcel's own row, on a photo whose
+   * answers go by the registered parcels. */
+  fields: { called: string; name: string; part: string | null; most: boolean; itself?: boolean }[];
 }
 
 const A_DAY = 24 * 60 * 60_000; // the register changes slowly, and the server reads it again by itself

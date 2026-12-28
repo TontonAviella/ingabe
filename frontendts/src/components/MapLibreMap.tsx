@@ -733,10 +733,8 @@ export default function MapLibreMap({
   );
 
   const inFields = drawer.active === 'fields';
-  useCardGivesWay(
-    useCallback(() => setOpenParcel(null), []),
-    { tool: inFields ? null : drawer.active, land: picked?.name ?? null, drawing: tappingField, gone: false },
-  );
+  const closeParcel = useCallback(() => setOpenParcel(null), []);
+  useCardGivesWay(closeParcel, { tool: inFields ? null : drawer.active, land: picked?.name ?? null, drawing: tappingField, gone: false });
   const onOpenParcel = useCallback(
     (parcel: OpenParcel | null) => {
       setOpenParcel(parcel);
@@ -2003,6 +2001,9 @@ export default function MapLibreMap({
                 onPlotMoving={setMovingPlot}
                 onAsks={setPhotoAsks}
                 landDay={landDay}
+                parcelsNumbered={parcels.there && parcelSwitch[0]}
+                parcelOpen={openParcel?.parcel.properties.upi ?? null}
+                onParcelTaken={closeParcel}
                 offer={{ slot: offerSlot, typed: inputValue, onTaken: leaveAskBox }}
                 asked={cardAsked}
                 onAskedTaken={cardTaken}

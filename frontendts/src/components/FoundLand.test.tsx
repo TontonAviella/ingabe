@@ -4,7 +4,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { type ExternalToast, toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DroneCards } from '@/components/DroneCards';
+import { onLand } from '@/components/FoundLand';
 import { MapDrawer, MapDrawerProvider, ToolSlot, useMapDrawer } from '@/components/MapDrawer';
+import type { DroneCardAnswer } from '@/hooks/useDroneCards';
 import { MayEdit } from '@/lib/mayEdit';
 import type { MapLayer } from '@/lib/types';
 import { byButton, byText, click, findButton, mount, unmountAll } from '@/test/dom';
@@ -33,17 +35,23 @@ interface Plot {
   crops?: string[];
   field?: number;
   moved?: boolean;
+  /** It is a registered parcel, by its whole number. */
+  upi?: string;
 }
 
 /** The server's side of it (src/services/plot_corrections.py, drone_cards._field_outlines): the plots as people left them,
  * a field of the reader's own among them, and what was sent. */
-function fakeServer({ inPieces = false, more = 0 } = {}) {
+function fakeServer({ inPieces = false, more = 0, byParcel = false } = {}) {
   const answers: { no: string | null; parcel?: string; second?: string } = { no: null }; // set: every change is refused with these words
   const plots = new Map<number, Plot>([
     [1, { ring: box(30) }],
     [2, { ring: box(30.2), rest: inPieces ? box(30.6) : undefined }],
     [10_001, { ring: box(30.4), field: 1 }],
   ]);
+  if (byParcel) {
+    plots.clear();
+    plots.set(1554, { ring: box(30), upi: '9/01/01/01/1554' });
+  }
   for (let number = 3; number < 3 + more; number++) plots.set(number, { ring: box(31 + number) });
   const off = new Map<number, Plot>();
   const sent: [string, unknown][] = [];
@@ -51,7 +59,7 @@ function fakeServer({ inPieces = false, more = 0 } = {}) {
     { id: 'maize', label: 'Maize' },
     { id: 'beans', label: 'Beans' },
   ];
-  const label = (number: number, plot: Plot) => (plot.field ? `Field ${plot.field}` : `Plot ${number}`);
+  const label = (number: number, plot: Plot) => (plot.field ? `Field ${plot.field}` : `${plot.upi ? 'Parcel' : 'Plot'} ${number}`);
   const name = (number: number, plot: Plot) => (plot.name ? `${plot.name} · ${label(number, plot).toLowerCase()}` : label(number, plot));
   const outlines = () => ({
     id: 'field_outlines',
@@ -88,6 +96,8 @@ function fakeServer({ inPieces = false, more = 0 } = {}) {
       rows: [...plots].map(([number, plot]) => ({
         number,
         name: name(number, plot),
+        called: label(number, plot),
+        upi: plot.upi ?? null,
         share: 1,
         rate: null,
         value: '0.20 ha',
@@ -103,12 +113,12 @@ function fakeServer({ inPieces = false, more = 0 } = {}) {
         own_name: plot.name ?? null,
         field_id: plot.field ? 'f1' : null,
         line_moved: Boolean(plot.moved),
-        size_note: plot.moved ? 'Line drawn by hand' : null,
+        size_note: plot.moved ? 'Line drawn by hand' : plot.upi ? 'About 60% of it is on the photo' : null,
       })),
     },
     put_right: {
       href: '/api/layer/L1/plots/{number}',
-      lines: true,
+      lines: !byParcel,
       crops: CROPS,
       most_crops: 3,
       counted_by_itself: true,
@@ -455,6 +465,47 @@ describe('the plots Ingabe found, in Fields', () => {
     expect(ask).toHaveBeenCalledExactlyOnceWith(
       'About Plot 2, a plot Ingabe found on the drone photo "Murambi" (not a field I outlined; 0.20 ha, centred at latitude -1.95, longitude 30.25): is it weedy?',
     );
+  });
+
+  it('are its registered parcels where the photo goes by those, whose line nobody moves here', async () => {
+    fakeServer({ byParcel: true });
+    const ask = vi.fn();
+    mount(<Screen map={fakeMap().map} onAskSage={ask} />);
+    click(await findButton(/^Parcel 1554/));
+    await vi.waitFor(() => expect(title()).toBe('Parcel 1554'));
+    expect(byText('About 60% of it is on the photo')).not.toBeNull();
+    expect(byButton('Move its line')).toBeNull();
+    for (const change of ['What grows here?', 'Name it', 'No farm land']) expect(byButton(change)).not.toBeNull();
+    type('Ask Sage about Parcel 1554', 'how many plants are here?');
+    click(await findButton('Ask'));
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      'About Parcel 1554, a registered parcel on the drone photo "Murambi" (land register number 9/01/01/01/1554; 0.20 ha, centred at latitude -1.95, longitude 30.05): how many plants are here?',
+    );
+  });
+
+  it('have one card: a parcel opened by a tap or its number opens it here, and the register shows no second one', async () => {
+    fakeServer({ byParcel: true });
+    const taken = vi.fn();
+    mount(<Screen map={fakeMap().map} parcelOpen="9/01/01/01/1554" onParcelTaken={taken} />);
+    await vi.waitFor(() => expect(title()).toBe('Parcel 1554'));
+    expect(taken).toHaveBeenCalledOnce();
+    unmountAll();
+    mount(<Screen map={fakeMap().map} parcelOpen="9/01/01/02/1554" onParcelTaken={taken} />); // the same short number in the next cell
+    await findButton(/^Parcel 1554/);
+    expect(title()).toBeNull();
+    expect(taken).toHaveBeenCalledOnce();
+  });
+
+  it('leave the number to the land register where that stands on the map, and say there only what they add', () => {
+    const answer = (parcel?: string) =>
+      ({
+        overlay: { kind: 'plots', legend: '', geojson: { type: 'FeatureCollection', features: [{ properties: { number: 5, parcel } }] } },
+        plot_list: { columns: ['', ''], apart: [], rows: [{ number: 5, called: 'x', facts: { on_map: { plants: '0.70' } } }] },
+      }) as unknown as DroneCardAnswer;
+    const said = (...asked: Parameters<typeof onLand>) => onLand(...asked)?.overlay?.geojson.features[0].properties;
+    expect(said(answer('9/01/01/01/5'), null, 'plants', null, true)).toMatchObject({ numbered: true, said: '0.70' });
+    expect(said(answer('9/01/01/01/5'), null, 'plants', null, false)).not.toHaveProperty('numbered');
+    expect(said(answer(), null, null, null, true)).not.toHaveProperty('numbered'); // a plot has no number but its own
   });
 
   it("have their line moved to the true edge, and Ingabe's line given back", async () => {

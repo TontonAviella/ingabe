@@ -72,7 +72,8 @@ class DronePhotoArgs(BaseModel):
 class CountPlantsArgs(BaseModel):
     layer_id: str = Field(..., description="The layer_id of the drone photo (a raster layer on the map).")
     plot_number: int = Field(..., description=("The number of the plot as shown on the photo and in Answers, "
-                                               "or of the field when outlined_field is true."))
+                                               "or of the field when outlined_field is true. On a photo that goes by registered "
+                                               "parcels ('Parcel 1554'): the parcel's own number, the last part of its whole one."))
     outlined_field: bool = Field(
         ...,
         description=("true when the person means a field they outlined themselves on the photo (they say 'Field 7', "
@@ -192,10 +193,13 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
         # 7" one of the plots; the same number is a different piece of land
         "fields_the_person_outlined": own_fields,
         "fields_the_person_outlined_note": (
+            "'Parcel N' is a registered parcel of the land register, the land every figure here goes by, measured whole with the houses, "
+            "paths and trees on it. 'Field N' is a field the person outlined on a parcel: a part of it, never to be added to it."
+            if here.plots and here.plots.by_parcel else
             "'Field N' is a field the person outlined themselves; 'Plot N' is a plot Ingabe found. They are numbered "
             "apart: Field N is not Plot N." if own_fields or (here.plots and here.plots.yours) else None),
         # the person's word on the plots Ingabe found: these are no fields, so they are in no answer
-        "plots_the_person_took_off": ([field_facts.name(n, False) for n in here.plots.taken_off] or None
+        "plots_the_person_took_off": ([f"Parcel {n}" if here.plots.by_parcel else field_facts.name(n, False) for n in here.plots.taken_off] or None
                                       if here.plots else None),
         # each field's own facts, the same ones the cards and the field panel show, in the same words
         "fields": [{k: v for k, v in {"field": facts.name, "size": _size_told(facts.area_ha),
@@ -247,12 +251,16 @@ async def answer_from_card(layer_id: str, card_id: str, land: Optional[str], met
     """(what Sage says, the AnswerCard the page brings up) for a question one card answers whole (card_questions.asked), with no model;
     `land`: of that plot or field only. None where the card has no answer on this photo, or that land is not on it."""
     row, _ = await _photo(layer_id, meta)
-    context = await _context(row, meta) if row is not None else None
+    if row is None:
+        return None
+    context = await _context(row, meta)
     if context is None:
         return None
     here, plot = context.here, None
     if land is not None:
         facts = card_questions.land_of(here.fields, land)
+        if facts is None and here.plots is not None and here.plots.by_parcel:  # a field on a parcel is not among the parcels
+            facts = card_questions.land_of(await _own_facts(row, meta), land)
         said, plot = (card_questions.told_of_land(facts, card_id), facts.number) if facts is not None else (None, None)
     else:
         try:
@@ -267,27 +275,31 @@ async def answer_from_card(layer_id: str, card_id: str, land: Optional[str], met
 async def _own_fields_apart(row: dict[str, Any], meta: IngabeToolCallMetaArgs,
                             here: drone_cards.Here) -> Optional[list[str]]:
     """The fields the person outlined, one line each as every surface says them, when they are not among the cards'
-    plots (else `fields` already holds them). None when they outlined none. Never fails the answer."""
+    plots (else `fields` already holds them). None when they outlined none."""
     if here.plots is not None and here.plots.yours:
         return None
+    return [field_facts.said(f) for f in (await _own_facts(row, meta))[:MAX_FIELDS_TOLD]] or None
+
+
+async def _own_facts(row: dict[str, Any], meta: IngabeToolCallMetaArgs) -> list[field_facts.FieldFacts]:
+    """What is known of the fields the person outlined on this photo; [] when there is none. Never fails the answer."""
     try:
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         metadata = row["metadata"]
         own = await photo_plots.outlined_plots(s3, bucket, row["layer_id"], metadata,
                                                await photo_context.cog_url(s3, bucket, metadata))
         if own is None:
-            return None
+            return []
         key = photo_plots.photo_key(metadata)
         async with async_read_conn("drone_findings.project", user_id=meta.user_uuid) as conn:
             project_id = await photo_context.project_of(conn, row["layer_id"])
-        facts = await field_facts.of_plots(
+        return await field_facts.of_plots(
             s3, bucket, key, row["layer_id"], own,
             crops=await field_checks.said_by_plot(s3, bucket, project_id,
                                                   field_checks.outlined_set_id(key, row["layer_id"])))
-        return [field_facts.said(f) for f in facts[:MAX_FIELDS_TOLD]] or None
     except Exception:  # the findings are still given, without the person's own fields
         logger.exception("drone photo findings: the outlined fields of layer %s could not be read", row["layer_id"])
-        return None
+        return []
 
 
 async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
@@ -327,7 +339,7 @@ async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaAr
     other_meaning = None
     if (not field_facts.outlined(plots) and own is not None
             and any(f["properties"]["number"] == args.plot_number for f in own.geojson["features"])):
-        other_meaning = (f"This is Plot {args.plot_number}, a plot Ingabe found. The person has also outlined a Field "
+        other_meaning = (f"This is {asked.name}, {'a registered parcel' if plots is not None and plots.by_parcel else 'a plot Ingabe found'}. The person has also outlined a Field "
                          f"{args.plot_number}, which is a different piece of land: if they meant their own field, call "
                          "again with outlined_field true, and say which one this answer is about.")
     key = photo_plots.photo_key(metadata)

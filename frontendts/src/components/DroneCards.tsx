@@ -40,6 +40,7 @@ import {
 } from '@/hooks/useDroneCards';
 import type { LandDay } from '@/hooks/useLandDay';
 import { OWN_FIELDS, outlineFill } from '@/hooks/useOutlines';
+import { PARCEL_NUMBERS_FROM } from '@/hooks/useParcels';
 import { usePhotoBands } from '@/hooks/usePhotoBands';
 import { useSeenPlaces } from '@/hooks/useSeenPlaces';
 import type { AskSage } from '@/lib/cardAnswer';
@@ -56,7 +57,7 @@ import type { AnswerCard, MapLayer } from '@/lib/types';
 const COLLAPSED_KEY = 'ingabe.droneCards.collapsed';
 
 const SOURCE = ANSWER_SOURCE;
-const LAYERS = { fill: ANSWER_FILL, casing: 'drone-card-casing', line: 'drone-card-line', label: 'drone-card-label' };
+const LAYERS = { fill: ANSWER_FILL, casing: 'drone-card-casing', line: 'drone-card-line' };
 // The rest of the photo is dimmed under the plots an answer points at, so they stand out at a glance.
 const SPOTLIGHT = { source: 'drone-card-spotlight', fill: 'drone-card-spotlight-fill' };
 // Exact spots measured inside those plots (bare soil), drawn bright above everything else.
@@ -85,6 +86,17 @@ const PLOT_WORDS = [
   ['format', PLOT_NAME, { 'font-scale': 0.8 }, '\n', {}, ['get', 'said'], {}],
   PLOT_NAME,
 ] as unknown as ExpressionSpecification;
+// From where the land register's numbers stand on the map, a parcel that has one there says only what it adds to it. Two layers,
+// for a label's words change only at whole zoom levels, and those numbers come between two.
+const LABELS = [
+  { id: 'drone-card-label', minzoom: LABEL_MIN_ZOOM, maxzoom: PARCEL_NUMBERS_FROM, words: PLOT_WORDS },
+  {
+    id: 'drone-card-label-near',
+    minzoom: PARCEL_NUMBERS_FROM,
+    maxzoom: 24,
+    words: ['case', ['has', 'numbered'], ['coalesce', ['get', 'said'], ''], PLOT_WORDS] as unknown as ExpressionSpecification,
+  },
+];
 
 // A count is read first and grows as the plots do; a reason why there is none stays quiet.
 const WORDS_SIZE = [
@@ -670,14 +682,16 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
         if (!map.getLayer(LAYERS.fill)) add({ id: LAYERS.fill, type: 'fill', source: SOURCE, paint: {} });
         if (!map.getLayer(LAYERS.casing)) add({ id: LAYERS.casing, type: 'line', source: SOURCE, paint: {} });
         if (!map.getLayer(LAYERS.line)) add({ id: LAYERS.line, type: 'line', source: SOURCE, paint: {} });
-        if (!map.getLayer(LAYERS.label)) {
-          const words: LayerSpecification = {
-            id: LAYERS.label,
+        for (const { id, minzoom, maxzoom, words } of LABELS) {
+          if (map.getLayer(id)) continue;
+          add({
+            id,
             type: 'symbol',
             source: SOURCE,
-            minzoom: LABEL_MIN_ZOOM,
+            minzoom,
+            maxzoom,
             layout: {
-              'text-field': PLOT_WORDS,
+              'text-field': words,
               'text-font': LABEL_FONT,
               'text-size': WORDS_SIZE,
               // where two would lie on each other, the count stays and the reason gives way
@@ -686,8 +700,7 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
               visibility: 'none',
             },
             paint: { 'text-color': '#FFF7EC', 'text-halo-color': '#0B0908', 'text-halo-width': 1.6 },
-          };
-          add(words);
+          });
         }
         if (!map.getSource(SPOTS.source)) map.addSource(SPOTS.source, { type: 'geojson', data: EMPTY });
         if (!map.getLayer(SPOTS.fill))
@@ -732,7 +745,7 @@ function useAnswerOverlay(map: MLMap | null, answer: DroneCardAnswer | null, bou
       map.setPaintProperty(LAYERS.casing, 'line-opacity', 0.45);
       map.setPaintProperty(LAYERS.line, 'line-color', style.line);
       map.setPaintProperty(LAYERS.line, 'line-width', byZoom(['*', style.width, 0.3], style.width));
-      map.setLayoutProperty(LAYERS.label, 'visibility', overlay && style.numbers ? 'visible' : 'none');
+      for (const { id } of LABELS) map.setLayoutProperty(id, 'visibility', overlay && style.numbers ? 'visible' : 'none');
       (map.getSource(SOURCE) as GeoJSONSource).setData(overlay?.geojson ?? EMPTY);
       (map.getSource(SPOTLIGHT.source) as GeoJSONSource).setData(overlay?.spotlight ?? EMPTY);
       (map.getSource(SPOTS.source) as GeoJSONSource).setData(overlay?.spots ?? EMPTY);
@@ -802,6 +815,9 @@ export function DroneCards({
   onPlotMoving,
   onAsks,
   landDay = null,
+  parcelsNumbered = false,
+  parcelOpen = null,
+  onParcelTaken,
   offer,
   asked = null,
   onAskedTaken,
@@ -829,6 +845,12 @@ export function DroneCards({
   onAsks?: (asks: AskSage[] | null) => void;
   /** The day a person chose for the map of the land, with its photo's plots on that day; null: their newest. */
   landDay?: Pick<LandDay, 'photo' | 'fields'> | null;
+  /** The registered parcels carry their numbers on the map. */
+  parcelsNumbered?: boolean;
+  /** The registered parcel that was opened by a tap, its number or Sage. In Fields one that this photo goes by has its card here, and
+   * no second one of the register's: told once it is taken. */
+  parcelOpen?: string | null;
+  onParcelTaken?: () => void;
   /** The map's question box: where it lists the questions this photo answers, what is typed in it, and what to do when
    * one of them is taken. */
   offer?: { slot: HTMLElement | null; typed: string; onTaken: () => void };
@@ -885,8 +907,8 @@ export function DroneCards({
   const landKind = landOnPhoto(layers, hiddenLayerIDs, layerId);
   const landFigures = figuresOf(landDay, layerId);
   const land = useMemo(
-    () => onLand(found ?? null, plot.moving ? plot.number : null, landKind, landFigures),
-    [found, plot, landKind, landFigures],
+    () => onLand(found ?? null, plot.moving ? plot.number : null, landKind, landFigures, parcelsNumbered),
+    [found, plot, landKind, landFigures, parcelsNumbered],
   );
   const drawn = inFields ? land : collapsed ? null : (answer.data ?? null);
   useAnswerOverlay(map, drawn, inFields ? null : (deck.data?.photo.bounds ?? null));
@@ -898,13 +920,22 @@ export function DroneCards({
     if (askedPlot.card_id === openCard && askedPlot.plot !== null) toPlot(askedPlot.plot);
     setAskedPlot(null);
   }, [askedPlot, answer.data, openCard, toPlot]);
+  const itsOwn = inFields && parcelOpen && !fieldAtWork ? notOwn(found).find((row) => row.upi === parcelOpen)?.number : undefined;
+  const took = useRef<string | null>(null);
+  useEffect(() => {
+    if (!parcelOpen) took.current = null;
+    if (itsOwn === undefined || took.current === parcelOpen) return;
+    took.current = parcelOpen;
+    toPlot(itsOwn);
+    onParcelTaken?.();
+  }, [parcelOpen, itsOwn, toPlot, onParcelTaken]);
   const seen = useSeenPlaces(map, answer.data?.look?.places, !inFields && !collapsed && !fieldAtWork);
   const open = inFields ? notOwn(found).find((row) => row.number === plot.number) : undefined;
   const openName = open?.name ?? null;
   const at = open && found?.overlay?.geojson.features.find((f) => f.properties?.number === open.number)?.properties;
   const openAbout =
     open && at && deck.data
-      ? `About Plot ${open.number}, a plot Ingabe found on the drone photo "${deck.data.photo.name}" (not a field I outlined; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
+      ? `About ${open.called}, ${open.upi ? 'a registered parcel' : 'a plot Ingabe found'} on the drone photo "${deck.data.photo.name}" (${open.upi ? `land register number ${open.upi}` : 'not a field I outlined'}; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
       : null;
   const [openLon, openLat] = at ? [Number(at.lon), Number(at.lat)] : [0, 0];
   useEffect(() => {

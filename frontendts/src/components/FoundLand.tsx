@@ -37,12 +37,14 @@ const besideItsLine = (plot: GeoJSON.Feature): GeoJSON.Feature[] =>
     : [];
 
 /** The found plots as the land shows them in Fields: without the reader's own fields, which that panel draws itself, and
- * without the line that is being moved. `kind`: the map of the land that shows; each plot then carries its own figure on it. */
+ * without the line that is being moved. `kind`: the map of the land that shows; each plot then carries its own figure on it.
+ * `numbered`: the parcels carry their numbers on the map themselves (ParcelLines), and none is written twice. */
 export function onLand(
   found: DroneCardAnswer | null,
   moving: number | null,
   kind: string | null = null,
   days: Record<string, string> | null = null,
+  numbered = false,
 ): DroneCardAnswer | null {
   if (!found?.overlay) return found;
   const shown = new Set(notOwn(found).map((row) => row.number));
@@ -52,7 +54,8 @@ export function onLand(
     .filter((f) => shown.has(f.properties?.number))
     .map((f) => {
       const said = figures.get(f.properties?.number);
-      return said ? { ...f, properties: { ...f.properties, said } } : f;
+      const more = { ...(said && { said }), ...(numbered && f.properties?.parcel && { numbered }) };
+      return Object.keys(more).length ? { ...f, properties: { ...f.properties, ...more } } : f;
     })
     .flatMap((f) => (f.properties?.number === moving ? besideItsLine(f) : [f]));
   return { ...found, overlay: { ...found.overlay, geojson: { ...geojson, features } } };
@@ -159,7 +162,7 @@ export function FoundLand({
       </FoundPlots>
     );
   const { number } = plot;
-  const called = `Plot ${number}`;
+  const { called } = plot;
   const line = moving ? lineOf(land) : null;
   const inPieces = land.geometry.type === 'MultiPolygon';
   // done at a tap and as easily undone, so nothing is asked first
@@ -201,7 +204,8 @@ export function FoundLand({
           crops={right && { options: right.crops, most: right.most_crops, named: plot.facts?.crops ?? [] }}
           ownName={plot.own_name ?? null}
           nameNote={`It stays ${called} too.`}
-          off={{ button: 'Not a field' }}
+          off={{ button: plot.upi ? 'No farm land' : 'Not a field' }}
+          back={plot.upi ? 'All land' : undefined}
           onBack={() => onPick(null)}
           onCrops={right ? (crops) => check.mutateAsync({ href: `${right.href}/check`, number, crops }) : undefined}
           onMoveLine={right?.lines ? () => onMoving(true) : undefined}

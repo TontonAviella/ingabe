@@ -5,7 +5,7 @@ import { type LandPlaces, ROWS_FIRST, type RowPlace } from '@/lib/landPlaces';
 const NO_PARCEL = 'none';
 const NO_PHOTOS: string[] = [];
 
-const isFound = (called: string) => called.startsWith('Plot ');
+const isFound = (called: string) => /^(Plot|Parcel) /.test(called); // the rest are fields that a person outlined
 
 /** The rows that are listed before "more", with every field of a parcel or none: those of the parcels that a field of the reader's
  * own is on, which is always listed, and then of the next ones until there are enough. */
