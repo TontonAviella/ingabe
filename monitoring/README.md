@@ -22,7 +22,7 @@ Alarms reach Roger's phone from the server: Prometheus → Alertmanager (`monito
 
 ## Component self-tests
 
-Component self-tests (`src/dependencies/component_checks.py`) ask PostGIS, GeoPandas, Redis, MinIO, GDAL, rasterio+COG, rasterd, the map tile route, DuckDB+GeoParquet, Dask, Ollama, the AI model, WorkOS and the outside feeds (Digital Earth Africa, Planetary Computer, Earth Search, CHIRPS, Open-Meteo, WaPOR) to do their job with a known answer (details at `/internal/component-checks`, internal only), and browsers report MapLibre/deck.gl health to `/api/client-health`. Claude Code reads the same data through the Grafana MCP server.
+Component self-tests (`src/dependencies/component_checks.py`) ask PostGIS, GeoPandas, Redis, MinIO, GDAL, rasterio+COG, rasterd, the map tile route, DuckDB+GeoParquet, Dask, Ollama, the AI model, GBrain (which also asks that a page reaches nobody but its reader), WorkOS and the outside feeds (Digital Earth Africa, Planetary Computer, Earth Search, CHIRPS, Open-Meteo, WaPOR) to do their job with a known answer (details at `/internal/component-checks`, internal only), and browsers report MapLibre/deck.gl health to `/api/client-health`. Claude Code reads the same data through the Grafana MCP server.
 
 ## Traces
 

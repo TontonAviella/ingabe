@@ -3229,6 +3229,9 @@ async def _handle_get_entity(ctx: LegacyToolContext) -> Dict[str, Any]:
         return {"status": "error", "error": str(e)}
 
 
+_NOTE_TO_GBRAIN_S = 5.0  # it takes 0.6 s
+
+
 async def _handle_add_observation(ctx: LegacyToolContext) -> Dict[str, Any]:
     """Append a timeline observation to a Brain page that only this person reads: theirs named by `slug` or titled
     `about`, else one made for notes about it (BrainService.note_page). The answer says which, so Sage can say where
@@ -3268,6 +3271,11 @@ async def _handle_add_observation(ctx: LegacyToolContext) -> Dict[str, Any]:
                 await embed_page(_brain_conn, _brain_svc, _slug)
             except (OSError, RuntimeError, ValueError):
                 logger.warning("The meaning of a note could not be made now; the next round of upkeep does it", exc_info=True)
+            try:  # so that it is found by its meaning in the next chat; else the next round of upkeep does it
+                async with asyncio.timeout(_NOTE_TO_GBRAIN_S):
+                    await _brain_svc.learn_notes(_brain_conn, _slug)
+            except (TimeoutError, asyncpg.PostgresError):
+                logger.warning("GBrain was not given a note now", exc_info=True)
         return {
             "status": "success",
             "entry_id": _entry_id,

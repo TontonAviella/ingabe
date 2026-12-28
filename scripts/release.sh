@@ -64,6 +64,8 @@ jobs=$(echo "SELECT string_agg(pipeline_name, ', ') FROM runs WHERE status IN ('
 [ -z "$jobs" ] || { say "STOP: a data job is running ($jobs), and a release would end it"; exit 1; }
 if docker top mundi-app -eo pid,args | grep "[r]epack_maps" >/dev/null; then say "STOP: a map is being packed"; exit 1; fi
 
+bash "$CODE/scripts/gbrain.sh" || say "GBrain is not up: until it is, Sage looks back into other chats by words"
+
 docker tag "${APP_IMAGE:-mundi-public:local}" mundi-rollback:before-release # the way back: this image, and a revert on main
 say "the new version starts beside the old one"
 compose --profile release up -d --no-deps --force-recreate app-next

@@ -42,6 +42,10 @@ Every environment variable an agent or an operator may meet, what it does and it
 | `BRAIN_EMBEDDINGS_PROVIDER` | `ollama` (default, local nomic-embed-text 768-dim) or `openai` |
 | `BRAIN_EMBEDDINGS_BASE_URL` | Embeddings endpoint (empty = `OLLAMA_BASE_URL`). On a Mac use `http://host.docker.internal:11434`: the native Ollama has the same `nomic-embed-text` model and answers in ~40 ms vs ~3 s on the CPU-only container. |
 | `BRAIN_EMBEDDINGS_API_KEY` | Required when `BRAIN_EMBEDDINGS_PROVIDER=openai`. Distinct from `OPENAI_API_KEY` so Brain auth is isolated from Sage chat auth. |
+| `GBRAIN_URL` | Where the real GBrain answers (empty = `http://gbrain:3131`, the `gbrain` service). Anywhere but on our own server it is not used. |
+| `GBRAIN_TOKEN` | The app's key to GBrain. Made by `scripts/gbrain.sh`; without it Sage looks back into other chats by words only. |
+| `GBRAIN_ADMIN_TOKEN` | GBrain's owner key, with which the app tells it of a new reader. Made by `scripts/gbrain.sh`. |
+| `GBRAIN_DB_PASSWORD` | Of GBrain's own database user. Made by `scripts/gbrain.sh`; the app is not given it. |
 | `R2_ENDPOINT_URL` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` | All four required to activate Cloudflare R2 transit upload layer. Without them, uploads go direct to MinIO. |
 | `QGIS_PROCESSING_URL` | QGIS service endpoint (the service is not in the compose stack) |
 | `POSTGIS_LOCALHOST_POLICY` | `docker_rewrite` or `disallow` |

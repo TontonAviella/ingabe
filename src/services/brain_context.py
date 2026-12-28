@@ -23,7 +23,6 @@ from typing import Any, Mapping, Optional, Sequence
 import asyncpg
 
 from src.services.admin_boundaries import places_named
-from src.services.brain_embeddings import meaning_of
 from src.services.brain_service import PLACE_REPORT, BrainService, Page, SearchResult
 
 logger = logging.getLogger(__name__)
@@ -233,7 +232,7 @@ async def build_brain_context_packet(
         try:
             if await brain.has_notes(conn):
                 entries.extend(replace(_page_entry(page, OWN_NOTE), text=notes)
-                               for page, notes in await brain.notes_for(conn, query, await meaning_of(query)))
+                               for page, notes in await brain.notes_for(conn, query))
         except Exception:
             logger.warning("Looking up the person's own notes failed", exc_info=True)
             gaps.append("Their own notes could not be read.")

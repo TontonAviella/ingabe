@@ -15,7 +15,7 @@ import pytest
 import pytest_asyncio
 
 from src.database.pool import _build_postgres_url
-from src.services import brain_embeddings
+from src.services import brain_embeddings, gbrain
 from src.services.brain_context import build_brain_context_packet
 from src.services.brain_service import BrainService, PageInput, TimelineInput
 from src.services.legacy_tool_shim import _handle_add_observation
@@ -45,6 +45,7 @@ async def conn():
     finally:
         await connection.execute("SELECT set_config('app.role', 'admin', false)")
         await connection.execute("DELETE FROM brain_pages WHERE slug LIKE $1 OR title LIKE $1", f"%{RUN_TAG}%")
+        await connection.execute("DELETE FROM gbrain_pages WHERE owner_uuid IN ($1::uuid, $2::uuid)", USER, STRANGER)
         await connection.close()
 
 
@@ -91,10 +92,6 @@ async def test_another_persons_note_page_is_not_found_or_written_to(conn):
     assert await brain.note_page(conn, HAIL, STRANGER, slug=mine) == (theirs, "found")
 
 
-def _axis(which: int) -> list[float]:
-    return [1.0 if i == which else 0.0 for i in range(768)]
-
-
 async def _asked(conn: asyncpg.Connection, question: str) -> str:
     return await build_brain_context_packet(conn, BrainService(), query_text=question) or ""
 
@@ -103,10 +100,20 @@ async def test_what_a_person_asked_to_remember_comes_back_in_another_chat(conn, 
     """gbrain's own check: tell it something, open a new chat, ask. Until 2026-12-28 the note was saved, and Sage was given only
     "Notes about plot 4, as people reported them."."""
     async def meaning(texts):
-        return [_axis(1 if "sowed" in text or "planted" in text else 0) for text in texts], "nomic-embed-text"
+        return [[0.1] * 768 for _ in texts], "nomic-embed-text"
+
+    at_gbrain: dict[int, gbrain.Page] = {}
+
+    async def keep(page):
+        at_gbrain[page.ref] = page
+
+    async def find(kind, question, reader, project=""):
+        return {ref: 0.8 if "sowed" in question and "planted" in page.text else 0.3 for ref, page in at_gbrain.items() if (kind, reader) == (page.kind, page.reader)}
 
     monkeypatch.setattr(brain_embeddings, "_get_embeddings", meaning)
-    monkeypatch.setattr(brain_embeddings, "model_on_our_server", lambda: "nomic-embed-text")
+    monkeypatch.setenv("GBRAIN_TOKEN", "x")
+    monkeypatch.setattr(gbrain, "_keep", keep)
+    monkeypatch.setattr(gbrain, "find", find)
     plot = f"Plot {RUN_TAG}"
 
     async def remember(summary: str, day: str) -> dict:
@@ -127,8 +134,15 @@ async def test_what_a_person_asked_to_remember_comes_back_in_another_chat(conn, 
     async def away(texts):
         raise OSError("refused")
 
+    async def gbrain_away(*_):
+        raise gbrain.GBrainAway("refused")
+
+    [page] = at_gbrain.values()
+    assert page.text.startswith("2026-10-20: The farmer planted beans instead"), "GBrain was given the page again with its newest note"
     monkeypatch.setattr(brain_embeddings, "_get_embeddings", away)
-    assert (await remember("It hailed", "2026-11-02"))["status"] == "success", "a note is kept while meanings cannot be made"
+    monkeypatch.setattr(gbrain, "_keep", gbrain_away)
+    monkeypatch.setattr(gbrain, "find", gbrain_away)
+    assert (await remember("It hailed", "2026-11-02"))["status"] == "success", "a note is kept while meanings cannot be made and GBrain is away"
     assert "2026-11-02: It hailed" in await _asked(conn, f"What happened on {plot}?")
 
     await _as(conn, STRANGER, OTHER_PARTNER)

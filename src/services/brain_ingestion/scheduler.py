@@ -34,7 +34,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from src.database.pool import get_async_db_connection
-from src.services import chat_memory
+from src.services import chat_memory, gbrain
 from src.services.brain_ingestion import normalizer, registry
 from src.services.brain_ingestion.feature_flags import partner_internal_enabled
 from src.services.brain_ingestion.html_fetcher import HTMLFetcher
@@ -221,6 +221,20 @@ async def _run_source_job(source_id: str) -> None:
         await lock_conn.close()
 
 
+async def _keep_gbrain_up(conn: asyncpg.Connection, brain: BrainService) -> None:
+    """GBrain gives back what was deleted, then learns what is new. A step that fails holds up none of the others."""
+    if not gbrain.in_use():
+        return
+    done: dict[str, Optional[int]] = {}
+    for name, step in (("marked", gbrain.mark_gone), ("taken_back", gbrain.take_back), ("talks", chat_memory.learn_talks),
+                       ("notes", brain.learn_notes), ("taken_back_after", gbrain.take_back)):
+        try:
+            done[name] = await step(conn)
+        except asyncpg.PostgresError:
+            logger.exception("maintenance_gbrain_failed: %s", name)
+    logger.info("maintenance_gbrain", extra=done)
+
+
 async def _run_maintenance_cycle() -> None:
     """Periodic brain maintenance: embed stale pages, rebuild links, log health.
 
@@ -239,16 +253,13 @@ async def _run_maintenance_cycle() -> None:
             return
 
         brain = BrainService()
+        await _keep_gbrain_up(conn, brain)
 
         # Phase 1: Embed pages with content but no embeddings
         from src.services.brain_embeddings import embed_all_stale
         embed_result = await embed_all_stale(conn, brain, limit=20)
         if embed_result.get("embedded", 0) > 0:
             log.info("maintenance_embedded", extra=embed_result)
-
-        learned = await chat_memory.learn_meanings(conn)
-        if learned:
-            log.info("maintenance_talks_learned", extra={"talks": learned})
 
         # Links are made by put_page on every write, scoped to what the note's author may read. The old "rebuild
         # auto-links" phase never inserted anything (it passed (slug, context) tuples as the slug) and, fixed as
