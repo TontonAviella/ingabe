@@ -1,4 +1,4 @@
-"""Sage's tool for the land of a village, a cell, a sector or a district, from the satellites: its plants, the water in their leaves
+"""Sage's tool for the land of a registered parcel, a village, a cell, a sector or a district, from the satellites: its plants, the water in their leaves
 or its soil moisture, the one the question asks for.
 
 The measuring is place_land's, the words and the map land_maps' and land_days', as for a farm: this handler finds the one place that
@@ -18,8 +18,9 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from src.routes.websocket import kue_ephemeral_action
-from src.services import admin_boundaries, background_jobs, land_days, land_maps, place_land, satellite_view
+from src.services import admin_boundaries, background_jobs, land_days, land_maps, place_land, registered_parcels, satellite_view
 from src.structures import get_async_read_connection
+from src.tools import registered_parcel
 from src.tools.pyd import IngabeToolCallMetaArgs
 
 logger = logging.getLogger(__name__)
@@ -36,9 +37,10 @@ def _source(show: str, side: int) -> str:
 
 
 class ShowPlantsOfAPlaceArgs(BaseModel):
-    name: str = Field(..., description="The name of the place, without its level: 'Kivumu', not 'Kivumu cell'.")
-    level: Literal["village", "cell", "sector", "district", "auto"] = Field(
-        ..., description="What kind of place it is; 'auto' when the question does not say.")
+    name: str = Field(..., description="The name of the place, without its level: 'Kivumu', not 'Kivumu cell'. Of a registered parcel its "
+                                       "whole number (UPI): '3/01/11/04/1554'.")
+    level: Literal["parcel", "village", "cell", "sector", "district", "auto"] = Field(
+        ..., description="What kind of place it is; 'parcel' for a number of the land register; 'auto' when the question does not say.")
     district: Optional[str] = Field(..., description="The district it lies in, when that is known. Pass null otherwise.")
     sector: Optional[str] = Field(..., description="The sector it lies in, when that is known. Pass null otherwise.")
     cell: Optional[str] = Field(..., description="The cell it lies in, when that is known. Pass null otherwise.")
@@ -53,6 +55,11 @@ class ShowPlantsOfAPlaceArgs(BaseModel):
 
 async def the_place(args: ShowPlantsOfAPlaceArgs) -> dict[str, Any]:
     """The one unit that is meant, with its outline (admin_boundaries.resolve_admin_geometry), or why there is not one."""
+    numbers = registered_parcels.numbers_in(args.name)
+    if args.level == "parcel" or numbers:
+        if len(numbers) != 1:
+            return {"status": "error", "error": registered_parcels.NO_NUMBER}
+        return {**await admin_boundaries.resolve_admin_geometry(parcel=numbers[0]), "code": admin_boundaries.unit_code("parcel", numbers[0], {})}
     async with get_async_read_connection() as conn:
         found = await admin_boundaries.resolve_admin_boundary(conn, {
             "admin_level": args.level, "name": args.name, "district": args.district, "sector": args.sector, "cell": args.cell})
@@ -93,24 +100,26 @@ async def _read(unit: dict[str, Any], args: ShowPlantsOfAPlaceArgs, today: date)
 
 
 async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
-    """The plants (NDVI), the water in their leaves (NDMI) or the soil moisture of one village, cell, sector or district of Rwanda, now or
-    at any time in the last 13 months, from satellites: puts the map `show` names on the map and returns what it says; the other two are
-    one tap away. The size of the place decides the picture: one clear day for a village, a cell or a sector, the clear days of a month
+    """The plants (NDVI), the water in their leaves (NDMI) or the soil moisture of one village, cell, sector or district of Rwanda, or of one
+    registered parcel by its number, now or at any time in the last 13 months, from satellites: puts the map `show` names on the map and returns what it says; the other two are
+    one tap away. The size of the place decides the picture: one clear day for a parcel, a village, a cell or a sector, the clear days of a month
     together for a district; soil moisture is for ten days. With `months_back` or `day` the answer is `compared`: that time beside the
     newest picture, and the map shows the earlier one. All land is counted, forest and towns too, not one crop; lakes are left out.
 
     WHEN TO USE: "how green is Kivumu cell", "NDVI of Karongi district last month", "how did the plants of this sector change since
     last year", "how wet is the soil in Mugesera sector", "do the plants of Huye have enough water", crop health of one named place.
     WHEN NOT TO USE: the farm on a drone photo (show_plants_and_soil_from_satellite); several districts beside each other or a list
-    week by week (get_ndvi_stats); a person's own parcels (get_parcel_ndvi_stats).
+    week by week (get_ndvi_stats); a person's own parcels (get_parcel_ndvi_stats); where a parcel is or how large
+    (show_registered_parcel).
     Say the returned sentences in plain words, keep their dates and add no numbers of your own. status "ambiguous": several places
     have that name; ask which one is meant, naming where they are. status "reading": say what `says` says, and do not call this again
     in the same answer."""
     unit = await the_place(args)
     if unit["status"] != "success":
         return unit
-    level, code = unit["admin_level"], unit["code"]
-    name = f"{unit['admin_name']} {level}"
+    code, name = unit["code"], place_land.called(unit)
+    if unit["admin_level"] == "parcel":  # at once: the reading takes a while, and a small parcel has no figure
+        await registered_parcel.open_on_map(unit, meta)
     today = date.today()
     reading, begun = f"place-view:{code}:{today}:{args.show}:{args.months_back}:{args.day}", time.monotonic()
     until, failed = _late.pop(reading, (0.0, ""))

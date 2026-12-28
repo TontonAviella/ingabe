@@ -10,11 +10,14 @@ import json
 import logging
 import re
 
+import asyncio
 import asyncpg
 from collections import OrderedDict
+from datetime import date
 from typing import NamedTuple, Optional
 
 from src.database.pool import get_async_read_connection
+from src.services import registered_parcels
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +71,11 @@ async def resolve_admin_geometry(
     cell: Optional[str] = None,
     village: Optional[str] = None,
     *,
+    parcel: Optional[str] = None,
     conn=None,
 ) -> dict:
-    """The one Rwanda admin unit asked for, with its GeoJSON geometry (read on `conn`, else a read connection).
+    """The one Rwanda admin unit asked for, with its GeoJSON geometry (read on `conn`, else a read connection); with `parcel`, a
+    number of the land register, that registered parcel, the level below the village (registered_parcels.unit).
 
     The smallest level given is the unit; the larger ones given are its parents, and it must lie
     inside them: 286 cell names, 30 sector names and 1,814 village names are shared by several
@@ -78,6 +83,8 @@ async def resolve_admin_geometry(
     ("success", "ambiguous", "not_found", "error"); "success" adds "geometry". A name that is several
     places is never guessed.
     """
+    if parcel:
+        return await asyncio.to_thread(registered_parcels.unit, parcel, date.today())
     resolved = _resolve_admin_level(district, sector, cell, village)
     if resolved is None:
         return {"status": "error", "error": "No place given."}
@@ -108,9 +115,9 @@ async def resolve_admin_geometry(
 
 
 # What one unit is kept by: its level and its names from the largest down, "cell:Karongi:Ruganda:Kivumu". No name of the 17,409
-# units holds a colon (2026-12-24), and those names together are one place.
+# units holds a colon (2026-12-24), and those names together are one place. A parcel's number says by itself where it lies.
 _CODE_PARTS = {"district": ("district",), "sector": ("district", "sector"), "cell": ("district", "sector", "cell"),
-               "village": ("district", "sector", "cell", "village")}
+               "village": ("district", "sector", "cell", "village"), "parcel": ("parcel",)}
 
 
 def unit_code(level: str, name: str, within: dict[str, str]) -> str:
@@ -304,6 +311,13 @@ async def _unknown_parent_message(conn, level: str, given: dict[str, str]) -> st
     )
     places = "; ".join(", ".join(r[c] for c in parents) for r in rows)
     return f"{label} {given[nearest]!r} is not in the place named; it is in: {places}"
+
+
+async def districts_in(conn, bbox: tuple[float, float, float, float]) -> list[str]:
+    """The districts that a box (west, south, east, north) lies in, by name: two or more on a border."""
+    rows = await conn.fetch("SELECT district FROM rwanda_district_boundaries "
+                            "WHERE ST_Intersects(geom, ST_MakeEnvelope($1, $2, $3, $4, 4326)) ORDER BY district", *bbox)
+    return [r["district"] for r in rows]
 
 
 async def units_per_district(conn) -> dict[str, dict[str, int]]:

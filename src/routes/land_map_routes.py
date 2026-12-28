@@ -25,17 +25,19 @@ from src.utils import get_async_s3_client, get_bucket_name
 logger = logging.getLogger(__name__)
 
 
-async def _in_agriculture(layer: MapLayer) -> bool:
-    async with async_read_conn("land_maps.industry") as conn:
-        return industry.available("land_maps", await industry.industry_of_layer(conn, str(layer.layer_id)))
+async def _in_agriculture(layer: MapLayer, capability: str = "land_maps") -> bool:
+    async with async_read_conn(f"{capability}.industry") as conn:
+        return industry.available(capability, await industry.industry_of_layer(conn, str(layer.layer_id)))
 
 
-async def _farm_photo(layer: MapLayer) -> list[float]:
-    """The photo's place, when it is a drone photo of a farm; 404 otherwise. Runs after the layer's own access check."""
+async def farm_photo(layer: MapLayer, capability: str = "land_maps",
+                     none: str = "No satellite maps here: they are for drone photos of farms") -> list[float]:
+    """The photo's place, when it is a drone photo of a farm that has this capability; 404 otherwise. Runs after the layer's own
+    access check."""
     metadata = layer.metadata_dict or {}
-    if (not await _in_agriculture(layer) or layer.type != LAYER_TYPE_RASTER
+    if (not await _in_agriculture(layer, capability) or layer.type != LAYER_TYPE_RASTER
             or not photo_context.is_photo_ready(metadata) or not photo_context.is_georeferenced(metadata, layer.bounds)):
-        raise HTTPException(404, "No satellite maps here: they are for drone photos of farms")
+        raise HTTPException(404, none)
     bounds = [float(v) for v in cast(list[float], layer.bounds)]
     if satellite_view.too_wide(bounds):
         raise HTTPException(404, "This photo is wider than one farm")
@@ -96,7 +98,7 @@ async def land_maps_of_photo(layer: MapLayer = Depends(get_layer), session: User
     layers, the three it has."""
     if (here := await _place(layer)) is not None:
         return {"maps": await _listed_of_place(here)}
-    bounds = await _farm_photo(layer)
+    bounds = await farm_photo(layer)
     photo_key = (layer.metadata_dict or {})["cog_key"]
     listed = land_maps.listed(await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key))
     for row in listed:
@@ -137,7 +139,7 @@ async def days_of_land_map(kind: str, layer: MapLayer = Depends(get_layer),
         if listed.get("reading"):
             listed["reading"] = place_land.start_reading_more(here.place, date.today())
         return listed
-    bounds = await _farm_photo(layer)
+    bounds = await farm_photo(layer)
     land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), (layer.metadata_dict or {})["cog_key"])
     return await asyncio.to_thread(land_days.listed, land, key)
 
@@ -152,7 +154,7 @@ async def land_map_on_a_day(kind: str, day: date, layer: MapLayer = Depends(get_
     if here:
         land = here
     else:
-        bounds = await _farm_photo(layer)
+        bounds = await farm_photo(layer)
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         photo_key, photo_url = await photo_context.stored_photo(s3, bucket, layer.metadata_dict)
         land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
@@ -184,7 +186,7 @@ async def put_land_map_on_map(body: ShowIn, map_: MundiMap = Depends(edit_map),
     photo = await get_layer(body.layer_id, session)
     if (here := await _place(photo, body.key)) is not None:
         return await _put_of_place(here, body.key, str((photo.metadata_dict or {})["source_layer_id"]), map_, session)
-    bounds = await _farm_photo(photo)
+    bounds = await farm_photo(photo)
     photo_key, photo_url = await photo_context.stored_photo(await get_async_s3_client(), get_bucket_name(), photo.metadata_dict)
     land = await asyncio.to_thread(land_maps.ready, bounds, date.today(), photo_key)
     if land_maps.BY_KEY[body.key].told(land) is None:
@@ -216,5 +218,5 @@ async def field_through_the_year(outline: OutlineIn, layer: MapLayer = Depends(g
                                  session: UserContext = Depends(verify_session_required)) -> dict[str, Any]:
     """One field through the year, and its slope, from what is kept: nothing is read from a satellite and nothing is written.
     Both are null until the night, or the list of maps, has made them."""
-    bounds = await _farm_photo(layer)
+    bounds = await farm_photo(layer)
     return await asyncio.to_thread(land_maps.of_field, bounds, outline.model_dump())

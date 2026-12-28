@@ -32,6 +32,9 @@ Roger, 2026-12-24, on the date in the map's key: "what if someone can choose to 
 
 ## A village, a cell, a sector or a district
 
+A registered parcel (Roger, 2026-12-28) is read as a village or a cell is, by its number, but only from the squares that lie wholly inside
+it, at least four: a smaller one has no figure and Sage says why (`docs/rules/REGISTERED_PARCELS_RULES.md`, rule 10).
+
 Roger, 2026-12-24, on the dates: "this has to work to all over the country to any type of farm that we ask or cell or districts, depends on what the users ask ... system has to sense and know exactly what, where, how map size". Plants, leaf water and soil moisture are there for every village, cell, sector and district (`place_land.py`; Sage's `show_plants_of_a_place`, `tools/place_view.py`); growth and slope are a farm's alone so far.
 
 - **What was asked for comes first, the other two behind it.** The answer waits for one map only; the other two are read once it stands (`place_land.start_reading_more`), show in the key as still coming, and are one tap away. Leaf water is of the same day as the plants, on the same squares; soil moisture is FAO's ten days, of the place's land without its lakes (a sector on a lake read 91% with it and 88% without).

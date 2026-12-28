@@ -2,11 +2,13 @@ import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { FieldYear } from '@/components/FieldYear';
 import { isLandKey, LandGlyph } from '@/components/LandScene';
+import { ParcelNumber } from '@/components/ParcelNumber';
 import { Trouble } from '@/components/Trouble';
 import { useCardFocus } from '@/hooks/useCardFocus';
 import type { LandFacts } from '@/hooks/useFieldTaps';
 import type { FieldThrough } from '@/hooks/useFieldYear';
 import { useLandRows } from '@/hooks/useLandMaps';
+import type { FieldParcels } from '@/hooks/useParcels';
 import { PLAIN, STRONG } from '@/lib/landButtons';
 import type { ServerError } from '@/lib/serverError';
 import { type CropOption, CropPicker } from './CropPicker';
@@ -22,6 +24,8 @@ export interface LandFact {
   note?: string | null;
   /** The map of the land it is this land's own figure of, and how far along its strip that lies: drawn beside it. */
   drawn?: { kind: string; at: number };
+  /** The registered parcels it lies on: their numbers take the place of `value`. */
+  parcels?: FieldParcels['parcels'];
 }
 
 /** What it is, in one line under its name: "Beans, 520 m²". */
@@ -39,10 +43,14 @@ export function landFacts(
     counting?: boolean;
     cover?: { share: number | null; why_not: string | null };
     through?: FieldThrough;
+    /** The registered parcels it lies on. */
+    parcels?: FieldParcels;
   },
 ): LandFact[] {
   const drawn = (kind: string) => (facts?.drawn?.[kind] === undefined ? undefined : { kind, at: facts.drawn[kind] });
   return [
+    // what the land is called in the register comes first: the rest is what is known of it
+    { label: 'Parcel', value: more.parcels?.said, note: more.parcels?.note, parcels: more.parcels?.parcels },
     {
       label: 'Plants',
       // "about 700 plants" and "plants too small to count yet" stand beside the word Plants here
@@ -163,14 +171,26 @@ export function LandCard({
         {aboutNote && <p className="m-0 text-[12px] leading-snug text-fg-muted">{aboutNote}</p>}
       </div>
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 text-[14px] leading-snug empty:hidden">
-        {known.map(({ label, value, note, drawn }) => {
+        {known.map(({ label, value, note, drawn, parcels }) => {
           const map = drawn && maps?.find((row) => row.kind === drawn.kind);
           return (
             <div key={label} className="contents">
               <dt className="text-fg-muted">{label}</dt>
               <dd className="m-0 flex items-start justify-between gap-3">
                 <span className="min-w-0">
-                  {value && <span className="font-semibold">{value}</span>}
+                  {parcels?.length === 1 ? <ParcelNumber {...parcels[0]} /> : value && <span className="font-semibold">{value}</span>}
+                  {parcels && parcels.length > 1 && (
+                    <ul className="m-0 mt-1 flex list-none flex-col gap-1.5 p-0">
+                      {parcels.map((one) => (
+                        <li key={one.upi}>
+                          <ParcelNumber {...one} />
+                          <span className="block text-[12px] text-fg-muted">
+                            {[one.part, one.size && `parcel of ${one.size}`].filter(Boolean).join(', ')}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {note && <span className="block text-[12px] text-fg-muted">{note}</span>}
                 </span>
                 {value && drawn && map && isLandKey(map.key) && (

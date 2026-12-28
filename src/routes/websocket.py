@@ -575,6 +575,7 @@ async def kue_ephemeral_action(
     update_style_json: bool = False,
     bounds: list[float] | None = None,
     show_land_map: dict[str, str] | None = None,
+    show_parcel: str | None = None,
 ):
     """
     Async context manager for ephemeral actions.
@@ -598,6 +599,8 @@ async def kue_ephemeral_action(
             # {"photo", "kind"} and maybe "day": the one map of that photo's land to show now, in place of another (land_maps),
             # on its newest reading or on an earlier day (land_days)
             **({"show_land_map": show_land_map} if show_land_map else {}),
+            # the number of the registered parcel to open now, as a tap on it does
+            **({"show_parcel": show_parcel} if show_parcel else {}),
         },
     )
 

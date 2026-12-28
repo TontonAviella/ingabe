@@ -38,7 +38,7 @@ from datetime import date
 from typing import Iterable
 
 from src.llm_defaults import DEFAULT_SMALL_TALK_MODEL
-from src.services import card_questions, industry, photo_context
+from src.services import card_questions, industry, photo_context, registered_parcels
 from src.services.admin_boundaries import ON_THE_MAP, RWANDA_DISTRICTS
 from src.services.raster_object_candidates import DEFAULT_MAX_SAMPLE_PIXELS
 
@@ -95,6 +95,8 @@ RASTER_FACT_TOOL = "describe_user_raster"
 SATELLITE_VIEW_TOOL = "show_plants_and_soil_from_satellite"
 # The same for one village, cell, sector or district named in the question, with or without a photo (Roger, 2026-12-24).
 PLACE_PLANTS_TOOL = "show_plants_of_a_place"
+# One registered parcel, named by its number in the land register (Roger, 2026-12-28).
+PARCEL_TOOL = "show_registered_parcel"
 # No tool of the model's: the question card that answers a question about the drone photo, said in the chat (card_questions).
 PHOTO_CARD = "drone_cards"
 
@@ -107,6 +109,7 @@ FAST_PATH_TOOLS = frozenset({
     RASTER_FACT_TOOL,
     SATELLITE_VIEW_TOOL,
     PLACE_PLANTS_TOOL,
+    PARCEL_TOOL,
     PHOTO_CARD,
 })
 
@@ -147,6 +150,7 @@ _TOOL_CATEGORIES: dict[str, str] = {
     "get_field_health": AGRICULTURE,
     "show_plants_and_soil_from_satellite": AGRICULTURE,
     "show_plants_of_a_place": AGRICULTURE,
+    "show_registered_parcel": ALWAYS_ON,  # it finds a place, as search_location does
     "get_ndvi_stats": AGRICULTURE,
     "get_cell_ndvi_stats": AGRICULTURE,
     "get_soil_properties": AGRICULTURE,
@@ -1504,6 +1508,10 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
         asked = _plants_of_a_place(text, today or date.today())
         if asked is not None:
             return FastToolCall(PLACE_PLANTS_TOOL, asked, "fast:plants_of_a_place")
+    if industry.available(PARCEL_TOOL, project_industry):
+        number = _parcel_asked_for(text)
+        if number is not None:
+            return FastToolCall(PARCEL_TOOL, {"number": number}, "fast:registered_parcel")
     fast = build_fast_tool_call(text)
     if fast is None or fast.tool_name == ADMIN_BOUNDARY_TOOL:  # "show me the plots" is no place called "plots"
         fast = _question_card(text, project_industry) or fast
@@ -1650,9 +1658,30 @@ _NO_NAMES = frozenset("""this that these those my our your his her their each ev
     nearest whose administrative""".split())
 
 
+# As people write it, and as the page does before a question asked with a parcel open: "Parcel 3/01/11/04/1554: How green is it?"
+_PARCEL_NAMED = re.compile(r"(?:\b(?:registered\s+)?(?:parcel|plot|land)\s+)?(?:\b(?:upi|number|no\.?)\s*:?\s*)?[1-5](?:\s*/\s*\d{1,6}){4}", re.IGNORECASE)
+_PARCEL_WORDS = frozenset("where find open zoom go big large size tell about located location lie lies parcel number upi land".split())
+
+
+def _with_its_parcel(text: str) -> tuple[str | None, str]:
+    """(the one registered parcel a question names by its number, the question without it); None and the text when it names none, or two."""
+    numbers = registered_parcels.numbers_in(text)
+    if len(numbers) != 1:
+        return None, text
+    return numbers[0], _PARCEL_NAMED.sub(" ", text)
+
+
+def _parcel_asked_for(text: str) -> str | None:
+    """The number of the parcel that a question asks to be shown, or where or how large it is, and nothing more."""
+    number, rest = _with_its_parcel(text)
+    words = re.findall(r"[a-z'-]+|\d+", rest.lower())
+    return number if number and all(word in _PLAIN_WORDS | _PARCEL_WORDS for word in words) else None
+
+
 def _plants_of_a_place(text: str, today: date) -> dict[str, object] | None:
-    """The arguments of show_plants_of_a_place for a question that asks how green one named place is, how wet its soil or how much water its
+    """The arguments of show_plants_of_a_place for a question that asks how green one named place or registered parcel is, how wet its soil or how much water its
     leaves hold, now or at a time that is plain, and nothing more: "NDVI of Kivumu cell in Karongi last month". None for any other."""
+    parcel, text = _with_its_parcel(text)
     asked = _measure_asked(text)
     if asked is None:
         return None
@@ -1672,7 +1701,10 @@ def _plants_of_a_place(text: str, today: date) -> dict[str, object] | None:
     if districts:
         named["district"] = districts[0].capitalize()
     plain = _PLAIN_WORDS | _CHANGE_WORDS if months or day else _PLAIN_WORDS
-    if not named or any(word not in plain for word in words if word not in districts):
+    if parcel and not named and not any(word not in plain | {"parcel"} for word in words):
+        return {"name": parcel, "level": "parcel", **dict.fromkeys(_ADMIN_PARENT_LEVELS), "show": show, "months_back": months or None,
+                "day": day.isoformat() if day else None}
+    if parcel or not named or any(word not in plain for word in words if word not in districts):
         return None
     if any(name.lower() in _PLAIN_WORDS | _NO_NAMES for name in named.values()):
         return None  # "this cell", "in the district"

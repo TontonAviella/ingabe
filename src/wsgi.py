@@ -28,6 +28,7 @@ from src.routes import answer_rating_routes, client_health_routes, drone_card_ro
 from src.routes import example_finder_routes
 from src.routes import field_tap_routes
 from src.routes import land_map_routes
+from src.routes import parcel_routes
 from src.routes import tower_routes
 from src.routes.attribute_table import attribute_table_router
 from src.routes.rwanda_routes import rwanda_router
@@ -837,6 +838,11 @@ app.include_router(
     land_map_routes.router,
     prefix="/api",
     tags=["Satellite maps of a photo's land"],
+)
+app.include_router(
+    parcel_routes.router,
+    prefix="/api",
+    tags=["Registered parcels"],
 )
 app.include_router(
     tower_routes.router,

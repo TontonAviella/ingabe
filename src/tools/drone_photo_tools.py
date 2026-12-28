@@ -211,6 +211,8 @@ async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMet
                                       # the same outline on the project's other flights of this place, oldest first
                                       "across_flights": (field_flights.told(facts.flights)
                                                          if n < MAX_FIELDS_ACROSS_FLIGHTS else None),
+                                      # the registered parcels it lies on: never the field's own size, never whose land it is
+                                      "land_register": facts.land_said,
                                       # rows of the farm's documents that belong to this field, joined by place
                                       "records": list(facts.records_said) or None}.items() if v is not None}
                    for n, facts in enumerate(fields[:MAX_FIELDS_TOLD])],

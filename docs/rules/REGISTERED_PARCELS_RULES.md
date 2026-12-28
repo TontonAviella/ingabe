@@ -1,0 +1,93 @@
+# Registered parcels: rules
+
+Owner: `src/services/registered_parcels.py`. Switch: `REGISTERED_PARCELS` (off by default). Routes: `src/routes/parcel_routes.py`.
+Sage: `src/tools/registered_parcel.py`, and `place_view.py` for a parcel's plants, leaf water and soil.
+
+Roger, 28 December 2026: the Land Authority's map is open data, so no permission is asked for, and the parcels belong in Ingabe
+everywhere in the country, as districts, sectors, cells and villages do. The Fields panel goes by them.
+
+## What it does
+
+The registered parcel is the smallest level of places: province, district, sector, cell, village, **parcel**. In every farm project:
+
+- **On the map** the parcels are drawn from zoom 15.5, wherever in the country the reader is, farm land told apart by a quiet
+  green. Their numbers and sizes are written while Fields is open, or on a map without a drone photo; over a farm's own photo they
+  stay away otherwise. Layers has the switch "Parcels" (on until somebody turns it off).
+- **A tap, or its number** (`3/01/11/04/1554`; `3/1/11/4/1554` is read too) opens its card: size first, then the number with a button
+  that copies it, village, cell, sector, district, land use plan, centre, and the day the map was read. The line at the top of the map
+  ends with it, and the question box asks about it.
+- **Fields** starts from the land: how many farm parcels are in view and how much that is together, then each parcel with its fields
+  under it. A field stands under the parcel that has most of it; the card of a parcel lists every field that lies on it, with how much
+  of one that lies on several. Without a drone photo the largest parcels in view are listed.
+- **A field's card** says which parcel it lies on.
+- **Sage** opens a parcel by its number and says how green it is, how much water its leaves hold and how wet its soil is, as for a
+  cell. A question that asks no more than that is answered without a model. With a photo's facts she is told which parcels its fields
+  lie on, from what is kept only.
+
+## Rules
+
+1. A parcel is not a field. One parcel can hold several fields and one field can lie on several parcels, so a field never takes a
+   parcel's size, and a parcel's lines never become a field.
+2. The two maps can lie 2 m apart (`LINES_M`, measured below). A field is said to lie on a parcel when 5% of it (`MIN_SHARE`) is on
+   it and stays on it wherever within 2 m the photo may lie. A strip that can vanish with that is no part of the field: the card
+   says "Close to the line with 1558". The parcel with most of the field is always named; one that 2 m can take away as well is
+   "Too close to its line to be sure".
+3. The source is the National Land Authority's public map (geodata.rw), one layer a district and one for Kigali, whose layer does not
+   say what land is for. Only a square of the map (a hundredth of a degree, about 1.1 km) or a parcel's number is sent there: never a
+   field's outline, a name or who asks.
+4. The public map does not say who owns, rents or insures the land, and Ingabe does not guess it. Sage says so when asked.
+5. A map that could not be read whole is said to be away. It is never "no parcels here", and nothing is kept of it.
+6. A square is read when somebody first looks there, once for everyone, and kept for 30 days on the cache volume, then read again;
+   while the map is away the kept one holds. A parcel in a kept square is found by its number without asking.
+7. Go easy on the service: at most two questions at once, and none for a minute after one fails. On 28 December 2026 it answered
+   nothing but errors after ten large counting questions sent together by a test of ours. Never count or read a whole layer from it.
+8. Shares are said to the nearest 5% ("about 20% of the field"): 2 m moves them by up to 20 points on a field of 200 m².
+9. The register's lines are never moved to fit a photo, nor a photo to fit them.
+10. A satellite figure of a parcel is made only of the 10 m squares that lie wholly inside it, at least four (`FIELD_SQUARES` in
+    `satellite_view.py`). A smaller parcel has none, and Sage says why: squares on its edge would tell of its neighbours.
+11. A parcel's number names its district by itself (`_DISTRICTS`, the statistics office's numbering). Checked on 28 December 2026 with
+    one parcel read from each of the 30 districts: all 30 agree.
+
+## How well the maps fit (measured 28 December 2026, one farm: Murambi)
+
+The test and its pass marks were written before anything was measured. Witnesses: the parcels, our drone map (no fixed station),
+four satellite pictures from Esri's archive (0.6 m squares), Sentinel-2 (10 m), and 3,445 open house outlines (OpenStreetMap,
+Google, Microsoft) in an area of 4 km.
+
+| Question | Answer | Pass mark |
+|---|---|---|
+| The register's coordinates (TM Rwanda, ITRF 2005) turned into longitude and latitude by its service, against our own conversion | at most 6 mm apart on 215,022 corners | 5 cm: passed |
+| Registered size against the area inside the drawn line | the same on 8,147 parcels: the register's size is its line's, so it proves nothing about the ground | 1%: passed |
+| Do parcel lines cut houses? 1,203 houses drawn on the national aerial photo of 2009 | 3.2% are cut as the maps lie; moving them any way makes it worse, up to 26%. The parcels follow that national photo | none was set |
+| Parcels against Sentinel-2, through two satellite pictures | within about 1 m, five days | none was set |
+| Parcels against the drone map | the best fit is 0.6 to 1.2 m east and 0.7 to 1.2 m north, each with a range that includes no shift in at least one direction; through the satellites -1.4 to 0.4 m and 0.8 to 1.5 m | two witnesses within 1 m on a shift: failed, so nothing is moved |
+| Satellite pictures against each other | up to 2.7 m apart: the weakest witness, and the background of the map | none was set |
+| The parcel with most of each of the 21 fields | the same wherever within 4 m the photo lies, for every field | 2 m: passed |
+
+`LINES_M` is 2 m because none of these ways of measuring puts the parcels more than about 2 m from the drone map. Matching single roofs did not work
+(too few clear edges) and is not used. Nothing was measured on the ground, and another farm's photo can lie further off: measure it
+again there before saying the same. The lines themselves are visible boundaries drawn on the photo of 2009; a path or a hedge
+that has moved since is not in them until its owner has it corrected.
+
+## Against the Land Authority's own 1:1,000 map (28 December 2026, Kigali)
+
+The same service holds buildings and roads surveyed at 1:1,000, in greater Kigali only (30.02 to 30.26 E, 2.06 to 1.88 S). None of our
+drone maps lies there, so this tests the parcels and the satellite background, not a drone map. Pass marks were written first. Four
+squares of 440 m with 1,104 houses; two more squares were left out, as written before, for having fewer than 60 houses.
+
+| Question | Answer | Pass mark |
+|---|---|---|
+| Parcels against houses: which shift cuts the fewest? | 0.5 m; 25% of the houses are cut as the maps lie, 52% with the parcels 3 m off, 67% at 6 m | within 2 m: passed |
+| Parcels against roads: which shift covers the least road? | 0.7 m for all four together (one square alone 2.1 m) | within 2 m: passed |
+| The satellite background Ingabe shows (Esri) against the houses' outlines | 0.5 m | within 3 m: passed |
+| OpenStreetMap's houses against the official ones, 589 matched | typically 1.5 m apart, no common direction | none was set |
+
+A quarter of the city's houses are cut wherever the parcels lie: walls shared between plots, and houses built across a line. The
+parcels and this map can both follow the same national photo, so their agreement is no proof about the ground.
+
+## Villages: the borders in our database are rougher than the official ones
+
+The village is written on each parcel. It is the one of the official borders (`basemap/Villages`, the statistics office's of 2012) for
+99.5% of 2,606 parcels at Murambi and 99.3% of 2,077 at Nyamata, and the one of the borders in our database for 93.7% and 96.6%. Our
+lines run typically 8 to 24 m beside the official ones, 10% of them more than 32 to 67 m. So a parcel's card and the line at the top
+of the map say the village that the register has written on it, never the one our borders give.

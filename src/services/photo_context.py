@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Mapping, Optional
 
@@ -36,6 +36,7 @@ from src.services import (
     place_readings,
     plant_finder,
     photo_shape,
+    registered_parcels,
     satellite_view,
 )
 from src.services.remote_cog_layer import validate_remote_cog_bounds
@@ -231,6 +232,17 @@ async def satellite_of_fields(bounds: Any, features: list[dict[str, Any]]) -> di
     except Exception:
         logger.exception("photo context: the satellite figures of the fields could not be read")
         return {}
+
+
+def _on_their_land(fields: list[field_facts.FieldFacts], features: list[dict[str, Any]], bounds: list[float]) -> list[field_facts.FieldFacts]:
+    """The same facts with the registered parcels each field lies on, from what is kept of the land register's map: the map itself is
+    asked by who looks at the land, never by a question."""
+    parcels = registered_parcels.kept_within(bounds)
+    if parcels is None:
+        return fields
+    outline = {f["properties"]["number"]: f["geometry"] for f in features}
+    return [replace(facts, land_said=registered_parcels.in_a_row(parcels, outline[facts.number])) if facts.number in outline else facts
+            for facts in fields]
 
 
 async def long_cog_url(s3: Any, bucket: str, metadata: dict[str, Any]) -> str:
@@ -481,6 +493,8 @@ async def load(redis: Any, s3: Any, bucket: str, *, layer_id: str, name: str, bo
                                                 record_links.by_field(linked), health, flights, this_photo,
                                                 await satellite_of_fields(bounds, plots.geojson["features"]),
                                                 {n: field_checks.said(crops) for n, crops in looks.crops_named.items()})
+            if industry.switched_on("registered_parcels") and bounds:
+                fields = await asyncio.to_thread(_on_their_land, fields, plots.geojson["features"], [float(v) for v in bounds])
             zoned = [(f["properties"]["number"], field_facts.name_of(f["properties"]), health[field_health.key_of(f["geometry"])])
                      for f in plots.geojson["features"] if field_health.key_of(f["geometry"]) in health]
             if any(h.zones is not None for _, _, h in zoned):

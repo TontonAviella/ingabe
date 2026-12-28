@@ -322,7 +322,7 @@ export function useLinkFieldRecord(layerId: string | null) {
   });
 }
 
-const ABOUT_THE_LAND = ['field-taps', 'field-records', 'drone-cards', 'drone-card-answer'];
+const ABOUT_THE_LAND = ['field-taps', 'field-records', 'drone-cards', 'drone-card-answer', 'parcel-fields'];
 
 /** Something about a field or a plot changed: the Fields panel, the documents linked to it, the questions and their
  * answers all say it, so all are asked again. Resolves once `first` is back: what is on the screen then follows without

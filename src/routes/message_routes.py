@@ -72,7 +72,7 @@ from src.services.posthog_analytics import capture_for_session, elapsed_ms
 from src.dependencies import health_metrics
 from src.services.admin_boundaries import place_asked_for
 from src.services.sage_flight_recorder import sage_turn_trace
-from src.services import card_questions, chat_memory, data_coverage, industry, llm_cache, project_partner
+from src.services import card_questions, chat_memory, data_coverage, industry, llm_cache, project_partner, registered_parcels
 from src.database.pool import get_request_industry, set_request_industry
 from src.database.rwanda_reader import READER_ROLES, RWANDA_INTERNAL_CONNECTION_NAME, reader_uri, tables_for
 from src.services.sage_result_checks import apply_result_checks
@@ -98,6 +98,7 @@ from src.dependencies.sage_routing import (
     RASTER_H3_CONTEXT_TOOL,
     RASTER_OBJECT_CANDIDATES_TOOL,
     PHOTO_CARD,
+    PARCEL_TOOL,
     PLACE_PLANTS_TOOL,
     SATELLITE_VIEW_TOOL,
     build_project_fast_tool_call,
@@ -137,6 +138,8 @@ from src.database.models import (
     Conversation,
 )
 from src.routes.websocket import kue_ephemeral_action, kue_notify_error, kue_stream_token
+from src.tools import registered_parcel
+from src.tools.pyd import IngabeToolCallMetaArgs
 from src.dependencies.pydantic_tools import (
     get_pydantic_tool_calls,
     PydanticToolRegistry,
@@ -2078,6 +2081,30 @@ async def _maybe_run_fast_place_plants_turn(
     return True
 
 
+async def _maybe_run_fast_parcel_turn(
+    *,
+    map_id: str,
+    session: UserContext,
+    user_id: str,
+    conversation: Conversation,
+    openai_messages: list[dict],
+) -> bool:
+    """"Where is parcel 3/01/11/04/1554?": it is opened on the map and told in the tool's own sentences, with no model call."""
+    fast_call = build_project_fast_tool_call(extract_last_user_text(openai_messages), get_request_industry())
+    if not fast_call or fast_call.tool_name != PARCEL_TOOL:
+        return False
+    result = await _within_tool_limit(PARCEL_TOOL, registered_parcel.show_registered_parcel(
+        registered_parcel.ShowRegisteredParcelArgs(**fast_call.arguments),  # type: ignore[arg-type]
+        IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id="", session=session)))
+    if "stopped_after_seconds" in result:  # the limit's own words are for a model
+        result = {"status": "error", "error": registered_parcels.NOT_NOW}
+    await _say_without_model(registered_parcel.reply(result), map_id=map_id, user_id=user_id, partner_id=session.get_org_id(),
+                             conversation_id=conversation.id, turn_id=f"fast-parcel-{conversation.id}-{_uuid.uuid4().hex[:8]}")
+    capture_for_session("backend_sage_fast_parcel_answered", session,
+                        {"map_id": map_id, "conversation_id": conversation.id, "status": result["status"]})
+    return True
+
+
 async def _maybe_run_fast_satellite_view_turn(
     *,
     map_id: str,
@@ -2237,6 +2264,7 @@ async def _run_first_fast_path(
     handlers = (
         ("admin_boundary", _maybe_run_fast_admin_boundary_turn),
         ("place_plants", _maybe_run_fast_place_plants_turn),
+        ("parcel", _maybe_run_fast_parcel_turn),
         ("raster_object", _maybe_run_fast_raster_object_turn),
         ("satellite_view", _maybe_run_fast_satellite_view_turn),
         ("photo_card", _maybe_run_fast_photo_card_turn),

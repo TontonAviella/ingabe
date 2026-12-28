@@ -23,7 +23,7 @@ const photo: MapLayer = { id: 'photo', name: 'Murambi', type: 'raster', bounds: 
 const heights: MapLayer = { id: 'heights', name: 'Heights', type: 'raster', metadata: { raster_value_stats_b1: { min: 1700, max: 1760 } } };
 const places: MapLayer = { id: 'places', name: '172 photos', type: 'vector', feature_count: 172 };
 
-function show(layers: MapLayer[], mayEdit = true) {
+function show(layers: MapLayer[], mayEdit = true, parcels?: [boolean, (on: boolean) => void]) {
   const nothing = vi.fn();
   mount(
     <MayEdit.Provider value={mayEdit}>
@@ -47,6 +47,7 @@ function show(layers: MapLayer[], mayEdit = true) {
           ground={{
             borders: [true, nothing],
             hills: [false, nothing],
+            parcels,
             background: { names: [], labels: {}, current: 'satellite', onChoose: nothing },
           }}
         />
@@ -56,6 +57,19 @@ function show(layers: MapLayer[], mayEdit = true) {
 }
 
 describe('the layers of a map', () => {
+  it('offers the parcels of the land register only where a photo has them', async () => {
+    fetchMock.mockImplementation(async () => new Response('{}'));
+    show([photo]);
+    await findText('Borders');
+    expect(byText('Parcels')).toBeNull();
+    unmountAll();
+    const turn = vi.fn();
+    show([photo], true, [false, turn]);
+    await findText('Parcels');
+    click(document.querySelector('[aria-label="Show layer Parcels"]') as HTMLButtonElement);
+    expect(turn).toHaveBeenCalledWith(true);
+  });
+
   it('says under a photo which day it was flown, and asks no day of heights or of points', async () => {
     fetchMock.mockImplementation(
       async () =>

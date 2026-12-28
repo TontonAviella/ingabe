@@ -1,6 +1,8 @@
 import type { ExpressionSpecification } from 'maplibre-gl';
 import { type ButtonHTMLAttributes, type FocusEvent, type ReactNode, useState } from 'react';
+import { InPlace } from '@/components/InPlace';
 import type { PlotListData } from '@/hooks/useDroneCards';
+import { ROWS_FIRST, useLandPlaces } from '@/lib/landPlaces';
 
 // The plots of an answer as a list beside the map. The list is the legend: a row's bar has the colour its plot has on
 // the land, a row and its plot light up together, and a tap on either opens the plot's card.
@@ -22,8 +24,6 @@ export const BY_PLANTS = [
   ...STEPS.flatMap((step, i) => [step, COLOURS[i + 1]]),
 ] as unknown as ExpressionSpecification;
 
-const SHOWN = 12; // rows before "all": a photo can hold hundreds of plots
-
 /** What a row does with its plot on the land: lights it up under the pointer or the keyboard, goes to it on a tap. */
 function onTheLand(number: number, onLight: (number: number | null) => void, onOpen: (number: number) => void) {
   return {
@@ -36,15 +36,16 @@ function onTheLand(number: number, onLight: (number: number | null) => void, onO
   };
 }
 
-function AllPlots({ all, count, onChange }: { all: boolean; count: number; onChange: (all: boolean) => void }) {
-  if (count <= SHOWN) return null;
+/** `rest`: how many rows are not among the first. */
+function AllPlots({ all, rest, onChange }: { all: boolean; rest: number; onChange: (all: boolean) => void }) {
+  if (rest <= 0) return null;
   return (
     <button
       type="button"
       onClick={() => onChange(!all)}
       className="mt-1 min-h-11 cursor-pointer self-start rounded-full px-2 text-[13px] font-semibold text-caramel hover:text-caramel-hi sm:min-h-9"
     >
-      {all ? 'Show fewer' : `Show ${count - SHOWN} more`}
+      {all ? 'Show fewer' : `Show ${rest} more`}
     </button>
   );
 }
@@ -64,7 +65,7 @@ export function PlotList({
   onOpen: (number: number) => void;
 }) {
   const [all, setAll] = useState(false);
-  const rows = all ? list.rows : list.rows.slice(0, SHOWN);
+  const rows = all ? list.rows : list.rows.slice(0, ROWS_FIRST);
   const lights = (number: number) => onTheLand(number, onLight, onOpen);
   return (
     <div className="flex flex-col gap-3">
@@ -100,7 +101,7 @@ export function PlotList({
               </li>
             ))}
           </ul>
-          <AllPlots all={all} count={list.rows.length} onChange={setAll} />
+          <AllPlots all={all} rest={list.rows.length - ROWS_FIRST} onChange={setAll} />
         </div>
       )}
       {list.apart.map((group) => (
@@ -158,9 +159,11 @@ export function LandRow({
 }
 
 /** The plots of the photo in Fields, by number, while they are drawn on the land. What is said of them comes first in the
- * drawer and is about every plot, the fields people outlined too. Those stand above this list, from their own panel
- * (FieldTaps), in the same rows: who drew a line is not what a reader asks (Roger, 2026-12-22). */
+ * drawer and is about every plot, the fields people outlined too. Those come from their own panel (FieldTaps), in the same rows:
+ * who drew a line is not what a reader asks (Roger, 2026-12-22). Where the registered parcels are known each row stands under
+ * its parcel (lib/landPlaces.ts). */
 export function FoundPlots({
+  photo,
   said,
   rows,
   all,
@@ -170,6 +173,7 @@ export function FoundPlots({
   onOpen,
   children,
 }: {
+  photo: string;
   /** How many, how much of the photo they cover, and what they leave out. */
   said: string;
   rows: PlotListData['rows'];
@@ -183,26 +187,30 @@ export function FoundPlots({
   children?: ReactNode;
 }) {
   const byNumber = [...rows].sort((a, b) => a.number - b.number);
+  const { of, first, oneOpen } = useLandPlaces(photo, true);
+  const soon = byNumber.filter((row, i) => first(`Plot ${row.number}`) ?? i < ROWS_FIRST);
+  const list = (all || oneOpen ? byNumber : soon).map((row) => (
+    <InPlace key={row.number} at={of(`Plot ${row.number}`)}>
+      <li>
+        <LandRow
+          name={row.name}
+          called={`Plot ${row.number}`}
+          more={row.more}
+          size={row.value}
+          lit={lit === row.number}
+          {...onTheLand(row.number, onLight, onOpen)}
+        />
+      </li>
+    </InPlace>
+  ));
+  if (oneOpen) return <>{list}</>;
   return (
     <>
       <p className="order-first mx-1 my-0 text-[14px] leading-snug text-fg-soft">{said}</p>
       <section aria-label="Plots" className="order-last mx-1 flex flex-col text-fg">
-        <ul className="-mx-2 my-0 flex list-none flex-col p-0">
-          {(all ? byNumber : byNumber.slice(0, SHOWN)).map((row) => (
-            <li key={row.number}>
-              <LandRow
-                name={row.name}
-                called={`Plot ${row.number}`}
-                more={row.more}
-                size={row.value}
-                lit={lit === row.number}
-                {...onTheLand(row.number, onLight, onOpen)}
-              />
-            </li>
-          ))}
-        </ul>
+        <ul className="-mx-2 my-0 flex list-none flex-col p-0">{list}</ul>
         <div className="-mx-2 flex flex-col">
-          <AllPlots all={all} count={rows.length} onChange={onAll} />
+          <AllPlots all={all} rest={rows.length - soon.length} onChange={onAll} />
         </div>
         {children}
       </section>
