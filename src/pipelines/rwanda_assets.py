@@ -887,6 +887,7 @@ def weekly_anomaly_scan(
 
         total_alerts = 0
         district_results = []
+        found: list[tuple[Any, ...]] = []
 
         for district, timeseries in district_series.items():
             if len(timeseries) < 3:
@@ -906,31 +907,12 @@ def weekly_anomaly_scan(
                 continue
 
             anomalies = anomaly_result.get("anomalies", [])
+            found.extend((district, one["date"], one["ndvi"], one["expected_ndvi"], one["z_score"], one["severity"]) for one in anomalies)
             if not anomalies:
+                # Looked at and well: without a row it would read like a district that was never looked at.
+                newest = timeseries[-1]
+                found.append((district, newest["date"], newest["mean_ndvi"], None, None, "none"))
                 continue
-
-            # Write alerts to PostgreSQL cache
-            with postgres.get_sync_connection() as pg_conn:
-                with pg_conn.cursor() as cur:
-                    for anomaly in anomalies:
-                        severity = "high" if anomaly.get("z_score", 0) < -3.0 else "moderate"
-                        cur.execute(
-                            """
-                            INSERT INTO anomaly_alerts_cache
-                                (district, anomaly_date, observed_ndvi, expected_ndvi,
-                                 z_score, severity)
-                            VALUES (%s, %s, %s, %s, %s, %s)
-                            """,
-                            (
-                                district,
-                                anomaly.get("date"),
-                                anomaly.get("value"),
-                                anomaly.get("running_mean"),
-                                anomaly.get("z_score"),
-                                severity,
-                            ),
-                        )
-                pg_conn.commit()
 
             alert_count = len(anomalies)
             total_alerts += alert_count
@@ -944,6 +926,21 @@ def weekly_anomaly_scan(
             context.log.info(
                 "District %s: %d anomalies detected", district, alert_count
             )
+
+        # One transaction: a scan's rows share one time, by which Sage's reader knows the newest scan.
+        with postgres.get_sync_connection() as pg_conn:
+            with pg_conn.cursor() as cur:
+                for row in found:
+                    cur.execute(
+                        """
+                        INSERT INTO anomaly_alerts_cache
+                            (district, anomaly_date, observed_ndvi, expected_ndvi,
+                             z_score, severity)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        row,
+                    )
+            pg_conn.commit()
 
         return {
             "status": "ok",
