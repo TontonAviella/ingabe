@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -91,16 +90,10 @@ async def test_live_timeout_skips_persistence_and_rendering(monkeypatch) -> None
         "s3_key": "uploads/source.tif",
         "bounds": [29.7, -2.45, 29.95, -2.2],
         "metadata": {},
-        "owner_uuid": "00000000-0000-0000-0000-000000000001",
     }
 
-    class FakeConnection:
-        async def fetchrow(self, *_args):
-            return row
-
-    @asynccontextmanager
-    async def fake_read_connection():
-        yield FakeConnection()
+    async def read(_meta, *layer_ids):
+        return {layer_id: row for layer_id in layer_ids}
 
     class FakeS3:
         async def generate_presigned_url(self, *_args, **_kwargs):
@@ -119,7 +112,7 @@ async def test_live_timeout_skips_persistence_and_rendering(monkeypatch) -> None
         persistence_called = True
         raise AssertionError("timeout results must not be persisted")
 
-    monkeypatch.setattr("src.structures.get_async_read_connection", fake_read_connection)
+    monkeypatch.setattr(raster_tool.chat_layers, "read", read)
     monkeypatch.setattr("src.utils.get_async_s3_client", fake_get_s3_client)
     monkeypatch.setattr("src.utils.get_bucket_name", lambda: "test-bucket")
     monkeypatch.setattr(raster_tool, "_run_service_with_timeout", time_out)
@@ -139,7 +132,7 @@ async def test_live_timeout_skips_persistence_and_rendering(monkeypatch) -> None
             render_map=True,
         ),
         SimpleNamespace(
-            user_uuid=row["owner_uuid"],
+            user_uuid="00000000-0000-0000-0000-000000000001",
             map_id="Mmap",
             project_id="Pproject",
             conversation_id="Cconversation",

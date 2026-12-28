@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Tuple
 from pydantic import BaseModel, Field
 
 from src.services.crop_stages import stage_from_dap
+from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.tools.raster_query import (
     describe_user_raster,
@@ -428,7 +429,6 @@ async def find_stress_zones(
     args: FindStressZonesArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Find connected clusters of low-NDVI pixels in a user-uploaded NDVI raster — the spatial answer to "where is the stress in my field?". Returns a list of stress zones with each zone's center coordinate, area in hectares, mean NDVI inside the cluster, and severity label (severe/moderate/mild). Refuses non-NDVI rasters with a pointer to the right tool. Useful for: locating drought patches, finding diseased zones, prioritizing field walks. For a single overall verdict use interpret_raster_health; for a histogram use get_value_distribution."""
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
     from src.tools.raster_query import (
         describe_user_raster,
@@ -454,19 +454,9 @@ async def find_stress_zones(
             "recommended_tool": "analyze_rgb_field" if raster_type == "rgb_visual" else None,
         }
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
 
     metadata = (
         json.loads(row["metadata"])
@@ -691,7 +681,7 @@ async def find_stress_zones(
         return {"error": "find_stress_zones timed out after 90 seconds."}
     except Exception as e:
         logger.exception("find_stress_zones failed for layer %s", args.layer_id)
-        return {"error": f"Failed: {str(e)[:200]}"}
+        return {"error": f"Failed: {chat_layers.why(e)}"}
 
 
 # ── compare_rasters (Method 3 change detection — KEYSTONE) ──────────────────
@@ -728,7 +718,6 @@ async def compare_rasters(
     args: CompareRastersArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Compare two user-uploaded NDVI rasters of the same field at different times to detect change. Method 3: per-pixel NDVI diff at downsampled resolution + crop-stage-aware expected delta + CHIRPS rainfall context. Returns: time interval in days, observed mean NDVI delta, expected delta given crop stage transitions, anomaly (observed - expected), rainfall between captures, area declining significantly, and a verdict (no_significant_change / expected_growth / mild_decline / drought_signature / harvest_pattern / suspicious_pattern). Refuses if bounds don't overlap or either layer is RGB-only. The keystone tool for insurance change detection."""
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
     from src.tools.raster_query import (
         describe_user_raster,
@@ -753,23 +742,15 @@ async def compare_rasters(
                 "layer_id": lid,
             }
 
-    # 2. Fetch both DB rows + verify ownership + sort by created_on
-    async with get_async_read_connection() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT layer_id, name, type, s3_key, bounds, metadata, owner_uuid, created_on
-            FROM map_layers
-            WHERE layer_id = ANY($1::text[])
-            """,
-            [args.layer_id_a, args.layer_id_b],
-        )
-    if len(rows) != 2:
-        return {"error": "One or both layers not found."}
-    for r in rows:
-        if str(r["owner_uuid"]) != str(meta.user_uuid):
-            return {"error": f"Layer {r['layer_id']} is not owned by you."}
+    # 2. Fetch both DB rows + verify access + sort by created_on. One flight has no before and after: a verdict on a claim made
+    # from it alone would rest on the greenness of a single day.
+    if args.layer_id_a == args.layer_id_b:
+        return {"error": f"Two flights are needed to see a change, and layer {args.layer_id_a} was given for both."}
+    by_id = await chat_layers.read(meta, args.layer_id_a, args.layer_id_b)
+    for layer_id in (args.layer_id_a, args.layer_id_b):
+        if layer_id not in by_id:
+            return {"error": chat_layers.refused(layer_id)}
 
-    by_id = {r["layer_id"]: r for r in rows}
     row_a = by_id[args.layer_id_a]
     row_b = by_id[args.layer_id_b]
 
@@ -944,7 +925,7 @@ async def compare_rasters(
         return {"error": "compare_rasters timed out after 90 seconds."}
     except Exception as e:
         logger.exception("compare_rasters read failed")
-        return {"error": f"Read failed: {str(e)[:200]}"}
+        return {"error": f"Read failed: {chat_layers.why(e)}"}
     if "error" in diff_result:
         return diff_result
 
@@ -1136,7 +1117,7 @@ _PHASE_RAINFALL_MIN_MM_PER_DAY: Dict[str, float] = {
 class EvaluateInsuranceTriggerArgs(BaseModel):
     layer_id_before: str = Field(
         ...,
-        description="The layer_id of the EARLIER drone NDVI raster ('before' / baseline). For policy onboarding without a prior flight, pass the same id as layer_id_after — degenerate case will be reported.",
+        description="The layer_id of the EARLIER drone NDVI raster ('before' / baseline). It must be another layer than layer_id_after: without a prior flight nothing can be evaluated.",
     )
     layer_id_after: str = Field(
         ...,

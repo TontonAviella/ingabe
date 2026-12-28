@@ -23,6 +23,7 @@ from typing import Any, Dict
 from pydantic import BaseModel, Field
 
 from src.services.grvi import GRVI_VERDICT_BANDS
+from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 
 logger = logging.getLogger(__name__)
@@ -63,22 +64,11 @@ async def analyze_rgb_field(
     args: AnalyzeRgbFieldArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Analyze a user-uploaded RGB visual orthophoto for greenness and field coverage. Computes GRVI (Green-Red Vegetation Index) which is the only vegetation index derivable from RGB without a near-infrared band — about 70% as informative as true NDVI for distinguishing healthy from stressed canopy. Reports valid coverage in hectares (alpha-mask aware), GRVI mean / std / percentiles, and a coarse verdict (lush/healthy/moderate/sparse/bare). Use this for RGB-only drone orthos when the user asks about field coverage or visible greenness. ALWAYS prefer interpret_raster_health when the layer has a true NDVI band — true NDVI is more accurate. This tool is the honest fallback for RGB-only data."""
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, name, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {"error": f"Layer {args.layer_id} is type '{row['type']}', not a raster."}
 
@@ -321,4 +311,4 @@ async def analyze_rgb_field(
         return {"error": "RGB analysis timed out after 60 seconds."}
     except Exception as e:
         logger.exception("analyze_rgb_field failed for layer %s", args.layer_id)
-        return {"error": f"RGB analysis failed: {str(e)[:200]}"}
+        return {"error": f"RGB analysis failed: {chat_layers.why(e)}"}

@@ -140,7 +140,7 @@ from src.database.models import (
     Conversation,
 )
 from src.routes.websocket import kue_ephemeral_action, kue_notify_error, kue_stream_token
-from src.tools import registered_parcel
+from src.tools import chat_layers, registered_parcel
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.dependencies.pydantic_tools import (
     get_pydantic_tool_calls,
@@ -1196,16 +1196,11 @@ def _format_fast_ha(value: object) -> str:
     return f"{number:,.1f}".rstrip("0").rstrip(".")
 
 
-def _not_theirs(result: dict) -> bool:
-    """Whether a photo tool refused because another account uploaded the photo (src/tools: "Layer L... is not owned by you.")."""
-    return str(result.get("error") or "").endswith("is not owned by you.")
-
-
 def _photo_not_read(result: dict, photo: str) -> str:
     """What a person is told when a tool could not read their photo; the tool's own words, with its layer numbers, are for the log."""
     logger.warning("Sage fast photo route: could not be read: %s", result.get("error") or result.get("status"))
-    if _not_theirs(result):
-        return f"I cannot do this for you on {photo}: it belongs to the account that shared this map with you."
+    if chat_layers.is_refused(result.get("error")):
+        return f"I cannot read {photo} here: it has to lie on a map you may work on."
     return f"I could not answer this from {photo}. Ask again, or ask it in other words."
 
 
@@ -2162,7 +2157,7 @@ async def _maybe_run_fast_satellite_view_turn(
                 session=session,
             ),
         )
-    assistant_text = _photo_not_read(result, str(layer.get("name") or "this photo")) if _not_theirs(result) else satellite_view_reply(result)
+    assistant_text = _photo_not_read(result, str(layer.get("name") or "this photo")) if chat_layers.is_refused(result.get("error")) else satellite_view_reply(result)
     capture_for_session(
         "backend_sage_fast_satellite_view_answered",
         session,

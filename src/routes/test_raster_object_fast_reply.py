@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from src.routes.message_routes import _raster_area_fast_reply, _raster_context_fast_reply, _raster_object_fast_reply
+from src.tools import chat_layers
 
 
 def test_raster_object_reply_does_not_confirm_house_count() -> None:
@@ -137,11 +138,10 @@ def test_raster_object_error_is_plain_language() -> None:
 
 
 @pytest.mark.parametrize("told", [_raster_object_fast_reply, _raster_context_fast_reply, _raster_area_fast_reply])
-def test_a_photo_another_account_uploaded_is_refused_without_its_layer_number(told) -> None:
-    """On a shared map the reply read "Layer L... is not owned by you." (2026-12-28)."""
-    reply = told({"status": "error", "error": "Layer Lab12 is not owned by you."}, "Hill map")
+def test_a_photo_sage_may_not_read_is_refused_without_its_layer_number(told) -> None:
+    reply = told({"status": "error", "error": chat_layers.refused("Lab12")}, "Hill map")
 
-    assert reply == "I cannot do this for you on Hill map: it belongs to the account that shared this map with you."
+    assert reply == "I cannot read Hill map here: it has to lie on a map you may work on."
 
 
 def test_raster_object_reply_discloses_fastsam_fallback() -> None:

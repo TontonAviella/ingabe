@@ -23,6 +23,7 @@ from src.services.procedural_workflow import (
     ProceduralWorkflow,
     raster_object_workflow,
 )
+from src.tools import chat_layers
 from src.tools.geojson_transport import geojson_layer_update
 from src.tools.pyd import IngabeToolCallMetaArgs
 
@@ -112,26 +113,13 @@ async def analyze_raster_object_candidates(
     workflow = raster_object_workflow(args.layer_id)
 
     from src.services import industry
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
 
     args = args_for_industry(args, industry.request_is_agriculture())  # audit R1-10/R1-11
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, name, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        error = f"Layer {args.layer_id} not found."
-        workflow.fail("resolve_source", error, layer_id=args.layer_id)
-        return _failed_workflow_result(workflow, error, "resolve_source")
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        error = f"Layer {args.layer_id} is not owned by you."
+        error = chat_layers.refused(args.layer_id)
         workflow.fail("resolve_source", error, layer_id=args.layer_id)
         return _failed_workflow_result(workflow, error, "resolve_source")
 
@@ -139,7 +127,7 @@ async def analyze_raster_object_candidates(
         "resolve_source",
         layer_id=args.layer_id,
         layer_name=row["name"],
-        owner_verified=True,
+        access_verified=True,
     )
     if row["type"] != "raster":
         error = f"Layer {args.layer_id} is type '{row['type']}', not a raster."
@@ -559,10 +547,7 @@ def _timeout_result(
 
 
 def _exception_message(exc: BaseException) -> str:
-    message = str(exc).strip()
-    if message:
-        return f"{type(exc).__name__}: {message}"
-    return type(exc).__name__
+    return chat_layers.why(exc) if str(exc).strip() else type(exc).__name__
 
 
 def _failed_workflow_result(
@@ -769,7 +754,7 @@ async def _upload_geoparquet_artifact(
         await s3_client.upload_file(local_path, get_bucket_name(), key)
     except Exception as exc:
         logger.warning("Failed to upload raster object GeoParquet artifact: %s", exc)
-        artifact["upload_error"] = f"{type(exc).__name__}: {exc}"
+        artifact["upload_error"] = chat_layers.why(exc)
         return
     finally:
         try:
