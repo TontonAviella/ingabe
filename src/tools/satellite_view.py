@@ -1,6 +1,6 @@
 """Sage's tool for what the satellites say of the land on a drone photo: one map of it at a time, and in words.
 
-The maps and their words are land_maps', the drawing satellite_layers'; this handler checks the photo is the asker's, puts the
+The maps and their words are land_maps', the drawing satellite_layers'; this handler checks that the asker may read the photo, puts the
 map the question asks for on the map and hands back the facts. `reply` turns those facts into the answer the fast path gives
 without a model, so the same sentences are said either way.
 """
@@ -17,7 +17,7 @@ from shapely.geometry import shape
 
 from src.routes.websocket import kue_ephemeral_action
 from src.services import field_facts, land_days, land_maps, photo_context, photo_plots, satellite_view
-from src.structures import get_async_read_connection
+from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.utils import get_async_s3_client, get_bucket_name
 
@@ -85,13 +85,9 @@ async def show_plants_and_soil_from_satellite(
     when the user names GRVI or asks for the drone photo's own colours (analyze_rgb_field).
     Say the returned sentences in plain words and add no numbers of your own; keep the dates, and say when part
     of the photo carries an older look."""
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            "SELECT layer_id, name, type, bounds, owner_uuid, metadata FROM map_layers WHERE layer_id = $1", args.layer_id)
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"status": "error", "error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"status": "error", "error": f"Layer {args.layer_id} is not owned by you."}
+        return {"status": "error", "error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {"status": "error", "error": f"Layer {args.layer_id} is type '{row['type']}', not a drone photo."}
     if not row["bounds"]:

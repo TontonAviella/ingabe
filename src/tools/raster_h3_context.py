@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from src.services.h3_risk_classes import inline_style_stops, legend, risk_level
 from src.routes.websocket import kue_ephemeral_action
 from src.services.h3_spatial_insight import h3_cell_geojson_geometry
+from src.tools import chat_layers
 from src.tools.geojson_transport import geojson_layer_update
 from src.tools.h3_layer_render import compact_h3_geojson, render_h3_risk_layer
 from src.tools.pyd import IngabeToolCallMetaArgs
@@ -98,25 +99,14 @@ async def create_raster_h3_context_layer(
     """
 
     from src.services import industry
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
 
     # Done here so the fast path and the chat loop both get it (audit 2026-10-09, R1-10/R1-11).
     args = args_for_industry(args, industry.request_is_agriculture())
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, name, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {"error": f"Layer {args.layer_id} is type '{row['type']}', not a raster."}
 
@@ -158,7 +148,7 @@ async def create_raster_h3_context_layer(
         )
     except Exception as exc:
         logger.exception("raster H3 context failed for layer %s", args.layer_id)
-        return {"error": f"Raster cell analysis failed: {exc}"}
+        return {"error": f"Raster cell analysis failed: {chat_layers.why(exc)}"}
 
     persisted_layer = None
     if args.render_map and result.get("status") == "success":

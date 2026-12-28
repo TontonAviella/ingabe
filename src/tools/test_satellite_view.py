@@ -35,18 +35,13 @@ def _view(plants: bool = True, soil: bool = True, soil_missing: Optional[str] = 
 def world(monkeypatch):
     """The photo's row, the view the satellites give, the layers put on the map and what the map was told."""
     state: dict[str, Any] = {
-        "row": {"layer_id": "Lphoto", "name": "Cyampirita_Orthophoto", "type": "raster", "bounds": BOX, "owner_uuid": "user-1",
+        "row": {"layer_id": "Lphoto", "name": "Cyampirita_Orthophoto", "type": "raster", "bounds": BOX,
                 "metadata": '{"cog_status": "ready", "cog_key": "photo.tif"}'},
         "view": _view(), "asked": [], "told": [], "reused": False, "drawn": True, "season": None, "slope": None,
     }
 
-    class Conn:
-        async def fetchrow(self, sql, layer_id):
-            return state["row"]
-
-    @asynccontextmanager
-    async def read_connection():
-        yield Conn()
+    async def read(meta, *layer_ids):
+        return {layer_id: state["row"] for layer_id in layer_ids if state["row"]}
 
     def view(bounds, today):
         state["asked"].append(bounds)
@@ -78,7 +73,7 @@ def world(monkeypatch):
 
     monkeypatch.setattr(tool, "date", Today)
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))
-    monkeypatch.setattr(tool, "get_async_read_connection", read_connection)
+    monkeypatch.setattr(tool.chat_layers, "read", read)
     monkeypatch.setattr(land_maps.satellite_view, "view", view)
     monkeypatch.setattr(land_maps.satellite_view, "ready", lambda bounds: None)
     monkeypatch.setattr(land_maps.satellite_season, "ready", lambda bounds: state["season"])
@@ -299,13 +294,19 @@ async def test_a_layer_that_could_not_be_drawn_is_owned_up_to_and_the_numbers_st
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("change, error", [
-    ({"owner_uuid": "someone-else"}, "Layer Lphoto is not owned by you."),
     ({"type": "vector"}, "Layer Lphoto is type 'vector', not a drone photo."),
     ({"bounds": None}, "This photo has no place on the map yet, so the satellite cannot be matched to it."),
 ])
-async def test_only_the_askers_own_placed_drone_photo_is_read(world, change, error):
+async def test_only_a_drone_photo_with_a_place_is_read(world, change, error):
     world["row"] = {**world["row"], **change}
     assert await _ask() == {"status": "error", "error": error}
+    assert world["asked"] == []
+
+
+@pytest.mark.anyio
+async def test_a_photo_the_asker_may_not_read_is_refused_before_anything_is_looked_at(world):
+    world["row"] = None  # chat_layers.read gave nothing (src/tools/test_chat_layers.py)
+    assert await _ask() == {"status": "error", "error": "Layer Lphoto is not on this map, or not yours to read."}
     assert world["asked"] == []
 
 

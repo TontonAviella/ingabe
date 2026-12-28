@@ -18,6 +18,7 @@ from typing import Any, Dict
 
 from pydantic import BaseModel, Field
 
+from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 
 logger = logging.getLogger(__name__)
@@ -37,22 +38,10 @@ async def describe_user_raster(
     args: DescribeUserRasterArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Describe a user-uploaded raster layer in plain language: bounds, area in hectares, band count, dimensions, file size, COG status, capture date if known. Performs a sanity check that this layer's geographic location is reasonable relative to other rasters in the same project (catches CRS errors where a Rwanda field gets georeferenced to Florida by a misconfigured drone export). Use this whenever the user asks ABOUT one of their uploaded rasters — drone orthophotos, NDVI rasters, multispectral tiffs. Do NOT use for satellite-data questions (use get_ndvi_stats or get_field_health for those)."""
-    from src.structures import get_async_read_connection
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, name, type, s3_key, bounds, metadata, size_bytes,
-                   created_on, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {
             "error": (
@@ -149,9 +138,8 @@ async def describe_user_raster(
         except (ValueError, ZeroDivisionError, TypeError):
             pixel_resolution_cm = None
 
-    sanity_warning = await _cross_layer_sanity_check(
-        args.layer_id, meta.user_uuid, bounds
-    )
+    # another person's photo says nothing about where the asker's own ones lie
+    sanity_warning = await _cross_layer_sanity_check(args.layer_id, meta.user_uuid, bounds) if row["uploaded_it"] else None
 
     # Pick canonical area description based on what we managed to compute
     if area_valid_ha is not None:
@@ -473,22 +461,11 @@ async def compute_zonal_stats(
     args: ComputeZonalStatsArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Compute pixel statistics (mean, min, max, std, p10, p50, p90) over a polygon area within a user-uploaded raster, on a specified band. NoData pixels are excluded from the calculation and the percentage of valid pixels is reported. If polygon_geojson is empty, computes stats over the whole raster. Use this whenever you need numerical stats from a user's drone or NDVI raster — for example, "what's the average NDVI in this field?". Do NOT use for satellite stats (those have their own tools)."""
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {"error": f"Layer {args.layer_id} is type '{row['type']}', not a raster."}
 
@@ -685,7 +662,7 @@ async def compute_zonal_stats(
         }
     except Exception as e:
         logger.exception("zonal stats failed for layer %s", args.layer_id)
-        return {"error": f"Stats computation failed: {str(e)[:200]}"}
+        return {"error": f"Stats computation failed: {chat_layers.why(e)}"}
 
 
 # ── read_pixel_at ───────────────────────────────────────────────────────────
@@ -710,22 +687,11 @@ async def read_pixel_at(
     args: ReadPixelAtArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Read the per-band raw pixel value at a specific lon/lat location in a user-uploaded raster. Validates the point falls inside the layer's bounds first — if the user clicks at Rwanda coordinates against a Florida-georeferenced raster, returns a clear "outside bounds" error instead of silently returning NoData. Use this when the user clicks a specific spot on the map and asks "what's the value here?". For statistics over an area, use compute_zonal_stats. For a verdict on the whole field, use interpret_raster_health or analyze_rgb_field."""
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {"error": f"Layer {args.layer_id} is type '{row['type']}', not a raster."}
 
@@ -784,7 +750,7 @@ async def read_pixel_at(
         return {"error": "Pixel read timed out after 30 seconds."}
     except Exception as e:
         logger.exception("read_pixel_at failed for layer %s", args.layer_id)
-        return {"error": f"Pixel read failed: {str(e)[:200]}"}
+        return {"error": f"Pixel read failed: {chat_layers.why(e)}"}
 
     return {
         "layer_id": args.layer_id,
@@ -821,22 +787,11 @@ async def get_value_distribution(
     args: GetValueDistributionArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Compute the value distribution (histogram + percentiles) of a raster band over a polygon (or whole raster). Returns: bin edges, bin counts, percentiles (5/10/25/50/75/90/95), mean, std, min, max, mode-bin. Skips NoData. Use this when the user asks about the spread, distribution, or variability of pixel values — for example, "what's the NDVI distribution across this field?", "are values bimodal?", "what's the worst 10% of pixels?". For a single number, use compute_zonal_stats. For a verdict on the field, use interpret_raster_health."""
-    from src.structures import get_async_read_connection
     from src.utils import get_async_s3_client, get_bucket_name
 
-    async with get_async_read_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT layer_id, type, s3_key, bounds, metadata, owner_uuid
-            FROM map_layers
-            WHERE layer_id = $1
-            """,
-            args.layer_id,
-        )
+    row = (await chat_layers.read(meta, args.layer_id)).get(args.layer_id)
     if not row:
-        return {"error": f"Layer {args.layer_id} not found."}
-    if str(row["owner_uuid"]) != str(meta.user_uuid):
-        return {"error": f"Layer {args.layer_id} is not owned by you."}
+        return {"error": chat_layers.refused(args.layer_id)}
     if row["type"] != "raster":
         return {"error": f"Layer {args.layer_id} is type '{row['type']}', not a raster."}
 
@@ -974,4 +929,4 @@ async def get_value_distribution(
         return {"error": "Distribution computation timed out after 60 seconds."}
     except Exception as e:
         logger.exception("get_value_distribution failed for layer %s", args.layer_id)
-        return {"error": f"Distribution failed: {str(e)[:200]}"}
+        return {"error": f"Distribution failed: {chat_layers.why(e)}"}
