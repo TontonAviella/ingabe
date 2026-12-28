@@ -37,7 +37,14 @@ if [ "$databases" = 0 ]; then
   keep GBRAIN_TOKEN "" # that of a database before
   admin postgres <<< "CREATE DATABASE gbrain OWNER gbrain"
 fi
-admin gbrain <<< "REVOKE CONNECT ON DATABASE gbrain FROM PUBLIC; CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+# All three by the superuser: GBrain would make pgcrypto itself, but its commands run as the database's first user, and on the server
+# that one (mundiuser) is no superuser any more, so it is refused ("permission denied for schema public", 2026-12-28).
+admin gbrain <<SQL
+REVOKE CONNECT ON DATABASE gbrain FROM PUBLIC;
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+SQL
 pages=$(admin gbrain <<< "SELECT to_regclass('public.pages')")
 if [ -z "$pages" ] || [ "$(admin gbrain <<< "SELECT count(*) FROM pages")" = 0 ]; then
   # It knows nothing, so the app gives it everything again.
