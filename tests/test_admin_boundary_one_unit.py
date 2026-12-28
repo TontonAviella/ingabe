@@ -24,7 +24,7 @@ def _envelope(box) -> str:
 async def _turn(map_id: str, owner: str, conversation_id: int, project_id: str, text: str) -> None:
     from src.database.models import Conversation
     from src.dependencies.session import ServiceUserContext
-    from src.routes.message_routes import _maybe_run_fast_admin_boundary_turn
+    from src.routes.message_routes import _fast_call, _maybe_run_fast_admin_boundary_turn
 
     handled = await _maybe_run_fast_admin_boundary_turn(
         map_id=map_id,
@@ -32,6 +32,7 @@ async def _turn(map_id: str, owner: str, conversation_id: int, project_id: str, 
         user_id=owner,
         conversation=Conversation(id=conversation_id, project_id=project_id, owner_uuid=owner),
         openai_messages=[{"role": "user", "content": text}],
+        fast_call=await _fast_call(text, map_id=map_id, user_id=owner, partner_id=None),
     )
     assert handled, f"the admin-boundary fast path did not take {text!r}"
 

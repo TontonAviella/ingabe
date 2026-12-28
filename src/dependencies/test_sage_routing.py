@@ -1659,3 +1659,102 @@ def test_without_the_land_register_no_parcel_is_opened(monkeypatch):
     monkeypatch.delenv("REGISTERED_PARCELS", raising=False)
     fast = build_project_fast_tool_call("Where is parcel 3/01/11/04/1554?", "agriculture", date(2026, 12, 28))
     assert fast is None or fast.tool_name != PARCEL_TOOL
+
+
+# --- What a photo is called says nothing of what is asked ----------------------------------------------------------------
+
+_NAMES_OF_PHOTOS = ("Hill 1", "East field map", "Farm_A_Orthophoto", "Houses and roads count map", "NDVI greenness June", "Field 3 weeds",
+                    "Plot count", "Tower photo", "Water and buildings", "Hectares area map", "Show me Karongi district")
+
+
+@pytest.mark.parametrize("asked", [
+    "from the soil here, which fertilizer and how much would suit beans, and when should it go on?",
+    "how much rain fell here in the last 30 days compared with normal for this season, and is beans short of water?",
+    "when and how should maize be weeded at this stage, and which herbicide, if any, is safe for it?",
+    "which pests or diseases are a risk for beans in this district at this time of the season?",
+    "what is the rain forecast here for the next 10 days?",
+])
+@pytest.mark.parametrize("name", _NAMES_OF_PHOTOS)
+def test_no_picture_answers_a_question_about_rain_fertilizer_or_pests(asked, name):
+    """Asked from a photo's answer, "which fertilizer?" marked crops on "... field map", and showed greenness on any other photo;
+    "how much rain fell?" drew cells (2026-12-28). Sage has the rain, the soil and the season; the photo has not."""
+    from src.dependencies.sage_routing import build_project_fast_tool_call
+
+    prompt = f'On my drone photo "{name}" (Kivumu cell, Ruganda sector, Karongi district): {asked}'
+    assert build_project_fast_tool_call(prompt, "agriculture") is None
+
+
+@pytest.mark.parametrize("name", _NAMES_OF_PHOTOS)
+def test_the_page_names_a_photo_and_the_quick_answer_stays_the_same(name):
+    from src.dependencies.sage_routing import SATELLITE_VIEW_TOOL, build_project_fast_tool_call
+
+    asked = build_project_fast_tool_call(
+        f'On my drone photo "{name}" (Kivumu cell, Ruganda sector, Karongi district): show crop health and soil moisture on this photo.', "agriculture")
+    assert asked is not None and asked.tool_name == SATELLITE_VIEW_TOOL
+    card = build_project_fast_tool_call(f'About the drone photo "{name}": How many plants came up?', "agriculture")
+    assert card is not None and (card.tool_name, card.arguments) == ("drone_cards", {"card_id": "plant_count", "land": None})
+
+
+@pytest.mark.parametrize("asked, tool", [
+    ("How healthy are the crops on East field map?", "show_plants_and_soil_from_satellite"),
+    ("how healthy are the crops in this photo, east_field_map?", "show_plants_and_soil_from_satellite"),
+    ("When should beans be planted on East field map?", None),
+    ("Is there enough shade for coffee on East field map?", None),
+    ("How big is East field map?", "describe_user_raster"),
+    ("Show the houses on East field map", RASTER_OBJECT_CANDIDATES_TOOL),
+])
+def test_a_photo_a_person_names_is_this_photo_and_its_name_asks_nothing(asked, tool):
+    """"field" and "map" in the name made each of these "mark the crops on this photo"."""
+    from src.dependencies.sage_routing import build_project_fast_tool_call
+
+    fast = build_project_fast_tool_call(asked, "agriculture", photos=["East", "East field map"])
+    assert (fast.tool_name if fast else None) == tool
+
+
+def test_a_place_or_a_word_that_is_also_a_photos_name_is_still_asked_for():
+    from src.dependencies.sage_routing import ADMIN_BOUNDARY_TOOL, build_project_fast_tool_call
+
+    place = build_project_fast_tool_call("Show Ruganda sector", "agriculture", photos=["Ruganda sector"])
+    assert place is not None and place.tool_name == ADMIN_BOUNDARY_TOOL
+    houses = build_project_fast_tool_call("where are most houses in this orthophoto?", "agriculture", photos=["Houses"])
+    assert houses is not None and houses.tool_name == RASTER_OBJECT_CANDIDATES_TOOL
+
+
+@pytest.mark.parametrize("asked, photo, tool, arguments", [
+    # the field is asked about, though the photo has its name
+    ("how many plants in field 1?", "Field 1", "drone_cards", {"card_id": "plant_count", "land": "Field 1"}),
+    ("what is growing in plot 5?", "plot_5", "drone_cards", {"card_id": "crop_types", "land": "Plot 5"}),
+    # the thing is asked for, though the photo is called after it
+    ("where are the village houses on this photo?", "Village houses", RASTER_OBJECT_CANDIDATES_TOOL, None),
+    ("where are the houses and roads on this photo?", "Houses and roads", RASTER_OBJECT_CANDIDATES_TOOL, None),
+    # a name is found with the letters it is written with
+    ("When should beans be planted on Forêt field map?", "Forêt field map", None, None),
+])
+def test_a_name_is_the_photos_only_where_a_photo_can_stand(asked, photo, tool, arguments):
+    from src.dependencies.sage_routing import build_project_fast_tool_call
+
+    fast = build_project_fast_tool_call(asked, "agriculture", photos=[photo])
+    assert (fast.tool_name if fast else None) == tool
+    assert arguments is None or (fast is not None and fast.arguments == arguments)
+
+
+@pytest.mark.parametrize("asked, tool", [
+    ("are insects eating the crops on this photo?", None),
+    ("is there blight on the crops on this drone photo?", None),
+    ("what will the weather do to the crops on this drone photo?", None),
+    ("a close look at it lists things to check on the ground. Which of them matter most here at this time of the season, and what should "
+     "someone look for at each?", None),
+    ("how big is this drone photo? I want to spray it", "describe_user_raster"),
+])
+def test_what_a_picture_cannot_say_and_what_it_still_can(asked, tool):
+    from src.dependencies.sage_routing import build_project_fast_tool_call
+
+    fast = build_project_fast_tool_call(f'On my drone photo "Hill 1" (Kivumu cell): {asked}', "agriculture")
+    assert (fast.tool_name if fast else None) == tool
+
+
+def test_a_photo_called_after_a_count_asks_for_none():
+    from src.dependencies.sage_routing import detect_raster_building_count_question
+
+    assert not detect_raster_building_count_question('On my drone photo "Houses count map" (Kivumu cell): describe this photo')
+    assert detect_raster_building_count_question('On my drone photo "Hill 1" (Kivumu cell): count the houses')

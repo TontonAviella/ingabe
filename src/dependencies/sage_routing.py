@@ -35,7 +35,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from src.llm_defaults import DEFAULT_SMALL_TALK_MODEL
 from src.services import card_questions, industry, photo_context, registered_parcels
@@ -1315,7 +1315,7 @@ def detect_raster_building_count_question(text: str) -> bool:
     not a building-footprint source. This detector lets the fast path keep that
     distinction visible instead of presenting H3 proxy cells as asset counts.
     """
-    prompt = " ".join(str(text or "").strip().split())
+    prompt = " ".join(_PHOTO_QUOTED.sub('""', str(text or "")).split())  # a photo called "Houses count map" asks for no count
     if not prompt:
         return False
     return bool(
@@ -1500,10 +1500,49 @@ def build_fast_tool_call(text: str) -> FastToolCall | None:
     return None
 
 
-def build_project_fast_tool_call(text: str, project_industry: str | None, today: date | None = None) -> FastToolCall | None:
-    """The fast path for a turn in a project of this industry: build_fast_tool_call, kept only when the project's
-    industry may use its tool (industry.serves; an industry that could not be found gets only the tools every
-    industry may use)."""
+# The answers read from a drone photo, or shown on it.
+PHOTO_TOOLS = frozenset({RASTER_FACT_TOOL, RASTER_OBJECT_CANDIDATES_TOOL, RASTER_H3_CONTEXT_TOOL, SATELLITE_VIEW_TOOL, PHOTO_CARD})
+_PHOTO_QUOTED = re.compile(r'(?<=\bdrone photo )"[^"]*"')  # as the page writes it before a question (drone_cards, DroneCards.tsx)
+# The weather, what to put on the land, and what makes a crop sick: no photo and no satellite map answers that. "How much rain
+# fell here, and are the beans short of water?" drew cells on the photo, and "which fertilizer?" showed how green the plants are.
+_NOT_FROM_A_PICTURE = re.compile(
+    r"\b(rain\w*|weather|forecasts?|dry\s+spells?|droughts?|fertili[sz]\w*|manure|compost|lime(?!\s+trees?\b)|liming|urea|dap|npk|"
+    r"(?:herbi|pesti|fungi|insecti)cides?|spray\w*|pests?|insects?|diseases?|blight|mildew|check\s+on\s+the\s+ground|imvura|ifumbire)\b",
+    re.IGNORECASE)
+# A name is the photo's where a photo can stand: "on East field map", "how big is it?". In "where are the village houses?" it is not.
+_WHERE_A_PHOTO_STANDS = (r"(\b(?:on|in|of|at|for|from|about|is)\s+(?:(?:the|my|our)\s+)?|\b(?:show|open|describe)\s+(?:me\s+)?|"
+                         r"[,:;(\"'“]\s*|^\s*)")
+
+
+def _without_photo_names(text: str, photos: Sequence[str]) -> str:
+    """The question with no photo called by the name its map gives it. A name of one word stays: a photo called "Houses" is
+    not meant by every question about houses. So does the name of a piece of land: "in Field 1" asks of the field, on a photo
+    called "Field 1" too."""
+    for words in sorted((re.findall(r"[^\W_]+", name) for name in photos), key=len, reverse=True):
+        if len(words) > 1 and not card_questions.names_land(" ".join(words)):
+            called = _WHERE_A_PHOTO_STANDS + r"[\W_]+".join(words) + r"(?![^\W_])"  # typed as people type it: "murambi_field_map"
+            text = re.sub(called, r"\1this drone photo", text, flags=re.IGNORECASE)
+    return text
+
+
+def build_project_fast_tool_call(text: str, project_industry: str | None, today: date | None = None,
+                                 photos: Sequence[str] = ()) -> FastToolCall | None:
+    """The quick answer a question asks for in a project of this industry; `photos`: the names of the photos on its map.
+
+    What a photo is called says nothing of what is asked. "Murambi field map" holds a field and a map, and with it every
+    question about beans was taken for "mark the crops on this photo", the fertilizer question of the soil card too
+    (2026-12-28). So an answer about a photo is chosen by the words around its name."""
+    text = _PHOTO_QUOTED.sub('""', text)
+    fast = _fast_tool_call(text, project_industry, today)
+    if fast is None or fast.tool_name not in PHOTO_TOOLS or (unnamed := _without_photo_names(text, photos)) == text:
+        return fast
+    fast = _fast_tool_call(unnamed, project_industry, today)
+    return fast if fast is not None and fast.tool_name in PHOTO_TOOLS else None
+
+
+def _fast_tool_call(text: str, project_industry: str | None, today: date | None = None) -> FastToolCall | None:
+    """build_fast_tool_call, kept only when the project's industry may use its tool (industry.serves; an industry that
+    could not be found gets only the tools every industry may use)."""
     own = _OPEN_PARCEL.sub("", text)
     if industry.available(PLACE_PLANTS_TOOL, project_industry):
         asked = _plants_of_a_place(own, today or date.today()) or _plants_of_a_place(text, today or date.today())
@@ -1523,6 +1562,8 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
         return None
     if not industry.available(fast.tool_name, project_industry):
         return None
+    if fast.tool_name in PHOTO_TOOLS - {PHOTO_CARD, RASTER_FACT_TOOL} and _NOT_FROM_A_PICTURE.search(text):
+        return None  # a card answers only a question it answers whole (card_questions.asked), and how big a photo is stays true
     crop_screening = fast.tool_name == RASTER_H3_CONTEXT_TOOL and fast.arguments.get("domain") == "agriculture"
     asks_greenness_or_soil_water = (
         fast.tool_name in (RASTER_H3_CONTEXT_TOOL, RASTER_OBJECT_CANDIDATES_TOOL)

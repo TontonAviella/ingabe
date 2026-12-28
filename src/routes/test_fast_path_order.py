@@ -30,7 +30,7 @@ def _run() -> str | None:
     return asyncio.run(
         message_routes._run_first_fast_path(
             map_id="Mmap",
-            session=object(),
+            session=SimpleNamespace(get_org_id=lambda: None),
             user_id="Uuser",
             conversation=SimpleNamespace(id="Cconversation"),
             openai_messages=[{"role": "user", "content": "houses"}],
@@ -52,3 +52,28 @@ def test_no_fast_path_tries_all_in_order_and_leaves_the_turn_to_the_model(monkey
 
     assert _run() is None
     assert calls == ["admin", "place", "objects", "satellite", "card", "context", "facts"]
+
+
+def test_the_photos_names_are_read_once_and_only_for_a_question_about_a_photo(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+
+    read: list[str] = []
+
+    @asynccontextmanager
+    async def conn(name, **kwargs):
+        read.append(name)
+        yield None
+
+    async def rasters(_conn, map_id):
+        return [{"name": "East field map"}]
+
+    monkeypatch.setattr(message_routes, "async_conn", conn)
+    monkeypatch.setattr(message_routes, "_map_rasters", rasters)
+    monkeypatch.setattr(message_routes, "get_request_industry", lambda: "agriculture")
+
+    def tool(text: str) -> str | None:
+        call = asyncio.run(message_routes._fast_call(text, map_id="Mmap", user_id="Uuser", partner_id=None))
+        return call.tool_name if call else None
+
+    assert tool("Show me Karongi district") == "show_admin_boundary" and tool("hello") is None and read == []
+    assert tool("When should beans be planted on East field map?") is None and len(read) == 1
