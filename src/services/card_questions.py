@@ -193,6 +193,11 @@ def told(answer: dict[str, Any], from_the_lab: bool = False) -> Optional[str]:
     return "\n\n".join(part for part in parts if part)
 
 
+def names_land(name: str) -> bool:
+    """Whether a name is only what a plot or a field is called by its number: "Field 1", "plot no 5"."""
+    return _LAND.fullmatch(name.strip()) is not None
+
+
 def land_of(fields: Sequence[FieldFacts], name: str) -> Optional[FieldFacts]:
     """The plot or field a person means by "Plot 5" or "Field 1", also when it has a name of its own beside its number."""
     return next((facts for facts in fields if facts.name.split(" · ")[-1].lower() == name.lower()), None)

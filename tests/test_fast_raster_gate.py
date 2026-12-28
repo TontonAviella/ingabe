@@ -59,6 +59,7 @@ async def _turn(handler_name: str, place: dict, text: str) -> bool:
         conversation=Conversation(id=place["conversation_id"], project_id=place["project_id"],
                                   owner_uuid=place["owner"]),
         openai_messages=[{"role": "user", "content": text}],
+        fast_call=await message_routes._fast_call(text, map_id=place["map_id"], user_id=place["owner"], partner_id=None),
     )
 
 
@@ -129,4 +130,5 @@ async def test_a_telecom_orthophoto_keeps_the_shared_fast_path_but_not_for_tower
         reply = await conn.fetchval(
             "SELECT message_json FROM chat_completion_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 1",
             place["conversation_id"])
-        assert "the raster analysis failed" in (json.loads(reply) if isinstance(reply, str) else reply)["content"]
+        said = (json.loads(reply) if isinstance(reply, str) else reply)["content"]
+        assert said == f"I could not answer this from Site_photo_{RUN_TAG}. Ask again, or ask it in other words."

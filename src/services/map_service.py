@@ -15,7 +15,7 @@ import shutil
 import logging
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Sequence
 
 from botocore.exceptions import ClientError
 from fastapi import HTTPException, status
@@ -42,7 +42,7 @@ from src.postgis_tiles import MVT_LAYER_NAME
 from src.tile_cache import layer_version
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
-from src.services import background_jobs, photo_inspections, raster_display
+from src.services import admin_boundaries, background_jobs, photo_inspections, raster_display
 from src.services.remote_cog_layer import build_remote_cog_maplibre_layer
 from src.upload.pmtiles import postgis_layer_pmtiles_key
 
@@ -461,6 +461,19 @@ def inline_raster_source_id(layer_id: str) -> str:
     return f"{INLINE_RASTER_SOURCE_PREFIX}{layer_id}"
 
 
+BORDER_MAXZOOM = 14  # a square 2.4 km wide drawn in steps of 0.6 m: finer than Rwanda's borders are known
+
+
+def database_source(tile_url: str, query: str | None, box: Sequence[float] | None) -> dict[str, object]:
+    """Where the map gets the squares of a layer drawn from a database. Each square is a query, and with the hills on the map
+    looks kilometres ahead: in one minute it asked for over 500 of a cell that was nowhere near (2026-12-28). Borders stay
+    where they are, so the map is told where they lie and how fine a square needs to be. Any other table may grow."""
+    source: dict[str, object] = {"type": "vector", "tiles": [tile_url], "minzoom": 0, "maxzoom": 18}
+    if box and len(box) == 4 and admin_boundaries.reads_only_borders(query):
+        source |= {"bounds": [float(value) for value in box], "maxzoom": BORDER_MAXZOOM}
+    return source
+
+
 async def get_map_style_internal(
     map_id: str,
     base_map: BaseMapProvider,
@@ -492,7 +505,7 @@ async def get_map_style_internal(
             # Fetch metadata as well to check for cog_url_suffix, and last_edited for cache busting
             all_layers = await conn.fetch(
                 """
-                SELECT ml.layer_id, ml.name, ml.type, ls.style_json as maplibre_layers, ml.feature_count, ml.bounds, ml.metadata, ml.geometry_type, ml.remote_url, ml.last_edited
+                SELECT ml.layer_id, ml.name, ml.type, ls.style_json as maplibre_layers, ml.feature_count, ml.bounds, ml.metadata, ml.geometry_type, ml.remote_url, ml.last_edited, ml.postgis_query
                 FROM map_layers ml
                 LEFT JOIN map_layer_styles mls ON ml.layer_id = mls.layer_id AND mls.map_id = $1
                 LEFT JOIN layer_styles ls ON mls.style_id = ls.style_id
@@ -800,12 +813,7 @@ async def get_map_style_internal(
             if cache_param:
                 tile_url += f"?{cache_param}"
 
-            style_json["sources"][layer_id] = {
-                "type": "vector",
-                "tiles": [tile_url],
-                "minzoom": 0,
-                "maxzoom": 18,
-            }
+            style_json["sources"][layer_id] = database_source(tile_url, layer["postgis_query"], layer["bounds"])
 
             # Check if override_layers is not None
             if override_layers is not None and layer_id in override_layers:

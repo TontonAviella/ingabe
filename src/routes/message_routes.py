@@ -94,6 +94,8 @@ from src.dependencies.system_prompt import (
 )
 from src.dependencies.sage_routing import (
     ADMIN_BOUNDARY_TOOL,
+    FastToolCall,
+    PHOTO_TOOLS,
     RASTER_FACT_TOOL,
     RASTER_H3_CONTEXT_TOOL,
     RASTER_OBJECT_CANDIDATES_TOOL,
@@ -1050,6 +1052,7 @@ async def _maybe_run_fast_admin_boundary_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     if os.environ.get("SAGE_FAST_ADMIN_BOUNDARIES", "1").strip().lower() in {
         "0", "false", "no", "off",
@@ -1057,7 +1060,6 @@ async def _maybe_run_fast_admin_boundary_turn(
         return False
 
     user_text = extract_last_user_text(openai_messages)
-    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != ADMIN_BOUNDARY_TOOL:
         return False
 
@@ -1194,10 +1196,23 @@ def _format_fast_ha(value: object) -> str:
     return f"{number:,.1f}".rstrip("0").rstrip(".")
 
 
-def _raster_area_fast_reply(result: dict) -> str:
-    name = str(result.get("name") or "That raster")
+def _not_theirs(result: dict) -> bool:
+    """Whether a photo tool refused because another account uploaded the photo (src/tools: "Layer L... is not owned by you.")."""
+    return str(result.get("error") or "").endswith("is not owned by you.")
+
+
+def _photo_not_read(result: dict, photo: str) -> str:
+    """What a person is told when a tool could not read their photo; the tool's own words, with its layer numbers, are for the log."""
+    logger.warning("Sage fast photo route: could not be read: %s", result.get("error") or result.get("status"))
+    if _not_theirs(result):
+        return f"I cannot do this for you on {photo}: it belongs to the account that shared this map with you."
+    return f"I could not answer this from {photo}. Ask again, or ask it in other words."
+
+
+def _raster_area_fast_reply(result: dict, layer_name: str) -> str:
+    name = str(result.get("name") or layer_name)
     if result.get("error"):
-        return f"I found the raster layer, but I could not measure it: {result['error']}"
+        return _photo_not_read(result, name)
 
     area_valid = result.get("area_valid_ha")
     area_bbox = result.get("area_bbox_ha") or result.get("area_ha")
@@ -1233,9 +1248,7 @@ def _raster_context_fast_reply(
     requested_building_count: bool = False,
 ) -> str:
     if result.get("error"):
-        return (
-            f"I found {layer_name}, but the raster analysis failed: {result['error']}"
-        )
+        return _photo_not_read(result, layer_name)
 
     summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
     domain = str(summary.get("domain") or "mixed")
@@ -1332,6 +1345,7 @@ async def _maybe_run_fast_raster_context_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     if os.environ.get("SAGE_FAST_RASTER_CONTEXT", "1").strip().lower() in {
         "0", "false", "no", "off",
@@ -1339,7 +1353,6 @@ async def _maybe_run_fast_raster_context_turn(
         return False
 
     user_text = extract_last_user_text(openai_messages)
-    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != RASTER_H3_CONTEXT_TOOL:
         return False
 
@@ -1460,10 +1473,7 @@ def _raster_object_fast_reply(
                 "I stopped this attempt so Sage does not keep thinking forever. "
                 "Zoom into the village area and ask again, or run the deeper map analysis job."
             )
-        detail = result.get("error") or result.get("status") or "unknown error"
-        return (
-            f"I could not mark the requested features in {layer_name}: {detail}"
-        )
+        return _photo_not_read(result, layer_name)
 
     summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
     candidate_count = int(summary.get("candidate_count") or result.get("geojson_feature_count") or 0)
@@ -1728,6 +1738,7 @@ async def _maybe_run_fast_raster_object_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     if os.environ.get("SAGE_FAST_RASTER_OBJECTS", "1").strip().lower() in {
         "0", "false", "no", "off",
@@ -1735,7 +1746,6 @@ async def _maybe_run_fast_raster_object_turn(
         return False
 
     user_text = extract_last_user_text(openai_messages)
-    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != RASTER_OBJECT_CANDIDATES_TOOL:
         return False
 
@@ -1942,6 +1952,7 @@ async def _maybe_run_fast_raster_fact_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     if os.environ.get("SAGE_FAST_RASTER_FACTS", "1").strip().lower() in {
         "0", "false", "no", "off",
@@ -1949,7 +1960,6 @@ async def _maybe_run_fast_raster_fact_turn(
         return False
 
     user_text = extract_last_user_text(openai_messages)
-    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != RASTER_FACT_TOOL:
         return False
 
@@ -1994,7 +2004,7 @@ async def _maybe_run_fast_raster_fact_turn(
             ),
         )
 
-    assistant_text = _raster_area_fast_reply(result)
+    assistant_text = _raster_area_fast_reply(result, str(layer.get("name") or "this photo"))
     async with async_conn(
         "sage.fast_raster_fact.persist",
         user_id=user_id,
@@ -2041,6 +2051,7 @@ async def _maybe_run_fast_place_plants_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     """"NDVI of Kivumu cell last month": the place's map is shown and told in the tool's own sentences, with no model call. So is
     that a place is still being read, or could not be: the model would read the same again, and be paid for it (2026-12-24). A name
@@ -2048,7 +2059,6 @@ async def _maybe_run_fast_place_plants_turn(
     asked = next((message for message in reversed(openai_messages) if message.get("role") != "system"), None)
     if asked is None or asked.get("role") != "user":
         return False  # the model is answering already: the same reading would run again at each of its steps
-    fast_call = build_project_fast_tool_call(extract_last_user_text(openai_messages), get_request_industry())
     if not fast_call or fast_call.tool_name != PLACE_PLANTS_TOOL:
         return False
 
@@ -2088,9 +2098,9 @@ async def _maybe_run_fast_parcel_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     """"Where is parcel 3/01/11/04/1554?": it is opened on the map and told in the tool's own sentences, with no model call."""
-    fast_call = build_project_fast_tool_call(extract_last_user_text(openai_messages), get_request_industry())
     if not fast_call or fast_call.tool_name != PARCEL_TOOL:
         return False
     result = await _within_tool_limit(PARCEL_TOOL, registered_parcel.show_registered_parcel(
@@ -2112,11 +2122,11 @@ async def _maybe_run_fast_satellite_view_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     """A question about the crops on a farm project's drone photo: the map it asks for (plants or soil moisture) is shown on
     the photo and told in the tool's own sentences, with no model call."""
     user_text = extract_last_user_text(openai_messages)
-    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != SATELLITE_VIEW_TOOL:
         return False
 
@@ -2152,7 +2162,7 @@ async def _maybe_run_fast_satellite_view_turn(
                 session=session,
             ),
         )
-    assistant_text = satellite_view_reply(result)
+    assistant_text = _photo_not_read(result, str(layer.get("name") or "this photo")) if _not_theirs(result) else satellite_view_reply(result)
     capture_for_session(
         "backend_sage_fast_satellite_view_answered",
         session,
@@ -2201,11 +2211,11 @@ async def _maybe_run_fast_photo_card_turn(
     user_id: str,
     conversation: Conversation,
     openai_messages: list[dict],
+    fast_call: FastToolCall | None,
 ) -> bool:
     """"How many plants came up?": what the drone photo's question card says already, said in the chat with no model call, and the
     card brought up on the map. A card without an answer on this photo leaves the question to the model."""
     user_text = extract_last_user_text(openai_messages)
-    fast_call = build_project_fast_tool_call(user_text, get_request_industry())
     if not fast_call or fast_call.tool_name != PHOTO_CARD:
         return False
     if card_questions.may_mean_what_came_before(user_text, _card_before(openai_messages)):
@@ -2250,6 +2260,17 @@ async def _maybe_run_fast_photo_card_turn(
     return True
 
 
+async def _fast_call(text: str, *, map_id: str, user_id: str, partner_id: str | None) -> FastToolCall | None:
+    """The quick answer this question asks for. The names of the photos on the map are read only when it is one about a photo:
+    a name is no part of what is asked."""
+    call = build_project_fast_tool_call(text, get_request_industry())
+    if call is None or call.tool_name not in PHOTO_TOOLS:
+        return call
+    async with async_conn("sage.fast_photo_names", user_id=user_id, partner_id=partner_id) as conn:
+        photos = [str(row["name"] or "") for row in await _map_rasters(conn, map_id)]
+    return build_project_fast_tool_call(text, get_request_industry(), photos=photos)
+
+
 async def _run_first_fast_path(
     *,
     map_id: str,
@@ -2260,6 +2281,7 @@ async def _run_first_fast_path(
 ) -> str | None:
     """Run the proven single-purpose paths in order; the name of the one
     that answered the turn, or None when the model has to plan it."""
+    fast_call = await _fast_call(extract_last_user_text(openai_messages), map_id=map_id, user_id=user_id, partner_id=session.get_org_id())
     # Built at call time so tests can patch individual handlers.
     handlers = (
         ("admin_boundary", _maybe_run_fast_admin_boundary_turn),
@@ -2278,6 +2300,7 @@ async def _run_first_fast_path(
             user_id=user_id,
             conversation=conversation,
             openai_messages=openai_messages,
+            fast_call=fast_call,
         ):
             return name
     return None

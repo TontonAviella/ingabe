@@ -51,9 +51,15 @@ def turn(monkeypatch):
     monkeypatch.setattr(place_view, "show_plants_of_a_place", tool)
 
     def ask(text: str, messages: list[dict] | None = None) -> bool:
-        return asyncio.run(message_routes._maybe_run_fast_place_plants_turn(
-            map_id="Mmap", session=SimpleNamespace(get_org_id=lambda: None), user_id="11111111-1111-1111-1111-111111111111",  # type: ignore[arg-type]
-            conversation=SimpleNamespace(id=7), openai_messages=messages or [{"role": "user", "content": text}]))  # type: ignore[arg-type]
+        user_id, said = "11111111-1111-1111-1111-111111111111", messages or [{"role": "user", "content": text}]
+
+        async def answered() -> bool:
+            call = await message_routes._fast_call(message_routes.extract_last_user_text(said), map_id="Mmap", user_id=user_id, partner_id=None)
+            return await message_routes._maybe_run_fast_place_plants_turn(
+                map_id="Mmap", session=SimpleNamespace(get_org_id=lambda: None), user_id=user_id,  # type: ignore[arg-type]
+                conversation=SimpleNamespace(id=7), openai_messages=said, fast_call=call)  # type: ignore[arg-type]
+
+        return asyncio.run(answered())
 
     state["ask"] = ask
     return state

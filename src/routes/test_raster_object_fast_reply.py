@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from src.routes.message_routes import _raster_object_fast_reply
+import pytest
+
+from src.routes.message_routes import _raster_area_fast_reply, _raster_context_fast_reply, _raster_object_fast_reply
 
 
 def test_raster_object_reply_does_not_confirm_house_count() -> None:
@@ -131,9 +133,15 @@ def test_raster_object_error_is_plain_language() -> None:
         "Cyampirita_Orthophoto",
     )
 
-    assert "could not mark the requested features" in reply
-    assert "backend tool unavailable" in reply
-    assert "object candidates" not in reply
+    assert reply == "I could not answer this from Cyampirita_Orthophoto. Ask again, or ask it in other words."
+
+
+@pytest.mark.parametrize("told", [_raster_object_fast_reply, _raster_context_fast_reply, _raster_area_fast_reply])
+def test_a_photo_another_account_uploaded_is_refused_without_its_layer_number(told) -> None:
+    """On a shared map the reply read "Layer L... is not owned by you." (2026-12-28)."""
+    reply = told({"status": "error", "error": "Layer Lab12 is not owned by you."}, "Hill map")
+
+    assert reply == "I cannot do this for you on Hill map: it belongs to the account that shared this map with you."
 
 
 def test_raster_object_reply_discloses_fastsam_fallback() -> None:

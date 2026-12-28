@@ -38,6 +38,25 @@ _ADMIN_LEVELS = {
     "district": ("rwanda_district_boundaries", "district"),
 }
 
+_READ_FROM = re.compile(r"\b(?:from|join)[\s(]+([\w.\"]+)", re.IGNORECASE)
+_INNERMOST = re.compile(r"\(([^()]*)\)")
+# "FROM a, b", also "FROM a JOIN c ON ..., b": b is read where nothing looks for it
+_READS_A_LIST = re.compile(r"\bfrom\b(?:(?!\b(?:where|group|order|having|limit|union|window|offset)\b)[^,])*,", re.IGNORECASE)
+_HARD_TO_READ = re.compile(r"--|/\*|\btable\b", re.IGNORECASE)  # a remark can stand between FROM and the table; TABLE reads one alone
+
+
+def reads_only_borders(query: Optional[str]) -> bool:
+    """Whether a layer's query reads Rwanda's borders and nothing else. They stay where they were when the layer was made, so the
+    box kept with it holds all of them; any other table may have grown since."""
+    if not query or _HARD_TO_READ.search(query):
+        return False
+    read = {table.replace('"', "").rsplit(".", 1)[-1].lower() for table in _READ_FROM.findall(query)} - {"select", "values"}
+    parts, rest = [], query
+    while inner := _INNERMOST.findall(rest):  # each pair of brackets on its own, so that a comma inside one is not the list's
+        parts, rest = parts + inner, _INNERMOST.sub(" ", rest)
+    return bool(read) and read <= {table for table, _ in _ADMIN_LEVELS.values()} and not any(_READS_A_LIST.search(p) for p in [*parts, rest])
+
+
 # Priority order: most specific first
 _ADMIN_PRIORITY = ("village", "cell", "sector", "district")
 

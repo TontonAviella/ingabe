@@ -61,9 +61,15 @@ def turn(monkeypatch):
     def ask(*said: str | dict) -> bool:
         """Questions and, between them, Sage's replies."""
         messages = [{"role": "user", "content": one} if isinstance(one, str) else {"role": "assistant", "content": "Yes.", **one} for one in said]
-        return asyncio.run(message_routes._maybe_run_fast_photo_card_turn(
-            map_id="Mmap", session=SimpleNamespace(get_org_id=lambda: None), user_id="11111111-1111-1111-1111-111111111111",  # type: ignore[arg-type]
-            conversation=SimpleNamespace(id=7), openai_messages=messages))  # type: ignore[arg-type]
+        user_id = "11111111-1111-1111-1111-111111111111"
+
+        async def answered() -> bool:
+            call = await message_routes._fast_call(message_routes.extract_last_user_text(messages), map_id="Mmap", user_id=user_id, partner_id=None)
+            return await message_routes._maybe_run_fast_photo_card_turn(
+                map_id="Mmap", session=SimpleNamespace(get_org_id=lambda: None), user_id=user_id,  # type: ignore[arg-type]
+                conversation=SimpleNamespace(id=7), openai_messages=messages, fast_call=call)  # type: ignore[arg-type]
+
+        return asyncio.run(answered())
 
     state["ask"] = ask
     return state
