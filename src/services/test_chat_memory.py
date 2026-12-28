@@ -54,7 +54,7 @@ ASKED: list[tuple] = []
 @pytest.fixture(autouse=True)
 def the_real_gbrain(monkeypatch):
     """GBrain, as src/services/test_gbrain.py holds it to the program; here it finds what a test says."""
-    async def find(kind, question, reader, project=""):
+    async def find(kind, question, reader, project="", waits=3.0):
         ASKED.append((kind, question, reader, project))
         return {} if project else dict(FOUND)
 

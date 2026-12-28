@@ -2,7 +2,7 @@
 # Starts GBrain on its own database. All it knows is there, so the container itself keeps nothing.
 set -eu
 # Every talk goes to this address to be given its meaning, so it must be one of ours: a container, this machine or a private network.
-maker=$(echo "$OLLAMA_BASE_URL" | sed -E 's#^https?://##; s#[/:].*##')
+maker=$(echo "$OLLAMA_BASE_URL" | sed -nE 's#^https?://([^/:@]+)(:[0-9]+)?(/[^@]*)?$#\1#p')
 case $maker in
   host.docker.internal | 10.* | 127.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) ;;
   "" | *.* | *[!a-zA-Z0-9_-]*) echo "STOP: OLLAMA_BASE_URL is not a server of our own" >&2; exit 1 ;;

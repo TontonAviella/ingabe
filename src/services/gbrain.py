@@ -110,6 +110,8 @@ async def _call(tool: str, arguments: dict[str, Any], reader: str, waits: float)
         said = json.loads(result["content"][0]["text"])
     except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
         raise GBrainAway(f"{tool}: {type(error).__name__}") from error
+    if result.get("isError") and said.get("code") == "write_pending":
+        raise GBrainAway(f"{tool}: it is too busy")  # not a refusal: a round stops after a few of these
     if result.get("isError"):
         raise GBrainRefused(str(said.get("code")), str(said.get("message")))
     return said
@@ -119,12 +121,12 @@ def _slug(kind: str, reader: str, ref: int) -> str:
     return f"{kind}/{reader}/{ref}"
 
 
-async def find(kind: str, question: str, reader: str, project: str = "") -> dict[int, float]:
+async def find(kind: str, question: str, reader: str, project: str = "", waits: float = _FIND_S) -> dict[int, float]:
     """The reader's own talks or notes that GBrain finds for a question, by number, each with how close it is in meaning (1 is the
     same). Raises GBrainAway when that cannot be told."""
     where = {"kind": kind, **({"project": project} if project else {})}
     try:
-        rows = await _call("query", {"query": question, "limit": _FOUND, "explain": True, "where": where}, reader, _FIND_S)
+        rows = await _call("query", {"query": question, "limit": _FOUND, "explain": True, "where": where}, reader, waits)
     except GBrainRefused as refused:
         if refused.code == "on_behalf_of_unknown_member":  # nothing of theirs was ever kept
             return {}

@@ -37,6 +37,7 @@ PLACE_REPORT = "insurance_intelligence"  # the type of a report about one place 
 MAX_SEARCH_LIMIT = 100
 _DEFAULT_LIMIT = 20
 _NOTE_CLOSE = 0.6  # how close in meaning a person's note must be to their question: 1 is the same
+_NOTES_WAIT_S = 1.5  # for GBrain, which takes 0.5 s; all that Brain brings to a question has 5 s together
 _NOTES_TOLD = 5  # the newest of a page
 # A page of this session's own person that holds something they asked Sage to note (`add_note`).
 _IS_A_NOTE = "p.frontmatter ? 'noted' AND p.owner_uuid::text = current_setting('app.user_id', true)"
@@ -796,7 +797,7 @@ class BrainService:
         person = await conn.fetchval("SELECT current_setting('app.user_id', true)")
         if person and gbrain.in_use():
             try:
-                near = await gbrain.find(gbrain.NOTE, question, gbrain.reader(person))
+                near = await gbrain.find(gbrain.NOTE, question, gbrain.reader(person), waits=_NOTES_WAIT_S)
             except gbrain.GBrainAway:
                 logger.warning("GBrain could not look through a person's notes", exc_info=True)
         rows = await conn.fetch(

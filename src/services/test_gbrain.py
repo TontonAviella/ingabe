@@ -56,7 +56,7 @@ async def test_only_numbers_come_back_and_only_the_askers(server) -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize("answer", [
     _says({"code": "on_behalf_of_not_permitted", "message": "no"}, error=True), _says([_row(f"talk/{ANNA}/7", None)]), _says([{"slug": "x"}]),
-    httpx.Response(401, json={"error": "unauthorized"}), httpx.Response(503, text="starting"), httpx.Response(200, text="data: {}"),
+    _says({"code": "write_pending", "message": "accepted and is still pending"}, error=True), httpx.Response(401, json={"error": "unauthorized"}), httpx.Response(503, text="starting"), httpx.Response(200, text="data: {}"),
 ])
 async def test_an_answer_that_cannot_be_used_is_away_not_nothing_found(server, answer) -> None:
     server[0]["query"] = answer

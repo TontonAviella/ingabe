@@ -107,7 +107,7 @@ async def test_what_a_person_asked_to_remember_comes_back_in_another_chat(conn, 
     async def keep(page):
         at_gbrain[page.ref] = page
 
-    async def find(kind, question, reader, project=""):
+    async def find(kind, question, reader, project="", waits=3.0):
         return {ref: 0.8 if "sowed" in question and "planted" in page.text else 0.3 for ref, page in at_gbrain.items() if (kind, reader) == (page.kind, page.reader)}
 
     monkeypatch.setattr(brain_embeddings, "_get_embeddings", meaning)
@@ -134,7 +134,7 @@ async def test_what_a_person_asked_to_remember_comes_back_in_another_chat(conn, 
     async def away(texts):
         raise OSError("refused")
 
-    async def gbrain_away(*_):
+    async def gbrain_away(*_, **__):
         raise gbrain.GBrainAway("refused")
 
     [page] = at_gbrain.values()

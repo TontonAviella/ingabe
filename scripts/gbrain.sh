@@ -4,7 +4,7 @@
 #   bash <folder of the version>/scripts/gbrain.sh
 #
 # The first time it makes GBrain's own database and database user, and three secrets that go into .env and are never shown. After
-# that, and for a new GBrain, it builds the image named in docker-compose.yml if it is not there, and starts it.
+# that, and for a new GBrain, it builds the image named in docker-compose.yml unless it is made from these files, and starts it.
 set -euo pipefail
 CODE=$(cd "$(dirname "$0")/.." && pwd)
 LIVE=${LIVE:-/home/ingabe/ingabe}
@@ -46,7 +46,11 @@ if [ -z "$pages" ] || [ "$(admin gbrain <<< "SELECT count(*) FROM pages")" = 0 ]
 fi
 
 image=$(compose config --images | grep '^mundi-gbrain:')
-docker image inspect "$image" >/dev/null 2>&1 || { say "$image is built"; docker build -q -t "$image" "$CODE/deploy/gbrain" >/dev/null; }
+from=$(cat "$CODE/deploy/gbrain/Dockerfile" "$CODE/deploy/gbrain/start.sh" | sha256sum | cut -c1-16)
+if [ "$(docker image inspect -f '{{index .Config.Labels "made_from"}}' "$image" 2>/dev/null)" != "$from" ]; then
+  say "$image is built"
+  docker build -q --label "made_from=$from" -t "$image" "$CODE/deploy/gbrain" >/dev/null
+fi
 compose up -d --no-deps gbrain
 for _ in $(seq 90); do
   [ "$(docker inspect -f '{{.State.Health.Status}}' mundi-gbrain)" = healthy ] && break
