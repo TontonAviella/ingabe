@@ -2256,8 +2256,12 @@ async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
             _pidx += 1
         _where_sql = f"WHERE {' AND '.join(_where)}" if _where else ""
         _rows = await ctx.conn.fetch(
-            f"SELECT district, anomaly_date, observed_ndvi, expected_ndvi, "
-            f"z_score, severity FROM anomaly_alerts_cache {_where_sql} "
+            # The newest scan only: an older one may rest on figures that were put right since. Two scans in one hour count once.
+            f"SELECT * FROM (SELECT DISTINCT ON (district, anomaly_date) district, anomaly_date, observed_ndvi, expected_ndvi, "
+            f"z_score, severity FROM anomaly_alerts_cache "
+            f"WHERE computed_at > now() - interval '7 days' "
+            f"AND computed_at >= (SELECT max(computed_at) FROM anomaly_alerts_cache) - interval '1 hour' "
+            f"ORDER BY district, anomaly_date, computed_at DESC) newest {_where_sql} "
             f"ORDER BY z_score ASC LIMIT 30",
             *_params,
         )
@@ -2292,7 +2296,7 @@ async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
             "status": "success",
             "source": "postgres_cache",
             "alerts": [],
-            "message": "No anomaly alerts yet — Dagster weekly schedule populates this cache",
+            "message": "No alert from a weekly scan of the last 7 days",
         }
     except Exception as e:
         logger.exception("get_anomaly_alerts tool failed")
@@ -2311,10 +2315,10 @@ async def _handle_get_yield_risk(ctx: LegacyToolContext) -> Dict[str, Any]:
         _where = "WHERE district = $1" if _district else ""
         _params = [_district] if _district else []
         _rows = await ctx.conn.fetch(
-            f"SELECT district, risk_level, risk_description, trend_slope, "
+            f"SELECT DISTINCT ON (district) district, risk_level, risk_description, trend_slope, "
             f"kendall_tau, latest_ndvi, mean_ndvi, seasonal_deviation, observations "
             f"FROM yield_risk_cache {_where} "
-            f"ORDER BY computed_at DESC LIMIT 50",
+            f"ORDER BY district, computed_at DESC",
             *_params,
         )
 
@@ -2545,10 +2549,10 @@ async def _handle_get_crop_growth_stage(ctx: LegacyToolContext) -> Dict[str, Any
             _pidx += 1
         _where_sql = f"WHERE {' AND '.join(_where)}" if _where else ""
         _rows = await ctx.conn.fetch(
-            f"SELECT district, current_stage, peak_ndvi, peak_date, "
+            f"SELECT * FROM (SELECT DISTINCT ON (district) district, current_stage, peak_ndvi, peak_date, "
             f"green_up_start, senescence_start, harvest_date, observations "
-            f"FROM phenology_cache {_where_sql} "
-            f"ORDER BY computed_at DESC LIMIT 50",
+            f"FROM phenology_cache ORDER BY district, computed_at DESC) newest {_where_sql} "
+            f"ORDER BY district",
             *_params,
         )
 

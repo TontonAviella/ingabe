@@ -924,8 +924,8 @@ def weekly_anomaly_scan(
                             (
                                 district,
                                 anomaly.get("date"),
-                                anomaly.get("value"),
-                                anomaly.get("running_mean"),
+                                anomaly.get("ndvi"),
+                                anomaly.get("expected_ndvi"),
                                 anomaly.get("z_score"),
                                 severity,
                             ),
