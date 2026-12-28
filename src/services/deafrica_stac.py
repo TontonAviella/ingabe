@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 import numpy as np
 
-from src.services import disk_memo, raster_process
+from src.services import disk_memo, raster_process, satellite_view
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.services.stac_service import SCL_UNUSABLE, stac_datetime_interval
 
@@ -94,6 +94,18 @@ NDVI_MIN_CLEAR = 0.3
 _CLEAR_SHARE_POINTS = 200
 
 
+def over_scenes(stats: Dict[str, Any], index: str) -> Tuple[Optional[float], Optional[float]]:
+    """(mean, how much the scenes differ) of one index over the scenes of a get_agri_stats answer; (None, None) when none saw the area.
+
+    Every clear pixel counts alike: a scene that saw a corner of the area does not weigh as much as one that saw all of it.
+    """
+    seen = [one[index] for one in stats["intervals"] if one.get(index, {}).get("valid_pixels", 0) > 0]
+    if not seen:
+        return None, None
+    means = [one["mean"] for one in seen]
+    return (round(float(np.average(means, weights=[one["valid_pixels"] for one in seen])), 4), round(float(np.std(means)), 4))
+
+
 def _points_inside(geometry: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
     """Longitudes and latitudes of an even grid of points inside the polygon (at least one point)."""
     from shapely import contains_xy  # lazy: as _bbox_from_geojson
@@ -108,6 +120,20 @@ def _points_inside(geometry: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
         point = area.representative_point()
         return np.array([point.x]), np.array([point.y])
     return lons[inside], lats[inside]
+
+
+def _share_seen(seen: np.ndarray, wet: np.ndarray) -> float:
+    """The share of the land points that were seen; a point that only ever showed open water is no land."""
+    land = seen | ~wet
+    return float(seen[land].mean()) if land.any() else 0.0
+
+
+def _under_haze(blue: np.ndarray) -> np.ndarray:
+    """The 10 m squares under haze or thin cloud that the scene's class map let through, by the maps' own rule on 20 m squares."""
+    rows, columns = blue.shape
+    even = np.pad(blue, ((0, rows % 2), (0, columns % 2)), mode="edge")
+    in_20_m = even.reshape(even.shape[0] // 2, 2, even.shape[1] // 2, 2).mean(axis=(1, 3))
+    return satellite_view.hazy(in_20_m, 20.0).repeat(2, axis=0).repeat(2, axis=1)[:rows, :columns]
 
 
 def _points_seen(
@@ -726,15 +752,20 @@ class DEAfricaSTACService:
         collection: Optional[str] = None,
         max_cloud: float = 80.0,
     ) -> Dict[str, Any]:
-        """Compute ALL agricultural indices for a GeoJSON polygon.
+        """Compute ALL agricultural indices over the land of a GeoJSON polygon.
 
         Reads each Sentinel-2 scene once, loading all needed bands, then
-        computes ndvi, evi, ndwi, savi, ndre, ndbi with SCL cloud masking.
+        computes ndvi, evi, ndwi, savi, ndre, ndbi over the pixels inside the
+        polygon that are neither cloud, nor haze, nor open water. Rutsiro's
+        border runs into Lake Kivu and its box holds more of it: with both
+        counted its week of 15 December 2026 read 0.19, its own land 0.48.
+        Haze between clouds lowers a figure: days with 3 to 15% of a district
+        seen read 0.17 lower than its clearest day within 25 days.
         Output shape matches SentinelHubService.get_agri_stats so callers
-        can swap implementations, plus `clear_share`: the share of the polygon
-        seen clearly in at least one scene (None when no scene was read). The
-        pixel counts cannot say this: they cover the bounding box and count a
-        place again for every scene that saw it.
+        can swap implementations, plus `clear_share`: the share of the polygon's
+        land seen clearly in at least one scene (None when no scene was read).
+        The pixel counts cannot say this: they count a place again for every
+        scene that saw it. `over_scenes` makes one figure of the scenes.
         """
         now = datetime.utcnow()
         if date_to is None:
@@ -774,6 +805,7 @@ class DEAfricaSTACService:
         intervals: List[Dict[str, Any]] = []
         points = _points_inside(geometry)
         seen = np.zeros(points[0].size, dtype=bool)
+        wet = np.zeros(points[0].size, dtype=bool)
 
         for item in items:
             assets = item.get("assets", {})
@@ -820,8 +852,14 @@ class DEAfricaSTACService:
                 xx = (np.arange(max_shape[1]) / xf).astype(int).clip(0, scl.shape[1] - 1)
                 scl = scl[yy[:, None], xx[None, :]]
 
+            inside = _inside_geometry(geometry, grid_href, max_shape, grid_transform)
+            if inside is None:
+                continue
             valid = ~np.isin(scl, list(SCL_UNUSABLE)) & (band_arrays.get("B04", np.zeros(max_shape)) > 0)
+            wet |= _points_seen(points, grid_href, valid & (scl == SCL_WATER), grid_transform)
+            valid &= (scl != SCL_WATER) & ~_under_haze(band_arrays["B02"])
             seen |= _points_seen(points, grid_href, valid, grid_transform)
+            valid &= inside
 
             dt = item["properties"].get("datetime", "")
             parsed: Dict[str, Any] = {
@@ -851,7 +889,7 @@ class DEAfricaSTACService:
             "date_to": date_to,
             "intervals": intervals,
             "interval_count": len(intervals),
-            "clear_share": round(float(seen.mean()), 4) if intervals else None,
+            "clear_share": round(_share_seen(seen, wet), 4) if intervals else None,
         }
 
     def get_field_timeseries(

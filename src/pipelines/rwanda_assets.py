@@ -403,18 +403,12 @@ def _district_index_stats(stats: dict[str, Any]) -> dict[str, float | None]:
     All None when less than NDVI_MIN_CLEAR of the district was seen clearly: a few gaps in the cloud do not
     describe a district.
     """
-    from src.services.deafrica_stac import NDVI_MIN_CLEAR
+    from src.services.deafrica_stac import NDVI_MIN_CLEAR, over_scenes
 
     known = stats["clear_share"] >= NDVI_MIN_CLEAR
     result: dict[str, float | None] = {}
     for name in AGRI_INDEX_NAMES:
-        means = [
-            iv[name]["mean"]
-            for iv in stats["intervals"]
-            if name in iv and iv[name].get("valid_pixels", 0) > 0
-        ] if known else []
-        result[f"{name}_mean"] = round(float(np.mean(means)), 4) if means else None
-        result[f"{name}_std"] = round(float(np.std(means)), 4) if means else None
+        result[f"{name}_mean"], result[f"{name}_std"] = over_scenes(stats, name) if known else (None, None)
     return result
 
 
