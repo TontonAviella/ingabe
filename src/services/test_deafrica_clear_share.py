@@ -107,7 +107,10 @@ def test_the_land_beside_the_polygon_is_not_counted(tmp_path, monkeypatch):
         beside = columns >= transform_bounds("EPSG:4326", "EPSG:32736", 30.0, SOUTH, EAST, NORTH)[0] + 100
         data[:, beside] = 1000
         band.write(data, 1)
-    assert _ndvi(_stats(monkeypatch, [scene], LEFT_HALF)) == pytest.approx(0.6, abs=0.01)
+    # The left half and a thin strip to the east: the box around it holds the right half too.
+    foot = SOUTH + (NORTH - SOUTH) * 0.02
+    boot = {"type": "Polygon", "coordinates": [[[WEST, NORTH], [30.0, NORTH], [30.0, foot], [EAST, foot], [EAST, SOUTH], [WEST, SOUTH], [WEST, NORTH]]]}
+    assert _ndvi(_stats(monkeypatch, [scene], boot)) == pytest.approx(0.6, abs=0.02)
     assert _ndvi(_stats(monkeypatch, [scene], BOX)) == pytest.approx(0.3, abs=0.03)
 
 
