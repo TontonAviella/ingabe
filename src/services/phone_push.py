@@ -13,6 +13,8 @@ from typing import Optional
 
 import httpx
 
+from src.services import web_tls
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,7 +41,7 @@ async def send(title: str, message: str, click_path: Optional[str] = None, prior
         body["actions"] = [{"action": "view", "label": "Open", "url": link}]
     url = os.environ.get("NTFY_URL", "https://ntfy.sh").strip().rstrip("/")
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, verify=web_tls.context()) as client:
             resp = await client.post(url, json=body)
         if resp.status_code == 200:
             return True

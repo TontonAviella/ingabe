@@ -203,6 +203,14 @@ def _map_of_a_cell(**more: Any) -> Any:
         "analysis_kind": "satellite_plants", "source_layer_id": "cell:Karongi:Ruganda:Kivumu", "place_days": ["2026-12-22"], **more})
 
 
+class _ThatDay(date):
+    """The days a key says carry their year once another year has begun: these tests speak of 24 December 2026."""
+
+    @classmethod
+    def today(cls):
+        return date(2026, 12, 24)
+
+
 @pytest.fixture
 def cell(world, monkeypatch):
     """A cell whose map was drawn on 22 December and whose earlier days were not all looked at yet."""
@@ -227,6 +235,7 @@ def cell(world, monkeypatch):
     monkeypatch.setattr(pl, "open_water", lambda outline, grid: np.zeros(grid.shape, dtype=bool))
     monkeypatch.setattr(pl, "ready", ready)
     monkeypatch.setattr(pl, "picture", picture)
+    monkeypatch.setattr(routes, "date", _ThatDay)
     world["start_reading_more"] = pl.start_reading_more
     monkeypatch.setattr(pl, "start_reading_more", lambda seen, today: world.setdefault("rest", []).append(seen.place.name) or world.get("making", True))
     monkeypatch.setattr(land_days, "_read", type(land_days._read)(maxsize=8, ttl=60))

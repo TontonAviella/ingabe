@@ -1081,7 +1081,7 @@ def findings(here: Here) -> dict[str, Any]:
     equipment and camera cards' facts, for Sage. Only "at least N" per part: the sum over photos counts a part seen on
     two photos twice, so it is not given (TOWERS_RULES.md). `complete` is the equipment card's "ready": every part
     counted, nothing marked still open, something marked on every photo."""
-    inventory = here.inventory
+    inventory, taken = here.inventory, tower_inspection.camera_facts(here.inspection.photos)
     equipment = _equipment(here, OWNER)
     camera = _camera_positions(here, TECHNICIAN)
     parts = {
@@ -1096,6 +1096,8 @@ def findings(here: Here) -> dict[str, Any]:
     return {
         "inspection": here.inspection.name,
         "photos": len(here.inspection.photos),
+        # the days these counts are of, as the cameras wrote them into the photos; none is guessed for a photo without one
+        "photos_taken": {"first": taken.first_taken, "last": taken.last_taken} if taken.first_taken else None,
         "photos_with_every_marked_part_counted": tower_inspection.photos_with_marked_parts_counted(here.inspection),
         "photos_with_nothing_marked": tower_inspection.photos_unmarked(here.inspection),
         "counted": _anything_counted(inventory),

@@ -14,10 +14,12 @@ import json
 import logging
 import math
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from src.services import field_flights
+from src.time_limit import within
 from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 
@@ -158,6 +160,8 @@ async def describe_user_raster(
     response = {
         "layer_id": row["layer_id"],
         "name": row["name"],
+        "flown_on": flown.isoformat() if (flown := field_flights.flown_on(metadata)) else None,
+        "day": field_flights.map_day(metadata, row["created_on"]),
         "raster_type": raster_type,
         "raster_type_explanation": raster_type_explanation,
         "bounds_wgs84": bounds,
@@ -385,7 +389,7 @@ async def _cross_layer_sanity_check(layer_id: str, user_uuid: str, bounds):
         return None
     from src.structures import get_async_read_connection
 
-    async with get_async_read_connection() as conn:
+    async with get_async_read_connection() as conn:  # no user: only the asker's own layers, by their number
         siblings = await conn.fetch(
             """
             SELECT layer_id, name, bounds
@@ -457,6 +461,36 @@ class ComputeZonalStatsArgs(BaseModel):
     )
 
 
+def _read_squares(ds: Any, band: int, polygon: Optional[Dict[str, Any]]) -> tuple[Any, int, Optional[str]]:
+    """(the values, how many squares were looked at, what to know of them) of a band inside `polygon`, or of the whole map (None).
+
+    A whole map can have a billion squares: it is read as about 1,000 averages along its long side. ValueError: the polygon is elsewhere.
+    """
+    import numpy as np
+    from rasterio.enums import Resampling
+    from rasterio.mask import raster_geometry_mask
+    from rasterio.warp import transform_geom
+
+    note = None
+    if polygon is None:
+        smaller = max(1, max(ds.width, ds.height) // 1024)
+        high, wide = max(1, ds.height // smaller), max(1, ds.width // smaller)
+        seen = ds.read(band, out_shape=(high, wide), resampling=Resampling.average, masked=True)
+        looked_at = np.ones(seen.shape, dtype=bool)
+        if smaller > 1:
+            note = (f"Read as {wide}x{high} averages of the map's {ds.width}x{ds.height} squares. The mean holds for the whole map; the spread, "
+                    "the percentiles, the lowest and the highest are those of the averages, so they lie closer together than those of single squares.")
+    else:
+        where = transform_geom("EPSG:4326", ds.crs.to_string(), polygon) if ds.crs and ds.crs.to_string() != "EPSG:4326" else polygon
+        outside, _, window = raster_geometry_mask(ds, [where], crop=True)
+        seen, looked_at = ds.read(band, window=window, masked=True), ~outside  # a slanting field does not fill its box: only its own squares count
+    known = looked_at & ~np.ma.getmaskarray(seen)
+    if seen.dtype.kind == "f":
+        known &= ~np.isnan(seen.data)
+    return seen.data[known], int(looked_at.sum()), note
+
+
+@chat_layers.tells_the_day
 async def compute_zonal_stats(
     args: ComputeZonalStatsArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
@@ -539,54 +573,12 @@ async def compute_zonal_stats(
     def _compute() -> Dict[str, Any]:
         import numpy as np
         import rasterio
-        from rasterio.enums import Resampling
-        from rasterio.mask import mask as rio_mask
-        from rasterio.warp import transform_geom
 
         with rasterio.open(cog_url) as ds:
-            if is_whole_raster:
-                # Whole-raster path: native resolution can be 100M-1B+ pixels,
-                # which times out via vsicurl. Read from the COG's overview
-                # pyramid downsampled to ~1024 px on the long side. Mean/std/
-                # percentiles at that resolution are statistically indistinguishable
-                # from native-resolution stats for any field-scale raster.
-                target_long = 1024
-                long_native = max(ds.width, ds.height)
-                ovr_factor = max(1, long_native // target_long)
-                out_h = max(1, ds.height // ovr_factor)
-                out_w = max(1, ds.width // ovr_factor)
-                arr = ds.read(
-                    band,
-                    out_shape=(out_h, out_w),
-                    resampling=Resampling.average,
-                    masked=True,
-                )
-            else:
-                # Polygon path: rio_mask at native resolution. Polygons are
-                # smaller, so read time is bounded.
-                geom = polygon
-                target_crs = ds.crs
-                if target_crs and target_crs.to_string() != "EPSG:4326":
-                    geom = transform_geom("EPSG:4326", target_crs.to_string(), polygon)
-                try:
-                    masked, _ = rio_mask(
-                        ds, [geom], crop=True, indexes=[band], filled=False
-                    )
-                except ValueError as e:
-                    return {"error": f"Polygon does not overlap the raster: {e}"}
-                arr = masked[0]
-
-            total_count = int(arr.size)
-            if hasattr(arr, "mask"):
-                valid_mask = ~arr.mask
-                valid = arr.data[valid_mask] if hasattr(arr, "data") else arr[valid_mask]
-            else:
-                valid = arr[~np.isnan(arr)] if arr.dtype.kind == "f" else arr.flatten()
-
-            if arr.dtype.kind == "f":
-                import numpy as np
-                valid = valid[~np.isnan(valid)]
-
+            try:
+                valid, total_count, note = _read_squares(ds, band, None if is_whole_raster else polygon)
+            except ValueError as e:
+                return {"error": f"Polygon does not overlap the raster: {e}"}
             valid_count = int(valid.size)
             valid_pct = (valid_count / total_count * 100.0) if total_count > 0 else 0.0
 
@@ -605,16 +597,12 @@ async def compute_zonal_stats(
                 "valid_pixel_pct": round(valid_pct, 1),
                 "total_pixel_count": total_count,
             }
-            if is_whole_raster:
-                result["resolution_note"] = (
-                    f"Whole-raster stats computed at downsampled resolution "
-                    f"({out_w}x{out_h} px from {ds.width}x{ds.height} native) for speed. "
-                    f"Mean/std/percentiles are statistically equivalent."
-                )
+            if note:
+                result["resolution_note"] = note
             return result
 
     try:
-        result = await asyncio.wait_for(
+        result = await within(
             asyncio.get_running_loop().run_in_executor(None, _compute),
             timeout=60,
         )
@@ -683,6 +671,7 @@ class ReadPixelAtArgs(BaseModel):
     )
 
 
+@chat_layers.tells_the_day
 async def read_pixel_at(
     args: ReadPixelAtArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
@@ -742,7 +731,7 @@ async def read_pixel_at(
             return list(point.array.tolist()) if hasattr(point, "array") else list(point.data.tolist())
 
     try:
-        values = await asyncio.wait_for(
+        values = await within(
             asyncio.get_running_loop().run_in_executor(None, _read),
             timeout=30,
         )
@@ -783,6 +772,7 @@ class GetValueDistributionArgs(BaseModel):
     )
 
 
+@chat_layers.tells_the_day
 async def get_value_distribution(
     args: GetValueDistributionArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
@@ -847,40 +837,12 @@ async def get_value_distribution(
     def _compute() -> Dict[str, Any]:
         import numpy as np
         import rasterio
-        from rasterio.enums import Resampling
-        from rasterio.mask import mask as rio_mask
-        from rasterio.warp import transform_geom
 
         with rasterio.open(cog_url) as ds:
-            if is_whole_raster:
-                target_long = 1024
-                long_native = max(ds.width, ds.height)
-                ovr = max(1, long_native // target_long)
-                out_h = max(1, ds.height // ovr)
-                out_w = max(1, ds.width // ovr)
-                arr = ds.read(
-                    band, out_shape=(out_h, out_w),
-                    resampling=Resampling.average, masked=True,
-                )
-            else:
-                geom = polygon
-                target_crs = ds.crs
-                if target_crs and target_crs.to_string() != "EPSG:4326":
-                    geom = transform_geom("EPSG:4326", target_crs.to_string(), polygon)
-                try:
-                    masked, _ = rio_mask(
-                        ds, [geom], crop=True, indexes=[band], filled=False
-                    )
-                except ValueError as e:
-                    return {"error": f"Polygon does not overlap the raster: {e}"}
-                arr = masked[0]
-
-            if hasattr(arr, "mask"):
-                valid = arr.data[~arr.mask] if hasattr(arr, "data") else arr[~arr.mask]
-            else:
-                valid = arr[~np.isnan(arr)] if arr.dtype.kind == "f" else arr.flatten()
-            if arr.dtype.kind == "f":
-                valid = valid[~np.isnan(valid)]
+            try:
+                valid, total_count, note = _read_squares(ds, band, None if is_whole_raster else polygon)
+            except ValueError as e:
+                return {"error": f"Polygon does not overlap the raster: {e}"}
             if valid.size == 0:
                 return {"error": "No valid pixels in the area."}
 
@@ -906,13 +868,12 @@ async def get_value_distribution(
                     round(float(edges[mode_bin_idx + 1]), 4),
                 ],
                 "valid_pixel_count": int(valid.size),
-                "valid_pixel_pct": round(
-                    float(valid.size) / float(arr.size) * 100.0, 1
-                ) if arr.size > 0 else 0.0,
+                "valid_pixel_pct": round(valid.size / total_count * 100.0, 1) if total_count else 0.0,
+                **({"resolution_note": note} if note else {}),
             }
 
     try:
-        result = await asyncio.wait_for(
+        result = await within(
             asyncio.get_running_loop().run_in_executor(None, _compute),
             timeout=60,
         )

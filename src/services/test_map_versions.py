@@ -1,6 +1,6 @@
-"""A layer taken off a map can be put back where it was (src/services/layer_service.py)."""
+"""A layer taken off a map can be put back where it was (src/services/map_versions.py)."""
 
-from src.services.layer_service import put_on
+from src.services.map_versions import put_on
 
 
 def test_a_layer_goes_back_to_its_place_and_a_new_one_goes_on_top():

@@ -27,6 +27,8 @@ from typing import Any, NamedTuple, Optional, Sequence
 import asyncpg
 import httpx
 
+from src.services import web_tls
+
 logger = logging.getLogger(__name__)
 
 TALK, NOTE = "talk", "note"
@@ -105,7 +107,7 @@ async def _call(tool: str, arguments: dict[str, Any], reader: str, waits: float)
     headers = {"Authorization": f"Bearer {os.environ['GBRAIN_TOKEN'].strip()}", "Accept": "application/json, text/event-stream",
                "X-Gbrain-On-Behalf-Of": reader}
     try:
-        async with asyncio.timeout(waits), httpx.AsyncClient(timeout=waits) as client:
+        async with asyncio.timeout(waits), httpx.AsyncClient(timeout=waits, verify=web_tls.context()) as client:
             result = _answer(await client.post(f"{url}/mcp", json=call, headers=headers))
         said = json.loads(result["content"][0]["text"])
     except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
@@ -150,7 +152,7 @@ async def _admit(reader: str) -> None:
     if url is None:
         raise GBrainAway("GBrain is not set up here")
     try:
-        async with httpx.AsyncClient(base_url=url, timeout=_KEEP_S, headers={"Origin": url}) as client:
+        async with httpx.AsyncClient(base_url=url, timeout=_KEEP_S, headers={"Origin": url}, verify=web_tls.context()) as client:
             signed_in = await client.post("/admin/login", json={"token": os.environ.get("GBRAIN_ADMIN_TOKEN", "").strip()})
             signed_in.raise_for_status()
             added = await client.post("/admin/api/access/members", json={"action": "add", "id": reader})

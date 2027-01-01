@@ -120,6 +120,10 @@ class _FakeConn:
     def transaction(self) -> _FakeTransaction:
         return _FakeTransaction(self)
 
+    async def fetchval(self, query: str, *args):
+        assert self.in_transaction and "SELECT m.project_id" in query
+        return "Pproject" if self.authorized else None
+
     async def fetchrow(self, query: str, *args):
         assert self.in_transaction
         if "SELECT m.layers" in query:
@@ -169,6 +173,20 @@ class _FakeConn:
             )
         elif normalized_query.startswith("UPDATE user_mundiai_maps"):
             self.current_layers = list(args[0])
+
+
+@pytest.fixture(autouse=True)
+def _one_map(monkeypatch):
+    """What puts a layer on a map has its own tests (test_changes_at_one_moment)."""
+    async def lock(conn, project_id):
+        assert conn.in_transaction and project_id == "Pproject"
+
+    async def add_layers(conn, map_id, layer_ids):
+        conn.current_layers += [layer for layer in layer_ids if layer not in conn.current_layers]
+        return layer_ids
+
+    monkeypatch.setattr(remote_cog.map_versions, "lock", lock)
+    monkeypatch.setattr(remote_cog.map_versions, "add_layers", add_layers)
 
 
 def _fake_async_conn(conn: _FakeConn):

@@ -17,20 +17,6 @@ def get_redis_client() -> Redis:
     )
 
 
-@lru_cache
-def get_redis_binary_client() -> Redis:
-    """Return a shared Redis client for binary data (bytes responses).
-
-    Use this for caching binary blobs like rendered tile images where
-    ``decode_responses`` must be False.
-    """
-    return Redis(
-        host=os.environ.get("REDIS_HOST", "localhost"),
-        port=int(os.environ.get("REDIS_PORT", 6379)),
-        decode_responses=False,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Async Redis client (one per event loop)
 # ---------------------------------------------------------------------------

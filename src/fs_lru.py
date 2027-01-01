@@ -62,11 +62,12 @@ class FileCache:
                 return True
         return key in self.cache
 
-    def _evict(self):
+    def _evict(self, just_put: str):
+        """Make room, the longest unused first; never the file just put in, even if it is larger than the whole store: somebody waits for it."""
         # Caller must hold self._mu
         while self.total > self.max_size:
             for key in list(self.cache.keys()):
-                if key not in self.locked_keys:
+                if key not in self.locked_keys and key != just_put:
                     size = self.cache.pop(key)
                     path = os.path.join(self.cache_dir, key)
                     try:
@@ -85,14 +86,10 @@ class FileCache:
             # Write to temp file then atomically rename to avoid partial reads
             tmp_fd, tmp_path = tempfile.mkstemp(dir=self.cache_dir, prefix=f".{key}.")
             try:
-                os.write(tmp_fd, data)
-                os.close(tmp_fd)
+                with os.fdopen(tmp_fd, "wb") as file:  # writes all of it or raises: os.write may stop half-way on a full disk
+                    file.write(data)
                 os.rename(tmp_path, path)
             except Exception:
-                try:
-                    os.close(tmp_fd)
-                except OSError:
-                    pass
                 try:
                     os.unlink(tmp_path)
                 except OSError:
@@ -104,7 +101,7 @@ class FileCache:
                     self.total -= self.cache.pop(key)
                 self.cache[key] = size
                 self.total += size
-                self._evict()
+                self._evict(just_put=key)
         finally:
             self._file_unlock(lock_fd)
 
@@ -130,7 +127,7 @@ class FileCache:
                     self.total -= self.cache.pop(key)
                 self.cache[key] = size
                 self.total += size
-                self._evict()
+                self._evict(just_put=key)
         finally:
             self._file_unlock(lock_fd)
 
@@ -221,7 +218,7 @@ class LayerCache:
             # not cached yet or missing file, proceed to fetch
             pass
 
-        async with get_async_read_connection() as conn:
+        async with get_async_read_connection() as conn:  # no user: a file's bytes, for somebody already let in to the layer
             layer = await conn.fetchrow(
                 """
                 SELECT layer_id, name, type, metadata, bounds, geometry_type,

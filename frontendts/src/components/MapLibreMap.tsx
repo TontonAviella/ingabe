@@ -2,8 +2,9 @@ import { apiFetch } from '@mundi/ee';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import legendSymbol, { type RenderElement } from 'legend-symbol-ts';
 import { TroubleBox } from '@/components/Trouble';
+import { sendWhenFree } from '@/lib/askInTurn';
 import { useMayEdit } from '@/lib/mayEdit';
-import { injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
+import { CLICK_FILL, injectOverridesIntoStyle, useLayerPaintOverrides } from '../hooks/useLayerPaintOverrides';
 import { BASEMAP_SOURCE_IDS, chosenBackground, keepBackground, onBackground } from '../lib/background';
 import { changeStyle, StyleBridge } from '../lib/StyleBridge';
 
@@ -80,7 +81,7 @@ function ndviColor(ndvi: number): [number, number, number, number] {
 async function createAgriIndicesLayer(layerId: string, geojsonUrl: string) {
   const { GeoJsonLayer } = await getDeckModules();
   const response = await apiFetch(geojsonUrl);
-  if (!response.ok) throw new Error(`Failed to fetch GeoJSON: ${response.status}`);
+  if (!response.ok) throw await serverError(response);
   const data = await response.json();
 
   // Compute min/max NDVI for normalisation
@@ -104,13 +105,14 @@ async function createAgriIndicesLayer(layerId: string, geojsonUrl: string) {
     extruded: true,
     wireframe: true,
     opacity: 0.85,
+    // a place without a figure is its outline only: flat, and without a colour of the scale
     getElevation: (f: any) => {
-      const v = f.properties?.ndvi ?? 0;
-      return ((v - minNdvi) / range) * maxHeight;
+      const v = f.properties?.ndvi;
+      return typeof v === 'number' ? ((v - minNdvi) / range) * maxHeight : 0;
     },
     getFillColor: (f: any) => {
-      const v = f.properties?.ndvi ?? 0;
-      return ndviColor((v - minNdvi) / range);
+      const v = f.properties?.ndvi;
+      return typeof v === 'number' ? ndviColor((v - minNdvi) / range) : [0, 0, 0, 0];
     },
     getLineColor: [34, 34, 34, 200],
     getLineWidth: 80,
@@ -458,9 +460,7 @@ export default function MapLibreMap({
     queryKey: ['basemaps', 'available'],
     queryFn: async () => {
       const response = await apiFetch('/api/basemaps/available');
-      if (!response.ok) {
-        throw new Error('Failed to fetch basemaps');
-      }
+      if (!response.ok) throw await serverError(response);
       return (await response.json()) as { styles: string[]; display_names?: Record<string, string> };
     },
   });
@@ -587,10 +587,7 @@ export default function MapLibreMap({
     try {
       // 1. Fetch the new basemap style from the lightweight endpoint
       const response = await apiFetch(`/api/basemaps/${newBasemap}/style.json`);
-      if (!response.ok) {
-        console.error('Failed to fetch basemap style:', await response.text());
-        return;
-      }
+      if (!response.ok) throw await serverError(response);
       const newBasemapStyle = await response.json();
 
       // 2. The farm's own layers on the new background, with paint overrides so they survive the setStyle diff
@@ -662,11 +659,14 @@ export default function MapLibreMap({
             // this chat only: someone else may be asking on this map at the same moment
             body: JSON.stringify({ conversation_id: conversationId }),
           });
-          const body = res.ok ? ((await res.json().catch(() => ({}))) as { closed?: boolean }) : {};
+          if (!res.ok) throw await serverError(res);
+          const body = (await res.json().catch(() => ({}))) as { closed?: boolean };
           // A turn that was no longer running is closed by the server: read the conversation again so the
           // "working…" panel gives way to the closing message.
           if (body.closed) await queryClient.invalidateQueries({ predicate: (q) => q.queryKey[4] === 'tree' });
-          toast.success(res.ok ? 'Sage stopped' : 'Could not stop Sage');
+          toast.success('Sage stopped');
+        } catch {
+          toast.error('Could not stop Sage. Try again.');
         } finally {
           setIsCancelling(false);
         }
@@ -1522,7 +1522,7 @@ export default function MapLibreMap({
         for (const [src, info] of sourcesWithLine) {
           if (sourcesWithFill.has(src)) continue;
           const invisibleFill: Record<string, unknown> = {
-            id: `${src}-click-fill`,
+            id: `${src}${CLICK_FILL}`,
             type: 'fill',
             source: src,
             paint: { 'fill-color': '#000', 'fill-opacity': 0 },
@@ -1690,8 +1690,8 @@ export default function MapLibreMap({
     readyStateRef.current = readyState;
   }, [readyState]);
 
-  // Function to send a message
-  const sendMessage = async (text: string) => {
+  /** Sends a question to Sage. `typed`: what the person wrote themselves, put back in the box when it could not be sent. */
+  const sendMessage = async (text: string, typed = '') => {
     if (!text.trim()) return;
     const messageStartedAt = Date.now();
     const trimmedText = text.trim();
@@ -1709,6 +1709,7 @@ export default function MapLibreMap({
     });
 
     setInputValue(''); // Clear input after preparing to send
+    const giveBack = () => setInputValue((now) => now || typed);
     setPendingQuestion({ text: trimmedText, after: held });
 
     const userMessage: ChatCompletionUserMessageParam = {
@@ -1799,13 +1800,15 @@ export default function MapLibreMap({
         sendBody.viewport_bounds = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
       }
 
-      const response = await apiFetch(`/api/maps/conversations/${conversationIdToUse}/maps/${mapId}/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(sendBody),
-      });
+      const response = await sendWhenFree(conversationIdToUse, () =>
+        apiFetch(`/api/maps/conversations/${conversationIdToUse}/maps/${mapId}/send`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(sendBody),
+        }),
+      );
 
       if (response.ok) {
         await response.json();
@@ -1829,6 +1832,7 @@ export default function MapLibreMap({
         });
         addError('Your session has expired. Please refresh the page to continue chatting.', true);
         setPendingQuestion(null);
+        giveBack();
         return;
       } else {
         // the server's own words, or a plain line with the status (never a gateway's "Bad Gateway")
@@ -1836,6 +1840,7 @@ export default function MapLibreMap({
       }
     } catch (error) {
       setPendingQuestion(null); // it was not sent: the box says why, and the question is not shown as asked
+      giveBack();
       const msg = error instanceof Error ? error.message : 'Network error';
       trackError('sage_message_send_failed', error, {
         project_id: project.id,
@@ -1859,9 +1864,9 @@ export default function MapLibreMap({
   };
 
   /** A question from a card or a field: it is sent, and with the one drawer Sage's side is shown for the answer. */
-  const askSage = (prompt: string) => {
+  const askSage = (prompt: string, typed?: string) => {
     if (oneDrawer) openTool('sage');
-    void sendMessage(prompt);
+    void sendMessage(prompt, typed);
   };
 
   /** The question box is done with: empty, and a phone puts its keyboard away. */
@@ -1885,7 +1890,7 @@ export default function MapLibreMap({
     const photo = (mapData?.layers ?? []).find((l) => l.type === 'raster' && !hiddenLayerIDs.includes(l.id));
     if (photo) rememberAsked(`/api/layer/${encodeURIComponent(photo.id)}`, question);
     leaveAskBox();
-    askSage(asSent(question, asked));
+    askSage(asSent(question, asked), question);
   };
 
   // Handle input submission
@@ -1893,7 +1898,7 @@ export default function MapLibreMap({
     // with the one drawer the box is a form: Enter submits it, like its send button
     if (oneDrawer) return;
     if (e.key === 'Enter' && inputValue.trim()) {
-      sendMessage(asSent(inputValue, underChat));
+      sendMessage(asSent(inputValue, underChat), inputValue);
       setInputValue('');
     }
   };
@@ -2329,7 +2334,7 @@ export default function MapLibreMap({
               className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat));
+                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat), inputValue);
               }}
             >
               {conversationId !== null && readyState !== ReadyState.OPEN && (

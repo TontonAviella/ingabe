@@ -77,7 +77,7 @@ def bucket(monkeypatch):
     """The publisher's files: name -> the day it was last changed; None: the server fails."""
     files, asked = {}, []
 
-    def head(url, timeout):
+    def head(url, timeout, verify):
         asked.append(name := url.rsplit("/", 1)[1])
         if files.get("down"):
             raise httpx.ConnectTimeout("no answer")
@@ -220,6 +220,7 @@ async def test_a_new_layer_is_of_the_newest_year_and_says_so(monkeypatch, asked,
     from contextlib import asynccontextmanager
 
     from src.routes import websocket
+    from src.services import map_versions
     from src.services.legacy_tool_shim import LEGACY_HANDLERS, LegacyToolContext
 
     written = []
@@ -232,7 +233,11 @@ async def test_a_new_layer_is_of_the_newest_year_and_says_so(monkeypatch, asked,
     async def action(*args, **kwargs):
         yield None
 
+    async def add_layers(conn, map_id, layer_ids):
+        return layer_ids
+
     monkeypatch.setattr(websocket, "kue_ephemeral_action", action)
+    monkeypatch.setattr(map_versions, "add_layers", add_layers)
     monkeypatch.setattr(worldcover, "newest_year", lambda: 2025)
     result = await LEGACY_HANDLERS["add_land_cover_layer"](LegacyToolContext(
         user_id="u", partner_id="p", conversation_id=1, map_id="M", project_id="P", conn=Conn(), arguments=asked))

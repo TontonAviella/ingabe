@@ -53,7 +53,7 @@ class SessionsNotEnded(Exception):
 
 async def _read_lists() -> None:
     global _ended, _blocked, _read_at
-    async with async_conn("access_removal.read") as conn:
+    async with async_conn("access_removal.read") as conn:  # no user: who was taken off, read for every request
         ended = await conn.fetch("SELECT session_id FROM ended_sessions")
         blocked = await conn.fetch("SELECT workos_user_id FROM blocked_people")
     _ended = {r["session_id"] for r in ended}
@@ -90,6 +90,23 @@ async def end_sessions(conn: asyncpg.Connection, workos_user_id: str, by: str, w
                        KEEP_ENDED_SESSIONS_DAYS)
     logger.info("Ended %d session(s) of %s (%s, by %s)", len(session_ids), workos_user_id, why, by)
     return len(session_ids)
+
+
+async def sign_out(workos_user_id: str, session_id: str) -> None:
+    """The person's own sign-out: the session ends at WorkOS, and here whoever still shows a cookie of it is refused. Not here when
+    WorkOS did not end it: signing in again would bring the same session, and it would be refused for weeks."""
+    try:
+        await asyncio.to_thread(workos_auth.revoke_session, session_id)
+    except Exception:  # noqa: BLE001 - the app cookie is cleared anyway; logged for follow-up
+        logger.warning("Revoking WorkOS session %s failed", session_id, exc_info=True)
+        return
+    try:
+        async with async_conn("access_removal.sign_out") as conn:  # no user: the sign-in itself ends
+            await conn.execute("INSERT INTO ended_sessions (session_id, workos_user_id, ended_by, why) VALUES ($1, $2, $2, 'signed out') "
+                               "ON CONFLICT (session_id) DO NOTHING", session_id, workos_user_id)
+        _ended.add(session_id)
+    except Exception:  # noqa: BLE001 - ended at WorkOS already: a copy of the cookie is good for some minutes more, no longer
+        logger.warning("The sign-out of session %s could not be kept here", session_id, exc_info=True)
 
 
 async def remove_from_company(conn: asyncpg.Connection, organization_id: str, membership_id: str,

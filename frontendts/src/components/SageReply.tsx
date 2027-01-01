@@ -390,7 +390,9 @@ export function SageAnswerHere({ sage, since }: { sage: SageLink; since: number 
           <Sparkles className="size-3.5 text-caramel" />
         </span>
         <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-caramel">Sage</span>
-        {!answered && <span className="text-[12px] text-fg-muted">{sage.streamingText ? 'writing…' : 'working…'}</span>}
+        {!answered && (sage.streamingText || sage.errors.length === 0) && (
+          <span className="text-[12px] text-fg-muted">{sage.streamingText ? 'writing…' : 'working…'}</span>
+        )}
       </header>
       {sage.errors.map((error) => (
         <div key={error.id} className="mx-4 mb-2">

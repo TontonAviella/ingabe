@@ -29,13 +29,17 @@ from typing import Optional
 import asyncpg
 import numpy as np
 
+# openai.resources is read from disk the first time a client is used: everybody waited for it at the first question after a start.
+import openai.resources  # noqa: F401
+from openai import AsyncOpenAI, AuthenticationError
+
 from src.llm_defaults import (
     DEFAULT_BRAIN_QUERY_EXPANSION_MODEL,
     DEFAULT_CHAT_MODEL,
     resolve_chat_endpoint,
     usage_extra_body,
 )
-from src.services import llm_cache
+from src.services import llm_cache, web_tls
 from src.services.brain_service import (
     PAGE_SCOPE_FILTER,
     BrainPageNotFoundError,
@@ -139,12 +143,6 @@ def _resolve_embed_config() -> dict:
 
 def _switched_off() -> bool:
     return os.environ.get("BRAIN_EMBEDDINGS_DISABLED", "").strip().lower() in ("1", "true", "yes")
-
-
-def get_embed_dims() -> int:
-    """Public accessor for the active embedding dimension. Used by callers who
-    need to size pgvector columns or sanity-check vectors before write."""
-    return _resolve_embed_config()["dims"]
 
 
 def _estimate_tokens(text: str) -> int:
@@ -334,7 +332,7 @@ def _ollama_embed_one(base_url: str, model: str, text: str, timeout: int = 60) -
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=web_tls.context()) as resp:
         body = json.loads(resp.read())
     emb = body.get("embedding")
     if not isinstance(emb, list) or not emb:
@@ -404,7 +402,6 @@ async def _get_embeddings(texts: list[str]) -> tuple[list[list[float]], str]:
         return list(embeddings), cfg["model"]
 
     # OpenAI provider path (kept for the eventual cloud-tier swap)
-    from openai import AsyncOpenAI, AuthenticationError
 
     if not cfg["api_key"]:
         raise RuntimeError(
@@ -445,7 +442,6 @@ async def expand_query(query: str, n_variants: int = 3) -> list[str]:
         if (time.monotonic() - ts) < _EXPAND_CACHE_TTL:
             return variants
 
-    from openai import AsyncOpenAI, AuthenticationError
 
     if _auth_failed_at and (time.monotonic() - _auth_failed_at) < _AUTH_BACKOFF_SECONDS:
         return [query]

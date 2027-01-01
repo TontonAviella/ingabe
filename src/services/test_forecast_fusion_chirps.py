@@ -230,3 +230,30 @@ def test_days_not_read_in_time_are_missing_not_dry():
         values, _ = ff.fetch_chirps_daily(-1.9, 30.1, ["2026-09-01", "2026-09-02", "2026-09-03"], timeout_s=0.5)
     assert time.monotonic() - started < 2
     assert values == {"2026-09-01": 4.0, "2026-09-02": None, "2026-09-03": 4.0}
+
+
+def test_a_kept_day_is_opened_once_for_many_places(chirps_server, monkeypatch):
+    ff._chirps_pixel(FINAL, -1.95, 30.06)
+    opened = []
+    real = np.load
+    monkeypatch.setattr(ff.np, "load", lambda path: opened.append(path) or real(path))
+    places = [(-1.5 - n / 50, 29.5 + n / 50) for n in range(30)]
+    got = [ff._chirps_pixel(FINAL, lat, lon) for lat, lon in places]
+    assert len(opened) == 1 and got == [_read_whole_file(chirps_server[0], lat, lon) for lat, lon in places]
+
+
+def test_kept_days_are_answered_without_asking_and_say_the_same(chirps_server, monkeypatch):
+    """A final day, a day only the preliminary product has, and one nobody has: first asked for, then kept."""
+    _, calls, errors = chirps_server
+    early, late, none = "2026-08-31", "2026-09-30", "2026-10-09"
+    for day in (late, none):
+        errors[ff.chirps_final_url(ff.date.fromisoformat(day))] = _http_404(day)
+    errors[ff._chirps_prelim_url(ff.date.fromisoformat(none))] = _http_404(none)
+    first = ff.fetch_chirps_daily(-1.95, 30.06, [early, late, none])
+    asked = len(calls)
+    assert first[0][early] == first[0][late] is not None and first[0][none] is None and first[1] == {late}
+    threads = []
+    real = ff._fetch_chirps_one
+    monkeypatch.setattr(ff, "_fetch_chirps_one", lambda *args: threads.append(args[2]) or real(*args))
+    assert ff.fetch_chirps_daily(-1.95, 30.06, [early, late, none]) == first
+    assert threads == [none] and len(calls) == asked  # and that it is not there is remembered too

@@ -49,7 +49,7 @@ from alembic.config import Config
 import asyncpg
 
 from src.wsgi import app
-from src.database.pool import _build_postgres_url
+from src.database.pool import _build_postgres_url, get_async_db_connection
 
 # The OpenAI SDK closes a garbage-collected AsyncOpenAI client by scheduling
 # aclose() on whatever event loop is running at that moment. Tests run each
@@ -249,7 +249,10 @@ async def test_project_with_multiple_origins(auth_client):
         },
     )
     assert response.status_code == 200
-    return response.json()
+    made = response.json()
+    async with get_async_db_connection() as conn:
+        await conn.execute("UPDATE user_mundiai_projects SET link_accessible = true WHERE id = $1", made["project_id"])
+    return made
 
 
 @pytest.fixture(scope="session")

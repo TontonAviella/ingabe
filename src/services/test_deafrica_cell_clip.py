@@ -1,4 +1,4 @@
-"""get_field_stats can clip to the polygon and leave water out (used by the weekly cell NDVI job)."""
+"""get_field_stats reads the polygon's own land: not its box, not its water (Sage's tool for one field)."""
 
 from __future__ import annotations
 
@@ -42,6 +42,8 @@ def scene(tmp_path, monkeypatch):
     scl = np.full((10, 10), 4)  # vegetation
     scl[:, 5:] = deafrica_stac.SCL_WATER
     hrefs = {
+        "B02": _tif(tmp_path / "b02.tif", np.full((10, 10), 400)),
+        "B03": _tif(tmp_path / "b03.tif", np.full((10, 10), 900)),
         "B04": _tif(tmp_path / "b04.tif", red),
         "B08": _tif(tmp_path / "b08.tif", nir),
         "SCL": _tif(tmp_path / "scl.tif", scl),
@@ -55,41 +57,29 @@ def scene(tmp_path, monkeypatch):
     return item
 
 
-def _ndvi(**kwargs):
-    stats = deafrica_stac.DEAfricaSTACService().get_field_stats(
-        kwargs.pop("geometry", BBOX_POLYGON), "2026-10-15", "2026-10-22", index="ndvi", **kwargs,
-    )
-    return stats["intervals"][0]["ndvi"]
+def _stats(geometry, index="ndvi"):
+    return deafrica_stac.DEAfricaSTACService().get_field_stats(geometry, "2026-10-15", "2026-10-22", index=index)
 
 
-def test_default_covers_the_whole_box_including_water(scene):
-    ndvi = _ndvi()
-    assert ndvi["valid_pixels"] == 100
-    assert ndvi["mean"] == pytest.approx(0.05)  # half 0.6, half -0.5
+def test_water_inside_the_polygon_is_left_out(scene):
+    stats = _stats(BBOX_POLYGON)
+    assert stats["intervals"][0]["ndvi"]["valid_pixels"] == 50
+    assert stats["middle"] == {"ndvi": pytest.approx(0.6)}
 
 
-def test_drop_water_leaves_out_water_pixels(scene):
-    ndvi = _ndvi(drop_water=True)
-    assert ndvi["valid_pixels"] == 50
-    assert ndvi["mean"] == pytest.approx(0.6)
+def test_only_pixels_inside_the_polygon_count(scene):
+    thin = {"type": "Polygon", "coordinates": [[[30.0, -1.0], [30.02, -1.0], [30.02, -1.1], [30.0, -1.1], [30.0, -1.0]]]}
+    assert _stats(LEFT_HALF)["intervals"][0]["ndvi"]["valid_pixels"] == 50
+    assert _stats(thin)["intervals"][0]["ndvi"]["valid_pixels"] == 20
 
 
-def test_clip_to_geometry_keeps_only_pixels_inside_the_polygon(scene):
-    ndvi = _ndvi(geometry=LEFT_HALF, clip_to_geometry=True)
-    assert ndvi["valid_pixels"] == 50
-    assert ndvi["inside_pixels"] == 50
-    assert ndvi["mean"] == pytest.approx(0.6)
-
-
-def test_clip_counts_pixels_inside_even_when_they_are_water(scene):
-    ndvi = _ndvi(clip_to_geometry=True, drop_water=True)
-    assert ndvi["valid_pixels"] == 50
-    assert ndvi["inside_pixels"] == 100
+def test_all_three_indices_of_multi_are_read(scene):
+    """Sage's tool offered "multi" and answered that it did not know it."""
+    assert set(_stats(LEFT_HALF, "multi")["middle"]) == {"ndvi", "ndwi", "bsi"}
+    assert "Unsupported index" in _stats(LEFT_HALF, "greenness")["error"]
 
 
 def test_a_scene_whose_clip_fails_is_skipped_not_widened(scene, monkeypatch):
     monkeypatch.setattr(deafrica_stac, "_inside_geometry", lambda *a, **k: None)
-    stats = deafrica_stac.DEAfricaSTACService().get_field_stats(
-        LEFT_HALF, "2026-10-15", "2026-10-22", index="ndvi", clip_to_geometry=True,
-    )
-    assert stats["intervals"] == []
+    stats = _stats(LEFT_HALF)
+    assert stats["error"] == "None of the 1 satellite pictures of these days could be read" and "middle" not in stats

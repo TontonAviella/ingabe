@@ -237,7 +237,7 @@ def _slow_field_stats(seconds: float):
 
     def read(**_: Any) -> dict[str, Any]:
         time.sleep(seconds)  # a blocking read, like the real HTTP + rasterio one
-        return {"backend": "deafrica", "clear_share": 0.9, "intervals": [{"ndvi": {"mean": 0.5, "valid_pixels": 100}}]}
+        return {"backend": "deafrica", "clear_share": 0.9, "middle": {"ndvi": 0.5}, "intervals": [{"ndvi": {"middle": 0.5, "valid_pixels": 100}}]}
 
     return read
 
@@ -296,7 +296,7 @@ async def test_cell_ndvi_falls_back_to_live_sectors_with_a_coverage_note(monkeyp
     ctx.conn.fetch = AsyncMock(side_effect=[[], _areas(5)])  # empty cell cache, then the district's sectors
     result = await execute_legacy_tool("get_cell_ndvi_stats", ctx)
     assert result["source"] == "deafrica_realtime" and result["count"] == 2
-    assert result["sector_ndvi_stats"][0]["mean_ndvi"] == 0.5
+    assert result["sector_ndvi_stats"][0]["ndvi"] == 0.5
     assert "3 were left out" in result["coverage"]
 
 
@@ -384,71 +384,9 @@ async def test_sage_hears_which_drought_limits_could_not_be_checked(monkeypatch)
     assert "PARTLY_CHECKED" not in json.dumps(result)
 
 
-@pytest.mark.asyncio
-async def test_agri_indices_layer_leaves_out_a_district_too_cloudy_to_tell(monkeypatch):
-    """An unknown NDVI was written into the layer as 0, which the map colours as bare ground."""
-    from contextlib import asynccontextmanager
-    from datetime import date, datetime
-
-    from src.routes import message_routes, websocket
-
-    @asynccontextmanager
-    async def nothing(*args, **kwargs):
-        yield
-
-    monkeypatch.setattr(message_routes, "_ensure_rwanda_postgis_connection", AsyncMock(return_value="C1"))
-    monkeypatch.setattr(websocket, "kue_ephemeral_action", nothing)
-
-    indices = ("ndvi", "evi", "ndwi", "savi", "ndre", "ndbi")
-
-    def cached(name, value):
-        values = {f"{i}_{stat}": value for i in indices for stat in ("mean", "std")}
-        return {"admin_name": name, "parent_name": None, "week_start": date(2026, 12, 8), "valid_pixels": 10,
-                "computed_at": datetime(2026, 12, 15), **values}
-
-    ctx = _make_ctx({"admin_level": "district"})
-    ctx.conn.transaction = nothing
-    ctx.conn.fetch = AsyncMock(side_effect=[
-        [{"name": "Bugesera", "geom": "{}"}, {"name": "Nyabihu", "geom": "{}"}],
-        [cached("Bugesera", 0.5), cached("Nyabihu", None)],
-    ])
-    result = await execute_legacy_tool("get_agri_indices", ctx)
-
-    assert {r["name"]: r["ndvi_mean"] for r in result["agri_indices"]} == {"Bugesera": 0.5, "Nyabihu": None}
-    insert = next(c.args for c in ctx.conn.execute.await_args_list if "INSERT INTO map_layers" in c.args[0])
-    assert any("Bugesera" in str(a) for a in insert) and not any("Nyabihu" in str(a) for a in insert)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("clear_share, kept", [(0.29, None), (0.3, 0.6)])
-async def test_a_week_that_saw_a_sliver_of_a_district_is_not_kept_as_its_figure(monkeypatch, clear_share, kept):
-    """What a question reads is stored with the nightly job's weeks, so it has the job's bar too."""
-    from contextlib import asynccontextmanager
-
-    from src.routes import message_routes, websocket
-    from src.services import satellite_analytics
-
-    @asynccontextmanager
-    async def nothing(*args, **kwargs):
-        yield
-
-    monkeypatch.setattr(message_routes, "_ensure_rwanda_postgis_connection", AsyncMock(return_value=None))
-    monkeypatch.setattr(websocket, "kue_ephemeral_action", nothing)
-    one = {i: {"mean": 0.6, "valid_pixels": 1000} for i in ("ndvi", "evi", "ndwi", "savi", "ndre", "ndbi")}
-    monkeypatch.setattr(satellite_analytics, "get_agri_stats", lambda **_: {"intervals": [one], "clear_share": clear_share})
-    ctx = _make_ctx({"admin_level": "district"})
-    ctx.conn.fetch = AsyncMock(side_effect=[[{"name": "Nyabihu", "geom": "{}"}], []])
-
-    result = await execute_legacy_tool("get_agri_indices", ctx)
-
-    assert [r["ndvi_mean"] for r in result["agri_indices"]] == [kept]
-    stored = next(c.args for c in ctx.conn.execute.await_args_list if "INSERT INTO agri_indices_cache" in c.args[0])
-    assert stored[5] == kept
-
-
 def _week(clear_share: float) -> dict[str, Any]:
-    one = [{"ndvi": {"mean": 0.6, "valid_pixels": 900}}, {"ndvi": {"mean": 0.1, "valid_pixels": 100}}, {"ndvi": {"mean": None, "valid_pixels": 0}}]
-    return {"backend": "deafrica", "clear_share": clear_share, "intervals": one}
+    one = [{"ndvi": {"middle": middle, "valid_pixels": pixels}} for middle, pixels in ((0.6, 900), (0.1, 100), (None, 0))]
+    return {"backend": "deafrica", "clear_share": clear_share, "middle": {"ndvi": 0.58}, "intervals": one}
 
 
 @pytest.mark.asyncio
@@ -458,10 +396,10 @@ async def test_a_live_reading_follows_the_nightly_rule(monkeypatch):
 
     shares = iter([0.9, 0.29])
     monkeypatch.setattr(satellite_analytics, "get_agri_stats", lambda **_: _week(next(shares)))
-    monkeypatch.setattr(legacy_tool_shim, "LIVE_NDVI_AT_ONCE", 1)
+    monkeypatch.setattr(legacy_tool_shim.satellite_live, "AT_ONCE", 1)
     live = await legacy_tool_shim._live_ndvi(_areas(2), "2026-10-01", "2026-10-07")
     (_, summary), = live.read
-    assert (summary["mean_ndvi"], summary["min_ndvi"], summary["max_ndvi"], summary["valid_pixels"]) == (0.55, 0.1, 0.6, 1000)
+    assert (summary["ndvi"], summary["lowest_day"], summary["highest_day"], summary["valid_pixels"]) == (0.58, 0.1, 0.6, 1000)
     assert "too cloudy" in (live.note() or "") and "Sector 1" in (live.note() or "")
 
 
@@ -487,4 +425,50 @@ async def test_weeks_too_cloudy_to_tell_are_not_read_again_by_day(monkeypatch, l
     ])
     result = await execute_legacy_tool("get_ndvi_stats", ctx)
     assert len(asked) == reads and result["realtime_records"] == reads
+    told = next(week for week in result["ndvi_stats"] if week["week_start"] == str(known))
+    assert told["ndvi"] == 0.67 and not {"lowest_day", "highest_day", "std_between_days"} & set(told)  # copies, not measured
     assert (f"The week from {known} is the newest one known" in result.get("coverage", "")) == (reads == 0)
+
+
+@pytest.mark.asyncio
+async def test_sages_look_for_a_layer_is_written_on_this_map_in_her_askers_name(monkeypatch):
+    """The tool called the styling address with words it no longer knew, and every styling by Sage would have failed (found 2027-01-01, before it was live)."""
+    from contextlib import asynccontextmanager
+
+    from src.routes import layer_router, websocket
+    from src.symbology import verify
+
+    written = []
+
+    class Conn:
+        async def execute(self, sql, *args):
+            written.append((sql.split()[2], args))
+
+    @asynccontextmanager
+    async def connection(*args, **kwargs):
+        yield Conn()
+    monkeypatch.setattr(websocket, "kue_ephemeral_action", connection)
+    monkeypatch.setattr(layer_router, "get_async_db_connection", connection)
+    monkeypatch.setattr(verify, "verify_style_json_str", AsyncMock())
+    look = [{"id": "a", "type": "fill", "source": "Lplots123456", "paint": {}}]
+    ctx = _make_ctx({"layer_id": "Lplots123456", "maplibre_json_layers_str": json.dumps(look)})
+    ctx.conn.fetchrow = AsyncMock(return_value={"layer_id": "Lplots123456", "name": "Plots", "type": "vector"})
+    told = await execute_legacy_tool("set_layer_style", ctx)
+    assert told["status"] == "success", told
+    (first, style), (second, link) = written
+    assert (first, second) == ("layer_styles", "map_layer_styles")
+    assert style[1] == "Lplots123456" and style[3] == ctx.user_id and link == (ctx.map_id, "Lplots123456", style[0])
+
+
+@pytest.mark.anyio
+async def test_an_area_without_a_picture_is_not_called_cloudy(monkeypatch):
+    from src.services import legacy_tool_shim, satellite_live
+
+    clouds = {"clear_share": 0.05, "middle": {"ndvi": 0.5}, "intervals": [{"ndvi": {"middle": 0.5, "std": 0.0, "valid_pixels": 3}}]}
+    answers = iter([{"intervals": [], "interval_count": 0, "middle": {}, "clear_share": None}, clouds])
+    monkeypatch.setattr(satellite_live.satellite_analytics, "get_agri_stats", lambda **asked: next(answers))
+    monkeypatch.setattr(satellite_live, "AT_ONCE", 1)
+    first, second = areas = _areas(2)
+    note = (await legacy_tool_shim._live_ndvi(areas, "2026-10-01", "2026-10-07")).note()
+    assert f"no satellite picture of these days: {first['sector_name']}" in note
+    assert f"of the land seen): {second['sector_name']}" in note

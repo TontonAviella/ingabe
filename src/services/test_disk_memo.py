@@ -27,3 +27,11 @@ def test_a_disk_that_cannot_be_used_is_a_miss_not_a_failure(tmp_path, monkeypatc
     monkeypatch.setenv("DISK_MEMO_PATH", str(tmp_path / "no-such-dir" / "memo.sqlite3"))
     disk_memo.put("ns", "k", 1)  # logged, not raised
     assert disk_memo.get("ns", "k") == (False, None)
+
+
+def test_many_keys_in_one_look_and_a_kept_nothing_is_a_value():
+    for n in range(1200):
+        disk_memo.put("many", str(n), None if n == 7 else n) if n % 2 else None
+    found = disk_memo.get_many("many", [str(n) for n in range(1200)])
+    assert len(found) == 600 and found["7"] is None and "8" not in found and found["1199"] == 1199
+    assert disk_memo.get_many("many", []) == {} and disk_memo.get_many("other", ["1"]) == {}

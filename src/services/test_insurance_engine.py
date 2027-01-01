@@ -25,7 +25,6 @@ from src.services.insurance_engine import (
     _season_rainfall,
     _prorate_season_rainfall_triggers,
     _stage_triggers,
-    _window_dry_spell,
     _climatology_rainfall,
     _evaluate_triggers,
     _season_ndvi_anomaly,
@@ -354,7 +353,7 @@ class TestComputePhaseRainfall:
     def test_an_early_phase_without_data_makes_the_total_unknown(self):
         planting = date(2025, 9, 15)
         today = date(2025, 12, 1)  # 77 days in: early phase over, mid phase running
-        daily = {(today - timedelta(days=i)).isoformat(): 4.0 for i in range(1, 30)}
+        daily = {(today - timedelta(days=i)).isoformat(): 4.0 for i in range(1, 38)}
         phases = _compute_phase_rainfall(daily, planting, self.SEASON_DURATION, today)
         assert [p.complete for p in phases] == [False, True]
         assert _season_rainfall(phases) is None
@@ -574,6 +573,16 @@ class TestFormatForAudience:
         report.season_normal_mm, report.season_pct_of_normal = 254.0, 70.1
         text = format_for_audience(report, "farmer")
         assert "Rain since planting: 178mm, about 30% less than usual for this time of year (usual by now: about 254mm)." in text
+
+    def test_the_rain_says_up_to_which_day_it_goes(self, report):
+        report.rain_to = "2025-11-06"
+        assert "Rain this season: 178mm up to 6 November" in format_for_audience(report, "farmer")
+        report.season_normal_mm, report.season_pct_of_normal = 254.0, 70.1
+        assert "Rain since planting up to 6 November: 178mm, about 30% less" in format_for_audience(report, "farmer")
+        assert "(usual by that day: about 254mm)" in format_for_audience(report, "farmer")
+        assert "Rain since planting up to 6 November: 178mm = 70% of normal" in format_for_audience(report, "insurance")
+        report.active_dry_spell_days = 12  # the record ends there: "ongoing" was told of a spell that rain had ended since
+        assert "Dry spell: 12 days up to 6 November" in format_for_audience(report, "agronomist")
 
     def test_farmer_without_a_normal_keeps_the_plain_total(self, report):
         assert "Rain this season: 178mm" in format_for_audience(report, "farmer")
@@ -1091,6 +1100,17 @@ class TestComputeInsuranceIntelligence:
         assert result["status"] == "ok"
         assert result["data"]["season_rainfall_mm"] > 0
 
+    def test_a_season_younger_than_the_record_has_no_rain_figure_yet(self):
+        """The record ended before the planting: 0 mm and 0 dry days were told, and held against the limits as if certain."""
+        before = {(date(2025, 8, 1) + timedelta(days=i)).isoformat(): 3.0 for i in range(44)}  # to 13 September; planted on the 15th
+        with self._patches(chirps=before):
+            result = _run(compute_insurance_intelligence(
+                self._mock_conn(), crop="maize", district="Musanze", ref_date=date(2025, 9, 21), audience="farmer"))
+        data = result["data"]
+        assert data["season_rainfall_mm"] is None and data["rain_to"] == ""
+        assert not {"rainfall_cumulative", "dry_spell_days"} & {t["signal"] for t in data["triggers"]}
+        assert "0mm" not in result["report"] and "do not cover the season yet" in result["report"]
+
     def test_missing_rainfall_is_unknown_and_does_not_fire_the_trigger(self):
         conn = self._mock_conn()
         sparse = {"2025-10-01": 5.0, "2025-10-20": 12.0, "2025-11-10": 4.0}
@@ -1531,11 +1551,11 @@ class TestFormatAgronomistEdgeCases:
         return InsuranceReport(**defaults)
 
     def test_active_dry_spell_shown(self):
-        """When active_dry_spell_days > 0, line should appear with '(ongoing)'."""
+        """The record ends some nine days back: the line says so, and not that the spell goes on."""
         r = self._report(active_dry_spell_days=6)
         text = format_for_audience(r, "agronomist")
-        assert "Active dry spell: 6 days" in text
-        assert "ongoing" in text.lower()
+        assert "Dry spell: 6 days up to the last day on record" in text
+        assert "ongoing" not in text.lower()
 
     def test_ndvi_concordance_shown(self):
         """When ndvi_concordance_score is not None, concordance line appears."""
@@ -1986,12 +2006,27 @@ class TestForecastOutlookThreshold:
         ]}
         outlook = _compute_forecast_outlook(
             forecast, 60.0, planting, 120, today, "A",
-            rainfall_threshold=100.0,
+            rain_until=today, rainfall_threshold=100.0,
         )
         assert outlook["rainfall_trigger_threshold_mm"] == 100.0
         # 60 mm so far + ~180 mm projected mean clears a 100 mm trigger; the old
         # hard-coded 300 mm Season A threshold reported this as a likely payout.
         assert outlook["rainfall_trigger_risk"] == "LOW"
+
+    def test_the_days_the_satellite_record_lacks_count_as_usual_rain(self):
+        """The record ends some nine days before today and the forecast begins today. The days between were filled with days after harvest."""
+        from src.services.insurance_engine import _climatology_rainfall, _compute_forecast_outlook, _project_to_harvest
+        planting, today = date(2026, 9, 15), date(2026, 10, 24)
+        days = [{"date": (today + timedelta(days=n)).isoformat(), "precipitation_mm": {"mean": 2.0, "p10": 1.0, "p90": 3.0}} for n in range(10)]
+        for behind in (0, 1, 9):
+            rain_until = today - timedelta(days=behind)
+            told = _compute_forecast_outlook({"daily": days}, 60.0, planting, 120, today, "A", "musanze",
+                                             rain_until=rain_until, rainfall_threshold=None)
+            by_hand = 60.0 + _climatology_rainfall(rain_until, behind, "musanze")[0] + _project_to_harvest(
+                [{"date": d["date"], **d["precipitation_mm"]} for d in days], 120 - (today - planting).days, "musanze")[0]
+            assert told["days_remaining"] == 120 - 39  # the harvest stays where it is
+            assert told["projected_season_total_mm"] == pytest.approx(by_hand, abs=0.1)
+            assert ("satellite record lacks" in told["projection_method"]) == (behind > 0)
 
     def test_load_triggers_selects_phase(self):
         conn = AsyncMock()
@@ -2176,7 +2211,7 @@ class TestPartlyChecked:
 
     def test_a_limit_of_one_stage_names_the_stage(self):
         flowering = {**_SIX_LIMITS[0], "phase": "grain_fill"}
-        assert _limits_note([flowering, _SIX_LIMITS[1]], [flowering]) == (
+        assert _limits_note([flowering, _SIX_LIMITS[1]], [flowering], []) == (
             "Checked: 1 of the 2 drought limits that apply by now. Not checked: total rain in the grain fill stage (no measurement yet).")
 
     def test_every_limit_in_the_table_has_its_words(self):
@@ -2188,15 +2223,10 @@ class TestPartlyChecked:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("season_days", [19, 60, 150, 200])
-def test_chirps_download_plan_covers_the_season_within_budget(season_days):
+def test_every_day_of_the_season_and_of_the_last_90_is_read(season_days):
     today = date(2026, 10, 4)
-    planting = today - timedelta(days=season_days)
-    dates = _chirps_dates_to_fetch(planting, today)
-    assert len(dates) <= 90 and dates == sorted(set(dates))
-    assert all((today - timedelta(days=i)).isoformat() in dates for i in range(30))  # SPI-1 window in full
-    early = [d for d in dates if d < (planting + timedelta(days=40)).isoformat() and d >= planting.isoformat()]
-    if season_days >= 40:
-        assert len(early) >= 0.3 * 40  # enough for a season third to count (30%)
+    dates = _chirps_dates_to_fetch(today - timedelta(days=season_days), today)
+    assert dates == [(today - timedelta(days=i)).isoformat() for i in range(max(season_days, 89), -1, -1)]
 
 
 # ---------------------------------------------------------------------------
@@ -2263,28 +2293,25 @@ def test_a_running_stage_is_measured_over_its_own_days_and_prorated():
     today = _PLANT + timedelta(days=62)  # 11 flowering days observed (51..61)
     out = _stage_triggers(_FLOWERING, "maize", _rain(1.0), _PLANT, today, 135, "rulindo")
     rain = next(t for t in out if t["signal"] == "rainfall_cumulative")
-    assert rain["value"] == pytest.approx(11.0)  # 1 mm/day over the 11 flowering days, not the whole season
+    assert rain["value"].least == rain["value"].most == pytest.approx(11.0)  # 1 mm/day over the 11 flowering days, not the whole season
     assert rain["full_season_threshold"] == 40.0 and rain["threshold"] < 40.0
     spell = next(t for t in out if t["signal"] == "dry_spell_days")
-    assert spell["value"] == 11.0  # every observed flowering day was under 2 mm
+    assert spell["value"].least == spell["value"].most == 11.0  # every observed flowering day was under 2 mm
 
 
 def test_a_finished_stage_uses_its_full_minimum():
     out = _stage_triggers(_FLOWERING, "maize", _rain(5.0), _PLANT, _PLANT + timedelta(days=100), 135, "rulindo")
     rain = next(t for t in out if t["signal"] == "rainfall_cumulative")
     assert rain["threshold"] == 40.0 and "full_season_threshold" not in rain
-    assert rain["value"] == pytest.approx(5.0 * 34)
+    assert rain["value"].least == rain["value"].most == pytest.approx(5.0 * 34)
 
 
-def test_dry_spell_needs_most_days_and_a_gap_ends_a_run():
-    start, end = _PLANT, _PLANT + timedelta(days=9)
-    daily = _rain(0.0, 10)
-    assert _window_dry_spell(daily, start, end) == 10.0
-    daily[(start + timedelta(days=4)).isoformat()] = None
-    assert _window_dry_spell(daily, start, end) == 5.0  # 9/10 days known; the gap splits 4 + 5
-    for i in range(1, 4):
-        daily[(start + timedelta(days=i)).isoformat()] = None
-    assert _window_dry_spell(daily, start, end) is None  # only 6/10 days known
+def test_a_stage_the_record_has_not_reached_is_due_and_not_checked():
+    from src.services.insurance_engine import _measured
+    today = _PLANT + timedelta(days=55)  # flowering began on day 51; the record ends on day 46, nine days late
+    out = _stage_triggers(_FLOWERING, "maize", _rain(0.0, 46), _PLANT, today, 135, "rulindo")
+    assert [t["signal"] for t in out] == ["rainfall_cumulative", "dry_spell_days", "spi"]
+    assert [_measured(t, {}) for t in out[:2]] == [None, None]
 
 
 def test_dry_spells_reports_the_running_spell_and_unknowns():

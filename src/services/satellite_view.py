@@ -81,7 +81,7 @@ from shapely.geometry import Polygon, box, shape
 from shapely.ops import transform as shapely_transform
 from shapely.validation import make_valid
 
-from src.services import ndvi_classes, raster_process, wapor_service
+from src.services import ndvi_classes, raster_process, wapor_service, withdrawn_pictures
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.services.stac_service import SCL_UNUSABLE, STACService
 
@@ -177,6 +177,12 @@ class Plants:
     @property
     def covered(self) -> float:
         return self.share(self.seen > 0)
+
+    @property
+    def days(self) -> list[date]:
+        """Every day it shows or compares with."""
+        shown = [date.fromordinal(int(day)) for day in np.unique(self.seen[self.seen > 0])]
+        return shown + ([self.change.before] if self.change else [])
 
     @property
     def main_day(self) -> date:
@@ -929,6 +935,8 @@ def refresh(bbox: Sequence[float], today: date) -> str:
         making = _making.setdefault(key, threading.Lock())
     with making:
         old = _kept(key, however_old=True)
+        if old and old.plants and withdrawn_pictures.touch(old.plants.tile, old.plants.days):
+            old = None  # a picture it shows is no longer one to go by
         if old is None or old.plants is None or old.soil is None or old.plants.newest_pass is None:
             made, on_disk = _make(key, bbox, today)
             if made.plants is None or made.soil is None:

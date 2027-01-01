@@ -267,10 +267,6 @@ def _candidate_evidence_paths() -> list[Path]:
     return deduped
 
 
-def _evidence_path() -> Path:
-    return _candidate_evidence_paths()[0]
-
-
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 

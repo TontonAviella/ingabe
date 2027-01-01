@@ -111,13 +111,14 @@ def test_the_land_beside_the_polygon_is_not_counted(tmp_path, monkeypatch):
     foot = SOUTH + (NORTH - SOUTH) * 0.02
     boot = {"type": "Polygon", "coordinates": [[[WEST, NORTH], [30.0, NORTH], [30.0, foot], [EAST, foot], [EAST, SOUTH], [WEST, SOUTH], [WEST, NORTH]]]}
     assert _ndvi(_stats(monkeypatch, [scene], boot)) == pytest.approx(0.6, abs=0.02)
-    assert _ndvi(_stats(monkeypatch, [scene], BOX)) == pytest.approx(0.3, abs=0.03)
+    both = _stats(monkeypatch, [scene], BOX)["intervals"][0]["ndvi"]
+    assert (both["min"], both["max"]) == (pytest.approx(0.0), pytest.approx(0.6))  # the box holds the other land too
 
 
 def test_a_scene_that_saw_a_corner_does_not_weigh_as_much_as_one_that_saw_it_all(tmp_path, monkeypatch):
     whole = _scene(tmp_path / "a", "EPSG:32736", WEST - 1, EAST + 1)
     corner = _scene(tmp_path / "b", "EPSG:32736", WEST - 1, WEST + 0.01, nir=1000)
-    assert _ndvi(_stats(monkeypatch, [whole, corner])) == pytest.approx(0.6 * 10 / 11, abs=0.02)
+    assert _ndvi(_stats(monkeypatch, [whole, corner])) == pytest.approx(0.6, abs=0.001)
     assert deafrica_stac.over_scenes({"intervals": []}, "ndvi") == (None, None)
 
 

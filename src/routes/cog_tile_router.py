@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from src.dependencies.session import verify_session_required
+from src.services import stored_units
 from src.services.remote_cog_url import RemoteCogUrlError, validate_remote_cog_url
 from src.structures import async_read_conn
 from src.tile_cache import NO_VERSION, tile_cache
@@ -74,7 +75,7 @@ def _transparent_tile() -> bytes:
 
 INDEX_COLORMAPS = {
     "ndvi": "rdylgn",
-    "ndwi": "rdbu_r",
+    "ndwi": "rdbu",  # water blue
     "nbr": "rdylgn",
 }
 
@@ -99,7 +100,7 @@ _OPEN_TILE_HEADERS = _CORS_HEADERS
 
 
 def _cache_key(url_hash: str, expression: str) -> str:
-    return f"cog:{url_hash}:{expression}"
+    return f"cog2:{url_hash}:{expression}"  # 2: tiles kept before 2027-01-02 had the wrong colours
 
 
 def _local_layer_id(asset_url: str) -> str | None:
@@ -343,7 +344,7 @@ async def get_cog_tile(
 
                 with _Reader(url) as src:
                     img = src.tile(x, y, z, indexes=[band_index], tilesize=256)
-                    band = img.data[0].astype(np.float32)
+                    band = stored_units.real(url, img.data[0].astype(np.float32), src.dataset.scales[band_index - 1], src.dataset.offsets[band_index - 1])
 
                     # Use rio-tiler's mask — it respects the COG's nodata metadata
                     # (nodata tag, internal mask band, alpha band). Hardcoding

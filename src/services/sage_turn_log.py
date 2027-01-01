@@ -59,6 +59,7 @@ RULES: dict[str, tuple[str, str]] = {
     "small_talk": ("Small talk", "A greeting or chat; no tools offered."),
     "reply_cut": ("Reply cut short", "The AI model reached its length limit before it finished; the person was told."),
     "no_reply": ("No answer", "The AI model ended without an answer, or declined to give one; the person was told."),
+    "figure_without_source": ("A number with no source", "A number in the answer stands in nothing Sage was given. She may have worked it out from two that do; look at it."),
     "shortlist:": ("Tool list method", "How the tools offered to Sage were chosen (the part after the colon)."),
     "steps_truncated": ("Long turn", f"The turn had more than {MAX_STEPS} steps; only the first were recorded."),
 }
@@ -95,7 +96,7 @@ def clip_error(text: Any) -> Optional[str]:
 async def save(record: Mapping[str, Any]) -> None:
     """Store one turn and drop turns older than RETENTION_DAYS. Logs and returns on any failure."""
     try:
-        async with async_conn("sage_turn_log.save") as conn:
+        async with async_conn("sage_turn_log.save") as conn:  # no user: the record of turns, for Ingabe's own people
             await conn.execute(
                 """
                 INSERT INTO sage_turn_log (started_at, seconds, outcome, map_id, conversation_id, partner_id, rules,
@@ -223,7 +224,7 @@ def turn_row(rec: Mapping[str, Any]) -> dict[str, Any]:
 
 async def recent_summary(days: int = 7) -> dict[str, Any]:
     """summarize() over the last `days` days of turns, read from the table."""
-    async with async_conn("sage_turn_log.recent") as conn:
+    async with async_conn("sage_turn_log.recent") as conn:  # no user: the record of turns, for Ingabe's own people
         # The map's project, so the page can open the conversation (maps are read here as message_routes does).
         rows = await conn.fetch(
             """

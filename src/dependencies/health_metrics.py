@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from src.dependencies.redis_client import get_async_redis
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,9 @@ REDIS_LIMIT_S = 0.5  # a Redis that hangs must not hold up a turn: past this the
 # Shown as 0 until first counted. Prometheus's increase() needs a sample before the first event, or the first
 # credit refusal (or hanging turn) after a deploy or a Redis restart would never alert.
 _ZERO_FIELDS = (
-    [f"sage_turns_total|outcome={o}" for o in ("completed", "failed", "cancelled")]
+    [f"sage_turns_total|outcome={o}" for o in ("completed", "failed", "cancelled", "too_long")]
     + [f"sage_turns_closed_unfinished_total|source={s}" for s in ("turn_end", "stop")]
+    + [f"sage_figures_total|source={s}" for s in ("found", "none")]
     + [f"sage_llm_calls_total|outcome={o}" for o in ("ok", "error")]
     + [f"sage_llm_errors_total|kind={k},stage={st}"
        for k in ("credit", "auth", "rate_limit", "overloaded", "upstream_5xx", "context", "bad_request", "other")
@@ -46,6 +48,7 @@ _HELP = {
     "sage_turn_duration_seconds": ("histogram", "Time from a person's message to Sage's last word"),
     "sage_turns_closed_unfinished_total": ("counter", "Sage turns left hanging and closed for the person"),
     "sage_tool_calls_total": ("counter", "Sage tool calls by tool and outcome (ok, error, timeout)"),
+    "sage_figures_total": ("counter", "Figures in Sage's answers, by whether one stands in what she was given (found, none)"),
     "sage_llm_calls_total": ("counter", "Calls to the AI model by outcome"),
     "sage_llm_errors_total": ("counter", "AI model errors by kind; stage=attempt is one try, stage=final ended the turn"),
     "frontend_map_events_total": ("counter", "Maps in people's browsers: loaded, failed, tile errors, deck.gl, lost graphics"),
@@ -79,7 +82,7 @@ def _field(name: str, labels: Optional[dict[str, str]] = None) -> str:
     return f"{name}|{inner}"
 
 
-def _redis():
+def _redis() -> Any:  # its type says "an answer or a promise of one"; here it is always the promise
     return get_async_redis()
 
 
@@ -88,7 +91,7 @@ async def count(name: str, labels: Optional[dict[str, str]] = None, by: int = 1)
     try:
         r = _redis()
         if r is not None:
-            await asyncio.wait_for(r.hincrby(_KEY, _field(name, labels), by), REDIS_LIMIT_S)
+            await within(r.hincrby(_KEY, _field(name, labels), by), REDIS_LIMIT_S)
     except Exception:  # noqa: BLE001 - counting must never break or hold up a turn
         logger.debug("health metric %s not counted", name, exc_info=True)
 
@@ -106,7 +109,7 @@ async def observe(name: str, seconds: float, labels: Optional[dict[str, str]] = 
         pipe.hincrby(_KEY, _field(f"{name}_bucket", {**(labels or {}), "le": "+Inf"}), 1)
         pipe.hincrbyfloat(_KEY, _field(f"{name}_sum", labels), seconds)
         pipe.hincrby(_KEY, _field(f"{name}_count", labels), 1)
-        await asyncio.wait_for(pipe.execute(), REDIS_LIMIT_S)
+        await within(pipe.execute(), REDIS_LIMIT_S)
     except Exception:  # noqa: BLE001
         logger.debug("health metric %s not observed", name, exc_info=True)
 
@@ -149,7 +152,7 @@ async def metric_lines() -> list[str]:
     try:
         r = _redis()
         if r is not None:
-            raw = await asyncio.wait_for(r.hgetall(_KEY), 2 * REDIS_LIMIT_S)
+            raw = await within(r.hgetall(_KEY), 2 * REDIS_LIMIT_S)
             lines = render({(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
                             for k, v in raw.items()})
     except Exception:  # noqa: BLE001 - /metrics still answers with what it has

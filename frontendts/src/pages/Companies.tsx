@@ -22,7 +22,8 @@ import { TroubleBox } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePageTitle } from '@/hooks/usePageTitle';
-import { refusedWithoutWords } from '@/lib/mapLoadError';
+import { requestJson } from '@/lib/apiJson';
+import { copyText } from '@/lib/copyText';
 
 // Ingabe staff: every partner company, whether its admin has joined, and the
 // one action each state needs. Companies manage their own people afterwards
@@ -333,18 +334,7 @@ const STATUS_STYLE: Record<Company['status']['code'], string> = {
 
 const WORKOS_DASHBOARD = 'https://dashboard.workos.com';
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/admin/companies${path}`, {
-    credentials: 'same-origin',
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-    ...init,
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? refusedWithoutWords(res.status));
-  }
-  return res.json();
-}
+const call = <T,>(path: string, init?: RequestInit) => requestJson<T>(`/api/admin/companies${path}`, init);
 
 function InviteAdmin({ company, onDone }: { company: Company; onDone: () => void }) {
   const [email, setEmail] = useState('');
@@ -566,16 +556,20 @@ export default function Companies() {
           body: JSON.stringify({ organization_id: res.organization_id, role: 'admin', already_invited: true }),
         });
       }
-      setCompanyFor(null);
-      setName('');
-      setAdminEmail('');
-      setNewIndustry('');
+      emptyForm();
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setAdding(false);
     }
+  };
+
+  const emptyForm = () => {
+    setCompanyFor(null);
+    setName('');
+    setAdminEmail('');
+    setNewIndustry('');
   };
 
   const resend = async (inv: Invitation) => {
@@ -675,7 +669,7 @@ export default function Companies() {
       {companyFor && (
         <p className="-mt-4 flex items-center gap-2 text-sm text-gray-400">
           Adding a company for {companyFor.name || companyFor.email}: choose its industry, then Add company.
-          <button type="button" onClick={() => setCompanyFor(null)} className="text-caramel hover:underline">
+          <button type="button" onClick={emptyForm} className="text-caramel hover:underline">
             Cancel
           </button>
         </p>
@@ -721,7 +715,7 @@ export default function Companies() {
                     <button
                       type="button"
                       title="Copy the WorkOS id (search it in the WorkOS dashboard)"
-                      onClick={() => navigator.clipboard.writeText(c.id).then(() => toast.success('WorkOS id copied'))}
+                      onClick={() => copyText(c.id, 'WorkOS id')}
                       className="rounded p-1 hover:bg-gray-800"
                     >
                       <Copy className="h-3.5 w-3.5" />

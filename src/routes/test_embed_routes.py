@@ -54,6 +54,15 @@ async def test_embed_route_with_invalid_origin(auth_client, test_project_with_ma
 
 
 @pytest.mark.anyio
+async def test_a_map_nobody_opened_to_its_link_is_not_shown(auth_client, test_project_with_map):
+    """An allowed site could show every map, whoever's it was: its name and its layers."""
+    with patch.dict(os.environ, {"MUNDI_EMBED_ALLOWED_ORIGINS": "https://site1.com"}):
+        response = await auth_client.get(
+            f"/api/projects/embed/v1/{test_project_with_map['project_id']}.html", headers={"origin": "https://site1.com"})
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
 async def test_embed_route_with_valid_origin(
     auth_client, test_project_with_multiple_origins
 ):

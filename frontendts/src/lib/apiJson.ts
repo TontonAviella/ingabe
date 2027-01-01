@@ -11,11 +11,12 @@ export async function getJson<T>(url: string): Promise<T> {
 
 /** Sends `body` as JSON and returns the server's JSON answer (undefined for 204 No Content). */
 export async function sendJson<T>(url: string, method: 'POST' | 'PUT' | 'PATCH', body: unknown): Promise<T> {
-  const res = await apiFetch(url, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  return requestJson(url, { method, body: JSON.stringify(body) });
+}
+
+/** A request written out in full (a DELETE, a POST that says nothing), its answer as sendJson gives it. */
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(url, init?.body ? { headers: { 'Content-Type': 'application/json' }, ...init } : init);
   if (!res.ok) throw await serverError(res);
   return res.status === 204 ? (undefined as T) : res.json();
 }

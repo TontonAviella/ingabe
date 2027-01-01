@@ -15,6 +15,10 @@
 
 """Unit tests for the Rwanda ML inference service."""
 
+import math
+import random
+from datetime import date, timedelta
+
 import pytest
 
 from src.services.ml_inference import (
@@ -125,138 +129,89 @@ def test_classify_ndvi_empty_array():
 
 
 # ============================================================================
-# Unit Tests: CropClassifier.predict_yield_risk
+# Yield risk and growth stage: fields whose season is known
 # ============================================================================
 
 
-def test_predict_yield_risk_improving_trend():
-    """Test yield risk prediction with improving NDVI trend (increasing values)."""
-    classifier = CropClassifier()
-    timeseries = [
-        {"date": "2024-01-01", "mean_ndvi": 0.3},
-        {"date": "2024-01-08", "mean_ndvi": 0.4},
-        {"date": "2024-01-15", "mean_ndvi": 0.5},
-        {"date": "2024-01-22", "mean_ndvi": 0.6},
-    ]
-
-    result = classifier.predict_yield_risk(timeseries)
-
-    assert result["method"] == "mann_kendall_trend"
-    assert result["observations"] == 4
-    assert result["latest_ndvi"] == 0.6
-    assert result["trend_slope"] > 0.02  # Strong positive trend
-    assert result["risk_level"] == "low"
-    assert "increasing" in result["risk_description"].lower()
+def _year(day: date, shift: float = 0.0) -> float:
+    """A made-up district: two seasons a year, greenest in May and December, brown after each harvest."""
+    return 0.5 + 0.15 * math.cos(2 * math.pi * (day.timetuple().tm_yday - 135 - shift) / 182.5)
 
 
-def test_predict_yield_risk_declining_trend():
-    """Test yield risk prediction with declining NDVI trend (decreasing values)."""
-    classifier = CropClassifier()
-    timeseries = [
-        {"date": "2024-01-01", "mean_ndvi": 0.6},
-        {"date": "2024-01-08", "mean_ndvi": 0.5},
-        {"date": "2024-01-15", "mean_ndvi": 0.4},
-        {"date": "2024-01-22", "mean_ndvi": 0.3},
-    ]
-
-    result = classifier.predict_yield_risk(timeseries)
-
-    assert result["method"] == "mann_kendall_trend"
-    assert result["observations"] == 4
-    assert result["latest_ndvi"] == 0.3
-    assert result["trend_slope"] < -0.02  # Strong negative trend
-    assert result["risk_level"] == "high"
-    assert "declining" in result["risk_description"].lower()
+def _seen(first: date, last: date, every: int, value, noise: float = 0.0, seed: int = 0) -> list[dict]:
+    chance = random.Random(seed)
+    return [{"date": str(first + timedelta(days=n)), "mean_ndvi": value(first + timedelta(days=n)) + chance.uniform(-noise, noise)}
+            for n in range(0, (last - first).days + 1, every)]
 
 
-def test_predict_yield_risk_critical_low_ndvi():
-    """Test yield risk prediction with critically low latest NDVI (<0.2)."""
-    classifier = CropClassifier()
-    timeseries = [
-        {"date": "2024-01-01", "mean_ndvi": 0.5},
-        {"date": "2024-01-08", "mean_ndvi": 0.3},
-        {"date": "2024-01-15", "mean_ndvi": 0.15},
-    ]
-
-    result = classifier.predict_yield_risk(timeseries)
-
-    assert result["method"] == "mann_kendall_trend"
-    assert result["latest_ndvi"] == 0.15
-    assert result["risk_level"] == "critical"
-    assert "very low" in result["risk_description"].lower()
+@pytest.mark.parametrize("gap, told", [(0.0, "normal"), (-0.04, "normal"), (-0.08, "moderate"), (-0.2, "high"), (0.1, "low")])
+@pytest.mark.parametrize("today", [date(2027, 2, 10), date(2027, 5, 10), date(2027, 7, 25), date(2027, 11, 1)])
+@pytest.mark.parametrize("every", [1, 5, 15])
+def test_risk_is_this_year_against_the_same_weeks_of_earlier_years(gap, told, today, every):
+    """Whatever the time of year, harvest too, and however often the satellite looked."""
+    begins = today - timedelta(days=60)
+    series = _seen(date(2024, 1, 1), today, every, lambda day: _year(day) + (gap if day >= begins else 0))
+    result = CropClassifier().predict_yield_risk(series)
+    assert result["risk_level"] == told, result["risk_description"]
 
 
-def test_predict_yield_risk_stable_trend():
-    """Test yield risk prediction with stable NDVI (small slope)."""
-    classifier = CropClassifier()
-    timeseries = [
-        {"date": "2024-01-01", "mean_ndvi": 0.45},
-        {"date": "2024-01-08", "mean_ndvi": 0.46},
-        {"date": "2024-01-15", "mean_ndvi": 0.47},
-        {"date": "2024-01-22", "mean_ndvi": 0.48},
-    ]
-
-    result = classifier.predict_yield_risk(timeseries)
-
-    assert result["method"] == "mann_kendall_trend"
-    assert result["observations"] == 4
-    assert abs(result["trend_slope"]) <= 0.02  # Stable trend
-    assert result["risk_level"] in ["normal", "low"]
+def test_without_earlier_years_the_risk_is_not_known_and_a_harvest_is_no_alarm():
+    """Until 2027-01-01 every district was "high" or "moderate" after the harvest of July, and "normal" in December, from weeks alone."""
+    for month in range(1, 13):
+        today = date(2027, month, 20)
+        result = CropClassifier().predict_yield_risk(_seen(today - timedelta(days=170), today, 7, _year))
+        assert result["risk_level"] == "not_known" and result["baseline_years"] == 0
+        assert "Not known yet" in result["risk_description"] and "%" not in result["risk_description"]
 
 
-def test_predict_yield_risk_moderate_decline():
-    """Test yield risk prediction with moderate NDVI decline."""
-    classifier = CropClassifier()
-    timeseries = [
-        {"date": "2024-01-01", "mean_ndvi": 0.5},
-        {"date": "2024-01-08", "mean_ndvi": 0.48},
-        {"date": "2024-01-15", "mean_ndvi": 0.46},
-    ]
-
-    result = classifier.predict_yield_risk(timeseries)
-
-    assert result["method"] == "mann_kendall_trend"
-    assert result["observations"] == 3
-    # Slope should be between -0.02 (inclusive) and -0.005
-    assert -0.025 <= result["trend_slope"] <= -0.005
-    assert result["risk_level"] in ["moderate", "high"]
+def test_the_fall_of_the_last_weeks_is_per_30_days_whatever_the_looks():
+    for every in (1, 5, 10):
+        series = _seen(date(2026, 9, 1), date(2026, 10, 15), every, lambda day: 0.6 - 0.1 / 30 * (day - date(2026, 9, 1)).days)
+        assert CropClassifier().predict_yield_risk(series)["trend_slope"] == pytest.approx(-0.1, abs=1e-3)
 
 
-def test_predict_yield_risk_insufficient_data():
-    """Test yield risk prediction with insufficient data (< 2 observations)."""
-    classifier = CropClassifier()
-    timeseries = [{"date": "2024-01-01", "mean_ndvi": 0.5}]
-
-    result = classifier.predict_yield_risk(timeseries)
-
-    assert "error" in result
-    assert "at least 2" in result["error"].lower()
+@pytest.mark.parametrize("series, words", [([], "no ndvi data"), ([{"date": "2024-01-01", "mean_ndvi": 0.5}], "at least 2"),
+                                           ([{"date": "2024-01-01"}, {"date": "2024-01-08", "mean_ndvi": 0.5}], "at least 2")])
+def test_too_few_looks_are_said(series, words):
+    assert words in CropClassifier().predict_yield_risk(series)["error"].lower()
 
 
-def test_predict_yield_risk_empty_timeseries():
-    """Test yield risk prediction with empty timeseries."""
-    classifier = CropClassifier()
-    timeseries = []
+def test_five_thousand_random_fields_are_told_the_stage_they_are_in():
+    """The truth is the made-up season itself. Until 2027-01-01, 4,999 of 5,000 fields that were greening up read as drying off."""
+    chance, classifier = random.Random(5), CropClassifier()
+    told: dict[str, dict[str, int]] = {"rising": {}, "falling": {}, "steady": {}}
+    for n in range(5000):
+        low, high, every = chance.uniform(0.25, 0.35), chance.uniform(0.55, 0.8), chance.choice((3, 5, 7))
+        truth = chance.choice(tuple(told))
+        speed = {"rising": 1, "falling": -1, "steady": 0}[truth] * chance.uniform(0.09, 0.15)
+        now = chance.uniform(low + 0.15, high - 0.15)
+        today = date(2026, 12, 1)
 
-    result = classifier.predict_yield_risk(timeseries)
+        def value(day):
+            ago = (today - day).days
+            if ago <= 42:
+                return now - speed * ago / 30
+            return low + (high - low) * (0.5 + 0.5 * math.sin(ago / 30))
 
-    assert "error" in result
-    assert "no ndvi data" in result["error"].lower()
+        stage = classifier.analyze_crop_phenology(_seen(today - timedelta(days=190), today, every, value, noise=0.01, seed=n))["current_stage"]
+        told[truth][stage] = told[truth].get(stage, 0) + 1
+    assert set(told["rising"]) == {"green_up"}
+    assert set(told["falling"]) == {"senescence"}
+    assert set(told["steady"]) <= {"stable", "peak"}
 
 
-def test_predict_yield_risk_missing_mean_ndvi():
-    """Test yield risk prediction with missing mean_ndvi fields."""
-    classifier = CropClassifier()
-    timeseries = [
-        {"date": "2024-01-01"},  # Missing mean_ndvi
-        {"date": "2024-01-08", "mean_ndvi": 0.5},
-    ]
+@pytest.mark.parametrize("values, stage", [
+    ([0.6, 0.6, 0.6, 0.6, 0.61], "peak"), ([0.6, 0.6, 0.58, 0.35], "harvest"), ([0.3, 0.2, 0.17, 0.16], "dormant"),
+])
+def test_peak_harvest_and_bare_land(values, stage):
+    series = [{"date": str(date(2026, 9, 1) + timedelta(days=7 * n)), "mean_ndvi": v} for n, v in enumerate(values)]
+    assert CropClassifier().analyze_crop_phenology(series)["current_stage"] == stage
 
-    result = classifier.predict_yield_risk(timeseries)
 
-    # Should filter out the entry without mean_ndvi
-    assert "error" in result
-    assert "at least 2" in result["error"].lower()
+def test_a_stage_needs_looks_of_the_last_weeks():
+    old = _seen(date(2026, 3, 1), date(2026, 6, 1), 7, _year)
+    result = CropClassifier().analyze_crop_phenology([*old, {"date": "2026-10-01", "mean_ndvi": 0.5}])
+    assert result["current_stage"] == "not_known"
 
 
 # ============================================================================
@@ -275,7 +230,7 @@ def test_ml_service_get_status():
     assert "method_descriptions" in status
     assert isinstance(status["available_methods"], list)
     assert "spectral_threshold" in status["available_methods"]
-    assert "mann_kendall_trend" in status["available_methods"]
+    assert "same_time_of_year" in status["available_methods"]
     assert "z_score_anomaly" in status["available_methods"]
 
 
@@ -300,7 +255,7 @@ def test_ml_service_predict_yield_risk_delegates_to_classifier():
 
     result = service.predict_yield_risk(timeseries)
 
-    assert result["method"] == "mann_kendall_trend"
+    assert result["method"] == "same_time_of_year"
     assert result["observations"] == 2
 
 

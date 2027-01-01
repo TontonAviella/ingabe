@@ -4,6 +4,7 @@ import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { getJson, sendJson } from '@/lib/apiJson';
 import { landLayer } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
+import { askWhileAway } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
 import type { MapData } from '@/lib/types';
 
@@ -52,7 +53,7 @@ export function useLandMaps({ map, land, onAdded }: Lands, photo: string, layerI
     queryKey: [LANDS, photo],
     queryFn: () => getJson<{ maps: LandMapRow[] }>(`/api/layer/${layerId}/land-maps`),
     refetchInterval: (query) => (query.state.data?.maps.some((row) => row.making) ? ASK_AGAIN_MS : false),
-    retry: false, // a photo that is no farm's has none (404)
+    retry: askWhileAway, // a photo that is no farm's has none (404)
   });
   const put = useMutation<{ layer_id: string; kind: string }, ServerError, string>({
     mutationFn: (key) => sendJson(`/api/maps/${map.map_id}/land-maps`, 'POST', { layer_id: layerId, key }),

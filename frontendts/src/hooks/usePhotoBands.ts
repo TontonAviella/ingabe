@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askWhileAway } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
 
 /** What a photo's file says of its bands, and whether the reader has to say which band is which. */
@@ -26,7 +27,7 @@ export function usePhotoBands(layerId: string | null, enabled: boolean) {
     queryKey: ['photo-bands', layerId],
     queryFn: () => getJson<PhotoBands>(`/api/layer/${layerId}/bands`),
     enabled: !!layerId && enabled,
-    retry: false,
+    retry: askWhileAway,
     refetchInterval: (query) => (query.state.data?.working ? WORKING_REFRESH_MS : false),
   });
 }

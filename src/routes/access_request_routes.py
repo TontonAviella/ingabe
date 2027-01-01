@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from src.database.pool import async_conn
 from src.dependencies.redis_client import get_async_redis
 from src.services import access_requests
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ async def _within_limit(ip: str) -> bool:
         return True
     key = _limit_key(_limit_subject(ip), time.time())
     try:
-        n = await asyncio.wait_for(_count(r, key), timeout=_REDIS_TIMEOUT_SECONDS)
+        n = await within(_count(r, key), timeout=_REDIS_TIMEOUT_SECONDS)
         return n <= PER_IP_PER_HOUR
     except Exception:  # noqa: BLE001 - the limit is a guard: a Redis hiccup must not lose a person's request
         logger.warning("Access request limit not checked (Redis)", exc_info=True)

@@ -38,6 +38,9 @@ _SKIPPED_STATUSES = {
     "skipped",
     "table_not_ready",
 }
+# A job that had nothing to work with made nothing, and somebody has to know: a nightly job said "success" for as long as it ran
+# while its table stayed empty (found 2027-01-01).
+_NOTHING_MADE = {"no_data", "skipped"}
 _FAILURE_STATUSES = {
     "error",
     "failed",
@@ -137,7 +140,7 @@ def raise_if_failed(asset_name: str, result: Any) -> None:
     unnoticed (weather cache empty, drought cache stale since 2026-07-27).
     """
     status = _status_from_result(result)
-    if status not in _FAILURE_STATUSES:
+    if status not in _FAILURE_STATUSES and status not in _NOTHING_MADE:
         return
     detail = ""
     if isinstance(result, Mapping):

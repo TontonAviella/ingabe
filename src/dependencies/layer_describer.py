@@ -11,6 +11,7 @@ from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger(__name__)
 
+from src.services import field_flights, layer_facts
 from src.structures import get_async_db_connection, get_async_read_connection
 
 GEOPARQUET_DESCRIBE_MAX_BYTES = int(
@@ -419,7 +420,7 @@ class DefaultLayerDescriber(LayerDescriber):
     async def describe_postgis_layer(self, layer_data: Dict[str, Any]) -> List[str]:
         markdown_content = []
 
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: whoever asks for a description has been let in to the layer
             connection_result = await conn.fetchrow(
                 """
                 SELECT ppc.connection_name, ppc.connection_uri, pps.friendly_name
@@ -429,81 +430,75 @@ class DefaultLayerDescriber(LayerDescriber):
                 """,
                 layer_data.get("postgis_connection_id"),
             )
-            if connection_result:
-                connection_name = (
-                    connection_result["friendly_name"]
-                    or connection_result["connection_name"]
-                    or "Loading..."
-                )
-                markdown_content.append(f"PostGIS Connection: {connection_name}")
+        # The connection is given back here: what follows reads the other database and may save what it found.
+        if connection_result:
+            connection_name = (
+                connection_result["friendly_name"]
+                or connection_result["connection_name"]
+                or "Loading..."
+            )
+            markdown_content.append(f"PostGIS Connection: {connection_name}")
 
-                # Use cached geometry analysis if available and fresh (< 1 hour)
-                _GEOM_CACHE_TTL = 3600  # seconds
-                metadata = layer_data.get("metadata") or layer_data.get("metadata_json") or {}
-                if isinstance(metadata, str):
-                    try:
-                        metadata = json.loads(metadata)
-                    except (json.JSONDecodeError, ValueError):
-                        metadata = {}
+            # Use cached geometry analysis if available and fresh (< 1 hour)
+            _GEOM_CACHE_TTL = 3600  # seconds
+            metadata = layer_data.get("metadata") or layer_data.get("metadata_json") or {}
+            if isinstance(metadata, str):
+                try:
+                    metadata = json.loads(metadata)
+                except (json.JSONDecodeError, ValueError):
+                    metadata = {}
 
-                cached_geom = metadata.get("postgis_geom_types")
-                cached_ts = metadata.get("postgis_geom_types_ts", 0)
-                cache_fresh = (time.time() - cached_ts) < _GEOM_CACHE_TTL if cached_ts else False
+            cached_geom = metadata.get("postgis_geom_types")
+            cached_ts = metadata.get("postgis_geom_types_ts", 0)
+            cache_fresh = (time.time() - cached_ts) < _GEOM_CACHE_TTL if cached_ts else False
 
-                if cached_geom and cache_fresh:
-                    markdown_content.append("\n## Geometry Types\n")
-                    for entry in cached_geom:
-                        markdown_content.append(
-                            f"{entry['type']}: {entry['count']} features"
-                        )
-                else:
-                    try:
-                        geom_type_query = f"""
-                        SELECT ST_GeometryType(geom) as geom_type, COUNT(*) as count
-                        FROM ({layer_data.get("postgis_query", "SELECT NULL as geom")}) t
-                        WHERE geom IS NOT NULL
-                        GROUP BY ST_GeometryType(geom)
-                        ORDER BY count DESC
-                        """
+            if cached_geom and cache_fresh:
+                markdown_content.append("\n## Geometry Types\n")
+                for entry in cached_geom:
+                    markdown_content.append(
+                        f"{entry['type']}: {entry['count']} features"
+                    )
+            else:
+                try:
+                    geom_type_query = f"""
+                    SELECT ST_GeometryType(geom) as geom_type, COUNT(*) as count
+                    FROM ({layer_data.get("postgis_query", "SELECT NULL as geom")}) t
+                    WHERE geom IS NOT NULL
+                    GROUP BY ST_GeometryType(geom)
+                    ORDER BY count DESC
+                    """
 
-                        from src.dependencies.db_pool import get_pooled_connection
-                        async with get_pooled_connection(
-                            connection_result["connection_uri"]
-                        ) as postgis_conn:
-                            geom_results = await postgis_conn.fetch(geom_type_query)
+                    from src.dependencies.db_pool import get_pooled_connection
+                    async with get_pooled_connection(
+                        connection_result["connection_uri"]
+                    ) as postgis_conn:
+                        geom_results = await postgis_conn.fetch(geom_type_query)
 
-                        if geom_results:
-                            geom_entries = [
-                                {"type": row["geom_type"].replace("ST_", ""), "count": row["count"]}
-                                for row in geom_results
-                            ]
-                            markdown_content.append("\n## Geometry Types\n")
-                            for entry in geom_entries:
-                                markdown_content.append(
-                                    f"{entry['type']}: {entry['count']} features"
-                                )
+                    if geom_results:
+                        geom_entries = [
+                            {"type": row["geom_type"].replace("ST_", ""), "count": row["count"]}
+                            for row in geom_results
+                        ]
+                        markdown_content.append("\n## Geometry Types\n")
+                        for entry in geom_entries:
+                            markdown_content.append(
+                                f"{entry['type']}: {entry['count']} features"
+                            )
 
-                            # Persist to metadata for future requests
-                            try:
-                                layer_id = layer_data.get("layer_id")
-                                if layer_id:
-                                    updated_meta = dict(metadata)
-                                    updated_meta["postgis_geom_types"] = geom_entries
-                                    updated_meta["postgis_geom_types_ts"] = int(time.time())
-                                    async with get_async_db_connection() as meta_conn:
-                                        await meta_conn.execute(
-                                            "UPDATE map_layers SET metadata = $1 WHERE layer_id = $2",
-                                            json.dumps(updated_meta),
-                                            layer_id,
-                                        )
-                            except Exception:
-                                logger.debug("Failed to cache PostGIS geometry analysis", exc_info=True)
+                        # Persist to metadata for future requests
+                        try:
+                            layer_id = layer_data.get("layer_id")
+                            if layer_id:
+                                async with get_async_db_connection() as meta_conn:  # no user: whoever asks for a description has been let in to the layer
+                                    await layer_facts.change(meta_conn, layer_id, {
+                                        "postgis_geom_types": geom_entries, "postgis_geom_types_ts": int(time.time()),
+                                    }, new_version=False)
+                        except Exception:
+                            logger.debug("Failed to cache PostGIS geometry analysis", exc_info=True)
 
-                    except Exception as e:
-                        logger.debug("Geometry type analysis failed: %s", e)
-                        markdown_content.append(
-                            f"Geometry Type: Unable to analyze ({str(e)})"
-                        )
+                except Exception as e:
+                    logger.warning("Geometry type analysis failed: %s", e)
+                    markdown_content.append("Geometry Type: could not be read just now")
 
         markdown_content.append(f"Query: {layer_data.get('postgis_query', '???')}")
         markdown_content.append(
@@ -524,6 +519,11 @@ class DefaultLayerDescriber(LayerDescriber):
         markdown_content.append(
             f"Last Edited: {str(layer_data['last_edited']) if layer_data['last_edited'] else 'Unknown'}"
         )
+
+        if layer_data.get("s3_key") and not layer_data.get("remote_url"):  # an uploaded map, not a satellite picture
+            day = field_flights.map_day(_coerce_layer_metadata(layer_data), layer_data["created_on"])
+            if day:
+                markdown_content.append(f"Day: {day}")
 
         if layer_data["bounds"]:
             markdown_content.append("\n## Geographic Extent\n")
@@ -665,7 +665,7 @@ class DefaultLayerDescriber(LayerDescriber):
         # Get layer object to use get_ogr_source method
         from src.database.models import MapLayer
 
-        async with get_async_read_connection() as conn:
+        async with get_async_read_connection() as conn:  # no user: whoever asks for a description has been let in to the layer
             layer_row = await conn.fetchrow(
                 """
                 SELECT *
@@ -742,7 +742,7 @@ class DefaultLayerDescriber(LayerDescriber):
                 markdown_content.extend(vector_content)
 
                 if layer_data["feature_count"] is None and feature_count is not None:
-                    async with get_async_db_connection() as conn:
+                    async with get_async_db_connection() as conn:  # no user: whoever asks for a description has been let in to the layer
                         await conn.execute(
                             """
                             UPDATE map_layers

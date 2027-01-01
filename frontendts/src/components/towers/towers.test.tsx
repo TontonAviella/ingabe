@@ -838,6 +838,57 @@ describe('tower cards panel', () => {
     expect(byText(/Every photo/)).toBeNull();
   });
 
+  it('another inspection on the map has its own checks; one that fails says why, and a place flies there', async () => {
+    serve([PHOTO]);
+    const other = 'LtowerCD34';
+    const title = 'Is anything loose?';
+    for (const [id, preview] of [
+      [LAYER, 'The first mast.'],
+      [other, 'The second mast.'],
+    ])
+      routes[`GET /api/towers/layer/${id}/cards?audience=owner`] = () => ({
+        status: 200,
+        body: { cards: [{ id: 'defects', title, status: 'ready', preview }] },
+      });
+    routes[`GET /api/towers/layer/${other}/photos`] = () => ({ status: 200, body: { photos: [PHOTO] } });
+    routes[`GET /api/towers/layer/${other}/cards/defects?audience=owner`] = () => ({ status: 422, body: { detail: 'No close-up yet.' } });
+    const answer = {
+      id: 'defects',
+      title,
+      status: 'ready',
+      preview: '',
+      what: 'One bolt.',
+      why: 'Why',
+      todo: 'Todo',
+      how_sure: { level: 'high', label: 'High', bars: 3, because: [], surer: null },
+      facts: [],
+      items: [{ id: 'leg', title: 'North leg', detail: 'a loose bolt', lon: 30.06, lat: -1.94 }],
+      progress: null,
+    };
+    routes[`GET ${CARDS}/defects?audience=owner`] = () => ({ status: 200, body: answer });
+    const map = { flyTo: vi.fn() };
+    mount(panel([...layers, { ...layers[0], id: other, name: 'Mast 34' }], map as unknown as MLMap));
+
+    await findText('The first mast.');
+    const pick = await findBy(() => document.querySelector<HTMLSelectElement>('select[aria-label="Photo inspection"]'), 'the inspections');
+    expect([...pick.options].map((o) => o.text)).toEqual(['Mast 12', 'Mast 34']);
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(pick, other);
+    pick.dispatchEvent(new Event('change', { bubbles: true }));
+    await findText('The second mast.');
+    click(await findButton(/^Is anything loose/));
+    await findText('No close-up yet.');
+    click(await findButton(/Back to the checks/));
+    await findText('The second mast.');
+
+    const again = await findBy(() => document.querySelector<HTMLSelectElement>('select[aria-label="Photo inspection"]'), 'the inspections');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(again, LAYER);
+    again.dispatchEvent(new Event('change', { bubbles: true }));
+    await findText('The first mast.');
+    click(await findButton(/^Is anything loose/));
+    click(await findButton(/^North leg/));
+    expect(map.flyTo).toHaveBeenCalledWith(expect.objectContaining({ center: [30.06, -1.94] }));
+  });
+
   it('"Check photos" says the server\'s words when every photo is checked', async () => {
     const server = serve([PHOTO]);
     found(server, SHA, []);
@@ -847,6 +898,9 @@ describe('tower cards panel', () => {
     click(await findButton(/Check photos/));
     await findText('Every photo is checked: each photo with marks has its count.');
     expect(byText(/^Photo 1 of 1/)).not.toBeNull();
+    click(await findButton('Close the photo screen')); // and back to the checks on the map
+    await vi.waitFor(() => expect(byText(/^Photo 1 of 1/)).toBeNull());
+    expect(byButton(/Check photos/)).not.toBeNull();
   });
 });
 

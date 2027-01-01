@@ -47,6 +47,7 @@ test('172 photos become one set, through dropped pieces and a wait that is cut o
 
   await page.locator('input[type=file]').first().setInputFiles(photos(172, 100_000)); // 17 MB: two pieces
   await expect(page.getByText('172 photos will be added as one set')).toBeVisible();
+  await expect(page.getByText(/^Adding 172 photos: \d+%$/)).toBeVisible();
   await expect(page.getByText('172 photos added')).toBeVisible({ timeout: 90_000 });
   await page.waitForURL((url) => !url.pathname.endsWith(id));
 

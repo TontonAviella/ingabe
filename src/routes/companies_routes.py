@@ -46,7 +46,7 @@ def _require_owner(request: Request) -> Any:
 async def list_companies(request: Request, session: UserContext = Depends(verify_session_required)):
     _require_staff(request)
     found = await asyncio.to_thread(workos_auth.companies)
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         rows = await conn.fetch("SELECT workos_org_id, industry, tier FROM organizations WHERE workos_org_id = ANY($1)",
                                 [c["id"] for c in found])
     by_org = {r["workos_org_id"]: r for r in rows}
@@ -64,7 +64,7 @@ class NewCompany(BaseModel):
 
 
 async def _set_company_industry(workos_org_id: str, name: str, value: str) -> None:
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         org_id = await provision_organization(conn, workos_org_id, name)
         await industry.save_company_industry(conn, org_id, value)
 
@@ -85,7 +85,7 @@ async def add_company(body: NewCompany, request: Request, session: UserContext =
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     # Set before anyone signs in, so the company's people only ever see this industry. A company that already existed
     # (same name: the form was used to invite another admin) keeps its industry: that is changed on its own row.
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         org_id = await provision_organization(conn, created["organization_id"], created["name"])
         current = await industry.company_industry(conn, org_id)
         if created["created"] or current is None:
@@ -160,7 +160,7 @@ async def list_questions(request: Request, session: UserContext = Depends(verify
     """Everybody in Ingabe, how many questions each may ask Sage in a day, and which industries are open to them. For the
     owner of Ingabe only."""
     _require_owner(request)
-    async with async_conn("allowances.people") as conn:
+    async with async_conn("allowances.people") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         people = [{**p, **await industry.access(conn, p["id"])} for p in await allowances.people(conn)]
         return {"people": people, "usual": allowances.usual_questions(),
                 "industries": [{"key": k, "label": v["label"]} for k, v in industry.INDUSTRIES.items()]}
@@ -174,7 +174,7 @@ class Questions(BaseModel):
 async def decide_questions(user_id: str, body: Questions, request: Request,
                            session: UserContext = Depends(verify_session_required)):
     owner = _require_owner(request)
-    async with async_conn("allowances.decide") as conn:
+    async with async_conn("allowances.decide") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         try:
             await allowances.decide(conn, user_id, body.a_day, owner.email)
         except LookupError as e:
@@ -191,7 +191,7 @@ async def decide_industries(user_id: str, body: OpenIndustries, request: Request
                             session: UserContext = Depends(verify_session_required)):
     """The owner's word for one person without a company: which industries are open to them (industry.decide)."""
     owner = _require_owner(request)
-    async with async_conn("industry.decide") as conn:
+    async with async_conn("industry.decide") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         try:
             if (await industry.access(conn, user_id))["decides"] != "owner":
                 raise ValueError("Their company decides this, on the Companies page")
@@ -206,7 +206,7 @@ async def decide_industries(user_id: str, body: OpenIndustries, request: Request
 async def list_access_requests(request: Request, session: UserContext = Depends(verify_session_required)):
     """People who asked to join: open ones first (longest waiting first), then those decided lately."""
     _require_staff(request)
-    async with async_conn("access_requests.list") as conn:
+    async with async_conn("access_requests.list") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         return {"requests": await access_requests.listing(conn)}
 
 
@@ -221,7 +221,7 @@ async def approve_access_request(request_id: int, body: Approval, request: Reque
                                  session: UserContext = Depends(verify_session_required)):
     """Invite the person into a company (WorkOS emails the invitation) and close the request."""
     ws_session = _require_staff(request)
-    async with async_conn("access_requests.approve") as conn:
+    async with async_conn("access_requests.approve") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         open_request = await access_requests.get_open(conn, request_id)
         if open_request is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This request is no longer open")
@@ -244,7 +244,7 @@ async def decline_access_request(request_id: int, request: Request,
                                  session: UserContext = Depends(verify_session_required)):
     """Close the request without an invitation (the person is not told automatically)."""
     ws_session = _require_staff(request)
-    async with async_conn("access_requests.decline") as conn:
+    async with async_conn("access_requests.decline") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         decided = await access_requests.decide(conn, request_id, "declined", ws_session.email, "Declined")
     if decided is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This request is no longer open")
@@ -258,7 +258,7 @@ async def company_people(organization_id: str, request: Request, session: UserCo
     members, invitations = await asyncio.gather(
         asyncio.to_thread(workos_auth.organization_members, organization_id),
         asyncio.to_thread(workos_auth.open_invitations, organization_id))
-    async with async_conn("access_removal.people") as conn:
+    async with async_conn("access_removal.people") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         blocked = {b["user_id"] for b in await access_removal.blocked_people(conn)}
     for m in members:
         m["blocked"] = m["user_id"] in blocked
@@ -271,7 +271,7 @@ async def remove_company_member(organization_id: str, membership_id: str, reques
     """Take someone out of a company; their open sessions end at once."""
     ws_session = _require_staff(request)
     try:
-        async with async_conn("access_removal.remove") as conn:
+        async with async_conn("access_removal.remove") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
             return await access_removal.remove_from_company(conn, organization_id, membership_id,
                                                             ws_session.user_id, ws_session.email)
     except LookupError as e:
@@ -297,7 +297,7 @@ async def cancel_company_invitation(organization_id: str, invitation_id: str, re
 @router.get("/blocked")
 async def list_blocked(request: Request, session: UserContext = Depends(verify_session_required)):
     _require_staff(request)
-    async with async_conn("access_removal.blocked") as conn:
+    async with async_conn("access_removal.blocked") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         return {"blocked": await access_removal.blocked_people(conn)}
 
 
@@ -311,7 +311,7 @@ async def block_person(workos_user_id: str, body: BlockReason, request: Request,
     """Refuse this person everywhere in Ingabe from their next request, until unblocked. Nothing is deleted."""
     ws_session = _require_staff(request)
     try:
-        async with async_conn("access_removal.block") as conn:
+        async with async_conn("access_removal.block") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
             return await access_removal.block(conn, workos_user_id, ws_session.user_id, ws_session.email, body.reason)
     except access_removal.NotAllowed as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -320,7 +320,7 @@ async def block_person(workos_user_id: str, body: BlockReason, request: Request,
 @router.delete("/people/{workos_user_id}/block")
 async def unblock_person(workos_user_id: str, request: Request, session: UserContext = Depends(verify_session_required)):
     _require_staff(request)
-    async with async_conn("access_removal.unblock") as conn:
+    async with async_conn("access_removal.unblock") as conn:  # no user: a page for Ingabe's own people or a company's head, over other people's rows
         if not await access_removal.unblock(conn, workos_user_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This person is not blocked")
     return {"user_id": workos_user_id, "blocked": False}

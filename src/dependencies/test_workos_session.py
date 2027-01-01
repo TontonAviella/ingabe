@@ -9,6 +9,7 @@ handshake that cannot send the new cookie back.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import threading
 import time
@@ -188,6 +189,117 @@ async def test_somebody_elses_request_does_not_let_a_cookie_be_refreshed_twice(f
     (one,), (other,) = await first, await second
     assert one.json()["user"] == other.json()["user"] == USER["id"] and fake_workos.refresh_calls == 1
     assert _cookie_sent(one) == _cookie_sent(other) not in (None, KEPT)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The middleware's clock, moved by hand: clock[0] += seconds."""
+    at = [time.monotonic()]
+    monkeypatch.setattr(workos_session, "time", SimpleNamespace(monotonic=lambda: at[0]))
+    monkeypatch.setattr(workos_session, "_replaces", {})
+    return at
+
+
+@pytest.mark.anyio
+async def test_who_never_got_the_new_cookie_stays_signed_in(fake_workos, clock):
+    """On a weak signal the answer that carries it is lost, and the phone asks again with the old one: after a minute that was a sign-out."""
+    old = fake_workos.cookie()
+    (lost,) = await _get("/who", old)
+    for later in (61, 120, 100):
+        clock[0] += later
+        (again,) = await _get("/who", old)
+        assert again.json()["user"] == USER["id"] and _cookie_sent(again) == _cookie_sent(lost) not in (None, KEPT)
+    assert fake_workos.refresh_calls == 1
+    clock[0] += 25  # what WorkOS gave it for, five minutes, is over
+    (late,) = await _get("/who", old)
+    assert late.json()["user"] is None and _cookie_sent(late) is None
+
+
+@pytest.mark.anyio
+async def test_the_old_cookie_ends_a_minute_after_the_new_one_was_seen(fake_workos, clock):
+    """Whoever holds a copy of it gets no more time than before."""
+    old = fake_workos.cookie()
+    (renewed,) = await _get("/who", old)
+    clock[0] += 120
+    (first_use,) = await _get("/who", _cookie_sent(renewed))
+    assert first_use.json()["user"] == USER["id"] and _cookie_sent(first_use) == KEPT
+    clock[0] += 59  # requests that were on their way
+    assert (await _get("/who", old))[0].json()["user"] == USER["id"]
+    clock[0] += 2
+    assert (await _get("/who", _cookie_sent(renewed)))[0].json()["user"] == USER["id"]  # using the new one gives the old one no more time
+    assert (await _get("/who", old))[0].json()["user"] is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("new_one_arrived", [True, False])
+async def test_signing_out_ends_the_sign_in_it_replaced_too(fake_workos, clock, new_one_arrived):
+    """The old sign-in is kept for minutes after a renewal; nobody may use it once the person has signed out."""
+    old = fake_workos.cookie()
+    (renewed,) = await _get("/who", old)
+    now = _cookie_sent(renewed) if new_one_arrived else old
+    assert (await _get("/who", now))[0].json()["user"] == USER["id"]
+    workos_session.forget(now)
+    clock[0] += 1
+    assert (await _get("/who", old))[0].json()["user"] is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("ended_at_workos, clock_ahead", [(True, 0), (False, 0), (True, 600)], ids=["", "WorkOS away", "token not to be checked yet"])
+async def test_a_sign_out_that_comes_with_an_expired_token_signs_out(fake_workos, clock, monkeypatch, ended_at_workos, clock_ahead):
+    """The token was renewed on the way in, and its new cookie was sent right behind the one that signs out."""
+    from src.routes.auth_routes import pages
+
+    kept = []
+
+    class Conn:
+        async def execute(self, sql, *values):
+            kept.append(values)
+
+    def revoke(session_id):
+        if not ended_at_workos:
+            raise RuntimeError("WorkOS is away")
+
+    monkeypatch.setattr(access_removal, "async_conn", lambda name: contextlib.nullcontext(Conn()))
+    monkeypatch.setattr(access_removal, "_ended", set())
+    monkeypatch.setattr(access_removal, "_read_at", time.monotonic())
+    monkeypatch.setattr(workos_auth, "revoke_session", revoke)
+    monkeypatch.setattr(workos_auth, "enabled", lambda: True)
+    app, cookie = _app(), fake_workos.cookie()
+    fake_workos.clock_ahead = clock_ahead
+    app.include_router(pages)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost:8000") as c:
+        out = await c.get("/auth/logout", cookies={workos_auth.COOKIE_NAME: cookie}, follow_redirects=False)
+    assert out.status_code == 302 and fake_workos.refresh_calls == 1
+    assert [h.startswith(f"{workos_auth.COOKIE_NAME}=") and "Max-Age=0" in h for h in out.headers.get_list("set-cookie")] == [True]
+    assert len(kept) == len(access_removal._ended) == int(ended_at_workos)
+    assert not ended_at_workos or kept == [("session_01TEST", USER["id"])]
+    assert (await _get("/who", cookie))[0].json()["user"] is None
+
+
+@pytest.mark.anyio
+async def test_changing_the_company_as_the_first_thing_after_a_rest_works(fake_workos, clock, monkeypatch):
+    """The sign-in was renewed on the way in, and the change asked with the one that was spent: "Not a member of that organization"."""
+    from src.routes import auth_routes
+
+    async def told(*asked):
+        return {"ok": True}
+
+    monkeypatch.setattr(workos_auth, "enabled", lambda: True)
+    monkeypatch.setattr(auth_routes, "workos_context", told)
+    monkeypatch.setattr(auth_routes, "_me", told)
+    app = _app()
+    app.include_router(auth_routes.api)
+    app.dependency_overrides[auth_routes.verify_session_required] = lambda: None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost:8000") as c:
+        path = next(r.path for r in auth_routes.api.routes if r.endpoint is auth_routes.auth_switch_organization)
+        out = await c.post(path, json={"organization_id": "org_01TEST"}, cookies={workos_auth.COOKIE_NAME: fake_workos.cookie()})
+    assert out.status_code == 200, out.text
+    assert len(out.headers.get_list("set-cookie")) == 1 and fake_workos.refresh_calls == 2
+
+
+def test_who_a_cookie_belongs_to_is_read_from_it_alone(fake_workos):
+    assert workos_auth.session_in(fake_workos.cookie()) == (USER["id"], "session_01TEST")
+    assert workos_auth.session_in("") is workos_auth.session_in(None) is workos_auth.session_in("not ours") is None
 
 
 @pytest.mark.anyio

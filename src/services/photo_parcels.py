@@ -43,7 +43,7 @@ _reading: set[asyncio.Task[Any]] = set()
 
 async def _square(square: registered_parcels.Square) -> registered_parcels.Parcels:
     async def districts() -> list[str]:
-        async with async_read_conn("registered_parcels.district") as conn:
+        async with async_read_conn("registered_parcels.district") as conn:  # no user: public maps of the country
             return await admin_boundaries.districts_in(conn, registered_parcels.border_box(square))
 
     return await registered_parcels.of_square(square, districts, date.today())

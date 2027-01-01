@@ -12,6 +12,9 @@ Docker API instead and writes a node-exporter textfile (health-textfile volume) 
   ingabe_container_memory_limit_bytes{name} its mem_limit; 0 when it has none
   ingabe_container_watch_last_run_seconds   heartbeat; the container alarms stay quiet when this is stale
 
+It also looks at the one container that Prometheus cannot report: the sender of the alarms. When that has not run well for five
+minutes, this program writes to the phone by itself (scripts/alert_notifier.py, NTFY_TOPIC).
+
 Standard library only; talks to /var/run/docker.sock (mounted read-only) and only reads.
 """
 
@@ -26,6 +29,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
+from alert_notifier import Outage
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s container-watch: %(message)s")
 log = logging.getLogger("container-watch")
 
@@ -34,6 +39,8 @@ OUT = os.environ.get("TEXTFILE", "/textfile/containers.prom")
 INTERVAL = int(os.environ.get("INTERVAL", "30"))
 # Containers Claude Code starts and stops on demand (scripts/grafana_mcp.sh) are not part of Ingabe.
 SKIP_PREFIXES = ("grafana-mcp",)
+SENDER = "mundi-alert-notifier"
+sender = Outage("The sender of the alarms", "No alarm and no morning message reaches you.", f"container {SENDER}")
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -95,6 +102,7 @@ def container_rows(cid: str) -> dict | None:
         "started_at": _epoch(state.get("StartedAt", "")),
         "restart_count": info.get("RestartCount", 0),
         "oom_killed": 1 if state.get("OOMKilled") else 0,
+        "healthy": running and (state.get("Health") or {}).get("Status") != "unhealthy",
         "memory": memory,
         "memory_limit": (info.get("HostConfig") or {}).get("Memory") or 0,
     }
@@ -130,6 +138,7 @@ def write_once() -> int:
     with open(tmp, "w") as f:
         f.write(render(rows, time.time()))
     os.replace(tmp, OUT)  # node-exporter never reads a half-written file
+    sender.look(any(row["name"] == SENDER and row["healthy"] for row in rows), time.time())
     return len(rows)
 
 

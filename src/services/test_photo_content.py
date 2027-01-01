@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 
 from botocore.exceptions import ClientError
 
@@ -59,6 +60,13 @@ class _Layers:
     async def fetchval(self, sql, cog_key):
         return self.using
 
+    async def execute(self, _sql, _lock):
+        return None
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
 
 def test_a_photo_and_its_analyses_go_with_its_last_layer():
     """Copies share one optimised photo: it, its index entry and its found plots stay while any layer uses it and
@@ -93,6 +101,7 @@ class _Store:
 
     def __init__(self, objects: dict[str, bytes], layers: dict[str, str]):
         self.objects, self.layers, self.steps, self.cut_copies = objects, layers, [], False
+        self.while_waiting = lambda: None  # what somebody else does before this upload may decide about the file
 
     async def head_object(self, Bucket, Key):
         if Key not in self.objects:
@@ -107,7 +116,14 @@ class _Store:
         self.steps.append("delete")
         del self.objects[Key]
 
-    async def execute(self, _sql, kept, uploaded):
+    def transaction(self):
+        return self
+
+    async def execute(self, sql, *keys):
+        if "pg_advisory_xact_lock" in sql:
+            self.while_waiting()
+            return
+        kept, uploaded = keys
         self.steps.append("point")
         self.layers.update({layer: kept for layer, key in self.layers.items() if key == uploaded})
 
@@ -146,8 +162,8 @@ def test_a_map_given_to_somebody_while_its_upload_is_put_away_keeps_its_original
     store = _Store({upload: PHOTO}, {"L1": upload})
     point = store.execute
 
-    async def execute(sql, kept, uploaded):
-        await point(sql, kept, uploaded)
+    async def execute(sql, *keys):
+        await point(sql, *keys)
         if store.steps.count("point") == 1:  # the copy was being made: this step waited for it, but did not see it
             store.layers["L2 given"] = upload
 
@@ -179,3 +195,12 @@ def test_a_copy_cut_short_never_replaces_the_upload(monkeypatch):
     store.cut_copies = False  # the next upload of the photo puts the short copy right
     kept = _keep(store, monkeypatch, upload)
     assert store.objects == {kept: PHOTO}
+
+
+def test_an_original_whose_last_layer_goes_at_the_same_moment_is_stored_again(monkeypatch):
+    """The same map uploaded again while the earlier one is removed: 13 of 600 lost their original (2027-01-01)."""
+    kept = photo_content.original_key(SHA, ".tif")
+    store = _Store({kept: PHOTO, "uploads/ben/P2/L2.tif": PHOTO}, {"L2": "uploads/ben/P2/L2.tif"})
+    setattr(store, "while_waiting", lambda: store.objects.pop(kept, None))
+    assert _keep(store, monkeypatch, "uploads/ben/P2/L2.tif") == kept
+    assert store.layers == {"L2": kept} and store.objects == {kept: PHOTO}

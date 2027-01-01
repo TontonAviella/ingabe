@@ -1,6 +1,7 @@
 import { apiFetch } from '@mundi/ee';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askUnlessRefused, askWhileAway } from '@/lib/serverAway';
 import { type ServerError, serverError } from '@/lib/serverError';
 
 // Shapes returned by src/routes/field_tap_routes.py. The outlines, their areas, the number of corrections allowed
@@ -163,7 +164,7 @@ export function useFieldTapState(layerId: string | null) {
     queryKey: ['field-taps', layerId],
     queryFn: () => getJson<FieldTapState>(url(layerId as string)),
     enabled: !!layerId,
-    retry: (count, error) => !(error.status >= 400 && error.status < 500) && count < 2,
+    retry: askUnlessRefused,
     staleTime: 60_000,
     // green cover of fields kept earlier is measured in the background: ask again until the server says it is done
     // so is a field's outline on the other flights of its place; that stops being asked after a few minutes, since a
@@ -280,7 +281,7 @@ export function useCountChecked(layerId: string | null, fieldId: string | null) 
     queryKey: ['field-count-check', layerId, fieldId],
     queryFn: () => getJson(checkUrl(layerId as string, fieldId as string)),
     enabled: !!layerId && !!fieldId,
-    retry: false,
+    retry: askWhileAway,
   });
 }
 
@@ -309,7 +310,7 @@ export function useFieldRecords(layerId: string | null) {
     queryKey: ['field-records', layerId],
     queryFn: () => getJson(recordsUrl(layerId as string)),
     enabled: !!layerId,
-    retry: false,
+    retry: askWhileAway,
   });
 }
 

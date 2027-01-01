@@ -12,7 +12,7 @@ from typing import Any
 
 from shapely.geometry import shape
 
-from src.services import boxes, fastsam_model
+from src.services import boxes, fastsam_model, runtime_audit
 
 # Sample cap measured in docs/FASTSAM_EVALUATION.md (building F1 0.646
 # at 2 MP -> 0.729 at 4 MP on Cyampirita). MUNDI_RASTER_OBJECT_MAX_SAMPLE_PIXELS
@@ -1476,7 +1476,7 @@ def _fallback_engine_name(engine_preference: str) -> str:
 def _optional_engine_status() -> dict[str, dict[str, Any]]:
     return {
         "fastsam": {
-            **_module_status("ultralytics"),
+            **runtime_audit.package_status("ultralytics", "ultralytics"),
             "weights": _fastsam_weights_status(),
             "note": (
                 "FastSAM provides generic object masks; Ingabe refines those masks "
@@ -1485,7 +1485,7 @@ def _optional_engine_status() -> dict[str, dict[str, Any]]:
             ),
         },
         "geolibre_rust_wasm": {
-            **_module_status("geolibre_wasm"),
+            **runtime_audit.package_status("geolibre_wasm", "geolibre-wasm"),
             "note": (
                 "GeoLibre-WASM is available for geoprocessing, COG/tiles, "
                 "GeoParquet, spectral/terrain, and browser-side expansion; it is "
@@ -1493,11 +1493,3 @@ def _optional_engine_status() -> dict[str, dict[str, Any]]:
             ),
         },
     }
-
-
-def _module_status(module_name: str) -> dict[str, Any]:
-    try:
-        module = __import__(module_name)
-    except Exception as exc:
-        return {"installed": False, "error": f"{type(exc).__name__}: {exc}"}
-    return {"installed": True, "version": getattr(module, "__version__", None)}

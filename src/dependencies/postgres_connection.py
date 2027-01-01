@@ -10,6 +10,7 @@ import logging
 import ssl
 
 from src.structures import get_async_db_connection
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ class PostgresConnectionManager:
 
     async def get_connection(self, connection_id: str) -> Dict[str, Any]:
         """Get connection details by ID. Returns dict with connection data."""
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: whoever asks has been let in to the project the connection is of
             connection = await conn.fetchrow(
                 """
                 SELECT id, project_id, user_id, connection_uri, connection_name,
@@ -128,7 +129,7 @@ class PostgresConnectionManager:
         self, connection_id: str, error_text: Optional[str] = None
     ) -> None:
         """Update error status for a connection."""
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: whoever asks has been let in to the project the connection is of
             if error_text:
                 await conn.execute(
                     """
@@ -168,7 +169,7 @@ class PostgresConnectionManager:
         try:
             if ssl_disabled:
                 # Connect without SSL for internal connections
-                conn = await asyncio.wait_for(
+                conn = await within(
                     asyncpg.connect(uri, ssl=False),
                     timeout=timeout,
                 )
@@ -179,7 +180,7 @@ class PostgresConnectionManager:
                 ssl_context.verify_mode = ssl.CERT_NONE
 
                 try:
-                    conn = await asyncio.wait_for(
+                    conn = await within(
                         asyncpg.connect(uri, ssl=ssl_context),
                         timeout=timeout,
                     )
@@ -190,7 +191,7 @@ class PostgresConnectionManager:
                             "SSL rejected for connection %s, retrying without SSL",
                             connection_id,
                         )
-                        conn = await asyncio.wait_for(
+                        conn = await within(
                             asyncpg.connect(uri, ssl=False),
                             timeout=timeout,
                         )

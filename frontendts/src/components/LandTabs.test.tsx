@@ -73,6 +73,7 @@ function Screen({ land, layers, past }: { land: string; layers: MapLayer[]; past
     days: undefined,
     day: past ? '2026-11-29' : null,
     choose: vi.fn(),
+    isNew: false,
     reading: false,
     problem: null,
     fields: null,

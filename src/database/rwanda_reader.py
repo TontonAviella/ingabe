@@ -85,3 +85,27 @@ def reader_uri(industry: Optional[str] = "agriculture") -> str:
     db = os.environ.get("POSTGRES_DB", "mundidb")
     return (f"postgresql://{role}:{quote(reader_password(role), safe='')}"
             f"@{host}:{port}/{quote(db, safe='')}?sslmode=disable")
+
+
+def rights() -> list[str]:
+    """What makes the two logins anew in a database that was brought back from a backup (scripts/restore.sh): the backup holds the tables,
+    not who may read them."""
+    made = []
+    for role in READER_ROLES:
+        made += [
+            # one that is there already belongs to the running app too, and keeps its password
+            f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN "
+            f"CREATE ROLE {role} LOGIN PASSWORD '{reader_password(role)}'; END IF; END $$",
+            f"ALTER ROLE {role} WITH LOGIN NOCREATEDB NOCREATEROLE",
+            f"ALTER ROLE {role} SET default_transaction_read_only = on",
+            f"ALTER ROLE {role} SET statement_timeout = '30s'",
+            f"DO $$ BEGIN EXECUTE format('GRANT CONNECT ON DATABASE %I TO {role}', current_database()); END $$",
+            f"GRANT USAGE ON SCHEMA public TO {role}",
+            *(f"DO $$ BEGIN IF to_regclass('public.{table}') IS NOT NULL THEN GRANT SELECT ON public.{table} TO {role}; END IF; END $$"
+              for table in sorted(tables_of_role(role))),
+        ]
+    return made
+
+
+if __name__ == "__main__":
+    print(";\n".join(rights()) + ";")

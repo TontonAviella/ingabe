@@ -300,7 +300,7 @@ async def list_project_sources(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the project owner can view sources",
         )
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_project or get_project has let them in
         postgres_connections: List[PostgresConnectionDetails] = []
 
         postgres_conn_results = await conn.fetch(
@@ -367,7 +367,7 @@ async def get_project_route(
     project: MundiProject = Depends(get_project),
     session: UserContext = Depends(verify_session_required),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_project has let them in
         created_on_str = project.created_on.isoformat()
         most_recent_map_details = None
         newest_photo = None
@@ -422,7 +422,7 @@ async def update_project(
     update_data: ProjectUpdateRequest,
     project: MundiProject = Depends(edit_project),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_project or get_project has let them in
         updated = False
 
         if update_data.title is not None:
@@ -472,7 +472,7 @@ async def add_postgis_connection(
     connection_data: PostgresConnectionRequest,
     background_tasks: BackgroundTasks,
     request: Request,
-    project: MundiProject = Depends(get_project),
+    project: MundiProject = Depends(edit_project),
     session: UserContext = Depends(verify_session_required),
     database_documenter: DatabaseDocumenter = Depends(get_database_documenter),
     connection_manager: PostgresConnectionManager = Depends(
@@ -487,7 +487,7 @@ async def add_postgis_connection(
     started_at = time.monotonic()
     user_id = session.get_user_id()
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_project or get_project has let them in
         # Validate the connection URI format and accessibility
         connection_uri = connection_data.connection_uri.strip()
 
@@ -549,47 +549,48 @@ async def add_postgis_connection(
                 "Brain hook enqueue skipped for postgis connection %s", connection_id
             )
 
-        # Start background task to generate database documentation
-        try:
-            await sage_on(session)
-            documentation_openai_client = get_openai_client(request)
-        except HTTPException as e:
-            if e.status_code not in (status.HTTP_503_SERVICE_UNAVAILABLE, status.HTTP_403_FORBIDDEN):  # none, or not for them
-                raise
-            logger.info(
-                "Skipping database documentation LLM client for postgis connection %s: %s",
-                connection_id,
-                e.detail,
-            )
-            documentation_openai_client = None
-
-        background_tasks.add_task(
-            database_documenter.generate_documentation,
+    # the connection is given back first: sage_on asks for one of its own
+    # Start background task to generate database documentation
+    try:
+        await sage_on(session)
+        documentation_openai_client = get_openai_client(request)
+    except HTTPException as e:
+        if e.status_code not in (status.HTTP_503_SERVICE_UNAVAILABLE, status.HTTP_403_FORBIDDEN):  # none, or not for them
+            raise
+        logger.info(
+            "Skipping database documentation LLM client for postgis connection %s: %s",
             connection_id,
-            connection_uri,
-            connection_data.connection_name or "Database",
-            connection_manager,
-            documentation_openai_client,
-            chat_args_provider,
-            user_id,
+            e.detail,
         )
+        documentation_openai_client = None
 
-        response = PostgresCreateConnectionResponse(
-            message="PostgreSQL connection added successfully",
-            connection_id=connection_id,
-        )
-        capture_for_session(
-            "backend_postgis_connection_added",
-            session,
-            {
-                "project_id": project.id,
-                "connection_id": connection_id,
-                "was_demo_connection": connection_data.connection_uri.strip() == "DEMO",
-                "connection_rewritten": was_rewritten,
-                "duration_ms": elapsed_ms(started_at),
-            },
-        )
-        return response
+    background_tasks.add_task(
+        database_documenter.generate_documentation,
+        connection_id,
+        connection_uri,
+        connection_data.connection_name or "Database",
+        connection_manager,
+        documentation_openai_client,
+        chat_args_provider,
+        user_id,
+    )
+
+    response = PostgresCreateConnectionResponse(
+        message="PostgreSQL connection added successfully",
+        connection_id=connection_id,
+    )
+    capture_for_session(
+        "backend_postgis_connection_added",
+        session,
+        {
+            "project_id": project.id,
+            "connection_id": connection_id,
+            "was_demo_connection": connection_data.connection_uri.strip() == "DEMO",
+            "connection_rewritten": was_rewritten,
+            "duration_ms": elapsed_ms(started_at),
+        },
+    )
+    return response
 
 
 @project_router.delete(
@@ -599,7 +600,7 @@ async def add_postgis_connection(
 )
 async def soft_delete_postgis_connection(
     connection_id: str,
-    project: MundiProject = Depends(get_project),
+    project: MundiProject = Depends(edit_project),
     session: UserContext = Depends(verify_session_required),
 ):
     """
@@ -607,7 +608,7 @@ async def soft_delete_postgis_connection(
     Only the project owner or editors can delete connections.
     """
     started_at = time.monotonic()
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_project or get_project has let them in
         # Check if the connection exists and belongs to this project
         connection = await conn.fetchrow(
             """
@@ -666,7 +667,7 @@ async def get_database_documentation(
     connection_id: str,
     project: MundiProject = Depends(get_project),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_project or get_project has let them in
         # Get the database connection and documentation (most recent summary)
         connection = await conn.fetchrow(
             """
@@ -711,7 +712,7 @@ async def regenerate_database_documentation(
     connection_id: str,
     background_tasks: BackgroundTasks,
     request: Request,
-    project: MundiProject = Depends(get_project),
+    project: MundiProject = Depends(edit_project),
     database_documenter: DatabaseDocumenter = Depends(get_database_documenter),
     connection_manager: PostgresConnectionManager = Depends(
         get_postgres_connection_manager
@@ -719,7 +720,7 @@ async def regenerate_database_documentation(
     chat_args_provider: ChatArgsProvider = Depends(get_chat_args_provider),
     session: UserContext = Depends(verify_session_required),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_project or get_project has let them in
         # Get the database connection
         connection = await conn.fetchrow(
             """
@@ -806,7 +807,7 @@ async def delete_project(
     """
     _require_owner(project, session, "delete")
     started_at = time.monotonic()
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection(user_id=session.get_user_id()) as conn:
         # Soft delete the project
         updated_project = await conn.fetchrow(
             """
@@ -1006,12 +1007,12 @@ async def get_project_embed(
     base_map_provider: BaseMapProvider = Depends(get_base_map_provider),
     allowed_origins: List[str] = Depends(require_auth),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: a page for everybody who has its link
         project_data = await conn.fetchrow(
             """
             SELECT id, maps, title
             FROM user_mundiai_projects
-            WHERE id = $1 AND soft_deleted_at IS NULL
+            WHERE id = $1 AND soft_deleted_at IS NULL AND link_accessible
             """,
             project_id,
         )

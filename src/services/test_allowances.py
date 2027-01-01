@@ -1,5 +1,6 @@
 """What one person outside Ingabe's own company may use: 30 questions to Sage a day, 10 GB of uploads."""
 
+import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -41,6 +42,7 @@ async def people(monkeypatch):
     async with get_async_db_connection() as conn:
         users = list(who.values())
         await conn.execute("DELETE FROM chat_completion_messages WHERE sender_id::text = ANY($1::text[])", users)
+        await conn.execute("DELETE FROM conversations WHERE owner_uuid::text = ANY($1::text[])", users)
         for table in ("map_layers", "user_mundiai_maps", "user_mundiai_projects"):
             await conn.execute(f"DELETE FROM {table} WHERE owner_uuid::text = ANY($1::text[])", users)
         await conn.execute("DELETE FROM organizations WHERE id::text = ANY($1::text[])", list(companies.values()))
@@ -73,6 +75,29 @@ async def test_thirty_questions_a_day_and_the_next_day_starts_anew(people):
     await _asked(people, "partner", 1)
     with pytest.raises(allowances.Used, match="30 questions a day, and you have asked 30 today. You can ask again tomorrow"):
         await allowances.check_question(people["partner"])
+
+
+@pytest.mark.anyio
+async def test_eight_questions_at_one_moment_take_the_two_that_are_left(people):
+    """The check and the saving were two steps: eight at once read "28 asked" and four to eight got through (2027-01-01)."""
+    await _asked(people, "partner", 28)
+    async with get_async_db_connection() as conn:
+        chat = await conn.fetchval("INSERT INTO conversations (project_id, owner_uuid, title) VALUES ($1, $2::uuid, 'x') RETURNING id",
+                                   f"P{RUN_TAG}", people["partner"])
+
+    async def ask() -> bool:
+        try:
+            await allowances.check_question(people["partner"])  # as before a conversation is made
+            async with allowances.question_claimed(people["partner"]) as conn:
+                assert await conn.fetchval("SELECT current_setting('app.user_id', true)") == people["partner"]
+                await conn.execute("INSERT INTO chat_completion_messages (map_id, sender_id, message_json, conversation_id) "
+                                   "VALUES ($1, $2::uuid, $3::jsonb, $4)",
+                                   people["map"], people["partner"], json.dumps({"role": "user", "content": "?"}), chat)
+            return True
+        except allowances.Used:
+            return False
+
+    assert sum(await asyncio.gather(*(ask() for _ in range(8)))) == 2
 
 
 @pytest.mark.anyio

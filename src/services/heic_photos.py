@@ -14,6 +14,7 @@ import os
 import sys
 
 from src.services import background_jobs
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ async def as_jpeg(path: str, jpeg_path: str) -> None:
         process = await asyncio.create_subprocess_exec(sys.executable, "-m", __name__, path, jpeg_path, env=told,
                                                        stdin=asyncio.subprocess.DEVNULL)
         try:
-            code = await asyncio.wait_for(process.wait(), LIMIT_S)
+            code = await within(process.wait(), LIMIT_S)
         except TimeoutError:
             logger.warning("a HEIC of %d bytes was not open after %.0f s; stopped", os.path.getsize(path), LIMIT_S)
             raise CannotOpen("it takes too long to open") from None

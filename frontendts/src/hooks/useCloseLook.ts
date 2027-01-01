@@ -1,5 +1,6 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askUnlessRefused } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
 import type { GroundCloseLook, InspectionCloseLooks, PhotoCloseLook } from '@/lib/towerContract';
 
@@ -9,7 +10,6 @@ import type { GroundCloseLook, InspectionCloseLooks, PhotoCloseLook } from '@/li
 // not a photo), final.
 
 const POLL_MS = 5_000;
-const final = (count: number, error: ServerError) => !(error.status >= 400 && error.status < 500) && count < 2;
 
 const photoLookUrl = (layerId: string, sha256: string) =>
   `/api/towers/layer/${encodeURIComponent(layerId)}/photos/${encodeURIComponent(sha256)}/close-look`;
@@ -47,7 +47,7 @@ export function usePhotoCloseLook(layerId: string, sha256: string) {
   return useQuery<PhotoCloseLook, ServerError>({
     queryKey: photoLookKey(layerId, sha256),
     queryFn: () => getJson<PhotoCloseLook>(photoLookUrl(layerId, sha256)),
-    retry: final,
+    retry: askUnlessRefused,
     refetchInterval: (query) => (query.state.data?.status === 'working' || query.state.data?.counting ? POLL_MS : false),
     staleTime: 60_000,
   });
@@ -59,7 +59,7 @@ export function useInspectionCloseLooks(layerId: string | null) {
     queryKey: inspectionLookKey(layerId),
     queryFn: () => getJson<InspectionCloseLooks>(inspectionLookUrl(layerId as string)),
     enabled: !!layerId,
-    retry: final,
+    retry: askUnlessRefused,
     refetchInterval: (query) => (query.state.data?.running ? POLL_MS : false),
     staleTime: 60_000,
   });
@@ -70,7 +70,7 @@ export function useGroundCloseLook(layerId: string, sha256: string) {
   return useQuery<GroundCloseLook, ServerError>({
     queryKey: groundLookKey(layerId, sha256),
     queryFn: () => getJson<GroundCloseLook>(groundLookUrl(layerId, sha256)),
-    retry: final,
+    retry: askUnlessRefused,
     refetchInterval: (query) => (query.state.data?.state === 'working' ? POLL_MS : false),
     staleTime: 60_000,
   });

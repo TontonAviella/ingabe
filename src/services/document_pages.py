@@ -20,6 +20,7 @@ from typing import Any, Callable
 from PIL import Image, ImageOps
 
 from src.services import background_jobs
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,7 @@ async def _in_its_own_process(kind: str, content: bytes) -> bytes:
     process = await asyncio.create_subprocess_exec(sys.executable, "-m", __name__, kind,
                                                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
-        said, _ = await asyncio.wait_for(process.communicate(content), LIMIT_S)
+        said, _ = await within(process.communicate(content), LIMIT_S)
     except TimeoutError:
         logger.warning("a document (%s, %d bytes) was not open after %.0f s; stopped", kind, len(content), LIMIT_S)
         raise CannotOpen("This file takes too long to open. Add photos of its pages instead.") from None

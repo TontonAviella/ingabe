@@ -22,7 +22,7 @@ export function AskSageBox({
     const q = question.trim();
     if (!q || busy) return;
     onAsk(q);
-    setText('');
+    if (question === text) setText(''); // one of the others' questions leaves what was typed
   };
   return (
     <div className="flex flex-col gap-2">

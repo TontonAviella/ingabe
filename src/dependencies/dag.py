@@ -10,6 +10,7 @@ from src.dependencies.session import (
     verify_session_required,
 )
 from src.dag import ForkReason
+from src.services import map_versions
 from src.services.project_people import can_work_on_project, owns
 from src.utils import generate_id
 
@@ -44,22 +45,28 @@ async def forked_map(
     session: UserContext,
     fork_reason: ForkReason,
 ) -> MundiMap:
-    """Fork a map for edit operations and return the new map"""
+    """Fork a map for edit operations and return the new map. It is made from the newest version of the map, whichever one the
+    window had open: what another window or Sage added since stays (src/services/map_versions.py)."""
     user_id = session.get_user_id()
 
-    async with async_conn("forked_map") as conn:
-        source_map = await conn.fetchrow(
+    async with async_conn("forked_map") as conn, conn.transaction():  # no user: an editor's new version takes the styles of a map that is not theirs; who asks is checked below
+        opened = await conn.fetchrow(
             """
-            SELECT m.id, m.project_id, m.title, m.description, m.layers, m.basemap,
-                   p.owner_uuid, p.editor_uuids, p.viewer_uuids
+            SELECT m.project_id, p.owner_uuid, p.editor_uuids, p.viewer_uuids
             FROM user_mundiai_maps m
             JOIN user_mundiai_projects p ON p.id = m.project_id
             WHERE m.id = $1 AND m.soft_deleted_at IS NULL
             """,
             original_map_id,
         )
-        if not source_map or not _can_edit_project(source_map, user_id):
+        if not opened or not _can_edit_project(opened, user_id):
             raise HTTPException(404, f"Map {original_map_id} not found")
+        await map_versions.lock(conn, opened["project_id"])
+        source_map = await conn.fetchrow(
+            "SELECT id, project_id, title, description, layers, basemap FROM user_mundiai_maps WHERE id = $1",
+            await map_versions.newest(conn, opened["project_id"], otherwise=original_map_id),
+        )
+        assert source_map is not None  # this map, or a newer one just found
 
         new_map_id = generate_id(prefix="M")
 
@@ -80,7 +87,7 @@ async def forked_map(
             new_map_id,
             source_map["project_id"],
             user_id,
-            original_map_id,
+            source_map["id"],
             source_map["title"],
             source_map["description"],
             source_map["layers"] or [],
@@ -98,7 +105,13 @@ async def forked_map(
             WHERE map_id = $2
             """,
             new_map_id,
-            original_map_id,
+            source_map["id"],
+        )
+        # and the strength and colour somebody chose for a layer: until 2027-01-02 they were gone with the next version of the map
+        await conn.execute(
+            "INSERT INTO layer_paint_overrides (map_id, layer_id, overrides_json) "
+            "SELECT $1, layer_id, overrides_json FROM layer_paint_overrides WHERE map_id = $2",
+            new_map_id, source_map["id"],
         )
 
         # Update project to include the new map
@@ -115,13 +128,6 @@ async def forked_map(
         )
 
     return new_map
-
-
-async def forked_map_by_ai(
-    original_map_id: str = Path(...),
-    session: UserContext = Depends(verify_session_required),
-) -> MundiMap:
-    return await forked_map(original_map_id, session, ForkReason.AI_EDIT)
 
 
 async def forked_map_by_user(
@@ -243,12 +249,14 @@ async def edit_project(
         raise HTTPException(status_code=403, detail="Editing disabled in view_only mode")
 
     user_id = session.get_user_id()
-    async with async_read_conn("edit_project") as conn:
+    async with async_read_conn("edit_project", user_id=user_id) as conn:
         project_row = await conn.fetchrow(
             "SELECT * FROM user_mundiai_projects WHERE id = $1 AND soft_deleted_at IS NULL",
             project_id,
         )
-        if not project_row or not _can_edit_project(project_row, user_id):
+        if not project_row:
+            raise HTTPException(404, f"Project {project_id} not found")
+        if not _can_edit_project(project_row, user_id):
             raise HTTPException(403, "You do not have edit access to this project")
         return MundiProject(**dict(project_row))
 
@@ -261,7 +269,7 @@ async def own_deleted_project(
     if not _editing_allowed():
         raise HTTPException(status_code=403, detail="Editing disabled in view_only mode")
 
-    async with async_read_conn("own_deleted_project") as conn:
+    async with async_read_conn("own_deleted_project", user_id=session.get_user_id()) as conn:
         project_row = await conn.fetchrow(
             "SELECT * FROM user_mundiai_projects WHERE id = $1 AND soft_deleted_at IS NOT NULL", project_id
         )
@@ -298,7 +306,7 @@ async def edit_map(
         raise HTTPException(status_code=403, detail="Editing disabled in view_only mode")
 
     user_id = session.get_user_id()
-    async with async_read_conn("edit_map") as conn:
+    async with async_read_conn("edit_map", user_id=user_id) as conn:
         row = await conn.fetchrow(
             """
             SELECT m.*,
@@ -309,7 +317,9 @@ async def edit_map(
             """,
             map_id,
         )
-        if not row or not _can_edit_project(row, user_id):
+        if not row:
+            raise HTTPException(404, f"Map {map_id} not found")
+        if not _can_edit_project(row, user_id):
             raise HTTPException(403, "You do not have edit access to this map")
         map_cols = {c.key for c in MundiMap.__table__.columns}
         return MundiMap(**{k: v for k, v in dict(row).items() if k in map_cols})

@@ -38,6 +38,7 @@ from src.services import (
     sharp_plants,
 )
 from src.structures import async_read_conn
+from src.tools import chat_layers
 from src.tools.geojson_transport import geojson_layer_update
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.utils import get_async_s3_client, get_bucket_name, get_s3_client
@@ -150,6 +151,7 @@ def _to_check(here: drone_cards.Here) -> Optional[dict[str, Any]]:
         "field has its own figure here, that figure is the one to give.")} if things else None
 
 
+@chat_layers.tells_the_day
 async def get_drone_photo_findings(args: DronePhotoArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
     """What Ingabe already found on a drone photo, plot by plot: the plots and their sizes, the crop in each
     (named only where two looks by the vision model agreed, or where someone checked it on the ground), problems
@@ -310,6 +312,7 @@ async def _own_facts(row: dict[str, Any], meta: IngabeToolCallMetaArgs, here: dr
         return []
 
 
+@chat_layers.tells_the_day
 async def count_plants_in_plot(args: CountPlantsArgs, meta: IngabeToolCallMetaArgs) -> dict[str, Any]:
     """Estimate the crop plants in one plot of a drone photo and draw them on the map, with the other green
     (weeds, grass, bush) drawn apart. Green that is not a crop plant is not counted; it is flagged as "other
@@ -461,12 +464,12 @@ def _being_counted(feature: dict[str, Any], job: Optional[Any]) -> dict[str, Any
     """The answer for a plot of a sharp photo that has no count after the wait: still under way, or why not."""
     largest, area = plant_finder.MAX_PLOT_HA, feature["properties"]["area_ha"]
     if area > largest:
-        return {"status": "error", "error": f"This plot is {area:.1f} ha; plants are counted in plots up to {largest} ha."}
+        return {"status": "error", "error": f"This plot is {area:.2f} ha; plants are counted in plots up to {largest} ha."}
     if job is not None and job.state == "failed":
         return {"status": "error", "error": "This plot could not be counted just now. It is tried again by itself."}
     left = job.minutes_left if job is not None else None
     return {"status": "counting", "plot_number": feature["properties"]["number"],
-            "say": ("The plants of this photo's plots are being counted now" + (f", about {left} minutes left" if left else "")
+            "say": ("The plants of this photo's plots are being counted now" + (f", about {left} minute{'s' if left != 1 else ''} left" if left else "")
                     + ". The number shows on the plot by itself when it is ready.")}
 
 

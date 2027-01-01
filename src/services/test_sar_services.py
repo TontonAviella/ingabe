@@ -8,6 +8,8 @@ require network access or Docker.
 """
 
 import numpy as np
+from datetime import timedelta
+
 import pytest
 
 
@@ -32,7 +34,7 @@ class TestSentinel1Service:
 
         calls = []
 
-        def get(url, timeout, headers):
+        def get(url, timeout, headers, verify):
             calls.append((url, timeout))
             expiry = (datetime.now(timezone.utc) + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
             return type("R", (), {"raise_for_status": lambda self: None,
@@ -64,145 +66,179 @@ class TestSentinel1Service:
 # ── sar_water tests ──
 
 
-class TestMultilook:
-    def test_basic_multilook(self):
-        from src.services.sar_water import _multilook
-        arr = np.array([
-            [1, 2, 3, 4],
-            [5, 6, 7, 8],
-            [9, 10, 11, 12],
-            [13, 14, 15, 16],
-        ], dtype=np.float32)
-        result = _multilook(arr, factor=2)
-        assert result.shape == (2, 2)
-        assert result[0, 0] == pytest.approx(3.5)  # mean of 1,2,5,6
-        assert result[0, 1] == pytest.approx(5.5)  # mean of 3,4,7,8
-        assert result[1, 0] == pytest.approx(11.5)  # mean of 9,10,13,14
-        assert result[1, 1] == pytest.approx(13.5)  # mean of 11,12,15,16
+class TestNewWater:
+    """Radar pictures whose truth is known: land at -5 to -13 dB as Rwanda's hills are, water at -20 dB, each with the flicker of radar."""
 
-    def test_multilook_with_nan(self):
-        from src.services.sar_water import _multilook
-        arr = np.array([
-            [1, np.nan, 3, 4],
-            [5, 6, 7, 8],
-        ], dtype=np.float32)
-        result = _multilook(arr, factor=2)
-        assert result.shape == (1, 2)
-        assert result[0, 0] == pytest.approx(4.0)  # nanmean of 1,nan,5,6
+    SIDE = 200  # squares of 20 m: 4 by 4 km
+    SQUARE_HA = 0.04
 
-    def test_multilook_trims_odd_dimensions(self):
-        from src.services.sar_water import _multilook
-        arr = np.ones((5, 7), dtype=np.float32)
-        result = _multilook(arr, factor=2)
-        assert result.shape == (2, 3)
+    def _picture(self, rng, hills, water):
+        light = 10 ** (np.where(water, -20.0, -9.0 + hills) / 10)
+        return 10 * np.log10(light * rng.gamma(16, 1 / 16, light.shape))
 
+    def _scene(self, seed):
+        from scipy.ndimage import gaussian_filter
+        rng = np.random.default_rng(seed)
+        hills = gaussian_filter(rng.normal(size=(self.SIDE, self.SIDE)), 12)
+        return rng, np.clip(hills / hills.std() * 1.5, -4, 4)
 
-class TestWaterThreshold:
-    def test_threshold_with_water_and_land(self):
-        """Synthetic image: water (low values) in top-left, land (high values) elsewhere."""
-        from src.services.sar_water import _compute_water_threshold
-        rng = np.random.RandomState(42)
-        arr = np.full((32, 32), -5.0, dtype=np.float32)  # land at -5 dB
-        arr += rng.normal(0, 0.5, arr.shape).astype(np.float32)
-        # Water region: top-left 16x16
-        arr[:16, :16] = -18.0 + rng.normal(0, 0.3, (16, 16)).astype(np.float32)
+    def _water(self, before, after, flat=None, seed=1):
+        from src.services.sar_water import new_water
+        rng, hills = self._scene(seed)
+        flat = np.ones((self.SIDE, self.SIDE), bool) if flat is None else flat
+        was, new = new_water(self._picture(rng, hills, before), self._picture(rng, hills, after), flat, self.SQUARE_HA)
+        return was.sum() * self.SQUARE_HA, new.sum() * self.SQUARE_HA
 
-        threshold = _compute_water_threshold(arr, tile_size=8, sub_tile_size=4)
-        # Threshold should be between water (-18) and land (-5)
-        assert -20.0 < threshold < -5.0
+    def _box(self, top, left, side):
+        box = np.zeros((self.SIDE, self.SIDE), bool)
+        box[top:top + side, left:left + side] = True
+        return box
 
-    def test_threshold_all_land(self):
-        """All-land image should produce conservative threshold."""
-        from src.services.sar_water import _compute_water_threshold
-        arr = np.full((32, 32), -8.0, dtype=np.float32)
-        arr += np.random.RandomState(42).normal(0, 0.5, arr.shape).astype(np.float32)
-        threshold = _compute_water_threshold(arr, tile_size=8, sub_tile_size=4)
-        # Should be well below the data (conservative = few false positives)
-        assert threshold < -8.0
+    @pytest.mark.parametrize("seed", range(8))
+    def test_dry_hills_are_no_flood(self, seed):
+        none = np.zeros((self.SIDE, self.SIDE), bool)
+        assert self._water(none, none, seed=seed) == (0.0, 0.0)
 
-    def test_threshold_small_image_fallback(self):
-        """Image smaller than tile_size should use global fallback."""
-        from src.services.sar_water import _compute_water_threshold
-        arr = np.array([[-10.0, -20.0], [-5.0, -15.0]], dtype=np.float32)
-        threshold = _compute_water_threshold(arr, tile_size=8, sub_tile_size=4)
-        # Fallback: mean - std
-        assert np.isfinite(threshold)
+    def test_a_lake_that_was_there_is_no_flood(self):
+        lake = self._box(20, 20, 60)
+        was, new = self._water(lake, lake)
+        assert was == pytest.approx(144, rel=0.03)
+        assert new == 0.0
+
+    @pytest.mark.parametrize("side", [10, 20, 60])
+    def test_a_flood_is_found_with_its_size(self, side):
+        lake = self._box(5, 5, 40)
+        was, new = self._water(lake, lake | self._box(100, 100, side))
+        assert was == pytest.approx(64, rel=0.03)
+        assert new == pytest.approx(side * side * self.SQUARE_HA, rel=0.05)
+
+    def test_a_dark_hillside_is_no_water(self):
+        dark = self._box(100, 100, 40)
+        assert self._water(self._box(0, 0, 0), dark, flat=~dark) == (0.0, 0.0)
+
+    def test_what_was_not_seen_is_no_water(self):
+        from src.services.sar_water import new_water
+        seen, flat = np.full((50, 50), -9.0), np.ones((50, 50), bool)
+        unseen = np.full((50, 50), np.nan)
+        assert not new_water(seen, unseen, flat, self.SQUARE_HA)[1].any()
+        assert not new_water(unseen, np.full((50, 50), -20.0), flat, self.SQUARE_HA)[1].any()
 
 
-class TestWaterMask:
-    def test_detects_water_region(self):
-        """Synthetic image with clear water/land separation.
+class TestDetectFlood:
+    BOX = (30.0, -2.0, 30.02, -1.98)
 
-        Water region offset from tile boundaries so quadtree tiling
-        produces mixed water/land tiles with high CV, which is how the
-        algorithm identifies the water threshold.
-        """
-        from src.services.sar_water import _water_mask
-        rng = np.random.RandomState(42)
-        arr = np.full((64, 64), -7.0, dtype=np.float32)  # land
-        arr += rng.normal(0, 0.3, arr.shape).astype(np.float32)
-        # Water region offset from tile boundaries (not multiple of tile_size=8)
-        arr[:30, :30] = -20.0 + rng.normal(0, 0.2, (30, 30)).astype(np.float32)
+    @pytest.fixture
+    def archive(self, monkeypatch):
+        """An archive with one pass of each orbit every 12 days; the dark square stands under water from 20 April."""
+        from datetime import date, timedelta
 
-        mask, threshold = _water_mask(arr, tile_size=8, sub_tile_size=4, min_area_pixels=4)
-        # Most of the water region should be detected
-        water_in_water_region = mask[:30, :30].sum()
-        water_in_land_region = mask[32:, 32:].sum()
+        from src.services import sar_water, sentinel1_service
 
-        assert water_in_water_region > 150  # majority of 30x30 = 900 pixels
-        assert water_in_land_region < 50  # few false positives
+        def picture(one, frame):
+            light = np.full((frame.height, frame.width), -9.0)
+            if one.orbit == "descending 21":  # the other side of each hill: it must never be compared with the first orbit
+                light[:, : frame.width // 2] = -19.0
+            if one.day >= date(2026, 4, 20):
+                light[10:40, 60:90] = -20.0
+            return light
+
+        days = [date(2026, 3, 1) + timedelta(days=n) for n in range(0, 90)]
+        every = [sentinel1_service.Pass(day, orbit, ("x",)) for n, day in enumerate(days)
+                 for orbit, at in (("ascending 174", 0), ("descending 21", 5)) if n % 12 == at]
+        monkeypatch.setattr(sentinel1_service.Pass, "vv_db", picture)
+        monkeypatch.setattr(sar_water, "passes", lambda box, first, last: [one for one in every if first <= one.day <= last])
+        monkeypatch.setattr(sar_water, "_flat", lambda box, frame: np.ones((frame.height, frame.width), bool))
+        monkeypatch.setattr(sar_water, "enrich_with_validation", lambda result, box: result)
+        return every
+
+    def test_a_flood_has_its_size_its_place_and_its_days(self, archive):
+        import json
+
+        from shapely.geometry import shape
+
+        from src.services.sar_water import detect_flood
+
+        told = detect_flood(self.BOX, "2026-04-02", "2026-05-02")
+        assert told["status"] == "success"
+        assert told["new_flood_ha"] == pytest.approx(36.0)  # 30 by 30 squares of 20 m
+        assert told["open_water_before_ha"] in (0.0, pytest.approx(told["seen_ha"] / 2, rel=0.03))
+        (spot,) = json.loads(json.dumps(told))["geojson"]["features"]
+        west, south, east, north = shape(spot["geometry"]).bounds
+        assert 30.0 < west < east < 30.02 and -2.0 < south < north < -1.98
+        assert told["before_date"] < told["after_date"]
+
+    def test_the_two_passes_are_of_one_orbit(self, archive):
+        from datetime import date, timedelta
+
+        from src.services.sar_water import _pair
+
+        for n in range(20, 60):
+            first, second = date(2026, 3, 1) + timedelta(days=n), date(2026, 3, 1) + timedelta(days=n + 15)
+            before, after = _pair(archive, archive, first, second)
+            assert before.orbit == after.orbit and before.day < after.day
+            assert before.day <= first and after.day >= second  # a pass of the day before may have seen no flood yet
+
+    def test_only_an_earlier_pass_is_there_and_that_is_said(self, archive, monkeypatch):
+        from src.services import sar_water
+
+        last = max(one.day for one in archive)
+        asked = (last + timedelta(days=3)).isoformat()
+        assert last.isoformat() in sar_water.detect_flood(self.BOX, "2026-04-02", asked)["warning"]
+        assert "warning" not in sar_water.detect_flood(self.BOX, "2026-04-02", "2026-05-02")
+        first = min(one.day for one in archive)
+        late = sar_water.detect_flood(self.BOX, (first - timedelta(days=3)).isoformat(), (first + timedelta(days=20)).isoformat())
+        assert f"The first pass is of {late['before_date']}" in late["warning"] and "does not count as new" in late["warning"]
+
+    @pytest.mark.parametrize("days, words", [(("2026-05-02", "2026-04-02"), "earlier"), (("2026-04-02", "2026-04-02"), "earlier")])
+    def test_days_the_wrong_way_round_are_said(self, archive, days, words):
+        from src.services.sar_water import detect_flood
+
+        assert words in detect_flood(self.BOX, *days)["error"]
+
+    def test_a_missing_pass_and_a_silent_archive_are_two_things_and_both_can_be_written_down(self, archive, monkeypatch):
+        import json
+
+        from src.services import sar_water
+
+        nothing = sar_water.detect_flood(self.BOX, "2026-04-02", "2026-11-02")
+        assert nothing["status"] == "no_data" and "no two radar passes" in json.loads(json.dumps(nothing))["error"]
+        monkeypatch.setattr(sar_water, "passes", lambda box, first, last: None)
+        assert "did not answer" in sar_water.detect_flood(self.BOX, "2026-04-02", "2026-05-02")["error"]
+
+    def test_without_heights_nothing_is_called_water(self, archive, monkeypatch):
+        from src.services import sar_water
+
+        monkeypatch.setattr(sar_water, "_flat", lambda box, frame: None)
+        assert sar_water.detect_flood(self.BOX, "2026-04-02", "2026-05-02")["status"] == "error"
+
+    def test_a_province_is_too_wide(self, archive):
+        from src.services.sar_water import detect_flood
+
+        assert "wider than" in detect_flood((29.0, -2.5, 30.0, -1.5), "2026-04-02", "2026-05-02")["error"]
 
 
-class TestComputeAreaHa:
-    def test_area_in_degrees(self):
-        from src.services.sar_water import _compute_area_ha
-        from rasterio.transform import Affine
-        # 10m pixels in degree terms: ~0.0001 degrees
-        transform = Affine(0.0001, 0, 29.0, 0, -0.0001, -1.5)
-        mask = np.ones((100, 100), dtype=bool)  # 100x100 = 10000 pixels
-        area = _compute_area_ha(mask, transform)
-        # At ~2° lat: 0.0001° ≈ 11.1m. So 100x100 pixels ≈ 1.11km × 1.11km ≈ 123 ha
-        assert 100 < area < 150  # reasonable range
+class TestReadOnFrame:
+    def test_two_pictures_with_different_edges_give_one_place_the_same_square(self, tmp_path):
+        import rasterio
+        from rasterio.transform import from_origin
 
-    def test_area_zero_mask(self):
-        from src.services.sar_water import _compute_area_ha
-        from rasterio.transform import Affine
-        transform = Affine(10, 0, 0, 0, -10, 0)
-        mask = np.zeros((10, 10), dtype=bool)
-        assert _compute_area_ha(mask, transform) == 0.0
+        from src.services.sar_water import frame_of
+        from src.services.sentinel1_service import _read_on_frame_raw
 
-    def test_area_in_meters(self):
-        from src.services.sar_water import _compute_area_ha
-        from rasterio.transform import Affine
-        # 10m pixels in projected CRS
-        transform = Affine(10, 0, 500000, 0, -10, 9800000)
-        mask = np.ones((100, 100), dtype=bool)
-        area = _compute_area_ha(mask, transform)
-        # 100*10m x 100*10m = 1km² = 100 ha
-        assert area == pytest.approx(100.0, abs=1)
-
-
-class TestMaskToGeojson:
-    def test_geojson_structure(self):
-        from src.services.sar_water import _mask_to_geojson
-        from rasterio.transform import Affine
-        mask = np.zeros((10, 10), dtype=bool)
-        mask[2:5, 2:5] = True
-        transform = Affine(0.001, 0, 29.0, 0, -0.001, -1.5)
-        geojson = _mask_to_geojson(mask, transform, "EPSG:4326")
-        assert geojson["type"] == "FeatureCollection"
-        assert len(geojson["features"]) >= 1
-        assert geojson["features"][0]["type"] == "Feature"
-        assert geojson["features"][0]["geometry"]["type"] in ("Polygon", "MultiPolygon")
-
-    def test_empty_mask_returns_empty_collection(self):
-        from src.services.sar_water import _mask_to_geojson
-        from rasterio.transform import Affine
-        mask = np.zeros((10, 10), dtype=bool)
-        transform = Affine(0.001, 0, 29.0, 0, -0.001, -1.5)
-        geojson = _mask_to_geojson(mask, transform, "EPSG:4326")
-        assert geojson["type"] == "FeatureCollection"
-        assert len(geojson["features"]) == 0
+        frame = frame_of((30.0, -2.0, 30.02, -1.98))
+        read = []
+        for n, shift in enumerate((0, 370)):
+            left, top = frame.transform.c - 500 - shift, frame.transform.f + 500 + shift
+            light = np.full((500, 500), 0.1, "float32")
+            col, row = round((frame.transform.c + 1000 - left) / 10), round((top - (frame.transform.f - 600)) / 10)
+            light[row:row + 20, col:col + 20] = 0.01
+            with rasterio.open(tmp_path / f"{n}.tif", "w", driver="GTiff", width=500, height=500, count=1, dtype="float32",
+                               crs=frame.crs, transform=from_origin(left, top, 10, 10)) as file:
+                file.write(light, 1)
+            read.append(_read_on_frame_raw(str(tmp_path / f"{n}.tif"), frame, {}))
+        assert np.allclose(read[0], read[1], equal_nan=True)
+        assert (read[0] < 0.05).sum() == 100  # 200 by 200 m in squares of 20 m
+        assert (read[0][30:40, 50:60] < 0.05).all()
 
 
 # ── sar_ndvi tests ──
@@ -314,14 +350,6 @@ class TestConfidence:
 
 
 # ── Integration-level tests (still no network) ──
-
-
-class TestSARWaterService:
-    def test_singleton(self):
-        from src.services.sar_water import get_sar_water_service
-        svc1 = get_sar_water_service()
-        svc2 = get_sar_water_service()
-        assert svc1 is svc2
 
 
 class TestSARNDVIPredictor:

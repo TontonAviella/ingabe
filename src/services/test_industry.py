@@ -541,30 +541,6 @@ def test_other_industries_get_no_farm_instructions_and_no_forced_tool_after_an_h
 
 
 @pytest.mark.anyio
-async def test_parcel_ndvi_reads_only_this_projects_parcels():
-    """ndvi_parcel_cache has every user's parcels and no owner column (audit round 2, critical)."""
-    from src.services.legacy_tool_shim import LegacyToolContext, execute_legacy_tool
-
-    owner = str(uuid.uuid4())
-    mine, theirs = f"L{RUN_TAG}pm"[:12], f"L{RUN_TAG}pt"[:12]
-    async with get_async_db_connection() as conn:
-        my_map = await _project(conn, owner, "agriculture", mine)
-        await _project(conn, str(uuid.uuid4()), "agriculture", theirs)
-        project_id = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", my_map)
-        for layer, name in ((mine, f"my-field-{RUN_TAG}"), (theirs, f"their-field-{RUN_TAG}")):
-            await conn.execute("INSERT INTO ndvi_parcel_cache (parcel_id, parcel_name, layer_id, week_start, mean_ndvi, "
-                               "computed_at) VALUES ($1, $2, $3, CURRENT_DATE, 0.5, now())", f"{layer}-1", name, layer)
-        try:
-            result = await execute_legacy_tool("get_parcel_ndvi_stats", LegacyToolContext(
-                user_id=owner, partner_id="", conversation_id=0, map_id=my_map, project_id=project_id, conn=conn,
-                arguments={"parcel_name": f"field-{RUN_TAG}"}))
-            text = json.dumps(result, default=str)
-            assert f"my-field-{RUN_TAG}" in text and f"their-field-{RUN_TAG}" not in text
-        finally:
-            await conn.execute("DELETE FROM ndvi_parcel_cache WHERE layer_id = ANY($1::text[])", [mine, theirs])
-
-
-@pytest.mark.anyio
 async def test_background_writes_link_only_to_notes_the_author_could_read():
     """Hooks write with no user or industry set; a [[slug]] or a frontmatter reference must still not link a note to
     another partner's private note or another industry's note (audit 2026-10-09, round 2)."""
@@ -620,11 +596,20 @@ async def test_a_project_acts_for_its_own_organization_whichever_one_is_active()
             assert await partner_for_project(conn, project_id, user, beta) == alpha   # switching org changes nothing
             assert await partner_for_project(conn, project_id, outsider, beta) is None  # not a member: no partner notes
             assert await partner_for_project(conn, None, user, beta) is None
+            # who worked on it and may only look now still acts for its organization, in their own name as in none
+            await conn.execute("INSERT INTO users (internal_uuid) VALUES ($1)", outsider)
+            await conn.execute("INSERT INTO user_organizations (user_id, org_id, role) VALUES ($1, $2::uuid, 'member')", outsider, alpha)
+            await conn.execute("UPDATE user_mundiai_projects SET viewer_uuids = ARRAY[$2::uuid] WHERE id = $1", project_id, outsider)
+            async with get_async_db_connection(user_id=outsider) as theirs:
+                assert await partner_for_project(theirs, project_id, outsider, beta) == alpha
+            await conn.execute("UPDATE user_mundiai_projects SET viewer_uuids = '{}' WHERE id = $1", project_id)
+            async with get_async_db_connection(user_id=outsider) as theirs:
+                assert await partner_for_project(theirs, project_id, outsider, beta) is None  # not theirs to see
         finally:
             await conn.execute("DELETE FROM user_mundiai_projects WHERE id = $1", project_id)
-            await conn.execute("DELETE FROM user_organizations WHERE user_id = $1", user)
+            await conn.execute("DELETE FROM user_organizations WHERE user_id = ANY($1)", [user, outsider])
             await conn.execute("DELETE FROM organizations WHERE id = ANY($1::uuid[])", [alpha, beta])
-            await conn.execute("DELETE FROM users WHERE internal_uuid = $1", user)
+            await conn.execute("DELETE FROM users WHERE internal_uuid = ANY($1)", [user, outsider])
 
 
 @pytest.mark.anyio

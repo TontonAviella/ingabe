@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 
+from src.services import web_tls
 from src.utils import get_bucket_name
 
 
@@ -33,5 +34,5 @@ async def let_go(s3_key: str) -> None:
     if not url() or kept_open_as is None:
         return  # it holds no map open under a name of ours
     # Asked again while it cannot be reached: it may be starting, and a changed file must not be left with it.
-    async with httpx.AsyncClient(timeout=60, transport=httpx.AsyncHTTPTransport(retries=5)) as client:
+    async with httpx.AsyncClient(timeout=60, transport=httpx.AsyncHTTPTransport(retries=5, verify=web_tls.context())) as client:
         (await client.post(f"{url()}/forget", params={"url": kept_open_as})).raise_for_status()

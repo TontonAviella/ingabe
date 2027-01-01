@@ -29,11 +29,14 @@ def test_a_scan_leaves_one_transaction_with_a_row_for_every_district_it_judged(m
             return False
 
         def execute(self, sql, params=None):
-            if "INSERT INTO anomaly_alerts_cache" in sql:
-                written.append(params)
+            pass
+
+        def executemany(self, sql, rows):
+            assert "INSERT INTO anomaly_alerts_cache" in sql
+            written.extend(rows)
 
         def fetchall(self):
-            return [(name, first + timedelta(days=7 * n), value) for name, values in weeks.items() for n, value in enumerate(values)]
+            return [(name, first + timedelta(days=7 * n), 9_000 + n, value) for name, values in weeks.items() for n, value in enumerate(values)]
 
     class Connection:
         def cursor(self):

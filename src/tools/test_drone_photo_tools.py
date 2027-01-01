@@ -11,6 +11,7 @@ import re
 import pytest
 
 from src.services import count_check, field_taps
+from src.tools import chat_layers
 from src.tools import drone_photo_tools as tools
 
 
@@ -164,6 +165,7 @@ async def test_sage_gives_no_number_where_most_of_the_green_is_not_known_to_be_c
     monkeypatch.setattr(tools, "_crop_seen", answers(None))
     monkeypatch.setattr(tools, "_checked_by_a_person", answers(None))
     monkeypatch.setattr(tools, "kue_ephemeral_action", action)
+    monkeypatch.setattr(chat_layers, "read", answers({}))
     meta = types.SimpleNamespace(user_uuid="u", session=None, project_id="P", conversation_id=1)
     said = await tools.count_plants_in_plot(
         tools.CountPlantsArgs(layer_id="L1", plot_number=6, outlined_field=False, show_other_green=green), meta)
@@ -201,6 +203,7 @@ async def test_sage_follows_the_person_on_which_plots_there_are(monkeypatch):
     monkeypatch.setattr(photo_context, "cog_url", answers("url"))
     monkeypatch.setattr(photo_plots, "outlined_plots", answers(None))
     monkeypatch.setattr(photo_plots, "current_plots", answers(plots))
+    monkeypatch.setattr(chat_layers, "read", answers({}))
     meta = types.SimpleNamespace(user_uuid="u", session=None, project_id="P", conversation_id=1)
 
     async def asked(number):

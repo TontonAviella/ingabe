@@ -2,9 +2,11 @@
 
 import importlib.util
 import pathlib
+import sys
 
-_spec = importlib.util.spec_from_file_location(
-    "container_watch", pathlib.Path(__file__).resolve().parents[1] / "scripts" / "container_watch.py")
+_scripts = pathlib.Path(__file__).resolve().parents[1] / "scripts"
+sys.path.append(str(_scripts))  # in its container the two watchers lie side by side
+_spec = importlib.util.spec_from_file_location("container_watch", _scripts / "container_watch.py")
 assert _spec is not None and _spec.loader is not None
 watch = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(watch)

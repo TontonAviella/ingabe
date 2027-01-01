@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import logging
 import math
@@ -169,7 +170,7 @@ async def fetch_terrain_tile(z: int, x: int, y: int) -> bytes:
                 if upstream.status == 200:
                     return await upstream.read()
                 logger.warning("terrain source answered %s for %s/%s/%s", upstream.status, z, x, y)
-    except aiohttp.ClientError as e:
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:  # the 20 seconds running out is no ClientError
         logger.warning("terrain tile fetch failed for %s/%s/%s: %s", z, x, y, e)
     raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Terrain source unavailable")
 

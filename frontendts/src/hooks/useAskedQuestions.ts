@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askWhileAway } from '@/lib/serverAway';
 
 // A person's own questions to Sage on a photo, and the questions others in the same industry asked (in general
 // words, offered once 3 or more people asked them). The server owns the rules: src/services/asked_questions.py.
@@ -11,7 +12,7 @@ export function useOthersAsked(base: string | null) {
     queryFn: () => getJson<{ questions: string[] }>(`${base}/asked`),
     enabled: !!base,
     staleTime: 60 * 60 * 1000,
-    retry: false,
+    retry: askWhileAway,
   });
 }
 

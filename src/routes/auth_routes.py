@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from src.database.pool import async_conn, get_async_db_connection
 from src.dependencies.session import UserContext, provision_workos_user, verify_session_required, workos_context
-from src.dependencies.workos_session import is_secure, set_session_cookie
+from src.dependencies.workos_session import forget, is_secure, set_session_cookie
 from src.services import access_removal, project_people, workos_auth
 
 logger = logging.getLogger(__name__)
@@ -152,12 +152,13 @@ async def auth_callback(request: Request, code: Optional[str] = None, state: Opt
 @pages.get("/auth/logout")
 async def auth_logout(request: Request):
     """End the WorkOS session and clear the cookie."""
-    ws_session = getattr(request.state, "workos_session", None)
-    if workos_auth.enabled() and ws_session is not None:
-        try:
-            await asyncio.to_thread(workos_auth.revoke_session, ws_session.session_id)
-        except Exception:  # noqa: BLE001 - the app cookie is cleared anyway; logged for follow-up
-            logger.warning("Revoking WorkOS session %s failed", ws_session.session_id, exc_info=True)
+    if workos_auth.enabled():
+        # Read from the cookie itself, so that it also ends while WorkOS cannot be asked whether the sign-in is still good.
+        cookie, ws_session = request.cookies.get(workos_auth.COOKIE_NAME, ""), getattr(request.state, "workos_session", None)
+        whose = (ws_session.user_id, ws_session.session_id) if ws_session else workos_auth.session_in(cookie)
+        if whose:
+            await access_removal.sign_out(*whose)
+        forget(cookie)
     response = RedirectResponse("/?signed_out=1", status_code=status.HTTP_302_FOUND)
     set_session_cookie(response, None, is_secure(request))
     # The browser keeps pictures of maps and photos for days (layer_router.py): on a shared computer they go with the person.
@@ -178,7 +179,7 @@ async def _me(request: Request, session: UserContext) -> dict[str, Any]:
     ws_session = getattr(request.state, "workos_session", None)
     org = None
     if session.get_org_id():
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: this tells who somebody is
             name = await conn.fetchval("SELECT name FROM organizations WHERE id::text = $1", session.get_org_id())
         org = {"id": ws_session.organization_id if ws_session else None, "name": name, "role": session.get_org_role()}
     return {
@@ -221,6 +222,8 @@ async def auth_switch_organization(body: OrganizationSwitch, request: Request,
     cookie = request.cookies.get(workos_auth.COOKIE_NAME)
     if not cookie:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in required")
+    # renewed on the way in: the browser's own cookie is spent, and switching with it answered "Not a member" (2027-01-01)
+    cookie = getattr(getattr(request.state, "workos_session", None), "refreshed_cookie", None) or cookie
     try:
         switched = await asyncio.to_thread(workos_auth.switch_organization, cookie, body.organization_id)
     except workos_auth.SessionCheckUnavailable as e:
@@ -345,7 +348,7 @@ async def organization_remove(membership_id: str, request: Request, session: Use
     ws_session, org = _active_org(request)
     _require_admin(ws_session)
     try:
-        async with async_conn("organization.remove_member") as conn:
+        async with async_conn("organization.remove_member") as conn:  # no user: the company's people, checked above
             removed = await access_removal.remove_from_company(conn, org, membership_id, ws_session.user_id,
                                                                ws_session.email)
     except LookupError:

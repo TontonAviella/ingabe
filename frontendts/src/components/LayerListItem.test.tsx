@@ -47,6 +47,19 @@ describe('a layer row', () => {
     expect(document.body.textContent ?? '').not.toMatch(/Raster|EPSG/);
   });
 
+  it('keeps a new name when the list is closed right after typing it, and saves it once', async () => {
+    const onRename = vi.fn();
+    await row({ onRename });
+    const box = nameBox() as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, 'East field');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect(nameBox()?.value).toBe('East field'));
+    unmountAll();
+    await vi.waitFor(() => expect(onRename.mock.calls).toEqual([['L1', 'East field']]));
+    await new Promise((done) => setTimeout(done, 1100));
+    expect(onRename).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a shape layer's count", async () => {
     await row({ name: 'Plots', normalText: '445' });
     expect(document.body.textContent).toContain('445');

@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from src.database.pool import async_conn
+from src.services import map_versions
 from src.services.remote_cog_url import validate_remote_cog_url
 from src.utils import generate_id
 
@@ -146,9 +147,9 @@ async def persist_remote_cog_layer(
         partner_id=partner_id,
     ) as conn:
         async with conn.transaction():
-            map_row = await conn.fetchrow(
+            project_id = await conn.fetchval(
                 """
-                SELECT m.layers
+                SELECT m.project_id
                 FROM user_mundiai_maps m
                 JOIN user_mundiai_projects p ON p.id = m.project_id
                 WHERE m.id = $1
@@ -159,13 +160,13 @@ async def persist_remote_cog_layer(
                     OR p.owner_uuid = $2::uuid
                     OR $2::uuid = ANY(COALESCE(p.editor_uuids, ARRAY[]::uuid[]))
                 )
-                FOR UPDATE OF m
                 """,
                 map_id,
                 user_uuid,
             )
-            if not map_row:
+            if not project_id:
                 raise PermissionError(f"Map {map_id} is not editable by this user")
+            await map_versions.lock(conn, project_id)  # the same picture asked for twice at once is one layer
 
             existing_layer = await conn.fetchrow(
                 """
@@ -254,27 +255,7 @@ async def persist_remote_cog_layer(
                     style_id,
                 )
 
-            original_layers = list(map_row["layers"] or [])
-            current_layers: list[str] = []
-            layer_already_listed = False
-            for current_layer_id in original_layers:
-                if current_layer_id == layer_id:
-                    if layer_already_listed:
-                        continue
-                    layer_already_listed = True
-                current_layers.append(current_layer_id)
-            if not layer_already_listed:
-                current_layers.append(layer_id)
-            if current_layers != original_layers:
-                await conn.execute(
-                    """
-                    UPDATE user_mundiai_maps
-                    SET layers = $1, last_edited = CURRENT_TIMESTAMP
-                    WHERE id = $2
-                    """,
-                    current_layers,
-                    map_id,
-                )
+            await map_versions.add_layers(conn, map_id, [layer_id])
 
     metadata_for_render = metadata
     source_id, source, _ = build_remote_cog_maplibre_layer(

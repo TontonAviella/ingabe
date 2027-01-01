@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNED_OUT_EVENT } from '@/components/auth/WorkOSSession';
+import { TOOK_TOO_LONG } from '@/lib/mapLoadError';
 
 describe('fetchMaybeAuth', () => {
   let mockFetch: ReturnType<typeof vi.fn>;
@@ -89,6 +90,16 @@ describe('fetchMaybeAuth', () => {
           message: 'No connection. Try again when it returns.',
         });
       }
+    });
+
+    it('that took longer than the time its caller allowed is said in the same words as any other slow answer', async () => {
+      const mod = await import('./ee-stub');
+      const late = Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'));
+      mockFetch.mockReturnValueOnce(late);
+      await expect(mod.fetchMaybeAuth('/api/data', { signal: AbortSignal.timeout(60_000) })).rejects.toMatchObject({
+        status: 0,
+        message: TOOK_TOO_LONG,
+      });
     });
 
     it('leaves a request the caller stopped as it is', async () => {

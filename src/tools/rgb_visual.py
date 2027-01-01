@@ -23,6 +23,7 @@ from typing import Any, Dict
 from pydantic import BaseModel, Field
 
 from src.services.grvi import GRVI_VERDICT_BANDS
+from src.time_limit import within
 from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 
@@ -60,6 +61,7 @@ class AnalyzeRgbFieldArgs(BaseModel):
     )
 
 
+@chat_layers.tells_the_day
 async def analyze_rgb_field(
     args: AnalyzeRgbFieldArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
@@ -219,7 +221,7 @@ async def analyze_rgb_field(
             }
 
     try:
-        result = await asyncio.wait_for(
+        result = await within(
             asyncio.get_running_loop().run_in_executor(None, _compute),
             timeout=60,
         )

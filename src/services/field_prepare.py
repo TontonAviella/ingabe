@@ -29,7 +29,8 @@ from typing import Any, Optional
 
 import numpy as np
 
-from src.services import background_jobs, field_taps, photo_bands, stored_files
+from src.services import background_jobs, field_taps, photo_bands, stored_files, ultralytics_import
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ async def _run(photo_key: str, cog_key: str, progress: background_jobs.Progress)
                 "nice", "-n", "15", sys.executable, "-m", "src.services.field_prepare", photo_key,
                 cog_key, stdout=asyncio.subprocess.PIPE)
             assert process.stdout is not None
-            while line := await asyncio.wait_for(process.stdout.readline(), STALL_S):
+            while line := await within(process.stdout.readline(), STALL_S):
                 if found := re.fullmatch(rb"window (\d+) of (\d+), (\d+|\?) s left\n?", line):
                     _seconds_left[photo_key] = None if found[3] == b"?" else int(found[3])
                     progress(int(found[1]), int(found[2]))
@@ -109,6 +110,7 @@ async def _run(photo_key: str, cog_key: str, progress: background_jobs.Progress)
 def load_encoder(path: str) -> Any:
     """Segment Anything ViT-H's image encoder: (1024, 1024, 3) uint8 RGB -> (1, 256, 64, 64) float16."""
     import torch  # lazy: heavy, only in the preparing process
+    ultralytics_import.ultralytics()
     from ultralytics.models.sam.modules.encoders import ImageEncoderViT  # lazy: as above
 
     torch.set_num_threads(THREADS)

@@ -46,14 +46,14 @@ async def _role_payload(conn, session: UserContext) -> dict:
 @router.get("/report-audience")
 async def get_tower_role(session: UserContext = Depends(verify_session_required)):
     """Who the tower questions are worded for."""
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: the person's own row, by their number
         return await _role_payload(conn, session)
 
 
 @router.put("/report-audience")
 async def put_tower_role(body: RoleUpdate, session: UserContext = Depends(verify_session_required)):
     """Save the user's own role in Telecom Towers, or clear it."""
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: the person's own row, by their number
         try:
             saved = await reader_roles.save_role(conn, session.get_user_id(), body.audience)
         except ValueError as e:
@@ -95,7 +95,7 @@ async def _industry_payload(conn, session: UserContext) -> dict:
 @router.get("/industry")
 async def get_industry(session: UserContext = Depends(verify_session_required)):
     """The industry this user works in; null until they choose (the app then asks)."""
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: the person's own row, by their number
         return await _industry_payload(conn, session)
 
 
@@ -104,7 +104,7 @@ async def put_industry(body: IndustryUpdate, session: UserContext = Depends(veri
     """Save the user's own industry: agriculture or telecom. Refused for whoever is held to one: the people of a partner
     company that has an industry, and somebody without a company to whom only one is open. For the first person of a partner company without one, the choice becomes
     the company's industry for everyone (src/services/industry.py)."""
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: the person's own row, by their number
         org_id = session.get_org_id()
         locked = await industry.locked_industry(conn, session.get_user_id(), org_id)
         if locked == body.industry:  # already where they work (e.g. a second person's first choice in a company)

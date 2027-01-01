@@ -18,7 +18,7 @@ Everything is watched and reported in the order problems are traced, bottom up: 
 
 ## Alarms
 
-Alarms reach Roger's phone from the server: Prometheus → Alertmanager (`monitoring/alertmanager.yml`) → `scripts/alert_notifier.py` → ntfy (private channel `NTFY_TOPIC` in `.env`), in plain words with what it means and where to look, when fixed too, plus a morning check-in at 08:00 Kigali (a missing morning message means the alarm path itself is down). Every alert in `monitoring/alerts.yml` has an `area` label and a `where` annotation; test them with `promtool test rules monitoring/alerts_test.yml`.
+Alarms reach Roger's phone from the server: Prometheus → Alertmanager (`monitoring/alertmanager.yml`) → `scripts/alert_notifier.py` → ntfy (private channel `NTFY_TOPIC` in `.env`), in plain words with what it means and where to look, when fixed too, plus a morning check-in at 08:00 Kigali (a missing morning message means the alarm path itself is down). The chain is watched as well: the notifier asks every minute whether Prometheus still works out the rules and Alertmanager is there, and `scripts/container_watch.py` whether the notifier is healthy; five minutes of silence of any one part is pushed by another that still works, without going through the broken one (`Outage` in `scripts/alert_notifier.py`, `src/test_alarm_chain.py`). Only the notifier and the container watch stopping together is told by nothing but the missing morning message. Every alert in `monitoring/alerts.yml` has an `area` label and a `where` annotation; test them with `promtool test rules monitoring/alerts_test.yml`.
 
 ## Component self-tests
 

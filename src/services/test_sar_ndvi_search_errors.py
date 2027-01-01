@@ -190,15 +190,10 @@ async def test_drought_with_an_empty_cache_says_there_is_no_assessment(monkeypat
     assert "Do NOT report a drought status" in result["note"]
 
 
-async def test_ndvi_stats_fallback_reports_a_failed_search(dead_catalog):
-    result = await _call("get_ndvi_stats", [GASABO], district="Gasabo")
-    assert result["status"] == "error"
-    assert result["error"].startswith("Sentinel-2 search failed for Gasabo:")
-    assert dead_catalog in result["error"]
-
-
-async def test_ndvi_stats_without_scenes_still_says_no_data(empty_catalog):
-    result = await _call("get_ndvi_stats", [GASABO], district="Gasabo")
+async def test_ndvi_stats_without_scenes_still_says_no_data(empty_deafrica):
+    """And asks no second archive: it read the rectangle around the district, another figure for the same week."""
+    geometries = [{"district": "Gasabo", "geom": json.dumps(GASABO_POLYGON)}]
+    result = await _call("get_ndvi_stats", [], geometries, district="Gasabo")
     assert result["status"] == "success"
     assert result["ndvi_stats"] == []
     assert result["message"].startswith("No NDVI data available.")
@@ -259,9 +254,9 @@ def test_deafrica_with_no_scenes_is_not_an_error(empty_deafrica):
     assert result["intervals"] == []
 
 
-async def test_ndvi_stats_names_the_failed_deafrica_search(dead_deafrica, empty_catalog):
+async def test_ndvi_stats_names_the_failed_deafrica_search(dead_deafrica):
     geometries = [{"district": "Gasabo", "geom": json.dumps(GASABO_POLYGON)}]
-    result = await _call("get_ndvi_stats", [GASABO], geometries, district="Gasabo")
+    result = await _call("get_ndvi_stats", [], geometries, district="Gasabo")
     assert result["status"] == "error"
     assert result["error"].startswith("Digital Earth Africa search failed for Gasabo: DE Africa scene search failed:")
 

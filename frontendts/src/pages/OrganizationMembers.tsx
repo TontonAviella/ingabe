@@ -6,8 +6,9 @@ import { TroubleBox } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePageTitle } from '@/hooks/usePageTitle';
+import { requestJson } from '@/lib/apiJson';
+import { copyText } from '@/lib/copyText';
 import { dayMonthYear } from '@/lib/dates';
-import { refusedWithoutWords } from '@/lib/mapLoadError';
 
 // The people of the active WorkOS organization. Admins invite people by email,
 // see whether each invitation was taken up, send it again or as a ready message
@@ -56,15 +57,6 @@ export function inviteMessage(email: string, organization: string, link: string 
   );
 }
 
-async function copy(text: string, what: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success(`${what} copied`);
-  } catch {
-    toast.error('Could not copy here: select the text and copy it');
-  }
-}
-
 interface MembersResponse {
   can_manage: boolean;
   me: string;
@@ -73,25 +65,17 @@ interface MembersResponse {
   invitations: Invitation[];
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/auth/organization${path}`, {
-    credentials: 'same-origin',
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-    ...init,
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? refusedWithoutWords(res.status));
-  }
-  return res.json();
-}
+const call = <T,>(path: string, init?: RequestInit) => requestJson<T>(`/api/auth/organization${path}`, init);
 
 function RoleSelect({
+  label,
   value,
   roles,
   disabled,
   onChange,
 }: {
+  /** Whose role it is, for a screen reader. */
+  label: string;
   value: string;
   roles: string[];
   disabled?: boolean;
@@ -99,6 +83,7 @@ function RoleSelect({
 }) {
   return (
     <select
+      aria-label={label}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
@@ -163,9 +148,10 @@ export default function OrganizationMembers() {
       (result) => {
         const sent = result as { resent?: boolean; link?: string | null };
         setJustInvited({ email: address, link: sent.link ?? null });
+        setEmail(''); // refused, the address stays to be put right
         return sent.resent ? `${address} was already invited: invitation sent again` : `Invitation sent to ${address}`;
       },
-    ).then(() => setEmail(''));
+    );
   };
 
   usePageTitle(org?.name ?? 'People');
@@ -207,7 +193,7 @@ export default function OrganizationMembers() {
             className="min-w-56 flex-1"
             aria-label="Email address to invite"
           />
-          <RoleSelect value={inviteRole} roles={roles} onChange={setInviteRole} />
+          <RoleSelect label="Role of the person invited" value={inviteRole} roles={roles} onChange={setInviteRole} />
           <Button type="submit" disabled={busy === 'invite' || !email.trim()}>
             {busy === 'invite' ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
             Invite
@@ -228,7 +214,7 @@ export default function OrganizationMembers() {
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => copy(inviteMessage(justInvited.email, org.name, justInvited.link, window.location.origin), 'Message')}
+              onClick={() => copyText(inviteMessage(justInvited.email, org.name, justInvited.link, window.location.origin), 'Message')}
             >
               <Copy className="h-4 w-4" /> Copy message
             </Button>
@@ -263,6 +249,7 @@ export default function OrganizationMembers() {
                   {manage && !isMe ? (
                     <>
                       <RoleSelect
+                        label={`Role of ${m.name ?? m.email ?? 'this member'}`}
                         value={m.role ?? 'member'}
                         roles={roles}
                         disabled={busy === m.id}
@@ -316,7 +303,7 @@ export default function OrganizationMembers() {
                   variant="ghost"
                   size="sm"
                   title="Copy a message with the invitation link, to send by WhatsApp or SMS"
-                  onClick={() => copy(inviteMessage(inv.email, org.name, inv.link, window.location.origin), 'Message')}
+                  onClick={() => copyText(inviteMessage(inv.email, org.name, inv.link, window.location.origin), 'Message')}
                 >
                   <Copy className="h-4 w-4" /> Message
                 </Button>

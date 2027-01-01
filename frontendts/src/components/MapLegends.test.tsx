@@ -196,6 +196,7 @@ describe("the map's key", () => {
       },
       day: null,
       choose,
+      isNew: false,
       reading: false,
       problem: null,
       fields: null,
@@ -218,6 +219,17 @@ describe("the map's key", () => {
       click(await findButton('31 Aug'));
       expect(choose).toHaveBeenLastCalledWith('2026-08-31');
       expect(unnamedControls()).toEqual([]);
+    });
+
+    it('says "new" beside the date to somebody who has not seen that picture, and not beside an earlier day', async () => {
+      mount(<MapLegends map={onMap('Lplants')} dates={{ ...DATES, isNew: true }} />);
+      const date = await findButton('19 Nov 2026, new since your last visit. Choose another date');
+      expect(date.textContent).toBe('19 Nov 2026new');
+      click(date);
+      await findButton(/^Newest22 Dec, new since your last visit/);
+      unmountAll();
+      mount(<MapLegends map={onMap('land-on-a-day')} dates={{ ...DATES, isNew: true, day: '2026-08-31' }} />);
+      await findButton('19 Nov 2026. Choose another date');
     });
 
     it('says which day is not the newest, and goes back in one press', async () => {

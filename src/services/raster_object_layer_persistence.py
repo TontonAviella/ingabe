@@ -8,6 +8,7 @@ from typing import Any
 
 from src.database.models import LAYER_TYPE_VECTOR
 from src.postgis_tiles import MVT_LAYER_NAME
+from src.services import map_versions
 from src.structures import get_async_db_connection
 from src.utils import generate_id
 
@@ -119,7 +120,7 @@ async def persist_raster_object_candidate_layer(
     )
     style_json = build_raster_object_candidate_maplibre_layers(layer_id)
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: Sage's layer on the map the turn was let in to
         async with conn.transaction():
             await conn.execute(
                 """
@@ -159,21 +160,7 @@ async def persist_raster_object_candidate_layer(
                 layer_id,
                 style_id,
             )
-            map_row = await conn.fetchrow(
-                "SELECT layers FROM user_mundiai_maps WHERE id = $1 FOR UPDATE",
-                map_id,
-            )
-            current_layers = list(map_row["layers"] or []) if map_row else []
-            if layer_id not in current_layers:
-                await conn.execute(
-                    """
-                    UPDATE user_mundiai_maps
-                    SET layers = $1, last_edited = CURRENT_TIMESTAMP
-                    WHERE id = $2
-                    """,
-                    current_layers + [layer_id],
-                    map_id,
-                )
+            await map_versions.add_layers(conn, map_id, [layer_id])
 
     return PersistedRasterObjectLayer(
         layer_id=layer_id,

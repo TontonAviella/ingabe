@@ -54,6 +54,13 @@ async def load_json(s3: Any, bucket: str, key: str) -> Optional[Any]:
         return json.loads(await body.read())
 
 
+async def hold(conn: Any, key: str) -> None:
+    """Waits until nobody else decides about this stored file, and holds that until the transaction ends. Forgetting a file
+    nobody uses and pointing a new layer at it must not cross (2027-01-01: 13 of 600 uploads of the same file within 10 ms of
+    its removal lost their original)."""
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"stored_file:{key}")
+
+
 async def layers_using(conn: Any, key: str) -> int:
     """How many layers point at the stored file `key`, in any of the places a layer names one. Identical uploads and maps
     given to somebody share files, so a file goes only when this is 0. Ask on a connection without a user: row security

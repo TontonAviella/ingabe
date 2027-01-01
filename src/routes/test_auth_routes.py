@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from src.database.pool import async_conn
 from src.dependencies import workos_session
 from src.dependencies.session import verify_session_required
 from src.routes import auth_routes
@@ -223,6 +224,8 @@ async def test_logout_ends_the_workos_session_and_lands_on_the_app(client, worko
     monkeypatch.setattr(workos_auth, "revoke_session", lambda session_id: revoked.append(session_id))
     client.cookies.set("wos_session", "sealed")
     r = await client.get("/auth/logout", follow_redirects=False)
+    async with async_conn("test") as conn:  # whoever still holds a copy of the cookie is refused from now on
+        assert await conn.fetchval("DELETE FROM ended_sessions WHERE session_id = 'sess_9' RETURNING why") == "signed out"
     assert r.status_code == 302 and r.headers["location"] == "/?signed_out=1"
     assert revoked == ["sess_9"]
     assert 'wos_session=""' in r.headers["set-cookie"] or "Max-Age=0" in r.headers["set-cookie"]

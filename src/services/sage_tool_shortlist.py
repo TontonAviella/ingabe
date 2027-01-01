@@ -25,6 +25,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass
 from typing import Awaitable, Callable
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ async def hybrid_shortlist(
             tool_vectors = await cache.vectors(tools, embed)
             previous = [m.get("content") or "" for m in history if m.get("role") == "user"]
             query = f"{_QUERY_PREFIX}{previous[-1] if previous else ''} {user_text}".strip()
-            (query_vector,), _model = await asyncio.wait_for(embed([query]), QUERY_EMBED_TIMEOUT_S)
+            (query_vector,), _model = await within(embed([query]), QUERY_EMBED_TIMEOUT_S)
             names = [tool.get("function", tool).get("name") for tool in tools]
             sims = [_cosine(query_vector, vec) for vec in tool_vectors]
             by_similarity = [names[i] for i in sorted(range(len(names)), key=lambda i: -sims[i])]

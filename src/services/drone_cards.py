@@ -75,6 +75,7 @@ from src.services.card_status import (
 from src.services.card_status import how_sure as _how_sure
 from src.services import photo_bands
 from src.services.grvi import BARE_PIXEL, grvi
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -309,7 +310,7 @@ async def analyse_layer(conn: Any, layer: dict[str, Any], cog_url: str) -> Optio
         look = await drone_first_look.look_at_layer(conn, layer, cog_url)
         if look is None:
             return None
-        bare, zones, bounds = await asyncio.wait_for(asyncio.to_thread(_measure_photo, cog_url, look), timeout=120)
+        bare, zones, bounds = await within(asyncio.to_thread(_measure_photo, cog_url, look), timeout=120)
         analysis = PhotoAnalysis(layer_id=layer["layer_id"], look=look,
                                  band_count=int(layer["metadata"].get("band_count") or 0),
                                  bounds=bounds, bare=bare, zones=zones)

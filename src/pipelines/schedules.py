@@ -16,7 +16,7 @@
 """Dagster schedules for the Rwanda pre-compute jobs.
 
 Defines cron-style schedules for the Rwanda pre-compute jobs: nightly
-district pre-warm, parcel NDVI and cache cleanup, weekly analytics, and the
+district pre-warm, cache cleanup, weekly analytics, and the
 daily weather ingest.
 """
 
@@ -48,7 +48,7 @@ weekly_yield_risk_schedule = ScheduleDefinition(
     cron_schedule="0 2 * * 1",  # Every Monday at 2 AM UTC
     job_name="weekly_yield_risk_job",
     execution_timezone="UTC",
-    description="Weekly yield risk prediction via Mann-Kendall → DuckDB cache",
+    description="Weekly: each district's greenness against the same weeks of earlier years → PostgreSQL cache",
     default_status=DefaultScheduleStatus.RUNNING,
 )
 
@@ -98,7 +98,7 @@ monthly_worldcover_stats_schedule = ScheduleDefinition(
     default_status=DefaultScheduleStatus.RUNNING,
 )
 
-# ─── Cache cleanup and parcel-level NDVI schedules ─────────────────────
+# ─── Cache cleanup ─────────────────────
 
 nightly_cache_cleanup_schedule = ScheduleDefinition(
     name="nightly_cache_cleanup",
@@ -106,15 +106,6 @@ nightly_cache_cleanup_schedule = ScheduleDefinition(
     job_name="nightly_cache_cleanup_job",
     execution_timezone="UTC",
     description="Nightly: purge analysis results older than 30 days; rain and NDVI records are kept",
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-
-nightly_parcel_ndvi_schedule = ScheduleDefinition(
-    name="nightly_parcel_ndvi",
-    cron_schedule="0 5 * * *",  # Every night at 5 AM UTC
-    job_name="nightly_parcel_ndvi_job",
-    execution_timezone="UTC",
-    description="Nightly parcel-level NDVI for user-uploaded fields → DuckDB cache",
     default_status=DefaultScheduleStatus.RUNNING,
 )
 

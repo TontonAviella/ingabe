@@ -1,6 +1,6 @@
 import { apiFetch } from '@mundi/ee';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getJson, sendJson } from './apiJson';
+import { getJson, requestJson, sendJson } from './apiJson';
 import { ServerError } from './serverError';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
@@ -17,6 +17,12 @@ describe('getJson / sendJson', () => {
     expect(init?.method).toBe('POST');
     expect(init?.body).toBe('{"part":"tower_dish"}');
     expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');
+  });
+
+  it('sends a request without a body as it is written', async () => {
+    fetchMock.mockResolvedValue(new Response('{}'));
+    await requestJson('/api/x/1', { method: 'DELETE' });
+    expect(fetchMock.mock.calls).toEqual([['/api/x/1', { method: 'DELETE' }]]);
   });
 
   it('gives nothing back for 204 No Content', async () => {

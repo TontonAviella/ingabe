@@ -8,7 +8,7 @@ perennials) have only Season A.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, Optional
 
 CROP_CALENDARS: Dict[str, Dict[str, Dict[str, Any]]] = {
@@ -227,7 +227,7 @@ def crop_key(name: str) -> str:
     return next((known for known in spellings if known in CROP_CALENDARS), tidy)
 
 
-def detect_current_season(crop_type: str = "maize", ref_date: Optional[datetime] = None) -> str:
+def detect_current_season(crop_type: str = "maize", ref_date: Optional[date] = None) -> str:
     """Auto-detect the current growing season from the date.
 
     Season A: Sep-Feb (planting Sep)
@@ -257,7 +257,7 @@ PLANTING_DAYS = 35  # from the season's planting date: planting and coming up
 HARVEST_DAYS = 25  # the last days before harvest and the first after it
 
 
-def season_moment(ref_date: Optional[datetime] = None, crop_type: str = "maize") -> str:
+def season_moment(ref_date: Optional[date] = None, crop_type: str = "maize") -> str:
     """Where the current season is for a crop: "planting" (first PLANTING_DAYS after the planting date),
     "growing", "harvest" (HARVEST_DAYS either side of the expected harvest) or "between" (after a season's harvest,
     before the next planting). Used to lead with the questions that matter now."""

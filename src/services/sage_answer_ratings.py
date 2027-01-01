@@ -49,7 +49,7 @@ def _first_line(text: Any) -> Optional[str]:
 
 async def recent(days: int = 7) -> dict[str, Any]:
     """Counts of 👍 and 👎 over `days`, and each rated answer (👎 first, newest first) with the turn that wrote it."""
-    async with async_conn("sage_answer_ratings.recent") as conn:
+    async with async_conn("sage_answer_ratings.recent") as conn:  # no user: a page for Ingabe's own people
         rows = await conn.fetch(
             """
             SELECT r.rating, r.comment, r.updated_at, r.map_id, r.conversation_id, m.created_at AS answered_at,

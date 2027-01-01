@@ -103,7 +103,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 export async function fetchMaybeAuth(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const doFetch = (fetchInit?: RequestInit) => {
     // Wire up timeout via AbortController (skip if caller already set a signal)
-    if (fetchInit?.signal) return fetch(input, fetchInit);
+    if (fetchInit?.signal) {
+      return fetch(input, fetchInit).catch((error: unknown) => {
+        // the caller's own time limit has passed; a request it stopped on purpose stays as it is
+        throw error instanceof DOMException && error.name === 'TimeoutError' ? new ServerError(0, TOOK_TOO_LONG) : error;
+      });
+    }
 
     const controller = new AbortController();
     let gaveUp = false;

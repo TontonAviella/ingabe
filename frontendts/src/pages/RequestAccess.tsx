@@ -124,13 +124,14 @@ export default function RequestAccess() {
           website: website || null,
         }),
       });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(typeof body?.detail === 'string' ? body.detail : t.failed);
+      if (res.ok) {
+        setSentTo(email.trim());
+        return;
       }
-      setSentTo(email.trim());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const body = await res.json().catch(() => null);
+      setError(typeof body?.detail === 'string' ? body.detail : t.failed);
+    } catch {
+      setError(t.failed); // nobody answered, and the browser's own words for that are in no language of the page
     } finally {
       setBusy(false);
     }

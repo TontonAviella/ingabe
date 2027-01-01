@@ -39,15 +39,17 @@ import json
 import logging
 import math
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import httpx
 import numpy as np
 
-from src.services import disk_memo, raster_process, satellite_view
+from src.services import disk_memo, raster_process, satellite_view, web_tls, withdrawn_pictures
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.services.stac_service import SCL_UNUSABLE, stac_datetime_interval
 
@@ -82,6 +84,9 @@ _INDEX_BANDS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+AGRI_INDICES = ("ndvi", "evi", "ndwi", "savi", "ndre", "ndbi")
+
+
 # Sentinel-2 scene classification: 6 is water. Water is not vegetation, so a
 # vegetation mean that keeps it reads a lakeside cell as bare ground.
 SCL_WATER = 6
@@ -94,16 +99,41 @@ NDVI_MIN_CLEAR = 0.3
 _CLEAR_SHARE_POINTS = 200
 
 
-def over_scenes(stats: Dict[str, Any], index: str) -> Tuple[Optional[float], Optional[float]]:
-    """(mean, how much the scenes differ) of one index over the scenes of a get_agri_stats answer; (None, None) when none saw the area.
+class _Middle:
+    """The middle value of every clear pixel of an area, over all its scenes: what a map of the same land tells of it. Until
+    2027-01-01 the weekly tables told the average, 0.035 from the map's figure for half of the cells and over 0.05 for a third."""
 
-    Every clear pixel counts alike: a scene that saw a corner of the area does not weigh as much as one that saw all of it.
-    """
-    seen = [one[index] for one in stats["intervals"] if one.get(index, {}).get("valid_pixels", 0) > 0]
-    if not seen:
-        return None, None
-    means = [one["mean"] for one in seen]
-    return (round(float(np.average(means, weights=[one["valid_pixels"] for one in seen])), 4), round(float(np.std(means)), 4))
+    MOST = 200_000  # values kept of one scene; of more, every n-th is kept and counts for n
+
+    def __init__(self) -> None:
+        self._values: List[np.ndarray] = []
+        self._each_for: List[np.ndarray] = []
+
+    def add(self, values: np.ndarray) -> None:
+        values = values[np.isfinite(values)]
+        step = -(-values.size // self.MOST) or 1
+        self._values.append(values[::step])
+        self._each_for.append(np.full(self._values[-1].size, float(step)))
+
+    @classmethod
+    def of(cls, several: Iterable["_Middle"]) -> "_Middle":
+        """The middle over the pixels of several scenes."""
+        whole = cls()
+        for one in several:
+            whole._values += one._values
+            whole._each_for += one._each_for
+        return whole
+
+    def value(self) -> Optional[float]:
+        values = np.concatenate(self._values) if self._values else np.empty(0)
+        return round(satellite_view.middle_of(values, np.concatenate(self._each_for)), 4) if values.size else None
+
+
+def over_scenes(stats: Dict[str, Any], index: str) -> Tuple[Optional[float], Optional[float]]:
+    """(middle value, how much the scenes differ) of one index over the scenes of a get_agri_stats answer; (None, None) when
+    none saw the area. Every clear pixel counts alike: a scene that saw a corner does not weigh as much as one that saw all."""
+    days = [one[index]["middle"] for one in stats["intervals"] if one.get(index, {}).get("valid_pixels", 0) > 0]
+    return (stats["middle"][index], round(float(np.std(days)), 4)) if days else (None, None)
 
 
 def _points_inside(geometry: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
@@ -225,8 +255,95 @@ def _compute_index(bands: Dict[str, np.ndarray], index: str) -> np.ndarray:
     raise ValueError(f"Unsupported index '{index}' for DE Africa service")
 
 
+@dataclass(frozen=True)
+class Reading:
+    """What one scene says of an area: its own figures, and what is needed to tell one figure of several scenes."""
+
+    interval: Dict[str, Any]
+    middles: Dict[str, "_Middle"]
+    seen: np.ndarray  # of the area's points: seen clearly, as land
+    wet: np.ndarray  # seen clearly, as open water
+
+
+def read_scene(item: Dict[str, Any], geometry: Dict[str, Any], points: Tuple[np.ndarray, np.ndarray],
+               indices: Sequence[str] = AGRI_INDICES) -> Optional[Reading]:
+    """One scene of the archive over the land of a polygon (`points`: its _points_inside); None when it could not be read."""
+    assets = item.get("assets", {})
+    # Blue tells haze, red an empty pixel, whatever the index
+    names = {"B02", "B04"}.union(*(_INDEX_BANDS[index] for index in indices))
+    if not all(name in assets for name in (*names, "SCL")):
+        return None
+    bbox = _bbox_from_geojson(geometry)
+    read = {}
+    for name in (*names, "SCL"):
+        read[name] = _read_window(assets[name]["href"], bbox)
+        if read[name] is None:
+            return None
+    finest = max(names, key=lambda name: read[name][0].size)
+    size, transform, href = read[finest][0].shape, read[finest][1], assets[finest]["href"]
+
+    def fitted(squares: np.ndarray) -> np.ndarray:
+        """Bands of 20 m (B05, B11, the class map) on the squares of 10 m."""
+        if squares.shape == size:
+            return squares
+        rows, columns = ((np.arange(new) / (new / old)).astype(int).clip(0, old - 1) for new, old in zip(size, squares.shape))
+        return squares[rows[:, None], columns[None, :]]
+
+    bands = {name: fitted(read[name][0].astype("float32")) for name in names}
+    classes = fitted(read["SCL"][0])
+    inside = _inside_geometry(geometry, href, size, transform)
+    if inside is None:
+        return None
+    clear = ~np.isin(classes, list(SCL_UNUSABLE)) & (bands["B04"] > 0)
+    wet = _points_seen(points, href, clear & (classes == SCL_WATER), transform)
+    clear &= (classes != SCL_WATER) & ~_under_haze(bands["B02"])
+    seen = _points_seen(points, href, clear, transform)
+    clear &= inside
+
+    when = item["properties"].get("datetime", "")
+    interval: Dict[str, Any] = {"date_from": when, "date_to": when, "cloud_cover_scene": item["properties"].get("eo:cloud_cover")}
+    middles = {}
+    for index in indices:
+        values = _compute_index(bands, index)
+        interval[index] = _stats_from_array(values, clear)
+        middles[index] = _Middle()
+        middles[index].add(values[clear])
+    return Reading(interval, middles, seen, wet)
+
+
+def together(readings: Sequence[Reading], indices: Sequence[str] = AGRI_INDICES) -> Dict[str, Any]:
+    """What several scenes of one area say as one (get_agri_stats)."""
+    return {
+        "intervals": [one.interval for one in readings],
+        "interval_count": len(readings),
+        "middle": {index: _Middle.of(one.middles[index] for one in readings).value() for index in indices},
+        "clear_share": round(_share_seen(np.logical_or.reduce([one.seen for one in readings]),
+                                         np.logical_or.reduce([one.wet for one in readings])), 4) if readings else None,
+    }
+
+
 class DEAfricaSearchError(Exception):
     """The DE Africa scene search failed, which is not the same as finding no scenes."""
+
+
+_MOST_PAGES = 10
+
+
+def _stac_page(url: str, params: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    """One page of the archive's answer, asked twice: it answers 502 now and then, and the same question a second later."""
+    for last_try in (False, True):
+        try:
+            # DE Africa's CDN blocks "mundi.ai" in UA. Use a neutral client string.
+            r = httpx.get(url, params=params, headers={"Accept": "application/json", "User-Agent": "curl/8"}, timeout=30.0,
+                          follow_redirects=True, verify=web_tls.context())
+            r.raise_for_status()
+            page: Dict[str, Any] = r.json()
+            return page
+        except (httpx.HTTPError, ValueError):
+            if last_try:
+                raise
+            time.sleep(1.0)
+    raise AssertionError("unreachable")
 
 
 def _search_s2_items(
@@ -236,31 +353,32 @@ def _search_s2_items(
     max_cloud: float = 80.0,
     limit: int = 50,
 ) -> List[Dict[str, Any]]:
-    """Search DE Africa s2_l2a collection for items intersecting bbox/time.
+    """Every item of DE Africa's s2_l2a collection that touches the box in the time asked, page after page.
 
     Uses GET against the collection /items endpoint — DE Africa's STAC
     server rejects POST /search with 403, but GET with query params works.
     Cloud-cover filter is applied client-side after the response lands.
     Raises DEAfricaSearchError when the search fails (2026-10-07: it returned
-    [], which callers reported as "no scenes matched").
+    [], which callers reported as "no scenes matched"). Until 2027-01-01 only
+    the first 50 were read, and a season over two tiles lost days unsaid.
     """
     url = f"{_STAC_ROOT}/collections/s2_l2a/items"
     try:
-        params = {
+        params: Optional[Dict[str, str]] = {
             "bbox": ",".join(str(x) for x in bbox),
             "datetime": stac_datetime_interval(f"{date_from}/{date_to}"),
             "limit": str(limit),
         }
-        r = httpx.get(
-            url,
-            params=params,
-            # DE Africa's CDN blocks "mundi.ai" in UA. Use a neutral client string.
-            headers={"Accept": "application/json", "User-Agent": "curl/8"},
-            timeout=30.0,
-            follow_redirects=True,
-        )
-        r.raise_for_status()
-        features = r.json().get("features", [])
+        features: List[Dict[str, Any]] = []
+        for _ in range(_MOST_PAGES):
+            page = _stac_page(url, params)
+            features += page.get("features", [])
+            following = next((link["href"] for link in page.get("links", []) if link.get("rel") == "next"), None)
+            if not following:
+                break
+            url, params = following, None  # the next page's address holds the whole question
+        else:
+            raise ValueError(f"more than {_MOST_PAGES * limit} pictures in {date_from} to {date_to}; ask for fewer days")
     except Exception as e:
         raise DEAfricaSearchError(f"DE Africa scene search failed: {e}") from e
     # Client-side cloud filter (collection /items endpoint does not
@@ -269,6 +387,7 @@ def _search_s2_items(
         f for f in features
         if (f.get("properties", {}).get("eo:cloud_cover") or 0) < max_cloud
     ]
+    features = withdrawn_pictures.kept(features, lambda f: f["properties"].get("sentinel:product_id"))
     features.sort(key=lambda f: f["properties"].get("datetime", ""))
     return features
 
@@ -310,28 +429,26 @@ def _capped_shape(height: float, width: float) -> Optional[Tuple[int, int]]:
     return max(1, int(height / factor)), max(1, int(width / factor))
 
 
-def _stats_from_array(arr: np.ndarray, valid: np.ndarray) -> Dict[str, float]:
-    """Compute mean/std/min/max/percentiles over pixels where valid==True."""
-    masked = arr[valid]
+def _nothing_seen(squares: int) -> Dict[str, Any]:
+    """The figures of a pass that saw none of the land: unknown. Until 2027-01-01 they were 0.0, which is a figure."""
+    return {"middle": None, "std": None, "min": None, "max": None, "valid_pixels": 0, "no_data_pixels": squares}
+
+
+def _stats_from_array(arr: np.ndarray, valid: np.ndarray) -> Dict[str, Any]:
+    """Middle value, std, min and max over the valid pixels where the index has a value (a division by zero has none)."""
+    masked = arr[valid & np.isfinite(arr)]
     if masked.size == 0:
-        return {
-            "mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0,
-            "valid_pixels": 0, "no_data_pixels": int(arr.size),
-        }
-    def _r(v: float) -> float:
-        f = float(v)
-        return 0.0 if (math.isnan(f) or math.isinf(f)) else round(f, 4)
+        return _nothing_seen(int(arr.size))
     return {
-        "mean": _r(masked.mean()),
-        "std":  _r(masked.std()),
-        "min":  _r(masked.min()),
-        "max":  _r(masked.max()),
+        "middle": round(float(np.median(masked)), 4),
+        "std": round(float(masked.std()), 4),
+        "min": round(float(masked.min()), 4),
+        "max": round(float(masked.max()), 4),
         "valid_pixels": int(masked.size),
         "no_data_pixels": int(arr.size - masked.size),
         "percentiles": {
-            "10": _r(np.percentile(masked, 10)),
-            "50": _r(np.percentile(masked, 50)),
-            "90": _r(np.percentile(masked, 90)),
+            "10": round(float(np.percentile(masked, 10)), 4),
+            "90": round(float(np.percentile(masked, 90)), 4),
         },
     }
 
@@ -362,6 +479,7 @@ def _search_collection_items(
             headers={"Accept": "application/json", "User-Agent": "curl/8"},
             timeout=30.0,
             follow_redirects=True,
+            verify=web_tls.context(),
         )
         r.raise_for_status()
         return r.json().get("features", [])
@@ -604,16 +722,6 @@ class DEAfricaSTACService:
         """DE Africa is public; always configured."""
         return True
 
-    def get_water_frequency(self, bbox: Tuple[float, float, float, float]) -> Optional[float]:
-        """Return mean WOfS water frequency (0-1) for bbox, or None on failure."""
-        result = _cached_water_frequency(_round_bbox(bbox))
-        return result[0] if result is not None else None
-
-    def get_cropland_mask(self, bbox: Tuple[float, float, float, float]) -> Optional[float]:
-        """Return cropland fraction (0-1) for bbox, or None on failure."""
-        result = _cached_cropland(_round_bbox(bbox))
-        return result[0] if result is not None else None
-
     def get_field_stats(
         self,
         geometry: Dict[str, Any],
@@ -622,127 +730,17 @@ class DEAfricaSTACService:
         index: str = "ndvi",
         collection: Optional[str] = None,  # ignored, kept for API parity
         max_cloud: float = 80.0,
-        clip_to_geometry: bool = False,
-        drop_water: bool = False,
     ) -> Dict[str, Any]:
-        """Compute vegetation index statistics for a GeoJSON polygon.
+        """One index ("multi": ndvi, ndwi and bsi) over the land of a polygon, the last 30 days unless dates are given.
 
-        Matches the output shape of SentinelHubService.get_field_stats so
-        callers can swap implementations. `collection` is accepted for
-        signature compatibility but DE Africa only exposes s2_l2a here.
-
-        By default the statistics cover the polygon's bounding box. With
-        `clip_to_geometry` they cover only pixels inside the polygon (a scene
-        whose clip fails is skipped, never widened to the box); with
-        `drop_water` water pixels are left out too, and each interval also
-        reports `inside_pixels`. Both are off by default so the numbers
-        existing callers show do not change unmeasured.
+        The same reading as get_agri_stats. Until 2027-01-01 this one measured the rectangle around the polygon, water and haze
+        included, and told the average: a field had another figure here than on its card.
         """
-        now = datetime.utcnow()
-        if date_to is None:
-            date_to = now.strftime("%Y-%m-%d")
-        if date_from is None:
-            date_from = (now - timedelta(days=30)).strftime("%Y-%m-%d")
-
-        if index not in _INDEX_BANDS:
-            return {"error": f"Unsupported index '{index}'. Supported: {list(_INDEX_BANDS)}"}
-
-        try:
-            bbox = _bbox_from_geojson(geometry)
-        except Exception as e:
-            return {"error": f"Invalid geometry: {e}"}
-
-        try:
-            items = _search_s2_items(bbox, date_from, date_to, max_cloud=max_cloud)
-        except DEAfricaSearchError as e:
-            logger.warning("%s", e)
-            return {"error": str(e), "source": "deafrica_stac"}
-        if not items:
-            return {
-                "source": "deafrica_stac",
-                "collection": "s2_l2a",
-                "index": index,
-                "date_from": date_from,
-                "date_to": date_to,
-                "intervals": [],
-                "note": "No Sentinel-2 scenes matched bbox/date/cloud filter",
-            }
-
-        # Rasterize geometry mask once we know the window CRS/shape — but
-        # for a field-scale AOI the bbox window is already close enough.
-        # Use SCL-based cloud mask + bbox as the effective AOI.
-        needed_bands = set(_INDEX_BANDS[index])
-        intervals: List[Dict[str, Any]] = []
-
-        for item in items:
-            assets = item.get("assets", {})
-            if not all(b in assets for b in needed_bands) or "SCL" not in assets:
-                continue
-
-            band_arrays: Dict[str, np.ndarray] = {}
-            shape: Optional[Tuple[int, int]] = None
-            band_transform: Any = None
-            band_href = ""
-            failed = False
-            for b in needed_bands:
-                res = _read_window(assets[b]["href"], bbox)
-                if res is None:
-                    failed = True
-                    break
-                arr, band_transform = res
-                band_arrays[b] = arr.astype("float32")
-                shape = arr.shape
-                band_href = assets[b]["href"]
-            if failed or shape is None:
-                continue
-
-            scl_res = _read_window(assets["SCL"]["href"], bbox)
-            if scl_res is None:
-                continue
-            scl, _ = scl_res
-            # SCL is 20m native; resample by nearest to match 10m bands if needed.
-            if scl.shape != shape:
-                yf = shape[0] / scl.shape[0]
-                xf = shape[1] / scl.shape[1]
-                yy = (np.arange(shape[0]) / yf).astype(int).clip(0, scl.shape[0] - 1)
-                xx = (np.arange(shape[1]) / xf).astype(int).clip(0, scl.shape[1] - 1)
-                scl = scl[yy[:, None], xx[None, :]]
-
-            valid = ~np.isin(scl, list(SCL_UNUSABLE)) & (band_arrays[next(iter(needed_bands))] > 0)
-            if drop_water:
-                valid &= scl != SCL_WATER
-            inside = None
-            if clip_to_geometry:
-                inside = _inside_geometry(geometry, band_href, shape, band_transform)
-                if inside is None:
-                    continue
-                valid &= inside
-            idx_arr = _compute_index(band_arrays, index)
-            stats = _stats_from_array(idx_arr, valid)
-            if inside is not None:
-                # Pixels of the polygon on the grid read, clear or not: the base for a coverage share
-                # (a capped window counts fewer, larger pixels than the polygon's area at 10 m).
-                stats["inside_pixels"] = int(inside.sum())
-
-            dt = item["properties"].get("datetime", "")
-            intervals.append({
-                "date_from": dt,
-                "date_to": dt,
-                "cloud_cover_scene": item["properties"].get("eo:cloud_cover"),
-                "stac_item_id": item.get("id"),
-                index: stats,
-            })
-
-        return {
-            "source": "deafrica_stac",
-            "collection": "s2_l2a",
-            "index": index,
-            "date_from": date_from,
-            "date_to": date_to,
-            "scenes_found": len(items),
-            "scenes_used": len(intervals),
-            "intervals": intervals,
-        }
+        indices = ("ndvi", "ndwi", "bsi") if index == "multi" else (index,)
+        if not set(indices) <= set(_INDEX_BANDS):
+            return {"error": f"Unsupported index '{index}'. Supported: {[*_INDEX_BANDS, 'multi']}"}
+        date_from = date_from or (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        return {**self.get_agri_stats(geometry, date_from, date_to, collection, max_cloud, indices), "index": index}
 
     def get_agri_stats(
         self,
@@ -751,21 +749,23 @@ class DEAfricaSTACService:
         date_to: Optional[str] = None,
         collection: Optional[str] = None,
         max_cloud: float = 80.0,
+        indices: Sequence[str] = AGRI_INDICES,
     ) -> Dict[str, Any]:
-        """Compute ALL agricultural indices over the land of a GeoJSON polygon.
+        """Compute vegetation indices over the land of a GeoJSON polygon.
 
-        Reads each Sentinel-2 scene once, loading all needed bands, then
-        computes ndvi, evi, ndwi, savi, ndre, ndbi over the pixels inside the
-        polygon that are neither cloud, nor haze, nor open water. Rutsiro's
+        Reads each Sentinel-2 scene once, loading the bands the indices need, then
+        computes them over the pixels inside the polygon that are neither cloud,
+        nor haze, nor open water. Rutsiro's
         border runs into Lake Kivu and its box holds more of it: with both
         counted its week of 15 December 2026 read 0.19, its own land 0.48.
         Haze between clouds lowers a figure: days with 3 to 15% of a district
         seen read 0.17 lower than its clearest day within 25 days.
         Output shape matches SentinelHubService.get_agri_stats so callers
-        can swap implementations, plus `clear_share`: the share of the polygon's
+        can swap implementations, plus `middle`: for each index the middle value of all its clear
+        pixels, as the maps tell it, and `clear_share`: the share of the polygon's
         land seen clearly in at least one scene (None when no scene was read).
         The pixel counts cannot say this: they count a place again for every
-        scene that saw it. `over_scenes` makes one figure of the scenes.
+        scene that saw it. `over_scenes` gives one figure of the scenes.
         """
         now = datetime.utcnow()
         if date_to is None:
@@ -787,109 +787,29 @@ class DEAfricaSTACService:
             return {
                 "source": "deafrica_stac",
                 "collection": "s2_l2a",
-                "indices": list(_INDEX_BANDS.keys()),
+                "indices": list(indices),
                 "date_from": date_from,
                 "date_to": date_to,
                 "intervals": [],
                 "interval_count": 0,
+                "middle": {},
                 "clear_share": None,
                 "note": "No Sentinel-2 scenes matched bbox/date/cloud filter",
             }
 
-        # Collect all unique bands needed across all indices
-        all_bands = set()
-        for bands in _INDEX_BANDS.values():
-            all_bands.update(bands)
-        all_bands.add("SCL")
-
-        intervals: List[Dict[str, Any]] = []
         points = _points_inside(geometry)
-        seen = np.zeros(points[0].size, dtype=bool)
-        wet = np.zeros(points[0].size, dtype=bool)
-
-        for item in items:
-            assets = item.get("assets", {})
-            if not all(b in assets for b in all_bands):
-                continue
-
-            # Read all bands for this scene
-            band_arrays: Dict[str, np.ndarray] = {}
-            max_shape: Optional[Tuple[int, int]] = None
-            grid_href, grid_transform = "", None
-            failed = False
-            for b in all_bands:
-                if b == "SCL":
-                    continue
-                res = _read_window(assets[b]["href"], bbox)
-                if res is None:
-                    failed = True
-                    break
-                arr, transform = res
-                band_arrays[b] = arr.astype("float32")
-                if max_shape is None or (arr.shape[0] * arr.shape[1]) > (max_shape[0] * max_shape[1]):
-                    max_shape = arr.shape
-                    grid_href, grid_transform = assets[b]["href"], transform
-            if failed or max_shape is None:
-                continue
-
-            # Resample any 20m bands (B05, B11) to match 10m shape
-            for b, arr in band_arrays.items():
-                if arr.shape != max_shape:
-                    yf = max_shape[0] / arr.shape[0]
-                    xf = max_shape[1] / arr.shape[1]
-                    yy = (np.arange(max_shape[0]) / yf).astype(int).clip(0, arr.shape[0] - 1)
-                    xx = (np.arange(max_shape[1]) / xf).astype(int).clip(0, arr.shape[1] - 1)
-                    band_arrays[b] = arr[yy[:, None], xx[None, :]]
-
-            scl_res = _read_window(assets["SCL"]["href"], bbox)
-            if scl_res is None:
-                continue
-            scl, _ = scl_res
-            if scl.shape != max_shape:
-                yf = max_shape[0] / scl.shape[0]
-                xf = max_shape[1] / scl.shape[1]
-                yy = (np.arange(max_shape[0]) / yf).astype(int).clip(0, scl.shape[0] - 1)
-                xx = (np.arange(max_shape[1]) / xf).astype(int).clip(0, scl.shape[1] - 1)
-                scl = scl[yy[:, None], xx[None, :]]
-
-            inside = _inside_geometry(geometry, grid_href, max_shape, grid_transform)
-            if inside is None:
-                continue
-            valid = ~np.isin(scl, list(SCL_UNUSABLE)) & (band_arrays.get("B04", np.zeros(max_shape)) > 0)
-            wet |= _points_seen(points, grid_href, valid & (scl == SCL_WATER), grid_transform)
-            valid &= (scl != SCL_WATER) & ~_under_haze(band_arrays["B02"])
-            seen |= _points_seen(points, grid_href, valid, grid_transform)
-            valid &= inside
-
-            dt = item["properties"].get("datetime", "")
-            parsed: Dict[str, Any] = {
-                "date_from": dt,
-                "date_to": dt,
-                "cloud_cover_scene": item["properties"].get("eo:cloud_cover"),
-            }
-
-            # Compute all indices from the already-loaded bands
-            for idx_name in _INDEX_BANDS:
-                try:
-                    idx_arr = _compute_index(band_arrays, idx_name)
-                    parsed[idx_name] = _stats_from_array(idx_arr, valid)
-                except Exception:
-                    parsed[idx_name] = {
-                        "mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0,
-                        "valid_pixels": 0, "no_data_pixels": 0,
-                    }
-
-            intervals.append(parsed)
-
+        readings = [one for item in items if (one := read_scene(item, geometry, points, indices)) is not None]
+        if not readings:  # told as "no picture", a fault at the archive read as a week in which the satellite did not pass
+            return {"error": f"None of the {len(items)} satellite pictures of these days could be read", "source": "deafrica_stac"}
         return {
             "source": "deafrica_stac",
             "collection": "s2_l2a",
-            "indices": list(_INDEX_BANDS.keys()),
+            "indices": list(indices),
             "date_from": date_from,
             "date_to": date_to,
-            "intervals": intervals,
-            "interval_count": len(intervals),
-            "clear_share": round(_share_seen(seen, wet), 4) if intervals else None,
+            "scenes_found": len(items),
+            "scenes_lost": len(items) - len(readings),
+            **together(readings, indices),
         }
 
     def get_field_timeseries(

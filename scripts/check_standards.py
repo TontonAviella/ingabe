@@ -37,6 +37,8 @@ Checks (rule id -> invariant in CODING_STANDARDS.md):
                         whole; use src.services.llm_cache.finished_text,
                         finished_json or finished_calls (a stream's
                         `.choices[0].delta` is fine)
+  nobody-named      HW  the database is opened without `user_id=` and without `# no user: <reason>` on that line: its own
+                        rules then let everything through, so the line says who has let the person in, or whose data it is
 
 Existing debt is listed in scripts/standards_baseline.json. The baseline is a
 ratchet:
@@ -115,6 +117,11 @@ SERVES_ALLOWED = {"src/services/industry.py", "scripts/eval_sage_routing.py"}
 # Where a model's answer may be read straight from the response: the module that asks whether it finished, and the
 # self-test of the AI model, which passes when the model answers at all.
 ANSWER_ALLOWED = {"src/services/llm_cache.py", "src/dependencies/component_checks.py"}
+
+
+# What opens the database, and where that is written.
+DATABASE_OPENERS = {"async_conn", "async_read_conn", "get_async_db_connection", "get_async_read_connection"}
+DATABASE_OPENERS_IN = ("src/database/", "src/structures.py")
 
 
 @dataclass(frozen=True)
@@ -728,6 +735,30 @@ def check_unfinished_answers() -> list[Violation]:
     return out
 
 
+def check_nobody_named() -> list[Violation]:
+    """The database opened in nobody's name, without saying why: 137 of 206 places until 2027-01-01."""
+    out: list[Violation] = []
+    for p in _iter_files(("src",), (".py",)):
+        rel = _rel(p)
+        if _is_test_file(rel) or rel.startswith(DATABASE_OPENERS_IN):
+            continue
+        tree = _parse(p)
+        if tree is None:
+            continue
+        lines = p.read_text(encoding="utf-8").splitlines()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or getattr(node.func, "id", getattr(node.func, "attr", "")) not in DATABASE_OPENERS:
+                continue
+            said = "\n".join(lines[node.lineno - 1:node.end_lineno])
+            if any(k.arg == "user_id" for k in node.keywords) or re.search(r"# no user: \S", said):
+                continue
+            out.append(Violation(
+                "nobody-named", rel, node.lineno, ast.unparse(node)[:80],
+                "give `user_id=` of the person it is for, or say on this line `# no user: <why>`",
+            ))
+    return out
+
+
 def collect() -> list[Violation]:
     violations = (
         check_domain_imports()
@@ -744,6 +775,7 @@ def collect() -> list[Violation]:
         + check_shadowed_packages()
         + check_industry_serves_gate()
         + check_unfinished_answers()
+        + check_nobody_named()
     )
     return sorted(violations, key=lambda v: (v.rule, v.path, v.line, v.detail))
 

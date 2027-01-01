@@ -73,9 +73,6 @@ class WorkOSUserContext(UserContext):
     def get_user_id(self) -> str:
         return self._uuid
 
-    def get_workos_user_id(self) -> str:
-        return self._workos_user_id
-
     def get_email(self) -> str | None:
         return self._email
 
@@ -144,7 +141,7 @@ async def provision_workos_user(workos_user_id: str, email: str | None) -> str:
     """
     from src.structures import async_conn
 
-    async with async_conn("workos_user_provision") as conn:
+    async with async_conn("workos_user_provision") as conn:  # no user: this is the sign-in itself
         existing = await conn.fetchval("SELECT internal_uuid FROM users WHERE workos_user_id = $1", workos_user_id)
         if existing is None and email:
             existing = await conn.fetchval(
@@ -212,7 +209,7 @@ async def resolve_workos_org(workos_org_id: str, user_uuid: str, role: str | Non
     org_id = _workos_org_ids.get(workos_org_id)
     if org_id is not None and _memberships.get((user_uuid, org_id, session_id, role), 0.0) > time.monotonic():
         return org_id
-    async with async_conn("workos_org_provision") as conn:
+    async with async_conn("workos_org_provision") as conn:  # no user: this is the sign-in itself
         if org_id is None:
             org_id = await conn.fetchval("SELECT id::text FROM organizations WHERE workos_org_id = $1", workos_org_id)
         if org_id is None:

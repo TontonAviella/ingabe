@@ -259,3 +259,35 @@ def test_events_are_asked_for_with_a_start_time_workos_accepts(monkeypatch):
     workos_auth.list_events(["waitlist_user.created"], datetime(2026, 10, 30, 8, 5, 41, 717588,
                                                                  tzinfo=timezone(timedelta(hours=2))))
     assert client.events.list_events.call_args.kwargs["range_start"] == "2026-10-30T06:05:41.717Z"
+
+
+def test_a_member_or_an_invitation_of_another_company_is_never_taken_away(workos_env):
+    workos_env.organization_membership.get_organization_membership.return_value = SimpleNamespace(
+        id="om_1", organization_id="org_1", user_id="user_2", status="active", role=SimpleNamespace(slug="member"))
+    workos_env.user_management.list_invitations.return_value = SimpleNamespace(data=[])  # none of them org_2's
+    for take_away, which in ((workos_auth.remove_member, "om_1"), (workos_auth.revoke_invitation, "inv_1")):
+        with pytest.raises(PermissionError, match="another organization"):
+            take_away(which, "org_2")
+    workos_env.organization_membership.delete_organization_membership.assert_not_called()
+    workos_env.user_management.revoke_invitation.assert_not_called()
+
+
+def test_a_list_longer_than_one_page_is_read_to_its_end(monkeypatch):
+    """WorkOS hands over at most 100 at a time: the 101st member was told "Not a member", and an old session stayed open."""
+    from types import SimpleNamespace
+
+    class Page:
+        """A page as the WorkOS library gives it (workos/_pagination.py)."""
+        def __init__(self, of):
+            self.data = of[:100]
+            self.rest = of[100:]
+
+        def auto_paging_iter(self):
+            yield from self.data
+            if self.rest:
+                yield from Page(self.rest).auto_paging_iter()
+
+    sessions = [SimpleNamespace(id=f"s{n}", status="active" if n % 2 else "ended") for n in range(250)]
+    asked = SimpleNamespace(user_management=SimpleNamespace(list_sessions=lambda user, limit: Page(sessions)))
+    monkeypatch.setattr(workos_auth, "_client", lambda: asked)
+    assert workos_auth.active_session_ids("u") == [f"s{n}" for n in range(1, 250, 2)]

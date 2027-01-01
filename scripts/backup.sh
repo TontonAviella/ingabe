@@ -3,7 +3,7 @@
 # Mundi.ai PostgreSQL backup script
 #
 # Dumps the database, gzips it, uploads to S3/MinIO, and prunes
-# backups older than BACKUP_RETENTION_DAYS.
+# backups older than BACKUP_RETENTION_DAYS. scripts/restore.sh brings one back.
 #
 # Expected environment variables (all have sensible defaults):
 #   POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
@@ -108,6 +108,8 @@ echo "[backup] Dump complete: ${DUMP_FILE} (${DUMP_SIZE})"
 # 2. Upload to S3 (the mc alias was set while waiting for MinIO above)
 echo "[backup] Uploading to ${S3_PATH}"
 mc cp "${DUMP_FILE}" "mundi/${S3_PATH#s3://}"
+# What was stored is read back to its last line: a copy that cannot be read, or ends in the middle, is no backup (ERR trap).
+mc cat "mundi/${S3_PATH#s3://}" | gzip -dc | tail -n 5 | grep -q "PostgreSQL database dump complete"
 # The backup is stored: record it, so a failed prune below does not read as a failed backup.
 write_metrics 1 "${DUMP_BYTES}"
 trap - ERR

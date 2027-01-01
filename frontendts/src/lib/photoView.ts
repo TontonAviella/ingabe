@@ -7,6 +7,9 @@
 export type Point = [number, number];
 export type Box = [number, number, number, number];
 
+/** The server keeps a box to a thousandth of a pixel. */
+export const sameBox = (a: Box, b: Box): boolean => a.every((v, i) => Math.abs(v - b[i]) < 0.01);
+
 export interface View {
   scale: number;
   x: number;

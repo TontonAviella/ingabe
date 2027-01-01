@@ -37,73 +37,6 @@ logger = logging.getLogger(__name__)
 rwanda_router = APIRouter()
 
 
-# ── Admin-level bbox lookup ──────────────────────────────────────────────
-# Looks up pre-computed bounding boxes from PostGIS boundary tables.
-# Supports district (ADM2), sector (ADM3), and cell (ADM4) levels.
-# Returns [west, south, east, north] or None if not found.
-
-async def _lookup_admin_bbox(
-    district: Optional[str] = None,
-    sector: Optional[str] = None,
-    cell: Optional[str] = None,
-) -> Optional[list[float]]:
-    """Look up a bounding box from Rwanda admin boundary tables in PostGIS.
-
-    Priority: cell > sector > district (most specific wins).
-    Returns [west, south, east, north] in WGS84, or None if not found.
-    """
-    from src.structures import get_async_db_connection
-
-    if not (district or sector or cell):
-        return None
-
-    async with get_async_db_connection() as conn:
-        try:
-            if cell:
-                row = await conn.fetchrow(
-                    "SELECT bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_cell_boundaries WHERE LOWER(cell_name) = LOWER($1) LIMIT 1",
-                    cell,
-                )
-                if row:
-                    return [row[0], row[1], row[2], row[3]]
-
-            if sector:
-                try:
-                    row = await conn.fetchrow(
-                        "SELECT bbox_west, bbox_south, bbox_east, bbox_north "
-                        "FROM rwanda_sector_boundaries WHERE LOWER(sector_name) = LOWER($1) LIMIT 1",
-                        sector,
-                    )
-                    if row:
-                        return [row[0], row[1], row[2], row[3]]
-                except Exception:
-                    try:
-                        row = await conn.fetchrow(
-                            "SELECT MIN(bbox_west), MIN(bbox_south), MAX(bbox_east), MAX(bbox_north) "
-                            "FROM rwanda_cell_boundaries WHERE LOWER(sector_name) = LOWER($1)",
-                            sector,
-                        )
-                        if row and row[0] is not None:
-                            return [row[0], row[1], row[2], row[3]]
-                    except Exception:
-                        pass
-
-            if district:
-                row = await conn.fetchrow(
-                    "SELECT bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_district_boundaries WHERE LOWER(district) = LOWER($1) LIMIT 1",
-                    district,
-                )
-                if row:
-                    return [row[0], row[1], row[2], row[3]]
-
-        except Exception as e:
-            logger.warning("Admin bbox lookup failed: %s", e)
-
-    return None
-
-
 @rwanda_router.get("/rwanda/h3/{h3_index}/admin")
 async def get_hexagon_admin_units(
     h3_index: str,
@@ -119,7 +52,7 @@ async def get_hexagon_admin_units(
     if not h3.is_valid_cell(h3_index):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="not a valid H3 cell")
     try:
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: public maps of the country
             return await h3_admin_index.admin_units_for_hexagon(conn, h3_index)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -139,7 +72,7 @@ async def get_admin_unit_hexagons(
     from src.structures import get_async_db_connection
 
     try:
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: public maps of the country
             hexagons = await h3_admin_index.hexagons_for_unit(conn, level, unit_id)
             if not geojson:
                 return {"level": level, "unit_id": unit_id, "count": len(hexagons), "hexagons": hexagons}
@@ -178,7 +111,7 @@ async def get_district_ndvi_map(
     """
     from src.structures import get_async_db_connection
 
-    async with get_async_db_connection() as pg_conn:
+    async with get_async_db_connection() as pg_conn:  # no user: public maps of the country
         viewer_industry = (await industry.industry_of_project(pg_conn, project_id) if project_id else
                            await industry.industry_for_new_project(pg_conn, session.get_user_id(), session.get_org_id()))
         vegetation = industry.available("district_ndvi_map", viewer_industry)
@@ -243,7 +176,7 @@ async def get_admin_outlines(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="bbox is west,south,east,north")
         box = (west, south, east, north)
     try:
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: public maps of the country
             return await admin_boundaries.admin_outlines(conn, level, box)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

@@ -21,8 +21,7 @@ describe('map response contract regression', () => {
   });
 
   it.each([
-    { map_id: 'Mbad', project_id: 'Pbad', layers: [null], changelog: [] },
-    { map_id: 'Mbad', project_id: 'Pbad', layers: [{ id: 'L1', name: 'Layer', type: 'raster', bounds: [NaN] }], changelog: [] },
+    { map_id: 'Mbad', project_id: 'Pbad', layers: 'not-an-array', changelog: [] },
     { map_id: 'Mbad', project_id: 'Pbad', layers: [], changelog: 'not-an-array' },
     { map_id: 'Mbad', project_id: 'Pbad', layers: [], changelog: [{ message: 'edit' }] },
   ])('rejects nested payload values that would crash map rendering', async (payload) => {
@@ -32,6 +31,27 @@ describe('map response contract regression', () => {
     });
 
     await expect(parseMapResponse(response)).rejects.toThrow('invalid shape');
+  });
+
+  it('opens the map although one layer has no edges, no details or is no layer', async () => {
+    const good = { id: 'L1', name: 'Photo', type: 'raster', bounds: [29.5, -2.1, 29.6, -2], metadata: { width: 9 } };
+    const bare = { id: 'L2', name: 'No edges', type: 'raster' };
+    const payload = {
+      map_id: 'M',
+      project_id: 'P',
+      changelog: [],
+      layers: [
+        good,
+        { ...bare, bounds: null, metadata: null },
+        { ...bare, bounds: [Number.NaN], metadata: 'x' },
+        { ...bare, bounds: [] },
+        null,
+        { name: 'no id' },
+      ],
+    };
+    const response = new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+
+    expect((await parseMapResponse(response)).layers).toEqual([good, bare, bare, bare]);
   });
 
   it('accepts a valid empty map', async () => {

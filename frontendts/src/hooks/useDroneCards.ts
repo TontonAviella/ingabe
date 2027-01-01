@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Corner, type LandFacts, landChanged } from '@/hooks/useFieldTaps';
 import { getJson, sendJson } from '@/lib/apiJson';
 import type { AnswerDownload, AnswerTerm, AskSage, CardAnswerCore } from '@/lib/cardAnswer';
+import { askAgainIn, askWhileAway } from '@/lib/serverAway';
 import { type ServerError, serverError } from '@/lib/serverError';
 
 // Shapes returned by src/routes/drone_card_routes.py. Every word, number and
@@ -176,8 +177,8 @@ export function useDroneDeck(layerId: string | null, seed: number) {
     placeholderData: (previous) => previous,
     enabled: !!layerId,
     staleTime: 10 * 60 * 1000,
-    retry: (count, error) => error.status === 409 && count < 20,
-    retryDelay: 15_000,
+    retry: (count, error) => askWhileAway(count, error) || (error.status === 409 && count < 20),
+    retryDelay: (count, error) => (error.status === 409 ? 15_000 : askAgainIn(count)),
     refetchInterval: (query) =>
       query.state.data?.services.some((service) => service.cards.some((card) => card.status === 'working')) ? WORKING_REFRESH_MS : false,
   });
@@ -189,7 +190,7 @@ export function useDroneCardAnswer(layerId: string | null, cardId: string | null
     queryFn: () => getJson<DroneCardAnswer>(`/api/layer/${layerId}/cards/${cardId}?seed=${seed}`),
     enabled: !!layerId && !!cardId,
     staleTime: 10 * 60 * 1000,
-    retry: false,
+    retry: askWhileAway,
     refetchInterval: ({ state: { data } }) =>
       data?.progress || data?.put_right?.counting || data?.look?.state === 'working' ? WORKING_REFRESH_MS : false,
   });

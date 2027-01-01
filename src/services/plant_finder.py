@@ -59,6 +59,7 @@ from shapely.prepared import prep
 
 from src.services import background_jobs, drone_plots, photo_bands, plant_counts, sharp_plants, stored_files
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
+from src.time_limit import within
 
 SQUARE_PX = 384  # one square of the photo's grid: 12.5 m at the pixels the finder was taught on
 PIXEL_M = (0.029, 0.036)  # the finder was taught and tested at 3.25 cm; other pixels are not measured
@@ -546,7 +547,7 @@ async def _answers(cog_key: str, features: list[dict[str, Any]]) -> AsyncIterato
         await process.stdin.drain()
         process.stdin.close()
         for feature in features:
-            line = await asyncio.wait_for(process.stdout.readline(), _STALL_S)
+            line = await within(process.stdout.readline(), _STALL_S)
             if not line:
                 raise RuntimeError(f"counting the plants ended with code {await process.wait()}")
             yield feature, json.loads(line)

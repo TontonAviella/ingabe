@@ -37,10 +37,10 @@ import hashlib
 import logging
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import unquote, urlparse
 
 import jwt
@@ -181,6 +181,7 @@ class WorkOSSession:
     permissions: list[str] = field(default_factory=list)
     refreshed_cookie: Optional[str] = None  # set when the cookie had to be refreshed
     email_verified: bool = False  # WorkOS checked that the address is theirs
+    valid_for: float = 0.0  # of a refreshed one: seconds its access token was good for when it came
 
 
 def _from_response(resp: Any, refreshed_cookie: Optional[str] = None) -> WorkOSSession:
@@ -303,12 +304,29 @@ def _refresh(sealed: str, organization_id: Optional[str] = None) -> Optional[Wor
         raise SessionCheckUnavailable(
             f"refreshed WorkOS token rejected here ({_value(auth.reason)}): {_clock_note(resp.access_token)}",
             refreshed_cookie=new_sealed)
-    return _from_response(auth, refreshed_cookie=new_sealed)
+    return replace(_from_response(auth, refreshed_cookie=new_sealed), valid_for=_claims(resp.access_token).get("exp", 0) - time.time())
+
+
+def _claims(access_token: str) -> dict[str, Any]:
+    """What stands in a token that was checked already, or that is only read for the log."""
+    return dict(jwt.decode(access_token, options={"verify_signature": False}))
+
+
+def session_in(sealed: Optional[str]) -> Optional[tuple[str, str]]:
+    """(the person, their session) as a cookie of ours says, without asking WorkOS and whether or not its token has run out: enough
+    to end that session. None for a cookie we did not seal."""
+    from workos.session import unseal_data  # lazy: WorkOS SDK
+
+    try:
+        claims = _claims(unseal_data(sealed or "", _cookie_password())["access_token"])
+        return str(claims["sub"]), str(claims["sid"])
+    except (InvalidToken, ValueError, KeyError, TypeError, jwt.PyJWTError):
+        return None
 
 
 def _clock_note(access_token: str) -> str:
     """Where a token's issue and expiry times fall against this server's clock, for the log."""
-    claims = jwt.decode(access_token, options={"verify_signature": False})  # read for the message only
+    claims = _claims(access_token)
     now = time.time()
     return (f"issued {claims.get('iat', now) - now:+.1f} s, expiring {claims.get('exp', now) - now:+.1f} s "
             f"from this server's clock (leeway {JWT_LEEWAY_SECONDS} s)")
@@ -337,7 +355,7 @@ def user_organizations(user_id: str) -> list[dict[str, Any]]:
     """The organizations a user belongs to, with their role in each."""
     page = _client().organization_membership.list_organization_memberships(user_id=user_id, limit=100)
     out = []
-    for m in getattr(page, "data", page):
+    for m in _all(page):
         if _value(getattr(m, "status", "active")) != "active":
             continue
         role = getattr(m, "role", None)
@@ -374,10 +392,15 @@ def _when(value: Any) -> Optional[str]:
     return iso() if callable(iso) else str(value)
 
 
+def _all(page: Any) -> Iterable[Any]:
+    """Everything in a list of WorkOS, page after page: it hands over at most 100 at a time, and the rest was left out until 2027-01-01."""
+    return page.auto_paging_iter() if hasattr(page, "auto_paging_iter") else getattr(page, "data", page)
+
+
 def organization_members(organization_id: str) -> list[dict[str, Any]]:
     page = _client().organization_membership.list_organization_memberships(
         organization_id=organization_id, limit=100)
-    members = [_membership_dict(m) for m in getattr(page, "data", page)]
+    members = [_membership_dict(m) for m in _all(page)]
     for m in members:  # the list may not include the user object
         if not m["email"] or m["last_sign_in_at"] is None:
             user = _user_dict(_client().user_management.get_user(m["user_id"]))
@@ -392,7 +415,7 @@ def pending_invitations(organization_id: str) -> list[dict[str, Any]]:
     page = _client().user_management.list_invitations(organization_id=organization_id, limit=100)
     return [
         {"id": i.id, "email": i.email, "role": i.role_slug, "expires_at": str(i.expires_at)}
-        for i in getattr(page, "data", page) if _value(i.state) == "pending"
+        for i in _all(page) if _value(i.state) == "pending"
     ]
 
 
@@ -404,7 +427,7 @@ def open_invitations(organization_id: str) -> list[dict[str, Any]]:
         {"id": i.id, "email": i.email, "role": i.role_slug, "state": _value(i.state),
          "created_at": _when(getattr(i, "created_at", None)), "expires_at": _when(i.expires_at),
          "link": getattr(i, "accept_invitation_url", None)}
-        for i in getattr(page, "data", page) if _value(i.state) in ("pending", "expired")
+        for i in _all(page) if _value(i.state) in ("pending", "expired")
     ]
     return sorted(out, key=lambda i: i["created_at"] or "", reverse=True)
 
@@ -437,7 +460,7 @@ def invite(organization_id: str, email: str, role: str, inviter_user_id: Optiona
     except Exception as e:  # noqa: BLE001 - WorkOS SDK errors, sorted below
         if getattr(e, "code", None) == "email_already_invited_to_organization":
             page = _client().user_management.list_invitations(organization_id=organization_id, email=email, limit=10)
-            pending = next((i for i in getattr(page, "data", page) if _value(i.state) == "pending"), None)
+            pending = next((i for i in _all(page) if _value(i.state) == "pending"), None)
             if pending is not None:
                 return _invitation_dict(_client().user_management.resend_invitation(pending.id), resent=True)
         message = _refusal(e)
@@ -503,7 +526,7 @@ def user_email(user_id: str) -> Optional[str]:
 def active_session_ids(user_id: str) -> list[str]:
     """The person's sessions WorkOS still counts as active (the sid in their access tokens)."""
     page = _client().user_management.list_sessions(user_id, limit=100)
-    return [s.id for s in getattr(page, "data", page) if _value(getattr(s, "status", None)) == "active"]
+    return [s.id for s in _all(page) if _value(getattr(s, "status", None)) == "active"]
 
 
 def accept_pending_invitations(user: dict[str, Any]) -> list[str]:
@@ -516,7 +539,7 @@ def accept_pending_invitations(user: dict[str, Any]) -> list[str]:
         return []
     page = _client().user_management.list_invitations(email=email, limit=20)
     joined = []
-    for inv in getattr(page, "data", page):
+    for inv in _all(page):
         if _value(inv.state) != "pending" or not inv.organization_id or (inv.email or "").lower() != email:
             continue
         _client().user_management.accept_invitation(inv.id)
@@ -539,7 +562,7 @@ def create_partner(name: str, admin_email: str) -> dict[str, Any]:
     """
     name = name.strip()
     page = _client().organizations.list_organizations(search=name, limit=100)
-    org = next((o for o in getattr(page, "data", page) if o.name.strip().lower() == name.lower()), None)
+    org = next((o for o in _all(page) if o.name.strip().lower() == name.lower()), None)
     created = org is None
     if org is None:
         org = _client().organizations.create_organization(name=name)
@@ -603,16 +626,16 @@ def companies() -> list[dict[str, Any]]:
     """Every company with its people and invitations, newest first."""
     page = _client().organizations.list_organizations(limit=100)
     out = []
-    for org in getattr(page, "data", page):
+    for org in _all(page):
         if _is_workos_sample(org):
             continue
         memberships = _client().organization_membership.list_organization_memberships(organization_id=org.id, limit=100)
-        active = [m for m in getattr(memberships, "data", memberships) if _value(getattr(m, "status", None)) == "active"]
+        active = [m for m in _all(memberships) if _value(getattr(m, "status", None)) == "active"]
         invs = _client().user_management.list_invitations(organization_id=org.id, limit=100)
         invitations = [
             {"id": i.id, "email": i.email, "state": _value(i.state), "role": i.role_slug,
              "expires_at": str(i.expires_at), "created_at": str(getattr(i, "created_at", ""))}
-            for i in getattr(invs, "data", invs)
+            for i in _all(invs)
         ]
         out.append({
             "id": org.id, "name": org.name, "created_at": str(getattr(org, "created_at", "")),

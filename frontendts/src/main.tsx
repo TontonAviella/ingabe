@@ -34,8 +34,8 @@ init()
     createRoot(rootEl).render(
       <StrictMode>
         <div style={{ padding: 24 }}>
-          <h1>Initialization error</h1>
-          <p>Authentication/EE initialization failed. Please refresh the page. If the issue persists, contact support.</p>
+          <h1>Ingabe did not open</h1>
+          <p>Refresh the page to try again.</p>
         </div>
       </StrictMode>,
     );

@@ -230,7 +230,12 @@ describe('the list of answers', () => {
   it('takes whoever works with keys to the answer that opens, and back to its question, and so when there is none', async () => {
     fetchMock.mockImplementation(async (input) => {
       const url = String(input);
-      if (url.includes('/cards/')) return new Response(JSON.stringify({ detail: 'The photo is away.' }), { status: 503 });
+      if (url.includes('/cards/')) {
+        return new Response(JSON.stringify({ detail: 'The photo is away.' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
       return new Response(JSON.stringify(url.includes('/cards') ? DECK : {}), { status: 200 });
     });
     const press = (button: HTMLElement) => {

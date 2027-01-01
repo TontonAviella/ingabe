@@ -3,6 +3,8 @@ from typing import Dict, Any, Optional, List
 import httpx
 import os
 
+from src.services import web_tls
+
 
 class BaseMapProvider(ABC):
     """Abstract base class for base map providers."""
@@ -85,7 +87,7 @@ class OpenStreetMapProvider(BaseMapProvider):
         if basemap_name == "openfreemap":
             # Fetch the OpenFreeMap vector style from their API
             try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
+                async with httpx.AsyncClient(timeout=10.0, verify=web_tls.context()) as client:
                     response = await client.get(
                         "https://tiles.openfreemap.org/styles/liberty"
                     )

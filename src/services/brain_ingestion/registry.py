@@ -53,34 +53,6 @@ def _sanitize_error(err: str) -> str:
     return _URL_RE.sub(lambda m: _sanitize_url(m.group(0)), err)
 
 
-async def upsert_source_row(
-    conn: asyncpg.Connection,
-    *,
-    source_id: str,
-    url: str,
-    fetcher_type: str,
-    tier: str,
-    schedule_cron: Optional[str] = None,
-    status: str = "active",
-) -> None:
-    """Register or update a source's operational row. Admin only (RLS)."""
-    await conn.execute(
-        """
-        INSERT INTO brain_sources
-            (source_id, url, fetcher_type, tier, schedule_cron, status)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT (source_id) DO UPDATE SET
-            url           = EXCLUDED.url,
-            fetcher_type  = EXCLUDED.fetcher_type,
-            tier          = EXCLUDED.tier,
-            schedule_cron = EXCLUDED.schedule_cron,
-            status        = EXCLUDED.status,
-            updated_at    = now()
-        """,
-        source_id, url, fetcher_type, tier, schedule_cron, status,
-    )
-
-
 async def record_fetch_success(
     conn: asyncpg.Connection, source_id: str, at: datetime
 ) -> None:
@@ -116,25 +88,6 @@ async def record_fetch_failure(
         """,
         source_id, _sanitize_error(error)[:2000], new_status,
     )
-
-
-async def list_active_sources(
-    conn: asyncpg.Connection,
-    *,
-    tier: Optional[str] = None,
-) -> Iterable[dict]:
-    rows = await conn.fetch(
-        """
-        SELECT source_id, url, fetcher_type, tier, schedule_cron,
-               status, last_success, last_error, last_tos_check
-        FROM brain_sources
-        WHERE status = 'active'
-          AND ($1::text IS NULL OR tier = $1)
-        ORDER BY tier, source_id
-        """,
-        tier,
-    )
-    return [dict(r) for r in rows]
 
 
 def build_source_config(

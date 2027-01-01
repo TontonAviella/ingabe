@@ -151,6 +151,11 @@ async def make_own(conn: asyncpg.Connection, project_id: str, user_id: str) -> s
             style_id, layer_id, look["style"].replace(look["layer_id"], layer_id), user_id)  # it names its layer
         await conn.execute("INSERT INTO map_layer_styles (map_id, layer_id, style_id) VALUES ($1, $2, $3)",
                            own_map, layer_id, style_id)
+    for chosen in await conn.fetch("SELECT layer_id, overrides_json::text AS paint FROM layer_paint_overrides "
+                                   "WHERE map_id = $1 AND layer_id = ANY($2::text[])", source["map_id"], list(given)):
+        layer_id = new_ids[chosen["layer_id"]]  # the strength and colour somebody chose: the map looks as it did where it was given
+        await conn.execute("INSERT INTO layer_paint_overrides (map_id, layer_id, overrides_json) VALUES ($1, $2, $3::jsonb)",
+                           own_map, layer_id, chosen["paint"].replace(chosen["layer_id"], layer_id))
     logger.info("Project %s was given as %s (%d of %d layers)", project_id, own, len(given), len(source["layers"]))
     return own
 
@@ -163,9 +168,12 @@ async def forget_files(conn: asyncpg.Connection, layer_id: str, facts: dict[str,
         s3, bucket = await get_async_s3_client(), get_bucket_name()
         for name in ("pmtiles_key", "s3_key"):
             key = facts.get(name)
-            if key and not await stored_files.layers_using(conn, key):
-                await s3.delete_object(Bucket=bucket, Key=key)
-                logger.info("Cleaned up S3 object: %s", key)
+            if key:
+                async with conn.transaction():
+                    await stored_files.hold(conn, key)
+                    if not await stored_files.layers_using(conn, key):
+                        await s3.delete_object(Bucket=bucket, Key=key)
+                        logger.info("Cleaned up S3 object: %s", key)
         await photo_content.forget_if_unused(conn, s3, bucket, facts)
         prefix = photo_inspections.stored_prefix(facts, layer_id)
         if prefix:

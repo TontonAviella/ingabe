@@ -10,15 +10,17 @@ on the Sharing page: what they chose for somebody (table sage_allowances) comes 
 questions have no limit. For somebody whose Sage is off (0) nothing runs that asks an AI model: no close look, no reading of
 a farm document (src/dependencies/sage_allowed.py is what the routes depend on).
 
-Both are counted from what is stored, just before it is used: two requests in the same second can go one over.
+Both are counted from what is stored, just before it is used. A question is counted and saved in one step (question_claimed);
+two files sent in the same second can go one over.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 import asyncpg
 
@@ -110,29 +112,44 @@ async def decide(conn: asyncpg.Connection, user_id: str, a_day: Optional[int], b
 
 async def check_switched_on(user_id: str) -> None:
     """Used when the owner switched Sage off for this person."""
-    async with async_conn("allowances.switch") as conn:
+    async with async_conn("allowances.switch") as conn:  # no user: everything a person used counts, also on maps they no longer see
         if await _questions_a_day(conn, user_id) == 0:
             raise Used(_OFF)
 
 
-async def check_question(user_id: str) -> None:
-    """Used when this person asked Sage as much as they may in a day (it starts at midnight in Kigali)."""
-    async with async_conn("allowances.question") as conn:  # no user: questions on maps they no longer see count too
-        most = await _questions_a_day(conn, user_id)
-        if most is None:
-            return
-        asked = (await _asked_today(conn, [user_id])).get(user_id, 0)
+async def _refuse_if_all_asked(conn: asyncpg.Connection, user_id: str) -> None:
+    most = await _questions_a_day(conn, user_id)
+    if most is None:
+        return
     if most == 0:
         raise Used(_OFF)
+    asked = (await _asked_today(conn, [user_id])).get(user_id, 0)
     if asked >= most:
         raise Used(f"You can ask Sage {most} question{'' if most == 1 else 's'} a day, and you have asked {asked} today. "
                    "You can ask again tomorrow.")
 
 
+async def check_question(user_id: str) -> None:
+    """Used when this person asked Sage as much as they may in a day (it starts at midnight in Kigali)."""
+    async with async_conn("allowances.question") as conn:  # no user: questions on maps they no longer see count too
+        await _refuse_if_all_asked(conn, user_id)
+
+
+@asynccontextmanager
+async def question_claimed(user_id: str) -> AsyncIterator[asyncpg.Connection]:
+    """The transaction in which a question is saved, as this person. It counts once more, and nobody else's count for the same
+    person runs beside it: eight questions sent at one moment with two left let four to eight through (2027-01-01). Raises Used."""
+    async with async_conn("allowances.question_claimed") as conn, conn.transaction():  # no user: everything a person used counts, also on maps they no longer see
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"questions:{user_id}")
+        await _refuse_if_all_asked(conn, user_id)
+        await conn.execute("SELECT set_config('app.user_id', $1, true)", user_id)
+        yield conn
+
+
 async def check_upload(user_id: str, size: int, *, s3_key: Optional[str] = None) -> None:
     """Used when a file of `size` bytes (0: not known yet) does not fit in what is left of this person's room. A map that
     was given to them takes none of it. `s3_key`: where the file is, when it is there already."""
-    async with async_conn("allowances.upload") as conn:
+    async with async_conn("allowances.upload") as conn:  # no user: everything a person used counts, also on maps they no longer see
         if await is_ingabes_own(conn, user_id):
             return
         used = await conn.fetchval(

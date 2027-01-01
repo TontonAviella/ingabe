@@ -3,8 +3,9 @@ import { toast } from 'sonner';
 import { useWorkOSSession } from '@/components/auth/WorkOSSession';
 import { TroubleBox } from '@/components/Trouble';
 import { usePageTitle } from '@/hooks/usePageTitle';
+import { requestJson } from '@/lib/apiJson';
 import { dayAndTime, dayMonth } from '@/lib/dates';
-import { refusedWithoutWords } from '@/lib/mapLoadError';
+import { askWhileAway } from '@/lib/serverAway';
 
 // The owner of Ingabe sees every map that was shared, at once: who, to whom, when, which map, where it is and what went
 // along, and what came of it (Roger, 2026-12-23): the record of src/services/sharing_record.py. Above it the owner decides,
@@ -45,12 +46,7 @@ function says(s: Shared): string {
   return 'Works on the same map';
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/admin/companies/${path}`, { credentials: 'same-origin', ...init });
-  const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(typeof body?.detail === 'string' ? body.detail : refusedWithoutWords(res.status));
-  return body;
-}
+const call = <T,>(path: string, init?: RequestInit) => requestJson<T>(`/api/admin/companies/${path}`, init);
 
 interface Person {
   id: string;
@@ -90,7 +86,7 @@ function WhatEachMayUse() {
   const { data, error } = useQuery({
     queryKey: QUESTIONS_KEY,
     queryFn: () => call<{ people: Person[]; usual: number; industries: Industry[] }>('questions'),
-    retry: false,
+    retry: askWhileAway,
   });
   const decide = useMutation({
     mutationFn: ({ person, about, choice }: { person: Person; about: 'questions' | 'industries'; choice: object; said: string }) =>
@@ -185,7 +181,7 @@ export default function Sharing() {
     queryKey: ['sharing-record'],
     queryFn: async () => (await call<{ shared: Shared[] }>('sharing')).shared,
     enabled: !!me?.is_owner,
-    retry: false,
+    retry: askWhileAway,
   });
 
   if (me && !me.is_owner) {

@@ -19,16 +19,18 @@ from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import asyncpg
 
+from src.database.pool import BorrowingConnection
 from src.services import admin_boundaries
 from src.services import crop_stages
 from src.services import deafrica_stac
 from src.services import et_normals
 from src.services import forecast_openmeteo
 from src.services import land_surface_temperature
+from src.services import rain_verdict
 from src.services.land_surface_temperature import heat_lines
 from src.services import wapor_service
 from src.services.crop_calendar import crop_key
@@ -87,7 +89,7 @@ class PhaseRainfall:
     daily_avg_mm: float
     date_from: str
     date_to: str
-    # False when under 30% of the phase's elapsed days have data: then
+    # False when under 90% of the phase's elapsed days have data: then
     # cumulative_mm covers only those days and the phase total is unknown.
     complete: bool = True
 
@@ -131,6 +133,7 @@ class InsuranceReport:
     phase_rainfall: list[PhaseRainfall] = field(default_factory=list)
     season_rainfall_mm: Optional[float] = None  # None until satellite rainfall covers the season
     season_normal_mm: Optional[float] = None  # normal rainfall for the same days since planting
+    rain_to: str = ""  # the last day of the satellite record: the rain figures and the dry spell go to that day, not to today
     season_pct_of_normal: Optional[float] = None
     spi: Optional[float] = None  # season-to-date SPI; None when too early or no data
     spi_1: Optional[float] = None
@@ -179,6 +182,7 @@ class InsuranceReport:
             "growth_phase": self.growth_phase,
             "days_after_planting": self.days_after_planting,
             "season_rainfall_mm": round_or_none(self.season_rainfall_mm, 1),
+            "rain_to": self.rain_to,
             "season_normal_mm": round_or_none(self.season_normal_mm, 1),
             "season_pct_of_normal": round_or_none(self.season_pct_of_normal, 0),
             "season_vs_usual": rainfall_vs_usual(self.season_pct_of_normal),
@@ -282,9 +286,8 @@ def _compute_phase_rainfall(
                 day_count += 1
             d += timedelta(days=1)
 
-        min_coverage = 0.3
-        complete = total_days == 0 or (day_count / total_days) >= min_coverage
-        if day_count > 0 and total_days > 0 and (day_count / total_days) >= min_coverage:
+        complete = day_count >= _RAIN_TOLD_FROM * total_days
+        if day_count > 0 and complete:
             daily_avg = total_mm / day_count
             estimated_cumulative = daily_avg * total_days
         else:
@@ -304,35 +307,29 @@ def _compute_phase_rainfall(
     return results
 
 
+# Rain is told in mm when this share of its days is known; whether it is enough is rain_verdict's question, not this one's.
+_RAIN_TOLD_FROM = 0.9
+
+
 def _season_rainfall(phases: list[PhaseRainfall]) -> Optional[float]:
     """Rainfall since planting, or None when any elapsed phase lacks the data.
 
     Missing satellite days are unknown, not dry: summing only the days that
     were downloaded made a season with no data yet read as 0 mm and fired the
-    rainfall trigger.
+    rainfall trigger. Nor is a season whose first day is not on record yet one without rain.
     """
-    if not phases or not all(p.complete for p in phases):
+    if not any(p.day_count for p in phases) or not all(p.complete for p in phases):
         return None
     return sum(p.cumulative_mm for p in phases)
 
 
-_CHIRPS_FETCH_BUDGET = 90  # daily files per report (~2-3 MB each)
-_CHIRPS_RECENT_DAYS = 30  # always fetched in full: SPI-1 and the current phase
-
-
 def _chirps_dates_to_fetch(planting_date: date, today: date) -> list[str]:
-    """Days to download for a report: the season since planting and the 90-day
-    SPI-3 window. The last 30 days in full, the rest sampled evenly: seasons
-    up to 200 days keep over a third of every phase's days (a phase counts
-    from 30%) and over half of the SPI-3 window's days (SPI needs 40%)."""
+    """Every day a report needs: the season since planting and the 90-day SPI-3 window.
+
+    Until 2027-01-01 older days were sampled, 90 files a report. The weather job keeps a year of them on disk every
+    morning, so reading them all costs no download, and a sampled day is a missing day."""
     start = min(planting_date, today - timedelta(days=89))
-    days = [start + timedelta(days=i) for i in range((today - start).days + 1)]
-    recent, earlier = days[-_CHIRPS_RECENT_DAYS:], days[:-_CHIRPS_RECENT_DAYS]
-    budget = _CHIRPS_FETCH_BUDGET - len(recent)
-    if len(earlier) > budget:
-        step = len(earlier) / budget
-        earlier = [earlier[int(i * step)] for i in range(budget)]
-    return [d.strftime("%Y-%m-%d") for d in earlier + recent]
+    return [(start + timedelta(days=i)).isoformat() for i in range((today - start).days + 1)]
 
 
 async def _fetch_season_chirps(
@@ -348,11 +345,16 @@ async def _fetch_season_chirps(
     )
 
 
-def season_rainfall_sentence(mm: Optional[float]) -> str:
-    """One line for rainfall since planting; says plainly when it is not known yet."""
+def _day_in_words(day: str) -> str:
+    told = date.fromisoformat(day)
+    return f"{told.day} {told:%B}"
+
+
+def season_rainfall_sentence(mm: Optional[float], rain_to: Optional[str] = None) -> str:
+    """One line for rainfall since planting, up to the last day on record; says plainly when it is not known yet."""
     if mm is None:
         return "Rain this season: satellite rainfall estimates do not cover the season yet."
-    return f"Rain this season: {mm:.0f}mm"
+    return f"Rain this season: {mm:.0f}mm" + (f" up to {_day_in_words(rain_to)}" if rain_to else "")
 
 
 def _chirps_source_label(prelim_days: set[str]) -> str:
@@ -390,7 +392,7 @@ def _window_rainfall(
 ) -> Optional[WindowRainfall]:
     """Observed and normal rainfall for the window ending at ref_date.
 
-    None when fewer than 40% of the days have data.
+    None when fewer than 90% of the days have data.
     """
     window_start = ref_date - timedelta(days=window_days - 1)
 
@@ -403,7 +405,7 @@ def _window_rainfall(
             observed += val
             obs_count += 1
 
-    if obs_count < window_days * 0.4:
+    if obs_count < window_days * _RAIN_TOLD_FROM:
         return None
 
     if obs_count < window_days:
@@ -538,6 +540,21 @@ def _season_to_date_spi(
     return _compute_spi_from_daily(daily_precip, ref, window_days, district)
 
 
+def _season_spi_held(
+    daily_precip: dict[str, Optional[float]], planting_date: date, today: date, district: Optional[str] = None,
+) -> Optional[rain_verdict.Between]:
+    """The season's SPI as a limit is held against it: with the missing days dry, and with them as wet as a day gets."""
+    span = _season_to_date_window(daily_precip, planting_date, today)
+    window = span and _window_rainfall(daily_precip, *span, district)
+    if not span or window is None or window.normal_std_mm < 1.0:
+        return None
+    mm = rain_verdict.rain(daily_precip, planting_date, span[0])
+    if mm is None:
+        return None
+    return rain_verdict.Between((mm.least - window.normal_mm) / window.normal_std_mm,
+                                (mm.most - window.normal_mm) / window.normal_std_mm)
+
+
 def _season_to_date_window(
     daily_precip: dict[str, Optional[float]],
     planting_date: date,
@@ -643,7 +660,7 @@ def _flatten_coords(coords: Any) -> list[tuple[float, float]]:
 # ---------------------------------------------------------------------------
 
 async def _load_triggers(
-    conn: asyncpg.Connection,
+    conn: asyncpg.Connection | BorrowingConnection,
     crop: str,
     season: str,
     phase: str | list[str],
@@ -727,18 +744,6 @@ def _prorate_season_rainfall_triggers(
     return out
 
 
-_DRY_DAY_MM = 2.0  # a day under 2 mm counts as dry (as in the dry-spell signal)
-
-
-def _window_rain(daily: dict[str, Optional[float]], start: date, end: date) -> Optional[float]:
-    """Rain over start..end, scaled up for missing days; None under 30% coverage."""
-    days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
-    values = [daily[d] for d in days if daily.get(d) is not None]
-    if not days or len(values) < 0.3 * len(days):
-        return None
-    return sum(values) * len(days) / len(values)
-
-
 def _dry_spells(daily: dict[str, Optional[float]], start: date, end: date) -> tuple[Optional[int], Optional[int]]:
     """(longest, still running at `end`) runs of dry days in start..end.
 
@@ -751,15 +756,9 @@ def _dry_spells(daily: dict[str, Optional[float]], start: date, end: date) -> tu
     longest = run = 0
     for d in days:
         v = daily.get(d)
-        run = run + 1 if v is not None and v < _DRY_DAY_MM else 0
+        run = run + 1 if v is not None and v < rain_verdict.DRY_DAY_MM else 0
         longest = max(longest, run)
     return longest, run
-
-
-def _window_dry_spell(daily: dict[str, Optional[float]], start: date, end: date) -> Optional[float]:
-    """Longest run of dry days in start..end; None under 80% coverage."""
-    longest, _ = _dry_spells(daily, start, end)
-    return None if longest is None else float(longest)
 
 
 def _last_observed_day(daily: dict[str, Optional[float]], today: date) -> date:
@@ -785,21 +784,21 @@ def _stage_triggers(
     Stages not yet started, unknown stage names and unsupported signals drop out.
     """
     out = []
-    last_observed = today - timedelta(days=1)
+    last_observed = rain_verdict.covered_until(daily, planting_date, season_days, today) - timedelta(days=1)
     for trig in trigger_defs:
         phase = trig.get("phase", "full_season") or "full_season"
         if phase == "full_season":
             out.append(trig)
             continue
         window = crop_stages.stage_window(phase, crop, planting_date, season_days)
-        if window is None or window[0] > last_observed:
+        if window is None or window[0] >= today:
             continue
         start, end = window
         upto = min(end, last_observed)
         span = f"{start:%d %b}–{end:%d %b}"
         if trig["signal"] == "rainfall_cumulative":
-            trig = {**trig, "value": _window_rain(daily, start, upto)}
-            if upto < end:
+            trig = {**trig, "value": rain_verdict.rain(daily, start, upto)}
+            if start <= upto < end:
                 full_normal, _ = _climatology_rainfall(start, (end - start).days + 1, district)
                 so_far, _ = _climatology_rainfall(start, (upto - start).days + 1, district)
                 if full_normal > 0:
@@ -808,7 +807,7 @@ def _stage_triggers(
                     trig["full_season_threshold"] = full
             trig["description"] = f"{trig.get('description') or 'Rainfall'} ({phase} {span})"
         elif trig["signal"] == "dry_spell_days":
-            trig = {**trig, "value": _window_dry_spell(daily, start, upto),
+            trig = {**trig, "value": rain_verdict.dry_spell(daily, start, upto),
                     "description": f"{trig.get('description') or 'Dry spell'} ({phase} {span})"}
         else:
             continue
@@ -916,9 +915,13 @@ def _compute_forecast_outlook(
     season: str,
     district: Optional[str] = None,
     *,
+    rain_until: "date",
     rainfall_threshold: Optional[float],
 ) -> Optional[dict]:
     """Project rainfall triggers forward using bias-corrected multi-model forecasts.
+
+    `season_rainfall_so_far` is known up to `rain_until`: the satellite record is some nine days behind, and the forecast
+    begins today. The days between count as the usual rain of those dates, and with its spread.
 
     Takes the bias-corrected consensus forecast (ECMWF IFS + GFS + ICON + GraphCast)
     and projects cumulative rainfall to harvest. Returns probability assessment of
@@ -954,10 +957,15 @@ def _compute_forecast_outlook(
         forecast_precip_days, days_remaining, district,
     )
 
+    unseen_days = max(0, (today - rain_until).days)
+    unseen_mean, unseen_std = _climatology_rainfall(rain_until, unseen_days, district)
+    if unseen_days:
+        projection_method += f", and the usual rain for the {unseen_days} days before today that the satellite record lacks"
+
     # Projected season totals at harvest
-    projected_season_mean = season_rainfall_so_far + projected_mean
-    projected_season_p10 = season_rainfall_so_far + projected_p10
-    projected_season_p90 = season_rainfall_so_far + projected_p90
+    projected_season_mean = season_rainfall_so_far + unseen_mean + projected_mean
+    projected_season_p10 = season_rainfall_so_far + max(0.0, unseen_mean - _Z_P90 * unseen_std) + projected_p10
+    projected_season_p90 = season_rainfall_so_far + unseen_mean + _Z_P90 * unseen_std + projected_p90
 
     # rainfall_threshold is the same full-season trigger that evaluation uses
     # (see _season_rainfall_threshold); a separate constant here told users a
@@ -1023,17 +1031,30 @@ def _limit_in_words(trig: dict) -> str:
     return words if phase == "full_season" else f"{words} in the {phase.replace('_', ' ')} stage"
 
 
-def _measured(trig: dict, current_values: dict[str, Optional[float]]) -> Optional[float]:
-    """What a limit is held against; None: not measured. Stage-scoped triggers carry their own value."""
-    return trig["value"] if "value" in trig else current_values.get(trig["signal"])
+_Held = Union[float, rain_verdict.Between, None]
 
 
-def _limits_note(due: list[dict], missing: list[dict]) -> str:
-    """How many of the limits that apply by now were checked, which were not, and why; "" when all were, or none."""
+def _held(trig: dict, current_values: Mapping[str, _Held]) -> _Held:
+    """The figure for one limit. Stage-scoped triggers carry their own."""
+    held: _Held = trig["value"] if "value" in trig else current_values.get(trig["signal"])
+    return held
+
+
+def _measured(trig: dict, current_values: Mapping[str, _Held]) -> Optional[float]:
+    """What a limit is held against; None: not measured, or days are missing that could change the answer."""
+    value = _held(trig, current_values)
+    return value.against(trig["threshold"], trig["direction"]) if isinstance(value, rain_verdict.Between) else value
+
+
+def _limits_note(due: list[dict], missing: list[dict], unsure: list[dict]) -> str:
+    """How many of the limits that apply by now were checked, which were not, and why; "" when all were, or none.
+
+    `unsure`: those of the missing that are measured, with days missing that could change the answer."""
     if not missing or len(missing) == len(due):
         return ""
     groups = (
-        ([_limit_in_words(t) for t in missing if t["signal"] not in _NEVER_MEASURED], "no measurement yet"),
+        ([_limit_in_words(t) for t in unsure], "not certain yet: days are missing that could change the answer"),
+        ([_limit_in_words(t) for t in missing if t["signal"] not in _NEVER_MEASURED and t not in unsure], "no measurement yet"),
         ([_limit_in_words(t) for t in missing if t["signal"] in _NEVER_MEASURED], "Ingabe does not measure it"),
     )
     named = "; ".join(f"{and_list(tuple(words))} ({why})" for words, why in groups if words)
@@ -1042,7 +1063,7 @@ def _limits_note(due: list[dict], missing: list[dict]) -> str:
 
 def _evaluate_triggers(
     trigger_defs: list[dict],
-    current_values: dict[str, Optional[float]],
+    current_values: Mapping[str, _Held],
 ) -> list[TriggerResult]:
     """Evaluate each trigger against current signal values."""
     results = []
@@ -1249,15 +1270,17 @@ def _trigger_label(t: TriggerResult) -> str:
 def _farmer_rain_line(r: InsuranceReport) -> str:
     usual = rainfall_vs_usual(r.season_pct_of_normal)
     if usual is None or r.season_normal_mm is None or r.season_rainfall_mm is None:
-        return season_rainfall_sentence(r.season_rainfall_mm)
-    return (f"Rain since planting: {r.season_rainfall_mm:.0f}mm, {usual} "
-            f"(usual by now: about {r.season_normal_mm:.0f}mm).")
+        return season_rainfall_sentence(r.season_rainfall_mm, r.rain_to)
+    to, by = (f" up to {_day_in_words(r.rain_to)}", "that day") if r.rain_to else ("", "now")
+    return (f"Rain since planting{to}: {r.season_rainfall_mm:.0f}mm, {usual} "
+            f"(usual by {by}: about {r.season_normal_mm:.0f}mm).")
 
 
 def _season_vs_normal_line(r: InsuranceReport) -> Optional[str]:
     if r.season_pct_of_normal is None or r.season_normal_mm is None or r.season_rainfall_mm is None:
         return None
-    return (f"Rain since planting: {r.season_rainfall_mm:.0f}mm = {r.season_pct_of_normal:.0f}% of normal "
+    to = f" up to {_day_in_words(r.rain_to)}" if r.rain_to else ""
+    return (f"Rain since planting{to}: {r.season_rainfall_mm:.0f}mm = {r.season_pct_of_normal:.0f}% of normal "
             f"for these dates (normal {r.season_normal_mm:.0f}mm, CHIRPS 2000-2023)")
 
 
@@ -1338,7 +1361,7 @@ def _format_agronomist(r: InsuranceReport) -> str:
         "",
         "RAINFALL:",
         f"  {point_sample_note('chirps', r.location_name, r.admin_level)}",
-        f"  {season_rainfall_sentence(r.season_rainfall_mm)}",
+        f"  {season_rainfall_sentence(r.season_rainfall_mm, r.rain_to)}",
         *([f"  Normal for these dates: {r.season_normal_mm:.0f}mm ({r.season_pct_of_normal:.0f}% of normal)"]
           if r.season_pct_of_normal is not None and r.season_normal_mm is not None else []),
         f"  SPI-1 (30-day): {r.spi_1:.2f}" if r.spi_1 is not None else "  SPI-1: n/a",
@@ -1351,7 +1374,8 @@ def _format_agronomist(r: InsuranceReport) -> str:
     if r.max_dry_spell_days:
         lines.append(f"  Max dry spell: {r.max_dry_spell_days} days")
     if r.active_dry_spell_days:
-        lines.append(f"  Active dry spell: {r.active_dry_spell_days} days (ongoing)")
+        until = _day_in_words(r.rain_to) if r.rain_to else "the last day on record"
+        lines.append(f"  Dry spell: {r.active_dry_spell_days} days up to {until}; what fell since is not on record yet")
 
     lines.append("")
     lines.append("VEGETATION:")
@@ -1448,7 +1472,7 @@ async def _fetch_area_signals(
 ) -> dict[str, Any]:
     """Fetch all signals for a single centroid. Lightweight — no DB, no triggers.
 
-    ET normals are looked up by the caller for every area in one query.
+    ET normals are looked up by the caller for every area in one query. "missing" names the sources that gave nothing.
     """
     signals: dict[str, Any] = {}
 
@@ -1490,8 +1514,9 @@ async def _fetch_area_signals(
 
     # Rainfall + SPI-1 + SPI-3
     if chirps_daily:
+        season_days = _get_season_duration(season)
         season_rain = _season_rainfall(_compute_phase_rainfall(
-            chirps_daily, planting_date, _get_season_duration(season), today,
+            chirps_daily, planting_date, season_days, rain_verdict.covered_until(chirps_daily, planting_date, season_days, today),
         ))
         if season_rain is not None:
             signals["rainfall_mm"] = round(season_rain, 1)
@@ -1551,10 +1576,19 @@ async def _fetch_area_signals(
             if valid:
                 signals["recent_precip_mm_day"] = round(sum(valid) / len(valid), 1)
 
+    signals["missing"] = [name for name, got in ((_CHIRPS_READ, any(v is not None for v in chirps_daily.values())),
+                                                 (_ET_READ, _has_readings(et_result, "et_mm_per_day")),
+                                                 (_SOIL_READ, "soil_moisture_pct" in signals),
+                                                 (_TEMPERATURE_READ, "temperature_max_c" in signals)) if not got]
     return signals
 
+
+def _has_readings(answer: Any, what: str) -> bool:
+    return isinstance(answer, dict) and any(period.get(what) is not None for period in answer.get("time_series", []))
+
+
 async def _compare_areas(
-    conn: asyncpg.Connection,
+    conn: asyncpg.Connection | BorrowingConnection,
     crop: str = "",
     season: Optional[str] = None,
     district: Optional[str] = None,
@@ -1575,51 +1609,7 @@ async def _compare_areas(
 
     compare_level = compare_level.lower().strip()
 
-    # Discover child areas with centroids
-    if compare_level == "sector" and district:
-        rows = await conn.fetch(
-            "SELECT sector_name AS name, district_name, "
-            "round(ST_Y(ST_Centroid(geom))::numeric, 5) AS lat, "
-            "round(ST_X(ST_Centroid(geom))::numeric, 5) AS lon "
-            "FROM rwanda_sector_boundaries WHERE LOWER(district_name) = LOWER($1) "
-            "ORDER BY sector_name",
-            district,
-        )
-        parent_name = district
-        parent_level = "district"
-    elif compare_level == "cell" and (sector or district):
-        if sector:
-            rows = await conn.fetch(
-                "SELECT cell_name AS name, district_name, "
-                "round(ST_Y(ST_Centroid(geom))::numeric, 5) AS lat, "
-                "round(ST_X(ST_Centroid(geom))::numeric, 5) AS lon "
-                "FROM rwanda_cell_boundaries WHERE LOWER(sector_name) = LOWER($1) "
-                "ORDER BY cell_name",
-                sector,
-            )
-            parent_name = sector
-            parent_level = "sector"
-        else:
-            rows = await conn.fetch(
-                "SELECT cell_name AS name, district_name, "
-                "round(ST_Y(ST_Centroid(geom))::numeric, 5) AS lat, "
-                "round(ST_X(ST_Centroid(geom))::numeric, 5) AS lon "
-                "FROM rwanda_cell_boundaries WHERE LOWER(district_name) = LOWER($1) "
-                "ORDER BY cell_name",
-                district,
-            )
-            parent_name = district
-            parent_level = "district"
-    elif compare_level == "district":
-        rows = await conn.fetch(
-            "SELECT district AS name, district AS district_name, "
-            "round(ST_Y(ST_Centroid(geom))::numeric, 5) AS lat, "
-            "round(ST_X(ST_Centroid(geom))::numeric, 5) AS lon "
-            "FROM rwanda_district_boundaries ORDER BY district",
-        )
-        parent_name = "Rwanda"
-        parent_level = "country"
-    else:
+    if compare_level not in ("district", "sector", "cell") or (compare_level != "district" and not (sector or district)):
         return {
             "status": "error",
             "error": (
@@ -1628,12 +1618,41 @@ async def _compare_areas(
                 "or compare_level='district' to compare all districts."
             ),
         }
+    # The areas lie in ONE place: until 2027-01-01 the cells of every sector of that name were compared as if they were neighbours
+    parent_name, parent_level, where, inside = "Rwanda", "country", "TRUE", []
+    if compare_level != "district":
+        level = "sector" if sector and compare_level == "cell" else "district"
+        if level == "district" and not district:
+            return {"status": "error", "error": "Comparing sectors needs the district they lie in."}
+        named = {"admin_level": level, "name": sector if level == "sector" else district}
+        try:
+            parent = await admin_boundaries.one_place(conn, {**named, "district": district} if level == "sector" and district else named)
+        except ValueError as e:
+            return {"status": "not_found", "error": str(e)}
+        parent_name, parent_level = str(parent["name"]), level
+        district = parent_name if level == "district" else parent["within"]["district"]
+        where, inside = "district_name = $1", [district]
+        if level == "sector":
+            where, inside = f"{where} AND sector_name = $2", [district, parent_name]
 
+    table, name_column, district_column, cells_of_it = {
+        "district": ("rwanda_district_boundaries", "district", "district", "cb.district_name = area.district_name"),
+        "sector": ("rwanda_sector_boundaries", "sector_name", "district_name",
+                   "cb.district_name = area.district_name AND cb.sector_name = area.name"),
+        "cell": ("rwanda_cell_boundaries", "cell_name", "district_name", "cb.cell_id = area.id"),
+    }[compare_level]
+    rows = await conn.fetch(
+        f"""
+        WITH area AS (SELECT {name_column} AS name, {district_column} AS district_name, {"cell_id" if compare_level == "cell" else "0"} AS id, geom
+                      FROM {table} WHERE {where})
+        SELECT area.name, area.district_name, round(ST_Y(ST_Centroid(area.geom))::numeric, 5) AS lat,
+               round(ST_X(ST_Centroid(area.geom))::numeric, 5) AS lon,
+               (SELECT avg(nc.mean_ndvi) FROM ndvi_cell_cache nc JOIN rwanda_cell_boundaries cb ON nc.cell_id = cb.cell_id
+                WHERE {cells_of_it} AND nc.computed_at > now() - interval '30 days') AS ndvi
+        FROM area ORDER BY area.name
+        """, *inside)
     if not rows:
-        return {
-            "status": "error",
-            "error": f"No {compare_level}s found in {parent_name}.",
-        }
+        return {"status": "error", "error": f"No {compare_level}s found in {parent_name}."}
 
     # Resolve season dates
     planting_year = today.year if season == "B" or today.month >= 9 else today.year - 1
@@ -1648,45 +1667,6 @@ async def _compare_areas(
     harvest_dap = _get_season_duration(season)
     dap = max(0, min(dap, harvest_dap + 30))
     growth_phase = _season_progress_label(dap, harvest_dap)
-
-    # Also get NDVI from cache (fast, already aggregated)
-    ndvi_by_area: dict[str, float] = {}
-    try:
-        if compare_level == "sector" and district:
-            ndvi_rows = await conn.fetch(
-                "SELECT cb.sector_name AS area_name, AVG(nc.mean_ndvi) AS avg_ndvi "
-                "FROM ndvi_cell_cache nc "
-                "JOIN rwanda_cell_boundaries cb ON nc.cell_id = cb.cell_id "
-                "WHERE LOWER(nc.district_name) = LOWER($1) "
-                "AND nc.computed_at > NOW() - INTERVAL '30 days' "
-                "GROUP BY cb.sector_name",
-                district,
-            )
-        elif compare_level == "cell":
-            filter_col = "sector_name" if sector else "district_name"
-            filter_val = sector or district
-            ndvi_rows = await conn.fetch(
-                f"SELECT nc.cell_name AS area_name, AVG(nc.mean_ndvi) AS avg_ndvi "
-                f"FROM ndvi_cell_cache nc "
-                f"JOIN rwanda_cell_boundaries cb ON nc.cell_id = cb.cell_id "
-                f"WHERE LOWER(cb.{filter_col}) = LOWER($1) "
-                f"AND nc.computed_at > NOW() - INTERVAL '30 days' "
-                f"GROUP BY nc.cell_name",
-                filter_val,
-            )
-        elif compare_level == "district":
-            ndvi_rows = await conn.fetch(
-                "SELECT nc.district_name AS area_name, AVG(nc.mean_ndvi) AS avg_ndvi "
-                "FROM ndvi_cell_cache nc "
-                "WHERE nc.computed_at > NOW() - INTERVAL '30 days' "
-                "GROUP BY nc.district_name",
-            )
-        else:
-            ndvi_rows = []
-        for nr in ndvi_rows:
-            ndvi_by_area[nr["area_name"].lower()] = round(float(nr["avg_ndvi"]), 4)
-    except Exception:
-        logger.debug("NDVI cache lookup for comparison failed", exc_info=True)
 
     # ET normals for every area in one query (the areas then fetch in parallel)
     try:
@@ -1703,31 +1683,23 @@ async def _compare_areas(
         lat = float(row["lat"])
         lon = float(row["lon"])
         name = row["name"]
-        d_name = row["district_name"] if "district_name" in row.keys() else district
         signals = await _fetch_area_signals(
-            lat, lon, planting_date, today, season, district=d_name,
+            lat, lon, planting_date, today, season, district=row["district_name"],
             et_normals_by_cell=normals_by_cell,
         )
-        # Merge cached NDVI
-        ndvi = ndvi_by_area.get(name.lower())
-        if ndvi is not None:
-            signals["ndvi"] = ndvi
+        if row["ndvi"] is not None:
+            signals["ndvi"] = round(float(row["ndvi"]), 4)
         signals["name"] = name
         signals["lat"] = lat
         signals["lon"] = lon
         return signals
 
-    area_results = await asyncio.gather(
-        *[_fetch_one(r) for r in rows],
-        return_exceptions=True,
-    )
-
-    comparison = []
-    for r in area_results:
-        if isinstance(r, BaseException):
-            logger.debug("Compare area fetch failed: %s", r)
-            continue
-        comparison.append(r)
+    # As a report: what has not arrived by then is missing, and said. Without a limit the whole comparison was lost to one slow source.
+    arrived, late = await _collect_reads({str(n): asyncio.ensure_future(_fetch_one(row)) for n, row in enumerate(rows)}, _FETCH_DEADLINE_S)
+    comparison = [area for area in arrived.values() if area is not None]
+    not_read = [rows[int(n)]["name"] for n in (*late, *(n for n, area in arrived.items() if area is None))]
+    missing = [name for name in (_CHIRPS_READ, _ET_READ, _SOIL_READ, _TEMPERATURE_READ)
+               if comparison and all(name in area.get("missing", ()) for area in comparison)]
 
     comparison = _rank_by_rainfall(comparison)
     no_rain_data = [c["name"] for c in comparison if c.get("rainfall_mm") is None]
@@ -1735,7 +1707,7 @@ async def _compare_areas(
     # Collect which signals are present across all areas
     all_signals = set()
     for c in comparison:
-        all_signals.update(k for k in c if k not in ("name", "lat", "lon"))
+        all_signals.update(k for k in c if k not in ("name", "lat", "lon", "missing"))
 
     return {
         "status": "ok",
@@ -1751,6 +1723,8 @@ async def _compare_areas(
         "signals_available": sorted(all_signals),
         "areas": comparison,
         "areas_without_rain_data": no_rain_data,
+        **({"areas_not_read": sorted(not_read)} if not_read else {}),
+        **({"sources_that_gave_nothing": missing} if missing else {}),
         "instruction": COMPARISON_INSTRUCTION,
         "sources": "CHIRPS v2.0, WaPOR v3, Sentinel-1 SAR, Sentinel-2 NDVI, Open-Meteo/ERA5",
     }
@@ -1760,6 +1734,7 @@ COMPARISON_INSTRUCTION = (
     "Present the comparison naturally. Highlight which areas stand out "
     "(wettest, driest, best NDVI, worst soil moisture, etc). "
     "Areas in areas_without_rain_data have no rainfall data: say their rain is unknown, never call them driest. "
+    "Name the areas_not_read (not read in time) and the sources_that_gave_nothing: what they would tell is unknown, not zero. "
     "Use a short table if >3 areas, otherwise describe in sentences. "
     "Mention the most interesting contrasts — don't list every number for every area. "
     "End with sources in parentheses."
@@ -1790,6 +1765,7 @@ _CHIRPS_READ = "CHIRPS rainfall"
 _ET_READ = "WaPOR evapotranspiration"
 _SOIL_READ = "WaPOR soil moisture"
 _FORECAST_READ = "multi-model weather forecast"
+_TEMPERATURE_READ = "recent temperatures (Open-Meteo)"
 _NDVI_READ = "Digital Earth Africa NDVI anomaly"
 
 
@@ -1842,7 +1818,7 @@ def _place_problem(place: dict[str, Any], **asked: Optional[str]) -> dict[str, A
 
 
 async def compute_insurance_intelligence(
-    conn: asyncpg.Connection,
+    conn: asyncpg.Connection | BorrowingConnection,
     crop: str = "maize",
     season: Optional[str] = None,
     district: Optional[str] = None,
@@ -2011,11 +1987,12 @@ async def compute_insurance_intelligence(
     sources = []
 
     # Rainfall + SPI
-    phase_rainfall = _compute_phase_rainfall(chirps_daily, planting_date, harvest_dap, today)
+    rain_until = rain_verdict.covered_until(chirps_daily or {}, planting_date, harvest_dap, today)
+    phase_rainfall = _compute_phase_rainfall(chirps_daily or {}, planting_date, harvest_dap, rain_until)
     season_rainfall = _season_rainfall(phase_rainfall)
     spi = _season_to_date_spi(chirps_daily or {}, planting_date, today, district)
     season_normal_mm, season_pct_of_normal = _season_vs_normal(
-        season_rainfall, planting_date, today, harvest_dap, district,
+        season_rainfall, planting_date, rain_until, harvest_dap, district,
     )
     if chirps_daily:
         _dates_with_data = sorted(k for k, v in chirps_daily.items() if v is not None)
@@ -2032,12 +2009,15 @@ async def compute_insurance_intelligence(
     # From the same CHIRPS days as the rainfall (the methodology says so); the
     # weather cache only when CHIRPS cannot tell. Unknown stays None: a 0 here
     # used to pass the dry-spell trigger whenever the cache was empty.
-    max_dry_spell, active_dry_spell = _dry_spells(
-        chirps_daily or {}, planting_date, _last_observed_day(chirps_daily or {}, today))
+    last_rain_day = rain_until - timedelta(days=1)
+    max_dry_spell, active_dry_spell = _dry_spells(chirps_daily or {}, planting_date, last_rain_day)
+    dry_spell = rain_verdict.dry_spell(chirps_daily or {}, planting_date, last_rain_day)
     on_record = (dry_spells_result or {}).get("rain_on_record") or {}
     if (max_dry_spell is None and dry_spells_result and dry_spells_result.get("status") == "success"
             and on_record.get("days", 0) >= 0.8 * (today - planting_date).days):  # as _dry_spells: unknown is not dry
         max_dry_spell = dry_spells_result.get("longest_spell_days", 0)
+        days = (today - planting_date).days
+        dry_spell = rain_verdict.Between(max_dry_spell, max_dry_spell if on_record["days"] >= days else days)
         spells = dry_spells_result.get("dry_spells", [])
         if spells:
             last_spell = spells[-1] if isinstance(spells[-1], dict) else {}
@@ -2080,27 +2060,25 @@ async def compute_insurance_intelligence(
         limits or [], crop or "general", chirps_daily or {}, planting_date, today, harvest_dap, district,
     )
 
-    current_values: dict[str, Optional[float]] = {
-        "rainfall_cumulative": season_rainfall,
-        "spi": spi,
-        "dry_spell_days": None if max_dry_spell is None else float(max_dry_spell),
+    current_values: dict[str, _Held] = {
+        "rainfall_cumulative": rain_verdict.rain(chirps_daily or {}, planting_date, last_rain_day),
+        "spi": _season_spi_held(chirps_daily or {}, planting_date, today, district),
+        "dry_spell_days": dry_spell,
         "ndvi_z_score": ndvi_z,
         "sar_backscatter": None,  # _NEVER_MEASURED
         "et_anomaly": et_anomaly,
         "soil_moisture": soil_moisture,
     }
 
-    trigger_results = _evaluate_triggers(
-        _prorate_season_rainfall_triggers(trigger_defs, planting_date, today, harvest_dap, district),
-        current_values,
-    )
+    due = _prorate_season_rainfall_triggers(trigger_defs, planting_date, rain_until, harvest_dap, district)
+    trigger_results = _evaluate_triggers(due, current_values)
     triggers_activated = sum(1 for t in trigger_results if t.triggered)
-    not_checked = [t for t in trigger_defs if _measured(t, current_values) is None]
+    not_checked = [t for t in due if _measured(t, current_values) is None]
     confidence_score, overall_status = _compute_confidence(
         trigger_results, expected_signals=len(trigger_defs),
         awaited=sum(1 for t in not_checked if t["signal"] not in _NEVER_MEASURED),
     )
-    limits_note = _limits_note(trigger_defs, not_checked)
+    limits_note = _limits_note(due, not_checked, [t for t in not_checked if _held(t, current_values) is not None])
     recommendation = (_nothing_checked(crop, season, limits, trigger_defs) if overall_status == "UNKNOWN"
                       else f"{_generate_recommendation(overall_status, growth_phase, trigger_results)} {limits_note}".rstrip())
 
@@ -2123,7 +2101,7 @@ async def compute_insurance_intelligence(
     # --- FORECAST OUTLOOK ---
     forecast_outlook = None if season_rainfall is None else _compute_forecast_outlook(
         forecast_result, season_rainfall, planting_date, harvest_dap,
-        today, season, district,
+        today, season, district, rain_until=rain_until,
         rainfall_threshold=_season_rainfall_threshold(trigger_defs),
     )
     if forecast_outlook:
@@ -2147,6 +2125,7 @@ async def compute_insurance_intelligence(
         phase_rainfall=phase_rainfall,
         season_rainfall_mm=season_rainfall,
         season_normal_mm=season_normal_mm,
+        rain_to=last_rain_day.isoformat() if season_rainfall is not None or active_dry_spell else "",
         season_pct_of_normal=season_pct_of_normal,
         spi=spi,
         spi_1=spi_1,
@@ -2215,7 +2194,7 @@ _RATING_REFERENCE_TIMEOUT_S = 5.0
 
 
 async def compute_insurance_accuracy_safe(
-    conn: asyncpg.Connection,
+    conn: asyncpg.Connection | BorrowingConnection,
     district: Optional[str],
     season: Optional[str],
 ) -> Optional[dict]:

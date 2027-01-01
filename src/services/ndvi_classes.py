@@ -73,15 +73,6 @@ def ground_label(cls: NdviClass) -> str:
     return "Bare soil" if cls.key == "bare" else cls.label
 
 
-def ground_legend(title: str) -> dict[str, Any]:
-    """The legend for a picture with cloud left out, under the given title."""
-    return {
-        "title": title,
-        "items": [{"key": c.key, "label": ground_label(c), "range": _range(i), "color": c.color}
-                  for i, c in enumerate(NDVI_CLASSES)],
-    }
-
-
 def shade_legend(title: str) -> dict[str, Any]:
     """The legend of NDVI_SHADES, cloud left out: each step by its numbers, with the class's words where a class
     begins."""
@@ -100,6 +91,14 @@ def shade_legend(title: str) -> dict[str, Any]:
             label += f": {ground_label(cls).lower()}"
         items.append({"label": label, "color": colour})
     return {"title": title, "items": items}
+
+
+def shade_colour(column: str = "ndvi") -> list[Any]:
+    """The map's fill colour of a figure, by NDVI_SHADES: one figure has one colour on every map."""
+    colour: list[Any] = ["step", ["coalesce", ["get", column], -1], NDVI_SHADES[0][1]]
+    for low, shade in NDVI_SHADES[1:]:
+        colour += [low, shade]
+    return colour
 
 
 def _range(i: int) -> str:
@@ -123,3 +122,7 @@ def scale_text() -> str:
     """The scale as one sentence, for tool results Sage reads."""
     parts = [f"{_range(i)} = {c.label.lower()}" for i, c in reversed(list(enumerate(NDVI_CLASSES)))]
     return "NDVI values: " + ", ".join(parts) + "."
+
+
+# How one figure is made of a place, the same for a field, a cell and a district, on the map, in the weekly tables and in Sage's tools.
+OF_A_PLACE = "The figure of a place is its middle value: half of its clear land is greener, half less green. Never call it an average."

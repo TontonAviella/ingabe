@@ -98,6 +98,17 @@ describe('RequestAccess', () => {
     await findText('Too many requests.', '[role="alert"]');
   });
 
+  it("says in the page's own words that a request did not arrive, not in the browser's", async () => {
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+    await show();
+    typeInto(field('Your name'), 'Alain');
+    typeInto(field('Your email'), 'alain@example.rw');
+    await vi.waitFor(() => expect(byButton('Request access')?.disabled).toBe(false));
+    click(byButton('Request access') as HTMLButtonElement);
+    await findText("Your request didn't go through. Try again.", '[role="alert"]');
+    expect(field('Your email').value).toBe('alain@example.rw');
+  });
+
   it('speaks French to readers from the French website, and its sign-in link skips the invitation step', async () => {
     window.history.replaceState(null, '', '/request-access?lang=fr');
     mount(

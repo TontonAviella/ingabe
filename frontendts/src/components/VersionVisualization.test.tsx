@@ -122,6 +122,38 @@ describe("Sage's side of the drawer, with no chat open", () => {
     await findButton(/^Chat 7/);
     expect(document.querySelector('#chat-search')).not.toBeNull();
   });
+  it('finds a chat by its name, and deletes one only after a yes; one that could not be deleted stays and says so', async () => {
+    const many = Array.from({ length: 7 }, (_, i) => ({ ...CHAT, id: i + 1, title: i === 6 ? 'title pending' : `Chat ${i + 1}` }));
+    inDrawer(panel({ conversationId: null, conversations: many }));
+    await findButton(/^Chat 2/);
+    const search = document.querySelector('#chat-search') as HTMLInputElement;
+    const type = (text: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, text);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('  new ');
+    await vi.waitFor(() => expect(byButton(/^Chat 2/)).toBeNull());
+    expect(byButton(/^New chat/)).not.toBeNull(); // one without a name yet is found by what it is called on the screen
+    type('chat 2');
+    await vi.waitFor(() => expect(byButton(/^New chat/)).toBeNull());
+
+    fetchMock.mockResolvedValue(new Response('{}', { status: 500 }));
+    click(await findButton('Delete “Chat 2”'));
+    click(await findButton('Cancel'));
+    click(await findButton('Delete “Chat 2”'));
+    expect(fetchMock).not.toHaveBeenCalled();
+    click(await findButton('Delete'));
+    await findText('The chat could not be deleted. Try again.');
+    expect(byText('Delete “Chat 2”?')).not.toBeNull();
+    fetchMock.mockResolvedValue(new Response('{}'));
+    click(await findButton('Delete'));
+    await vi.waitFor(() => expect(byText('Delete “Chat 2”?')).toBeNull());
+    expect(fetchMock.mock.calls).toEqual([
+      ['/api/conversations/2', { method: 'DELETE' }],
+      ['/api/conversations/2', { method: 'DELETE' }],
+    ]);
+  });
+
   it('shows a question asked from here at once, while its chat is being made', async () => {
     const live = (
       <SageLive waiting actions={[{ action_id: 'c', action: 'Creating new conversation...' }]} errors={[]} onDismissError={nothing} />
@@ -236,5 +268,31 @@ describe('the chats panel where the drawer is off (the old placing)', () => {
     expect(byText('Was this answer right?')).toBeNull();
     click(byButton('Hide chats') as HTMLButtonElement);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('goes back to the chats, and unfolds what changed on the map', async () => {
+    const setConversationId = vi.fn();
+    const change = (n: number) => ({
+      map_id: `C${n}`,
+      messages: [],
+      fork_reason: n === 2 ? ('ai_edit' as const) : ('user_edit' as const),
+      created_on: at(n),
+      diff_from_previous: null,
+    });
+    const mapTree = { ...tree([asked, answered]), tree: [...tree([asked, answered]).tree, change(1), change(2), change(3)] };
+    mount(panel({ mapTree, setConversationId }));
+    click(await findButton('All chats'));
+    click(await findButton('New chat'));
+    expect(setConversationId.mock.calls).toEqual([[null], [null]]);
+    unmountAll();
+
+    mount(panel({ mapTree, setConversationId, conversationId: null }));
+    const changes = await findButton(/^Changes to this map/);
+    expect(changes.getAttribute('aria-expanded')).toBe('false');
+    click(changes);
+    await vi.waitFor(() => expect(changes.getAttribute('aria-expanded')).toBe('true'));
+    expect(allByText(/· Sage$/)).not.toEqual([]); // who changed it is said
+    click(await findButton(/^New chat/));
+    expect(setConversationId).toHaveBeenCalledTimes(3);
   });
 });

@@ -6,7 +6,7 @@ from src.services import runtime_audit
 def test_runtime_audit_distinguishes_installed_enabled_and_ready(monkeypatch) -> None:
     monkeypatch.setattr(
         runtime_audit,
-        "_package_status",
+        "package_status",
         lambda import_name, package_name: {
             "installed": import_name == "ultralytics",
             "version": "test",

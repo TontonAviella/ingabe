@@ -3,6 +3,9 @@ import uuid
 from unittest.mock import patch, AsyncMock
 from openai import BadRequestError
 
+from src._test_streaming_mock import recv_non_streaming
+from src.routes import message_routes
+
 
 @pytest.fixture
 def test_map_fixture(sync_auth_client):
@@ -77,21 +80,14 @@ async def test_websocket_context_length_exceeded_error(
             )
             assert response.status_code == 200
 
-            # Receive messages until we get the error notification
-            error_msg = None
-            max_attempts = 10
-            for _ in range(max_attempts):
-                recv_msg = websocket.receive_json()
-                if recv_msg.get("ephemeral") is True and "error_message" in recv_msg:
-                    error_msg = recv_msg
+            # said in the chat itself, once, in words without "LLM" or a bug of "Mundi" (until 2027-01-01)
+            told = None
+            for _ in range(20):
+                message = recv_non_streaming(websocket)
+                assert "error_message" not in message
+                if message.get("role") == "assistant":
+                    told = message["content"]
                     break
-
-            assert error_msg is not None, "Did not receive error notification message"
-            assert "ephemeral" in error_msg
-            assert error_msg["ephemeral"] is True
-            assert "action_id" in error_msg
-            assert "error_message" in error_msg
-            assert (
-                error_msg["error_message"]
-                == "Maximum context length for LLM has been reached. Please create a new chat to continue using the chat feature."
-            )
+        assert told == message_routes.CHAT_TOO_LONG_REPLY
+        kept = sync_auth_client.get(f"/api/conversations/{conversation_id}/messages").json()
+        assert [m["content"] for m in kept if m["role"] == "assistant"] == [message_routes.CHAT_TOO_LONG_REPLY]

@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.services import web_tls
+
 logger = logging.getLogger(__name__)
 
 API = "https://planetarycomputer.microsoft.com/api"
@@ -40,7 +42,7 @@ def _token(account: str, container: str) -> str:
         if before and time.monotonic() < before[0]:
             raise NoKey(before[1])
         try:
-            answer = httpx.get(f"{API}/sas/v1/token/{account}/{container}", timeout=_TOKEN_TIMEOUT, headers={"User-Agent": "mundi.ai/1.0"})
+            answer = httpx.get(f"{API}/sas/v1/token/{account}/{container}", timeout=_TOKEN_TIMEOUT, headers={"User-Agent": "mundi.ai/1.0"}, verify=web_tls.context())
             answer.raise_for_status()
         except httpx.HTTPError as failed:
             _no_key[(account, container)] = (time.monotonic() + (_RETRY_AGAIN_S if before else _RETRY_S), f"no key a short while ago: {type(failed).__name__}")

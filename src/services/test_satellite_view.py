@@ -1326,3 +1326,19 @@ def test_the_one_line_forms_say_the_sentences_own_numbers_and_care_keeps_the_cau
     assert sv.soil_facts(_soil(centre=None), TODAY)["short"] == "68% for 1-10 Nov, from 62% to 76% across the photo."
     assert sv.soil_facts(_soil(first=False), TODAY)["care"] == "Read soil moisture as how wet the season is, not as an exact figure."
     assert "how wet the season is, not as an exact figure" in soil["care"] and "how wet the season is, not as an exact figure" in soil["parts"]["limits"]
+
+
+def test_an_earlier_ten_days_soil_is_read_in_percent_and_a_square_without_a_value_stays_unknown(tmp_path, monkeypatch):
+    stored = np.full((20, 20), 400, np.int16)  # FAO stores thousandths
+    stored[:, :10] = -9999
+    path = str(tmp_path / "soil.tif")
+    with rasterio.open(path, "w", driver="GTiff", width=20, height=20, count=1, dtype="int16", crs="EPSG:4326", nodata=-9999,
+                       transform=from_origin(30.0, -2.0, .001, .001)) as out:
+        out.write(stored, 1)
+    monkeypatch.setattr(sv.raster_process, "run", lambda work, *args: work(*args))
+    monkeypatch.setattr(wapor_service, "raster_url", lambda layer, dekad: path if dekad == "2026-01-D2" else str(tmp_path / "none.tif"))
+    place = (30.005, -2.015, 30.015, -2.005)
+    soil = sv.soil_on(place, "2026-01-D2", date(2026, 2, 1))
+    assert np.nanmin(soil.percent) == np.nanmax(soil.percent) == 40 and np.isnan(soil.percent[:, 0]).all()
+    with pytest.raises(sv.NoPicture, match="could not be read just now"):
+        sv.soil_on(place, "2026-01-D3", date(2026, 2, 1))

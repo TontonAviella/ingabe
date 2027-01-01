@@ -22,6 +22,7 @@ from src.structures import (
     convert_mundi_message_to_sanitized,
     _build_postgres_url,
 )
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -325,7 +326,7 @@ async def _chat_pg_listener(dsn: str):
         conn = None
         try:
             # Connect with timeout
-            conn = await asyncio.wait_for(asyncpg.connect(dsn), timeout=10)
+            conn = await within(asyncpg.connect(dsn), timeout=10)
 
             # Add listener with existing callback
             await conn.add_listener(
@@ -359,7 +360,7 @@ async def _chat_pg_listener(dsn: str):
         finally:
             if conn is not None:
                 try:
-                    await asyncio.wait_for(conn.close(), timeout=5)
+                    await within(conn.close(), timeout=5)
                 except asyncio.TimeoutError:
                     logger.error("Timeout closing listener connection")
                 except Exception:

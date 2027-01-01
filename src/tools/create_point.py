@@ -74,7 +74,7 @@ async def create_point_layer(
 
     # Look up project_id from map_id
     user_id = meta.session.get_user_id()
-    async with async_conn("create_point_layer_project_lookup") as conn:
+    async with async_conn("create_point_layer_project_lookup", user_id=user_id) as conn:
         map_row = await conn.fetchrow(
             """
             SELECT m.project_id

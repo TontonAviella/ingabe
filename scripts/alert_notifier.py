@@ -6,6 +6,11 @@ push in plain words: what broke, what it means for people, where to look, and th
 it opens the Ingabe Health page. Every morning at DAILY_HOUR_UTC (06:00 UTC = 08:00 Kigali) a summary is sent
 even when all is fine, so a silent alert system shows up as a missing morning message.
 
+An alarm passes through Prometheus and Alertmanager before it comes here, so nobody could tell that one of those had stopped. This
+program asks both every minute and writes to the phone by itself; whether this program still runs is looked at by
+scripts/container_watch.py, which then writes by itself, and that one by Prometheus. So no part of the chain can stop unheard
+(proved with TLA+, 2027-01-01); the server as a whole is watched from outside by Cloudflare (scripts/cloudflare_tunnel_alert.py).
+
 Standard library only. Configured by environment: NTFY_TOPIC (the private channel; nothing is sent without it),
 NTFY_URL (default https://ntfy.sh), PROMETHEUS_URL, HEALTH_PAGE_URL, GRAFANA_URL, DAILY_HOUR_UTC.
 Listens on :8080 inside the Docker network only (no published port): POST /alertmanager, POST /test, GET /healthz.
@@ -23,12 +28,12 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s alert-notifier: %(message)s")
 log = logging.getLogger("alert-notifier")
 
 NTFY_URL = os.environ.get("NTFY_URL", "https://ntfy.sh").rstrip("/")
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
 PROMETHEUS_URL = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090").rstrip("/")
+ALERTMANAGER_URL = os.environ.get("ALERTMANAGER_URL", "http://alertmanager:9093").rstrip("/")
 HEALTH_PAGE_URL = os.environ.get("HEALTH_PAGE_URL", "https://claude.ai/artifact/TYQoLin7n8s9gPN7rznxdH")
 GRAFANA_URL = os.environ.get("GRAFANA_URL", "https://grafana.nozalabs.rw").rstrip("/")
 DAILY_HOUR_UTC = int(os.environ.get("DAILY_HOUR_UTC", "6"))
@@ -170,13 +175,81 @@ def daily_summary() -> dict:
             "message": "\n".join(lines) + "\n" + footer + "\nSee the Health page; Claude Code can fix them."}
 
 
-def _daily_loop() -> None:
+class Outage:
+    """One part that the alarms themselves need: says when it is to be told of, and when it is back. Quiet for the first minutes
+    (a release starts things anew), then told at once and every four hours, like any red alarm."""
+
+    QUIET_S, AGAIN_S = 300, 4 * 3600
+
+    def __init__(self, what: str, meaning: str, where: str) -> None:
+        self.what, self.meaning, self.where = what, meaning, where
+        self.since: float | None = None
+        self.told: float | None = None
+
+    def look(self, works: bool, now: float, tell=None) -> None:
+        if tell is None and not NTFY_TOPIC:  # a machine without a phone
+            return
+        tell = tell or send
+        if works:
+            if self.told is None or tell({"title": "Fixed: Monitoring", "priority": 2, "tags": ["white_check_mark"],
+                                          "message": f"{self.what} works again."}):
+                self.since = self.told = None
+            return
+        if self.since is None:
+            self.since = now
+        if now - self.since >= self.QUIET_S and (self.told is None or now - self.told >= self.AGAIN_S) and tell({
+                "title": "RED: Monitoring", "priority": 4, "tags": ["rotating_light"],
+                "message": f"{self.what} has not answered for {round((now - self.since) / 60)} minutes.\nWhat it means: {self.meaning}\n"
+                           f"Where to look: {self.where}\n"
+                           'To fix: open Claude Code and say "the alarms themselves have stopped".'}):
+            self.told = now
+
+
+def _alarms_are_worked_out() -> bool:
+    """Prometheus answers, and has gone through its alarm rules within the last five minutes."""
+    last = _prom("max(prometheus_rule_group_last_evaluation_timestamp_seconds)")
+    return bool(last) and time.time() - float(last[0]["value"][1]) < 300
+
+
+def _alarms_are_handed_on() -> bool:
+    with urllib.request.urlopen(f"{ALERTMANAGER_URL}/-/ready", timeout=15) as resp:
+        return resp.status == 200
+
+
+CHAIN = [
+    (_alarms_are_worked_out, Outage("Prometheus", "No alarm can go off: whatever breaks now, nothing tells you.",
+                                    "container mundi-prometheus")),
+    (_alarms_are_handed_on, Outage("Alertmanager", "Alarms go off but do not reach you.", "container mundi-alertmanager")),
+]
+_beat = time.monotonic()
+
+
+def _works(check) -> bool:
+    try:
+        return check()
+    except Exception as e:  # noqa: BLE001 - not answering is what is being looked for
+        log.warning("%s: %s", check.__name__, str(e)[:120])
+        return False
+
+
+def _every_minute(last_sent, now: datetime):
+    """The morning message in its hour, until it is sent, and a look at the chain. Returns the day of the last morning message."""
+    if now.hour == DAILY_HOUR_UTC and last_sent != now.date() and send(daily_summary()):
+        last_sent = now.date()
+    for check, outage in CHAIN:
+        outage.look(_works(check), now.timestamp())
+    return last_sent
+
+
+def _loop() -> None:
+    global _beat
     last_sent = None
     while True:
-        now = datetime.now(timezone.utc)
-        if now.hour == DAILY_HOUR_UTC and last_sent != now.date():
-            send(daily_summary())
-            last_sent = now.date()
+        try:
+            last_sent = _every_minute(last_sent, datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001 - without the loop there is no morning message and nobody looks at the chain
+            log.exception("a round failed; the next one follows in a minute")
+        _beat = time.monotonic()
         time.sleep(60)
 
 
@@ -188,7 +261,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):  # noqa: N802 - http.server API
-        self._reply(200, "ok") if self.path == "/healthz" else self._reply(404)
+        if self.path != "/healthz":
+            return self._reply(404)
+        # Its loop must still go round: sending to a phone that cannot be reached takes up to a minute and a half a message.
+        return self._reply(200, "ok") if time.monotonic() - _beat < 900 else self._reply(503, "the loop stands still")
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -215,9 +291,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s alert-notifier: %(message)s")
     if not NTFY_TOPIC:
         log.error("NTFY_TOPIC is not set: alarms will be logged here but not pushed")
-    threading.Thread(target=_daily_loop, daemon=True).start()
+    threading.Thread(target=_loop, daemon=True).start()
     log.info("listening on :8080; daily check at %02d:00 UTC", DAILY_HOUR_UTC)
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
 

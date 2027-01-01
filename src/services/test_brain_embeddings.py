@@ -153,7 +153,7 @@ def _claude_rewords(monkeypatch, api):
     monkeypatch.setenv("BRAIN_QUERY_EXPANSION_MODEL", HAIKU)
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     monkeypatch.setenv("OPENAI_BASE_URL", BASE_URL)
-    monkeypatch.setattr("openai.AsyncOpenAI", api.client)
+    monkeypatch.setattr(brain_embeddings, "AsyncOpenAI", api.client)
     monkeypatch.setattr(brain_embeddings.llm_cache, "answer", nothing_kept)
     monkeypatch.setattr(brain_embeddings, "_EXPAND_CACHE", {})
     monkeypatch.setattr(brain_embeddings, "_auth_failed_at", 0.0)

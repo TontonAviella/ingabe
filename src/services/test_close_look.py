@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 from types import SimpleNamespace
 
@@ -695,3 +696,57 @@ async def test_a_look_that_ends_while_it_is_asked_about_was_asked_for(monkeypatc
     monkeypatch.setattr(close_look, "load_raster", not_kept_yet)
     redis = SimpleNamespace(exists=exists, get=not_kept_yet)
     assert (await close_look.of_raster(redis, None, "b", "a.tif", None)).state == "working"
+
+
+@pytest.mark.anyio
+async def test_a_photo_is_looked_at_once_and_only_a_count_made_the_old_way_is_made_again(monkeypatch):
+    asked, s3, redis = [], _FakeS3(), _Redis()
+
+    async def look(*args):
+        asked.append("look")
+        return {"method": close_look.METHOD, "worries": []}
+
+    async def count(*args):
+        asked.append("count")
+        return {"method": close_look.COUNT_METHOD, "parts": [1, 2]}
+
+    async def picture():
+        return np.zeros((1200, 1600, 3), np.uint8)
+
+    monkeypatch.setattr(close_look, "look_at_photo", look)
+    monkeypatch.setattr(close_look, "count_by_masks", count)
+    shown = [close_look.Shown("a", "tower_antenna", (1, 2, 3, 4))]
+    place = (s3, "b", "P1", "L1", "sha")
+    for _ in range(2):
+        await close_look.keep_photo(redis, *place, picture, "", shown, {})
+    assert asked == ["look", "count"] and (await close_look.load_count(*place))["parts"] == [1, 2]
+    await s3.put_object(Bucket="b", Key=close_look.count_key("P1", "L1", "sha"), Body=b'{"method": "old", "parts": []}',
+                        ContentType="application/json")
+    assert await close_look.load_count(*place) is None
+    await close_look.keep_photo(redis, *place, picture, "", shown, {})
+    assert asked == ["look", "count", "count"]
+
+
+@pytest.mark.parametrize("order, dtype, seen", [(("red", "green", "blue"), "uint8", (200, 120, 40)), (("blue", "green", "red"), "uint8", (200, 120, 40)),
+                                                (("blue", "green", "red", "nir", "rededge"), "uint16", None)])
+def test_a_drone_map_is_looked_at_in_its_true_colours_or_not_at_all(tmp_path, order, dtype, seen):
+    """The first three bands were taken for red, green and blue: a multispectral map went to the model as a picture of nonsense."""
+    import rasterio
+    from rasterio.transform import from_origin
+
+    light = {"red": 200, "green": 120, "blue": 40, "nir": 230, "rededge": 180}
+    path = str(tmp_path / "map.tif")
+    side = int(close_look.SQUARE_M / 0.02) + 40
+    with rasterio.open(path, "w", driver="GTiff", width=side, height=side, count=len(order), dtype=dtype, crs="EPSG:32735",
+                       photometric="MINISBLACK", transform=from_origin(500_000, 9_780_000, 0.02, 0.02)) as out:
+        for n, name in enumerate(order, 1):
+            out.write(np.full((side, side), light[name], dtype), n)
+            out.set_band_description(n, name)
+    if seen is None:
+        with pytest.raises(close_look.Unavailable):
+            close_look._read_raster(path, "")
+        return
+    overview, *_, pictures = close_look._read_raster(path, "")
+    for picture in (overview, *pictures):
+        colours = np.asarray(close_look.Image.open(io.BytesIO(picture)).convert("RGB"), dtype=float)
+        assert np.median(colours.reshape(-1, 3), axis=0) == pytest.approx(seen, abs=3)

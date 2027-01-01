@@ -1,4 +1,4 @@
-import type { Box } from '@/lib/photoView';
+import { type Box, sameBox } from '@/lib/photoView';
 import {
   ALL_PARTS,
   type FinderJob,
@@ -48,7 +48,8 @@ export type PhotoAction =
   | { type: 'review/keep'; part: TowerPart; id: string }
   | { type: 'review/reject'; part: TowerPart; id: string }
   | { type: 'review/fix'; part: TowerPart; id: string; box: Box }
-  | { type: 'review/undo'; part: TowerPart; id: string }
+  /** `boxes`: what the answer taken back had added besides its decision. */
+  | { type: 'review/undo'; part: TowerPart; id: string; boxes?: Box[] }
   | { type: 'review/add'; part: TowerPart; box: Box }
   | { type: 'review/fix-added'; part: TowerPart; index: number; box: Box }
   | { type: 'review/delete-added'; part: TowerPart; index: number };
@@ -142,7 +143,12 @@ export function photoReducer(state: PhotoDraft, action: PhotoAction): PhotoDraft
     case 'review/fix':
       return withPart(state, action.part, (d) => decide(d, action.id, { kind: 'fixed', box: action.box }));
     case 'review/undo':
-      return withPart(state, action.part, (d) => decide(d, action.id, null));
+      return withPart(state, action.part, (d) =>
+        editAdded(
+          decide(d, action.id, null),
+          d.review.added.filter((box) => !action.boxes?.some((taken) => sameBox(taken, box))),
+        ),
+      );
     case 'review/add':
       return withPart(state, action.part, (d) => editAdded(d, [...d.review.added, action.box]));
     case 'review/fix-added':

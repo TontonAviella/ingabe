@@ -36,7 +36,7 @@ import numpy as np
 import rasterio
 from cachetools import LRUCache, TTLCache
 
-from src.services import disk_memo, raster_process
+from src.services import disk_memo, raster_process, web_tls
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 logger = logging.getLogger(__name__)
@@ -66,20 +66,12 @@ def _date_to_dekad(d: date) -> str:
 
 
 def _dekad_dates(date_from: date, date_to: date) -> list[str]:
-    """Generate list of dekad codes between two dates."""
+    """Every ten-day period that `date_from` to `date_to` touches, oldest first."""
     dekads = []
-    current = date_from
-    seen = set()
-    while current <= date_to:
-        dk = _date_to_dekad(current)
-        if dk not in seen:
-            dekads.append(dk)
-            seen.add(dk)
-        current += timedelta(days=10)
-    # Make sure the last dekad is included
-    dk = _date_to_dekad(date_to)
-    if dk not in seen:
-        dekads.append(dk)
+    day = date_from
+    while day <= date_to:
+        dekads.append(_date_to_dekad(day))
+        day = dekad_days(dekads[-1])[1] + timedelta(days=1)  # a step of ten days could jump over the eight days of late February
     return dekads
 
 
@@ -126,9 +118,6 @@ _unpublished: TTLCache = TTLCache(maxsize=1024, ttl=3 * 3600)  # url -> True
 _first_estimates: TTLCache = TTLCache(maxsize=8192, ttl=24 * 3600)  # (url, lat, lon) -> raw value, None for NODATA
 _cache_lock = threading.Lock()
 _MEMO = "wapor_point"  # disk_memo namespace
-# Reads stay 6 at a time rather than all 12 dekads at once; each runs in a raster worker process
-# (raster_process: rasterio holds the GIL during part of a remote read).
-_READ_WORKERS = 6
 
 
 def _read_point_raw(url: str, lat: float, lon: float, env: dict[str, str]) -> tuple[str, int | str]:
@@ -142,35 +131,6 @@ def _read_point_raw(url: str, lat: float, lon: float, env: dict[str, str]) -> tu
         return "error", str(e)
 
 
-def _read_point(url: str, lat: float, lon: float, scale: float, offset: float) -> float | None:
-    """Read a single pixel value from a COG at given coordinates."""
-    key = (url, lat, lon)
-    memo_key = f"{url}|{lat!r}|{lon!r}"
-    with _cache_lock:
-        if url in _unpublished:
-            return None
-        known, raw = _remembered(key)
-    if not known:
-        known, raw = disk_memo.get(_MEMO, memo_key)
-        if known:
-            with _cache_lock:
-                _points[key] = raw
-    if not known:
-        try:
-            kind, got = raster_process.run(_read_point_raw, url, lat, lon, GDAL_COG_ENV)
-        except Exception as e:  # the worker died or never answered
-            kind, got = "error", f"raster worker: {e!r}"
-        if kind == "error":
-            logger.warning("WaPOR read failed for %s: %s", url, got)
-            if "HTTP response code: 404" in str(got):
-                with _cache_lock:
-                    _unpublished[url] = True
-            return None
-        raw = None if got == NODATA else got
-        _remember(key, raw)
-    return None if raw is None else raw * scale + offset
-
-
 # FAO puts a first version of each file up 2-6 days after its ten days end and replaces it 66-70 days later
 # (2026 bucket listing, read 2026-11-23); the first versions step about three times more from one period to
 # the next. A reading is kept on disk for good only once its period ended this long ago; before that it is
@@ -182,6 +142,10 @@ _SERIES_THREADS = 8
 def _settled(url: str, today: date) -> bool:
     """Whether the ten-day file at `url` is old enough to be FAO's replaced, final version."""
     return (today - dekad_days(url.rsplit(".", 2)[-2])[1]).days >= SETTLED_AFTER_DAYS
+
+
+def _memo_key(url: str, lat: float, lon: float) -> str:
+    return f"{url}|{lat!r}|{lon!r}"
 
 
 def _remembered(key: tuple[str, float, float]) -> tuple[bool, int | None]:
@@ -198,7 +162,7 @@ def _remember(key: tuple[str, float, float], raw: int | None) -> None:
     with _cache_lock:
         (_points if settled else _first_estimates)[key] = raw
     if settled:
-        disk_memo.put(_MEMO, f"{key[0]}|{key[1]!r}|{key[2]!r}", raw)
+        disk_memo.put(_MEMO, _memo_key(*key), raw)
 
 
 def _read_points_raw(urls: list[str], lat: float, lon: float, env: dict[str, str]) -> list[tuple[str, int | str]]:
@@ -217,20 +181,22 @@ def point_series(layer_code: str, dekads: list[str], lat: float, lon: float) -> 
     scale, offset, _, _ = LAYERS[layer_code]
     raw: dict[str, int | None] = {}
     to_read: list[tuple[str, str]] = []
-    for dk in dekads:
-        url = raster_url(layer_code, dk)
-        key = (url, lat, lon)
-        with _cache_lock:
-            if url in _unpublished:
-                raw[dk] = None
-                continue
-            known, value = _remembered(key)
-        if not known:
-            known, value = disk_memo.get(_MEMO, f"{url}|{lat!r}|{lon!r}")
-        if known:
-            raw[dk] = value
-        else:
-            to_read.append((dk, url))
+    with _cache_lock:
+        for dk in dekads:
+            url = raster_url(layer_code, dk)
+            known, value = (True, None) if url in _unpublished else _remembered((url, lat, lon))
+            if known:
+                raw[dk] = value
+            else:
+                to_read.append((dk, url))
+    if to_read:
+        on_disk = disk_memo.get_many(_MEMO, [_memo_key(url, lat, lon) for _, url in to_read])
+        for dk, url in list(to_read):
+            if (key := _memo_key(url, lat, lon)) in on_disk:
+                raw[dk] = on_disk[key]
+                to_read.remove((dk, url))
+                with _cache_lock:
+                    _points[url, lat, lon] = on_disk[key]
     if to_read:
         try:
             answers = raster_process.run(_read_points_raw, [url for _, url in to_read], lat, lon, GDAL_COG_ENV)
@@ -298,24 +264,8 @@ def query_et(
     if include_components:
         layers_to_query.extend(["L2-T-D", "L2-NPP-D"])
 
-    # Build all (layer, dekad) pairs for parallel fetch
-    tasks = []
-    for layer_code in layers_to_query:
-        scale, offset, unit, desc = LAYERS[layer_code]
-        for dk in dekads:
-            url = raster_url(layer_code, dk)
-            tasks.append((layer_code, dk, url, scale, offset, unit))
-
-    # Parallel COG reads (each is a single HTTP range request, fast)
-    results: dict[str, dict[str, float | None]] = {lc: {} for lc in layers_to_query}
-    with ThreadPoolExecutor(max_workers=_READ_WORKERS) as executor:
-        futures = {}
-        for layer_code, dk, url, scale, offset, unit in tasks:
-            f = executor.submit(_read_point, url, lat, lon, scale, offset)
-            futures[f] = (layer_code, dk)
-        for f in futures:
-            layer_code, dk = futures[f]
-            results[layer_code][dk] = f.result()
+    with ThreadPoolExecutor(max_workers=len(layers_to_query)) as side_by_side:
+        results = dict(zip(layers_to_query, side_by_side.map(lambda code: point_series(code, dekads, lat, lon), layers_to_query)))
 
     # Build time series
     time_series = []
@@ -382,18 +332,7 @@ def query_soil_moisture(
     dekads = _dekad_dates(date_from, date_to)
     dekads, cut = _at_most(dekads)
 
-    scale, offset, unit, desc = LAYERS["L2-RSM-D"]
-
-    with ThreadPoolExecutor(max_workers=_READ_WORKERS) as executor:
-        futures = {}
-        for dk in dekads:
-            url = raster_url("L2-RSM-D", dk)
-            f = executor.submit(_read_point, url, lat, lon, scale, offset)
-            futures[f] = dk
-
-        rsm_data = {}
-        for f in futures:
-            rsm_data[futures[f]] = f.result()
+    rsm_data = point_series("L2-RSM-D", dekads, lat, lon)
 
     time_series = []
     for dk in dekads:
@@ -431,6 +370,7 @@ def get_latest_available_dekad() -> str | None:
         resp = httpx.get(
             f"{CATALOG_BASE}/L2-AETI-D/stats",
             timeout=15,
+            verify=web_tls.context(),
         )
         resp.raise_for_status()
         data = resp.json()

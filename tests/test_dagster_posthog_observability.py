@@ -164,8 +164,17 @@ def test_asset_returning_failure_status_fails_the_step(monkeypatch, status):
     assert "dagster_asset_completed" in captured  # telemetry still records the result
 
 
-@pytest.mark.parametrize("result", [{"status": "ok"}, {"status": "skipped", "reason": "no_parcels"}, None])
-def test_asset_returning_success_or_skip_does_not_raise(monkeypatch, result):
+def test_a_job_that_had_nothing_to_work_with_is_no_success(monkeypatch):
+    """The register of districts missing is a fault somebody has to hear of, not a night without work."""
+    from dagster import Failure
+
+    monkeypatch.setattr(observability, "capture_backend_event", lambda event, **kwargs: True)
+    with pytest.raises(Failure, match="status=skipped: no_district_boundaries"):
+        _observed({"status": "skipped", "reason": "no_district_boundaries"})(_FakeContext())
+
+
+@pytest.mark.parametrize("result", [{"status": "ok"}, None])
+def test_asset_returning_success_does_not_raise(monkeypatch, result):
     monkeypatch.setattr(observability, "capture_backend_event", lambda event, **kwargs: True)
 
     assert _observed(result)(_FakeContext()) == result

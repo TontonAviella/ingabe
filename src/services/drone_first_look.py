@@ -30,6 +30,7 @@ from src.services.grvi import LOW_GREEN, grvi, grvi_verdict, warm_light
 from src.services import industry, photo_bands
 from src.services.h3_admin_index import admin_units_for_hexagon
 from src.structures import get_async_db_connection
+from src.time_limit import within
 from src.utils import get_async_s3_client, get_bucket_name
 
 logger = logging.getLogger(__name__)
@@ -324,7 +325,7 @@ async def look_at_layer(conn: Any, layer: dict[str, Any], cog_url: str) -> Optio
             warm = bands.blue is not None and warm_light(red, green, band(bands.blue))
             return measure_greenness(red, green), _resolution_cm(ds, lat), bands, health, warm
 
-    greenness, resolution_cm, bands, health, warm = await asyncio.wait_for(asyncio.to_thread(read), timeout=120)
+    greenness, resolution_cm, bands, health, warm = await within(asyncio.to_thread(read), timeout=120)
     if greenness is None:
         if bands.kind == photo_bands.UNKNOWN:
             logger.info("first look: layer %s does not say which band is which; nothing measured", layer["layer_id"])
@@ -362,14 +363,14 @@ async def post_first_look(layer_id: str, map_id: str, user_id: str, conversation
     about green cover and plots); other industries get their own when it is built.
     """
     try:
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: background work after an upload, in the uploader's own chat
             project_industry = await industry.industry_of_map(conn, map_id)
         if not industry.available("drone_first_look", project_industry):
             logger.info("first look skipped for %s: %s project", layer_id, project_industry)
             return None
         layer = None
         for _ in range(max(1, wait_s // 15)):
-            async with get_async_db_connection() as conn:
+            async with get_async_db_connection() as conn:  # no user: background work after an upload, in the uploader's own chat
                 row = await conn.fetchrow(
                     "SELECT layer_id, name, type, bounds, metadata FROM map_layers WHERE layer_id = $1", layer_id)
             if row is None or row["type"] != "raster":
@@ -389,7 +390,7 @@ async def post_first_look(layer_id: str, map_id: str, user_id: str, conversation
         s3 = await get_async_s3_client()
         cog_url = await s3.generate_presigned_url(
             "get_object", Params={"Bucket": get_bucket_name(), "Key": layer["metadata"]["cog_key"]}, ExpiresIn=900)
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: background work after an upload, in the uploader's own chat
             look = await look_at_layer(conn, layer, cog_url)
             if look is None:
                 return None

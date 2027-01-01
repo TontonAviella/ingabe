@@ -32,7 +32,7 @@
     "type": "function",
     "function": {
       "name": "get_field_health",
-      "description": "Get recent vegetation health statistics for a specific polygon/area from Sentinel-2 L2A (Digital Earth Africa). Returns NDVI (and optionally NDWI, BSI) mean/std/min/max per day for the last 30 days. PREFERRED tool when the user asks about NDVI, crop health, vegetation, or field monitoring for a specific area, buffer zone, field, or any polygon that is NOT an admin boundary. Use the geometry from an existing layer on the map (buffer, drawn polygon, uploaded field boundary). WHEN TO USE: a user-drawn polygon, any geography, optionally a specific date. WHEN NOT TO USE: Rwanda admin boundary (district/sector/cell) \u2014 use get_agri_indices. Cached weekly aggregates \u2014 use get_ndvi_stats or get_parcel_ndvi_stats.",
+      "description": "Get recent vegetation health statistics for a specific polygon/area from Sentinel-2 L2A (Digital Earth Africa). Returns NDVI (and optionally NDWI, BSI) of the polygon's own land, its middle value over the last 30 days and for each clear day. PREFERRED tool when the user asks about NDVI, crop health, vegetation, or field monitoring for a specific area, buffer zone, field, or any polygon that is NOT an admin boundary. Use the geometry from an existing layer on the map (buffer, drawn polygon, uploaded field boundary). WHEN TO USE: a user-drawn polygon, any geography, optionally a specific date. WHEN NOT TO USE: Rwanda admin boundary (district/sector/cell) \u2014 use get_agri_indices. Cached weekly aggregates \u2014 use get_ndvi_stats or get_parcel_ndvi_stats.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -68,7 +68,7 @@
     "type": "function",
     "function": {
       "name": "get_ndvi_stats",
-      "description": "Read the latest weekly mean NDVI kept for a Rwanda district, as a number without a map. Do NOT use for situation overviews, status reports, or assessment questions \u2014 use get_insurance_intelligence instead, which combines rainfall + NDVI + ET + dry spells + triggers into one report. WHEN TO USE: the weekly numbers of several districts beside each other. WHEN NOT TO USE: how green one named place is, now or earlier \u2014 use show_plants_of_a_place. Sector/cell granularity \u2014 use get_cell_ndvi_stats. Real-time over a polygon \u2014 use get_field_health. User-uploaded field \u2014 use get_parcel_ndvi_stats.",
+      "description": "Read the latest weekly NDVI kept for a Rwanda district, as a number without a map. Do NOT use for situation overviews, status reports, or assessment questions \u2014 use get_insurance_intelligence instead, which combines rainfall + NDVI + ET + dry spells + triggers into one report. WHEN TO USE: the weekly numbers of several districts beside each other. WHEN NOT TO USE: how green one named place is, now or earlier \u2014 use show_plants_of_a_place. Sector/cell granularity \u2014 use get_cell_ndvi_stats. Real-time over a polygon \u2014 use get_field_health. User-uploaded field \u2014 use get_parcel_ndvi_stats.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -175,7 +175,7 @@
     "type": "function",
     "function": {
       "name": "get_parcel_ndvi_stats",
-      "description": "Read parcel-level NDVI statistics from the nightly cache for user-uploaded field boundaries. Updated nightly by Dagster at 10m native Sentinel-2 resolution. These are individual farm fields uploaded by users and tagged with rwanda_parcels=true. Returns per-parcel mean, std, min, max NDVI and estimated area. Use when the user asks about specific fields, farm parcels, or individual plot vegetation health. WHEN TO USE: user-uploaded field boundary by slug or name (e.g. Cyampirita, Kabarama, Kabari). WHEN NOT TO USE: Rwanda admin boundary \u2014 use get_ndvi_stats or get_cell_ndvi_stats. Real-time on an arbitrary polygon \u2014 use get_field_health.",
+      "description": "How green each field is that the person uploaded as outlines on this map (KML, GeoJSON, shapefile), measured now from the newest clear satellite day over each field, with its size. Filter by the field's or the file's name. WHEN NOT TO USE: a Rwanda district, sector or cell: use get_ndvi_stats or get_cell_ndvi_stats. A polygon drawn or given in the question: use get_field_health.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -368,7 +368,7 @@
     "type": "function",
     "function": {
       "name": "get_yield_risk",
-      "description": "Read pre-computed yield risk assessments, refreshed weekly. Uses Mann-Kendall trend analysis and Theil-Sen slope on NDVI time series to flag crop yield risk per district. It is a vegetation trend, not a yield estimate in tonnes; say so when the user asks for a yield forecast. Returns risk level (low/normal/moderate/high/critical), trend direction, and statistical confidence. Use when the user asks about harvest outlook, yield risk, or crop risk.",
+      "description": "Read the weekly check of each Rwanda district's greenness against the same weeks of earlier years. Returns risk_level (low, normal, moderate, high, or not_known while the record holds fewer than two earlier years), risk_description, which says what was compared, and trend_slope, the change of NDVI in the last 30 days. It is no yield in tonnes: say so when asked for one. When it is not_known say that plainly, and never read a fall of greenness alone as a risk: fields turn brown at harvest. Use when the user asks about harvest outlook, yield risk, or crop risk.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -440,7 +440,7 @@
     "type": "function",
     "function": {
       "name": "get_crop_growth_stage",
-      "description": "Read pre-computed crop growth stage analysis, refreshed weekly. Uses NDVI phenology curve analysis to identify current crop stage per district: dormant, green_up, peak, senescence, or harvest. Returns current stage, peak NDVI date, and key phenological transition dates. Use when the user asks about crop growth, planting, harvesting, or growing season.",
+      "description": "Read the weekly growth stage of each Rwanda district's plants as a whole, from how its greenness moved in the last weeks: green_up (rising), peak (steady at its greenest), stable, senescence (drying off), harvest (fell suddenly), dormant (nearly bare), or not_known (too few clear days). It is the mean of all plants of a district, not the stage of one crop or field: say so. Use when the user asks about crop growth, planting, harvesting, or growing season.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -511,7 +511,7 @@
           },
           "district": {
             "type": "string",
-            "description": "Rwanda district name \u2014 will use district centroid if lat/lon not provided"
+            "description": "Name of a Rwanda district, sector or cell, when latitude and longitude are not known: the forecast is for its middle"
           },
           "forecast_days": {
             "type": "integer",
@@ -526,7 +526,7 @@
     "type": "function",
     "function": {
       "name": "get_forecast_accuracy",
-      "description": "Compare weather forecast against observed AgERA5 weather data to measure accuracy. Returns MAE (Mean Absolute Error) and bias for temperature and precipitation across districts where both forecast and observation exist. Use when the user asks about forecast accuracy, model performance, how good the forecast is, or weather prediction quality.",
+      "description": "How right the weather forecast was: what our forecast models said one and three days ahead, beside what was then observed (AgERA5), day by day over the last weeks. Returns how far off the highest temperature and the rain were on average, which way they lean, and how many rainy and dry days were foretold. Use when the user asks about forecast accuracy, model performance, how good the forecast is, or weather prediction quality.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -537,7 +537,7 @@
           },
           "lookback_days": {
             "type": "integer",
-            "description": "Number of days to look back for accuracy comparison. Default: 30"
+            "description": "Number of days to look back, 60 at most. Default: 30"
           }
         },
         "required": []
@@ -766,7 +766,7 @@
     "type": "function",
     "function": {
       "name": "detect_flood_extent",
-      "description": "Delineate flood extent by comparing Sentinel-1 SAR radar imagery from before and after a flood event. Returns new flood area (excluding permanent water bodies) with polygons suitable for insurance claim validation.",
+      "description": "Find new open water by comparing two Sentinel-1 radar passes of one orbit, before and after a flood. Returns the new water in hectares and its outlines, without water that was already there. Radar does not see water under a standing crop, papyrus or trees: say so when it finds none. For an area of up to 1,000 km2.",
       "parameters": {
         "type": "object",
         "properties": {

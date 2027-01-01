@@ -610,6 +610,7 @@ PROBLEM_TAGS = frozenset({
     "no_reply",
     "shortlist_bm25_fallback",
     "unfinished_step",
+    "figure_without_source",
 })
 
 

@@ -32,6 +32,8 @@ from datetime import date
 from statistics import median
 from typing import Any, Iterable, Optional
 
+from src.services import web_tls
+
 logger = logging.getLogger(__name__)
 
 SOURCE = "MODIS land surface temperature (MOD11A2/MYD11A2 v6.1, 1 km, 8-day), Microsoft Planetary Computer"
@@ -163,7 +165,7 @@ def heat_lines(heat: dict[str, Any]) -> list[str]:
 def _get_json(url: str, body: Optional[dict] = None) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, headers={"User-Agent": "ingabe", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with urllib.request.urlopen(req, timeout=120, context=web_tls.context()) as resp:
         return json.load(resp)
 
 

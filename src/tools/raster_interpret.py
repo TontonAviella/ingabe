@@ -16,12 +16,15 @@ shift for high-altitude or peri-equatorial conditions.
 import asyncio
 import json
 import logging
-from datetime import datetime
-from typing import Any, Dict, List, Tuple
+from datetime import date, timedelta
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from src.services import field_flights, flight_change, rain_verdict
+from src.services.crop_calendar import CROP_CALENDARS as _CROP_CALENDARS, detect_current_season
 from src.services.crop_stages import stage_from_dap
+from src.time_limit import within
 from src.tools import chat_layers
 from src.tools.pyd import IngabeToolCallMetaArgs
 from src.tools.raster_query import (
@@ -180,12 +183,11 @@ class InterpretRasterHealthArgs(BaseModel):
     )
 
 
+@chat_layers.tells_the_day
 async def interpret_raster_health(
     args: InterpretRasterHealthArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Interpret pixel data from a user-uploaded NDVI raster as a farmer-language verdict on field health, given a crop type, growth stage, and field polygon. Composes describe_user_raster (for metadata + CRS sanity) plus compute_zonal_stats (for pixel statistics) plus the agricultural crop calendar (to map capture date to growth stage) plus a curated NDVI threshold table (to convert numbers to verdicts). Returns a verdict (exceptional / healthy / moderate_stress / severe_stress) plus evidence and recommended action — NOT raw band statistics. ALWAYS use this when the user asks about the health of a field they have a drone NDVI or NDVI raster for. Do NOT use for satellite-only questions (use get_field_health for those)."""
-    from src.services.crop_calendar import CROP_CALENDARS as _CROP_CALENDARS, detect_current_season
-
     desc = await describe_user_raster(
         DescribeUserRasterArgs(layer_id=args.layer_id), meta
     )
@@ -256,47 +258,9 @@ async def interpret_raster_health(
             "raster_type": raster_type,
         }
 
-    stage = "_any"
-    dap = None
-    season = None
-    crop_in_calendar = args.crop in _CROP_CALENDARS
-    if args.crop and args.crop != "unknown" and crop_in_calendar:
-        try:
-            ref_date = (
-                datetime.fromisoformat(args.captured_date)
-                if args.captured_date and args.captured_date.strip()
-                else datetime.utcnow()
-            )
-        except ValueError:
-            ref_date = datetime.utcnow()
-
-        season = detect_current_season(args.crop, ref_date)
-        cal = _CROP_CALENDARS[args.crop].get(season)
-        if cal:
-            try:
-                planting_mmdd = cal["planting"]
-                harvest_dap = int(cal["harvest_dap"])
-                planting_month = int(planting_mmdd[:2])
-                planting_day = int(planting_mmdd[3:5])
-                planting_dt = datetime(ref_date.year, planting_month, planting_day)
-                if planting_dt > ref_date:
-                    planting_dt = datetime(ref_date.year - 1, planting_month, planting_day)
-                dap_calc = (ref_date - planting_dt).days
-                if 0 <= dap_calc <= harvest_dap + 30:
-                    dap = dap_calc
-                    stage = stage_from_dap(dap, harvest_dap, args.crop)
-            except Exception:
-                logger.exception("DAP calculation failed for %s", args.crop)
-
-    crop_key = args.crop if args.crop in NDVI_HEALTH_RANGES else "_default"
-    crop_ranges = NDVI_HEALTH_RANGES.get(crop_key, NDVI_HEALTH_RANGES["_default"])
-    if stage in crop_ranges:
-        stage_key = stage
-    elif crop_key == "_default":
-        stage_key = "_any"
-    else:
-        stage_key = "vegetative" if "vegetative" in crop_ranges else next(iter(crop_ranges))
-    healthy_low, healthy_high = crop_ranges[stage_key]
+    flown = _flight_day(args.captured_date, desc)
+    stage, dap, season = _stage_on(args.crop, flown) if flown else ("_any", None, None)
+    healthy_low, healthy_high = _healthy(args.crop, stage)
 
     verdict = _verdict_from_ndvi(mean_ndvi, healthy_low, healthy_high)
     recommended = _action_for(verdict["level"], stats)
@@ -308,11 +272,8 @@ async def interpret_raster_health(
         "evidence": {
             "layer_name": desc["name"],
             "area_analyzed_ha": desc.get("area_ha"),
-            "captured_date": (
-                args.captured_date.strip()
-                if args.captured_date and args.captured_date.strip()
-                else "today (assumed — provide capture date for better stage inference)"
-            ),
+            "flown_on": flown.isoformat() if flown else
+            "not known: the values are held against a wide range for any crop and stage. Say so, and ask for the day.",
             "crop": args.crop,
             "season": season,
             "growth_stage": stage,
@@ -329,7 +290,7 @@ async def interpret_raster_health(
         },
     }
 
-    if not crop_in_calendar and args.crop != "unknown":
+    if args.crop not in _CROP_CALENDARS and args.crop != "unknown":
         response["evidence"]["note"] = (
             f"Crop '{args.crop}' is not in the supported crop calendar — used "
             f"generic NDVI thresholds. Verdict accuracy is reduced."
@@ -425,6 +386,7 @@ class FindStressZonesArgs(BaseModel):
     )
 
 
+@chat_layers.tells_the_day
 async def find_stress_zones(
     args: FindStressZonesArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
@@ -590,7 +552,7 @@ async def find_stress_zones(
             }
 
     try:
-        result = await asyncio.wait_for(
+        result = await within(
             asyncio.get_running_loop().run_in_executor(None, _compute),
             timeout=90,
         )
@@ -687,12 +649,45 @@ async def find_stress_zones(
 # ── compare_rasters (Method 3 change detection — KEYSTONE) ──────────────────
 
 
+def _flight_day(given: str, desc: Mapping[str, Any]) -> Optional[date]:
+    """The day a map was flown: as the person says it now, else as somebody said it in Layers. Never today, never the day it was added."""
+    try:
+        return date.fromisoformat((given or "").strip()[:10])
+    except ValueError:
+        return date.fromisoformat(desc["flown_on"]) if desc.get("flown_on") else None
+
+
+def _planted(crop: str, day: date) -> Optional[Tuple[date, int, str]]:
+    """(planting day, days to harvest, season) of the crop that stands on this day by the calendar; None for a crop it lacks."""
+    if crop not in _CROP_CALENDARS:
+        return None
+    season = detect_current_season(crop, day)
+    months = _CROP_CALENDARS[crop].get(season)
+    if not months:
+        return None
+    month, first = (int(part) for part in months["planting"].split("-"))
+    planted = date(day.year, month, first)
+    return planted if planted <= day else date(day.year - 1, month, first), int(months["harvest_dap"]), season
+
+
+def _stage_on(crop: str, day: date) -> Tuple[str, Optional[int], Optional[str]]:
+    """(growth stage, days after planting, season) of the crop on a day."""
+    known = _planted(crop, day)
+    if known is None:
+        return "_any", None, None
+    planted, harvest_dap, season = known
+    dap = (day - planted).days
+    return (stage_from_dap(dap, harvest_dap, crop), dap, season) if dap <= harvest_dap + 30 else ("_any", None, season)
+
+
+def _healthy(crop: str, stage: str) -> Tuple[float, float]:
+    """The healthy range of a crop at a stage; the wide one of any crop when the crop or its stage is not known. Until 2027-01-01 an
+    unknown stage was taken as the growing one, the highest bar there is."""
+    return NDVI_HEALTH_RANGES.get(crop, {}).get(stage) or NDVI_HEALTH_RANGES["_default"]["_any"]
+
+
 def _stage_midpoint_ndvi(crop: str, stage: str) -> float:
-    """Look up the midpoint of the healthy NDVI range for a crop+stage."""
-    crop_key = crop if crop in NDVI_HEALTH_RANGES else "_default"
-    crop_ranges = NDVI_HEALTH_RANGES.get(crop_key, NDVI_HEALTH_RANGES["_default"])
-    rng = crop_ranges.get(stage) or crop_ranges.get("_any") or (0.5, 0.7)
-    return (rng[0] + rng[1]) / 2.0
+    return sum(_healthy(crop, stage)) / 2.0
 
 
 class CompareRastersArgs(BaseModel):
@@ -717,14 +712,16 @@ class CompareRastersArgs(BaseModel):
 async def compare_rasters(
     args: CompareRastersArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
-    """Compare two user-uploaded NDVI rasters of the same field at different times to detect change. Method 3: per-pixel NDVI diff at downsampled resolution + crop-stage-aware expected delta + CHIRPS rainfall context. Returns: time interval in days, observed mean NDVI delta, expected delta given crop stage transitions, anomaly (observed - expected), rainfall between captures, area declining significantly, and a verdict (no_significant_change / expected_growth / mild_decline / drought_signature / harvest_pattern / suspicious_pattern). Refuses if bounds don't overlap or either layer is RGB-only. The keystone tool for insurance change detection."""
-    from src.utils import get_async_s3_client, get_bucket_name
-    from src.tools.raster_query import (
-        describe_user_raster,
-        DescribeUserRasterArgs,
-    )
-    from src.services.crop_calendar import CROP_CALENDARS as _CROP_CALENDARS, detect_current_season
+    """Compare two user-uploaded NDVI rasters of the same field at different times to detect change: each place of the ground against itself, in the order of the days the maps were flown (never of the days they were added; when a flight day is not known the tool says so and compares nothing). Returns: the two flight days, the days between them, the observed mean NDVI change, the change the crop's own growth brings, rainfall between the flights, the area compared and the area that fell significantly, a verdict (no_significant_change / expected_growth / above_expected / below_expected / mild_rise / mild_decline / vigorous_growth / stress_signature / drought_signature / harvest_or_tillage) and the limits to say with it. Refuses if the maps show no common ground or either layer is RGB-only. The keystone tool for insurance change detection."""
+    return await _compared(args, meta)
 
+
+_MOST_RAIN_DAYS = 400
+
+
+async def _compared(args: CompareRastersArgs, meta: IngabeToolCallMetaArgs, inside: Optional[Dict[str, Any]] = None) -> dict:
+    """compare_rasters, inside one outline when it is given."""
+    from src.utils import get_async_s3_client, get_bucket_name
     # 1. Validate both layers + check both are NDVI-shaped
     for lid in (args.layer_id_a, args.layer_id_b):
         d = await describe_user_raster(DescribeUserRasterArgs(layer_id=lid), meta)
@@ -742,7 +739,7 @@ async def compare_rasters(
                 "layer_id": lid,
             }
 
-    # 2. Fetch both DB rows + verify access + sort by created_on. One flight has no before and after: a verdict on a claim made
+    # 2. Fetch both DB rows + verify access + sort by flight day. One flight has no before and after: a verdict on a claim made
     # from it alone would rest on the greenness of a single day.
     if args.layer_id_a == args.layer_id_b:
         return {"error": f"Two flights are needed to see a change, and layer {args.layer_id_a} was given for both."}
@@ -751,342 +748,95 @@ async def compare_rasters(
         if layer_id not in by_id:
             return {"error": chat_layers.refused(layer_id)}
 
-    row_a = by_id[args.layer_id_a]
-    row_b = by_id[args.layer_id_b]
-
-    # Chronological sort: t1 (earlier) and t2 (later), regardless of arg order
-    if row_a["created_on"] <= row_b["created_on"]:
-        t1_row, t2_row = row_a, row_b
-    else:
-        t1_row, t2_row = row_b, row_a
-    t1_date: datetime = t1_row["created_on"]
-    t2_date: datetime = t2_row["created_on"]
-    interval_days = (t2_date - t1_date).total_seconds() / 86400.0
-
-    # 3. Bounds overlap + alignment check.
-    # The downsampled-grid comparison (below) aligns the two rasters by
-    # array index, NOT by geographic position. That's only safe when both
-    # flights cover ~the same field with ~the same framing. We enforce this
-    # here by requiring (a) bbox overlap exists and (b) bbox centers are
-    # within ~100m of each other — beyond that, per-pixel deltas would
-    # compare non-corresponding ground locations.
-    b1 = list(t1_row["bounds"]) if t1_row["bounds"] else None
-    b2 = list(t2_row["bounds"]) if t2_row["bounds"] else None
-    if not b1 or not b2 or len(b1) != 4 or len(b2) != 4:
-        return {"error": "Both layers must have bounds."}
-    inter_west = max(b1[0], b2[0])
-    inter_south = max(b1[1], b2[1])
-    inter_east = min(b1[2], b2[2])
-    inter_north = min(b1[3], b2[3])
-    if inter_west >= inter_east or inter_south >= inter_north:
-        return {
-            "error": "bounds_no_overlap",
-            "message": (
-                f"Layer {t1_row['layer_id']} bounds {b1} do not overlap with "
-                f"layer {t2_row['layer_id']} bounds {b2}. compare_rasters needs "
-                f"two flights of the same field."
-            ),
-        }
-    inter_bbox_wgs84 = [inter_west, inter_south, inter_east, inter_north]
-
-    # Bounds-misalignment guard. Compute approximate distance between bbox
-    # centers in meters (WGS84 → great-circle approximation). For two flights
-    # of the same field this should be <100m.
-    import math as _math
-    c1_lon, c1_lat = (b1[0] + b1[2]) / 2.0, (b1[1] + b1[3]) / 2.0
-    c2_lon, c2_lat = (b2[0] + b2[2]) / 2.0, (b2[1] + b2[3]) / 2.0
-    avg_lat = (c1_lat + c2_lat) / 2.0
-    dx_m = (c2_lon - c1_lon) * 111320.0 * abs(_math.cos(_math.radians(avg_lat)))
-    dy_m = (c2_lat - c1_lat) * 111320.0
-    center_offset_m = _math.sqrt(dx_m * dx_m + dy_m * dy_m)
-    BOUNDS_MISALIGN_THRESHOLD_M = 100.0
-    if center_offset_m > BOUNDS_MISALIGN_THRESHOLD_M:
-        return {
-            "error": "bounds_misaligned",
-            "message": (
-                f"Bounding-box centers are ~{center_offset_m:.0f}m apart "
-                f"(threshold: {BOUNDS_MISALIGN_THRESHOLD_M:.0f}m). The two "
-                f"flights cover different framings of the field, so a per-pixel "
-                f"NDVI delta would compare non-corresponding ground locations. "
-                f"Trim and reproject both rasters "
-                f"onto a common grid before comparing."
-            ),
-            "center_offset_m": round(center_offset_m, 1),
-            "layer_a_center": [round(c1_lon, 6), round(c1_lat, 6)],
-            "layer_b_center": [round(c2_lon, 6), round(c2_lat, 6)],
-        }
-
-    meta1 = (
-        json.loads(t1_row["metadata"]) if isinstance(t1_row["metadata"], str)
-        else (dict(t1_row["metadata"]) if t1_row["metadata"] else {})
-    )
-    meta2 = (
-        json.loads(t2_row["metadata"]) if isinstance(t2_row["metadata"], str)
-        else (dict(t2_row["metadata"]) if t2_row["metadata"] else {})
-    )
-    cog1 = meta1.get("cog_key") or t1_row["s3_key"]
-    cog2 = meta2.get("cog_key") or t2_row["s3_key"]
-
-    s3_client = await get_async_s3_client()
-    bucket = get_bucket_name()
-    url1 = await s3_client.generate_presigned_url(
-        "get_object", Params={"Bucket": bucket, "Key": cog1}, ExpiresIn=900,
-    )
-    url2 = await s3_client.generate_presigned_url(
-        "get_object", Params={"Bucket": bucket, "Key": cog2}, ExpiresIn=900,
-    )
-
-    import os as _os
-    _os.environ.setdefault("GDAL_HTTP_UNSAFESSL", "YES")
-    band = args.band
-
-    def _read_overlap_to_grid() -> Dict[str, Any]:
-        import numpy as np
-        import rasterio
-        from rasterio.enums import Resampling
-
-        common_size = 512  # downsample target — keeps it under 1s per side
-
-        def _read_to_common_grid(url):
-            # Read the entire raster downsampled to common_size×common_size.
-            # For drone NDVI flights of the same field, the whole-raster extent
-            # IS the field — windowed reads in WGS84 would mismatch the dataset's
-            # native CRS transform, so we just downsample the whole thing.
-            with rasterio.open(url) as ds:
-                out_h, out_w = common_size, common_size
-                arr = ds.read(
-                    band, out_shape=(out_h, out_w),
-                    resampling=Resampling.average, masked=True,
-                )
-                data = arr.data.astype("float32") if hasattr(arr, "data") else arr.astype("float32")
-                # Auto-rescale uint8-packed NDVI [0..255] → [-1..1]
-                valid_for_check = data[~arr.mask] if hasattr(arr, "mask") else data.flatten()
-                valid_for_check = valid_for_check[~np.isnan(valid_for_check)]
-                if (
-                    valid_for_check.size > 0
-                    and valid_for_check.max() > 5
-                    and valid_for_check.max() <= 255
-                    and valid_for_check.min() >= 0
-                ):
-                    data = (data / 127.5) - 1.0
-                mask = arr.mask if hasattr(arr, "mask") else np.isnan(data)
-                return data, mask
-
-        a_data, a_mask = _read_to_common_grid(url1)
-        b_data, b_mask = _read_to_common_grid(url2)
-
-        # Match shapes — reduce to min common shape
-        min_h = min(a_data.shape[0], b_data.shape[0])
-        min_w = min(a_data.shape[1], b_data.shape[1])
-        a_data = a_data[:min_h, :min_w]
-        b_data = b_data[:min_h, :min_w]
-        a_mask = a_mask[:min_h, :min_w]
-        b_mask = b_mask[:min_h, :min_w]
-
-        valid = ~(a_mask | b_mask) & ~np.isnan(a_data) & ~np.isnan(b_data)
-        if not valid.any():
-            return {"error": "No valid overlapping pixels between the two layers."}
-
-        delta = b_data - a_data
-        delta_valid = delta[valid]
-
-        delta_mean = round(float(delta_valid.mean()), 4)
-        delta_p10 = round(float(np.percentile(delta_valid, 10)), 4)
-        delta_p50 = round(float(np.percentile(delta_valid, 50)), 4)
-        delta_p90 = round(float(np.percentile(delta_valid, 90)), 4)
-        valid_pct = round(float(valid.sum()) / float(valid.size) * 100.0, 1)
-
-        # Approx pixel area in m² for declining-area calculation
-        center_lat = (inter_south + inter_north) / 2
-        bbox_w_m = (inter_east - inter_west) * 111320.0 * abs(np.cos(np.radians(center_lat)))
-        bbox_h_m = (inter_north - inter_south) * 111320.0
-        pixel_area_m2 = max(0.0001, abs((bbox_w_m / min_w) * (bbox_h_m / min_h)))
-
-        # Significant decline = >0.10 NDVI drop
-        declining_pixels = int(((delta < -0.10) & valid).sum())
-        declining_area_ha = round(declining_pixels * pixel_area_m2 / 10000.0, 2)
-
-        return {
-            "delta_mean": delta_mean,
-            "delta_p10": delta_p10,
-            "delta_p50": delta_p50,
-            "delta_p90": delta_p90,
-            "valid_overlap_pct": valid_pct,
-            "declining_area_ha": declining_area_ha,
-            "declining_pixel_count": declining_pixels,
-        }
+    def facts(row: Mapping[str, Any]) -> Dict[str, Any]:
+        return json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"] or {})
 
     try:
-        diff_result = await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(None, _read_overlap_to_grid),
-            timeout=90,
-        )
+        (t1_row, t1_day), (t2_row, t2_day) = flight_change.in_order(by_id[args.layer_id_a], by_id[args.layer_id_b], facts)
+    except flight_change.NotComparable as e:
+        return {"error": "not_comparable", "message": str(e)}
+    interval_days = (t2_day - t1_day).days
+
+    # 3. Both maps on one frame of the ground
+    s3_client = await get_async_s3_client()
+    before, after = [await s3_client.generate_presigned_url(
+        "get_object", Params={"Bucket": get_bucket_name(), "Key": facts(row).get("cog_key") or row["s3_key"]}, ExpiresIn=900,
+    ) for row in (t1_row, t2_row)]
+    try:
+        change = await within(asyncio.to_thread(flight_change.measure, before, after, args.band, inside), timeout=90)
+    except flight_change.NotComparable as e:
+        return {"error": "not_comparable", "message": str(e)}
     except asyncio.TimeoutError:
         return {"error": "compare_rasters timed out after 90 seconds."}
     except Exception as e:
         logger.exception("compare_rasters read failed")
         return {"error": f"Read failed: {chat_layers.why(e)}"}
-    if "error" in diff_result:
-        return diff_result
 
-    # 4. Crop-stage-aware expected delta
-    expected_delta = None
-    stage_t1 = None
-    stage_t2 = None
-    season = None
-    if args.crop and args.crop != "unknown" and args.crop in _CROP_CALENDARS:
+    # 4. What the crop's own growth brings between the two days
+    expected_delta = stage_t1 = None
+    stage_t2, _, season = _stage_on(args.crop, t2_day)
+    planted = _planted(args.crop, t2_day)
+    if planted and t1_day >= planted[0]:  # a flight before the planting showed another crop: nothing says how this one grew since
+        stage_t1, _, _ = _stage_on(args.crop, t1_day)
+        if "_any" not in (stage_t1, stage_t2):
+            expected_delta = round(_stage_midpoint_ndvi(args.crop, stage_t2) - _stage_midpoint_ndvi(args.crop, stage_t1), 3)
+    anomaly = None if expected_delta is None else round(change.mean - expected_delta, 3)
+
+    # 5. Rain between the flights, every day of it; a day the record does not have is missing, not dry
+    rain = None
+    daily: Dict[str, Optional[float]] = {}
+    days = [(t1_day + timedelta(days=n)).isoformat() for n in range(interval_days)]
+    if len(days) <= _MOST_RAIN_DAYS:
         try:
-            season = detect_current_season(args.crop, t2_date)
-            cal = _CROP_CALENDARS[args.crop].get(season)
-            if cal:
-                planting_mmdd = cal["planting"]
-                harvest_dap = int(cal["harvest_dap"])
-                pm = int(planting_mmdd[:2])
-                pd = int(planting_mmdd[3:5])
-                planting_dt = datetime(t2_date.year, pm, pd, tzinfo=t2_date.tzinfo)
-                if planting_dt > t2_date:
-                    planting_dt = datetime(t2_date.year - 1, pm, pd, tzinfo=t2_date.tzinfo)
-                dap_t1 = max(0, (t1_date - planting_dt).days)
-                dap_t2 = max(0, (t2_date - planting_dt).days)
-                stage_t1 = stage_from_dap(dap_t1, harvest_dap, args.crop)
-                stage_t2 = stage_from_dap(dap_t2, harvest_dap, args.crop)
-                ndvi_at_t1 = _stage_midpoint_ndvi(args.crop, stage_t1)
-                ndvi_at_t2 = _stage_midpoint_ndvi(args.crop, stage_t2)
-                expected_delta = round(ndvi_at_t2 - ndvi_at_t1, 3)
+            from src.services.forecast_fusion import fetch_chirps_daily  # lazy: rasterio/GDAL stack
+            west, south, east, north = t2_row["bounds"]
+            daily, _ = await asyncio.to_thread(fetch_chirps_daily, (south + north) / 2, (west + east) / 2, days, 30.0)
+            rain = rain_verdict.rain(daily, t1_day, t2_day - timedelta(days=1))
         except Exception:
-            logger.exception("crop calendar lookup failed in compare_rasters")
+            logger.warning("CHIRPS rainfall fetch failed in compare_rasters", exc_info=True)
+    known_days = sum(mm is not None for mm in daily.values())
 
-    anomaly = None
-    if expected_delta is not None:
-        anomaly = round(diff_result["delta_mean"] - expected_delta, 3)
-
-    # 5. CHIRPS rainfall between captures (best-effort, non-blocking on failure)
-    rainfall_mm = None
-    rainfall_days_with_data = None
-    try:
-        from src.services.forecast_fusion import _fetch_chirps_precip
-        center_lon = (inter_west + inter_east) / 2
-        center_lat = (inter_south + inter_north) / 2
-        days = []
-        cur = t1_date
-        while cur < t2_date and len(days) < 60:
-            days.append(cur.strftime("%Y-%m-%d"))
-            cur = cur.replace(hour=0, minute=0, second=0, microsecond=0)
-            from datetime import timedelta as _td
-            cur = cur + _td(days=1)
-        if days:
-            chirps = await asyncio.get_running_loop().run_in_executor(
-                None, _fetch_chirps_precip, center_lat, center_lon, days,
-            )
-            vals = [v for v in chirps.values() if v is not None]
-            if vals:
-                rainfall_mm = round(sum(vals), 1)
-                rainfall_days_with_data = len(vals)
-    except Exception:
-        logger.warning("CHIRPS rainfall fetch failed in compare_rasters", exc_info=True)
-
-    # 6. Verdict synthesizer
-    delta_mean = diff_result["delta_mean"]
-    if abs(delta_mean) < 0.05 and (anomaly is None or abs(anomaly) < 0.10):
-        verdict = "no_significant_change"
-        verdict_msg = "Field is essentially unchanged between captures."
-    elif anomaly is not None and anomaly < -0.15:
-        if rainfall_mm is not None and rainfall_mm < 20:
-            verdict = "drought_signature"
-            verdict_msg = (
-                f"NDVI declined ~{abs(delta_mean):.2f} more than the {expected_delta:.2f} "
-                f"expected for this crop+stage transition, with only {rainfall_mm}mm rainfall "
-                f"between captures. Drought signature."
-            )
-        else:
-            verdict = "stress_signature"
-            verdict_msg = (
-                f"NDVI declined ~{abs(anomaly):.2f} more than expected for "
-                f"{stage_t1} → {stage_t2}. Cause not water-related (rainfall: "
-                f"{rainfall_mm if rainfall_mm is not None else 'unknown'}mm). "
-                f"Investigate disease, pest, or other stress."
-            )
-    elif delta_mean < -0.30:
-        verdict = "harvest_or_tillage"
-        verdict_msg = (
-            f"Sharp NDVI decline ({delta_mean:.2f}) likely indicates harvest, "
-            f"tillage, or major management event — not stress."
-        )
-    elif anomaly is not None and abs(anomaly) < 0.05:
-        verdict = "expected_growth"
-        verdict_msg = (
-            f"NDVI changed {delta_mean:+.2f} as expected for {stage_t1} → {stage_t2}. "
-            f"Field is on the expected trajectory."
-        )
-    elif delta_mean > 0.10:
-        verdict = "vigorous_growth"
-        verdict_msg = (
-            f"NDVI rose {delta_mean:+.2f} — vigorous growth, possibly above expected."
-        )
-    else:
-        verdict = "mild_decline"
-        verdict_msg = (
-            f"NDVI declined {delta_mean:.2f}, slightly more than expected for stage "
-            f"{stage_t1 or 'unknown'} → {stage_t2 or 'unknown'}. Worth monitoring."
-        )
+    verdict, verdict_msg = flight_change.told(change.mean, expected_delta, rain)
 
     response = {
         "verdict": verdict,
         "message": verdict_msg,
+        "limits": flight_change.LIMITS,
         "evidence": {
-            "layer_t1": {
-                "layer_id": t1_row["layer_id"],
-                "name": t1_row["name"],
-                "captured_at": t1_date.isoformat(),
-            },
-            "layer_t2": {
-                "layer_id": t2_row["layer_id"],
-                "name": t2_row["name"],
-                "captured_at": t2_date.isoformat(),
-            },
-            "interval_days": round(interval_days, 1),
-            "bounds_a_b_overlap_wgs84": inter_bbox_wgs84,
-            "bbox_center_offset_m": round(center_offset_m, 1),
-            "comparison_method": "full_raster_downsampled_aligned_by_index",
-            "comparison_method_note": (
-                "Both rasters were downsampled to a common 512x512 grid and "
-                "aligned by array index, not by geographic reprojection. This "
-                "is reliable when both flights cover ~the same field with ~the "
-                "same framing (enforced by bbox center offset <= 100m)."
-            ),
-            "valid_overlap_pct": diff_result["valid_overlap_pct"],
-            "delta_mean_ndvi": delta_mean,
-            "delta_p10": diff_result["delta_p10"],
-            "delta_p50": diff_result["delta_p50"],
-            "delta_p90": diff_result["delta_p90"],
-            "declining_area_ha": diff_result["declining_area_ha"],
-            "declining_pixels": diff_result["declining_pixel_count"],
+            "layer_t1": {"layer_id": t1_row["layer_id"], "name": t1_row["name"], "flown_on": t1_day.isoformat()},
+            "layer_t2": {"layer_id": t2_row["layer_id"], "name": t2_row["name"], "flown_on": t2_day.isoformat()},
+            "interval_days": interval_days,
+            "compared_ha": change.compared_ha,
+            "share_of_the_field_compared": change.field_share,
+            "delta_mean_ndvi": change.mean,
+            "delta_p10": change.p10,
+            "delta_p50": change.p50,
+            "delta_p90": change.p90,
+            "after_mean_ndvi": change.after_mean,
+            "declining_area_ha": change.fell_ha,
+            "declining_share": change.fell_share,
             "crop": args.crop,
             "season": season,
             "stage_t1": stage_t1,
             "stage_t2": stage_t2,
             "expected_delta_ndvi_for_stage_transition": expected_delta,
             "anomaly_observed_minus_expected": anomaly,
-            "rainfall_mm_between_captures": rainfall_mm,
-            "rainfall_days_with_data": rainfall_days_with_data,
+            # of the known days only; the whole when every day is known
+            "rainfall_mm_between_captures": round(rain.least, 1) if rain and known_days else None,
+            "rainfall_days_with_data": known_days,
         },
     }
     # Append timeline entries to BOTH layers' brain pages so the comparison
     # event shows up in either flight's history.
     try:
         from src.services.raster_brain_link import record_raster_analysis
-        compare_summary = (
-            f"Compared with {t2_row['name']} ({t2_date.date()}): "
-            f"verdict={verdict}, delta_NDVI={diff_result['delta_mean']:+.2f}, "
-            f"interval={round(interval_days,1)}d."
-        )
         for which, layer in (("t1", t1_row), ("t2", t2_row)):
             other = t2_row if which == "t1" else t1_row
             await record_raster_analysis(
                 layer_id=layer["layer_id"],
                 summary=(
                     f"compare_rasters vs {other['name']}: {verdict}, "
-                    f"delta NDVI {diff_result['delta_mean']:+.2f}."
+                    f"delta NDVI {change.mean:+.2f}."
                 ),
                 source="compare_rasters",
                 detail=json.dumps(response.get("evidence", {}), default=str)[:4000],
@@ -1137,83 +887,53 @@ class EvaluateInsuranceTriggerArgs(BaseModel):
     )
 
 
+def _outline(polygon_geojson: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The polygon in the text, given bare, as a feature or as a collection's first one; None for an empty text."""
+    if not polygon_geojson or not polygon_geojson.strip():
+        return None
+    try:
+        given = json.loads(polygon_geojson)
+        given = (given["features"] or [{}])[0] if given.get("type") == "FeatureCollection" else given
+        geometry: Dict[str, Any] = given["geometry"] if given.get("type") == "Feature" else given
+        if geometry["type"] in ("Polygon", "MultiPolygon"):
+            return geometry
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    raise ValueError("polygon_geojson is no GeoJSON polygon; pass the field's border, or '' for the whole map.")
+
+
 async def evaluate_insurance_trigger(
     args: EvaluateInsuranceTriggerArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
     """Evaluate parametric insurance trigger conditions on a user's drone NDVI flights. Composes compare_rasters (change detection) + zonal stats on the 'after' raster (current absolute health) + a per-crop-stage threshold table. Computes a 0-100 composite_score across 4 weighted signals (absolute health, NDVI decline vs expected, area declining significantly, drought context from rainfall) and returns triggered=True if score >= 60. Returns triggered (bool), composite_score (0-100), per-signal status with thresholds, payout_recommendation, plus full underlying compare_rasters evidence. ALWAYS use this when the user asks 'should this claim pay out?', 'is the trigger fired?', 'evaluate the insurance', or any parametric-trigger question on drone NDVI data. Source='drone' — for satellite-based triggers use get_insurance_intelligence."""
-    from src.services.crop_calendar import CROP_CALENDARS as _CROP_CALENDARS, detect_current_season
-
-    # 1. Run compare_rasters first — the keystone change-detection signal.
-    cmp = await compare_rasters(
-        CompareRastersArgs(
-            layer_id_a=args.layer_id_before,
-            layer_id_b=args.layer_id_after,
-            band=args.band,
-            crop=args.crop,
-        ),
-        meta,
+    try:
+        field = _outline(args.polygon_geojson)
+    except ValueError as e:
+        return {"error": "bad_polygon", "message": str(e), "tool": "evaluate_insurance_trigger"}
+    # 1. The change between the flights, inside the insured field when its border is given
+    cmp = await _compared(
+        CompareRastersArgs(layer_id_a=args.layer_id_before, layer_id_b=args.layer_id_after, band=args.band, crop=args.crop), meta, field,
     )
     if "error" in cmp:
         # Pass error through so Sage can explain to user — wrong raster type, no overlap, etc.
         return {**cmp, "tool": "evaluate_insurance_trigger"}
 
-    ev = cmp.get("evidence", {})
-    delta_mean = ev.get("delta_mean_ndvi")
-    anomaly = ev.get("anomaly_observed_minus_expected")
-    declining_area_ha = ev.get("declining_area_ha", 0.0)
-    rainfall_mm = ev.get("rainfall_mm_between_captures")
-    rainfall_days = ev.get("rainfall_days_with_data") or 0
-    interval_days = ev.get("interval_days", 0)
-    stage_t2 = ev.get("stage_t2") or "_any"
-    season = ev.get("season")
-    layer_t2 = ev.get("layer_t2", {})
-    layer_t1 = ev.get("layer_t1", {})
-    is_degenerate = layer_t1.get("layer_id") == layer_t2.get("layer_id")
-
-    # 2. Compute absolute NDVI mean on the 'after' raster (current claim flight).
-    after_layer_id = layer_t2.get("layer_id") or args.layer_id_after
-    stats = await compute_zonal_stats(
-        ComputeZonalStatsArgs(
-            layer_id=after_layer_id,
-            polygon_geojson=args.polygon_geojson,
-            band=args.band,
-        ),
-        meta,
-    )
-    if "error" in stats:
-        return {
-            "error": "after_layer_stats_failed",
-            "message": f"Could not compute zonal stats on after layer: {stats.get('error')}",
-            "tool": "evaluate_insurance_trigger",
-        }
-
-    mean_after = stats.get("mean")
-    # uint8-packed NDVI rescale, same heuristic as interpret_raster_health
-    if (
-        isinstance(mean_after, (int, float))
-        and 50 <= mean_after <= 200
-        and stats.get("max", 0) <= 255
-        and stats.get("min", 0) >= 0
-    ):
-        mean_after = (mean_after / 127.5) - 1.0
-    if mean_after is None or not (-1.5 <= mean_after <= 1.5):
-        return {
-            "error": "invalid_after_ndvi",
-            "message": f"After-layer mean ({mean_after}) is outside plausible NDVI range. Band {args.band} probably isn't NDVI.",
-            "tool": "evaluate_insurance_trigger",
-        }
-    mean_after = round(float(mean_after), 4)
+    ev = cmp["evidence"]
+    delta_mean = ev["delta_mean_ndvi"]
+    anomaly = ev["anomaly_observed_minus_expected"]
+    declining_area_ha = ev["declining_area_ha"]
+    compared_ha = ev["compared_ha"]
+    rainfall_mm = ev["rainfall_mm_between_captures"]
+    rainfall_days = ev["rainfall_days_with_data"]
+    interval_days = ev["interval_days"]
+    stage_t2 = ev["stage_t2"] or "_any"
+    season = ev["season"]
+    layer_t1, layer_t2 = ev["layer_t1"], ev["layer_t2"]
+    mean_after = ev["after_mean_ndvi"]  # 2. of the later flight, over the same ground
 
     # 3. Look up the healthy NDVI band for current crop+stage.
-    crop_key = args.crop if args.crop in NDVI_HEALTH_RANGES else "_default"
-    crop_ranges = NDVI_HEALTH_RANGES.get(crop_key, NDVI_HEALTH_RANGES["_default"])
-    if stage_t2 in crop_ranges:
-        stage_key = stage_t2
-    elif crop_key == "_default":
-        stage_key = "_any"
-    else:
-        stage_key = "vegetative" if "vegetative" in crop_ranges else next(iter(crop_ranges))
-    healthy_low, healthy_high = crop_ranges[stage_key]
+    stage_key = "any stage" if stage_t2 == "_any" else stage_t2
+    healthy_low, healthy_high = _healthy(args.crop, stage_t2)
     healthy_mid = (healthy_low + healthy_high) / 2.0
 
     # 4. Score 4 signals (each 0-100 contribution, then weighted).
@@ -1232,14 +952,10 @@ async def evaluate_insurance_trigger(
 
     # SIGNAL 2: NDVI decline anomaly (worse than expected for stage transition). Weight 0.30.
     # Available only when both layers differ AND crop calendar is known.
-    if is_degenerate or anomaly is None:
+    if anomaly is None:
         s2_score = 0.0
         s2_status = "NOT_APPLICABLE"
-        s2_msg = (
-            "No baseline available — only one flight or no crop calendar. "
-            "Decline check skipped." if is_degenerate
-            else "Crop calendar unavailable — decline anomaly cannot be computed."
-        )
+        s2_msg = "What the crop's own growth brings between the two days is not known, so the decline cannot be held against it."
     elif anomaly >= -0.05:
         s2_score = 0.0
         s2_status = "PASS"
@@ -1251,35 +967,25 @@ async def evaluate_insurance_trigger(
         s2_msg = f"NDVI declined {anomaly:+.2f} more than expected for {ev.get('stage_t1')} → {stage_t2}."
 
     # SIGNAL 3: Significantly-declining-area share. Weight 0.20.
-    # Use t2 layer's actual field area when available, else a reasonable default.
-    after_area_ha = stats.get("area_ha") or stats.get("polygon_area_ha")
-    if not is_degenerate and after_area_ha and after_area_ha > 0 and declining_area_ha is not None:
-        decline_pct = (declining_area_ha / after_area_ha) * 100.0
-    else:
-        decline_pct = None
-
-    if decline_pct is None or is_degenerate:
-        s3_score = 0.0
-        s3_status = "NOT_APPLICABLE"
-        s3_msg = "No baseline — cannot measure declining area."
-    elif decline_pct < 10:
+    decline_pct = ev["declining_share"] * 100.0
+    if decline_pct < 10:
         s3_score = 0.0
         s3_status = "PASS"
-        s3_msg = f"Only {decline_pct:.1f}% of field declined significantly."
+        s3_msg = f"Only {decline_pct:.1f}% of the {compared_ha} ha compared declined significantly."
     else:
         # ramp 10% → 0, 50% → 100
         s3_score = float(min(100.0, max(0.0, (decline_pct - 10.0) / 40.0 * 100.0)))
         s3_status = "TRIGGERED" if s3_score >= 50 else "AT_RISK"
-        s3_msg = f"{decline_pct:.1f}% of field ({declining_area_ha} ha) declined NDVI > 0.10 between flights."
+        s3_msg = f"{decline_pct:.1f}% of the {compared_ha} ha compared ({declining_area_ha} ha) declined NDVI > 0.10 between flights."
 
     # SIGNAL 4: Drought context from CHIRPS rainfall. Weight 0.15.
     # Adds confidence when low NDVI is paired with low rainfall.
-    if rainfall_mm is None or rainfall_days < 3 or interval_days <= 0:
+    if rainfall_mm is None or rainfall_days < 0.9 * interval_days:
         s4_score = 0.0
         s4_status = "NOT_APPLICABLE"
-        s4_msg = "Rainfall record unavailable for this interval."
+        s4_msg = f"The rain is known for {rainfall_days} of the {interval_days} days between the flights: too few to judge it."
     else:
-        rain_per_day = rainfall_mm / max(1.0, interval_days)
+        rain_per_day = rainfall_mm / rainfall_days
         expected_per_day = _PHASE_RAINFALL_MIN_MM_PER_DAY.get(stage_key, 3.5)
         if rain_per_day >= expected_per_day:
             s4_score = 0.0
@@ -1358,8 +1064,8 @@ async def evaluate_insurance_trigger(
                 "message": s3_msg,
                 "weight": weights["declining_area_share"],
                 "declining_area_ha": declining_area_ha,
-                "field_area_ha": after_area_ha,
-                "declining_pct": round(decline_pct, 1) if decline_pct is not None else None,
+                "compared_area_ha": compared_ha,
+                "declining_pct": round(decline_pct, 1),
             },
             "drought_context": {
                 "score": round(s4_score, 1),
@@ -1375,12 +1081,12 @@ async def evaluate_insurance_trigger(
             "crop": args.crop,
             "season": season,
             "growth_stage": stage_t2,
-            "is_degenerate_baseline": is_degenerate,
             "layer_before": layer_t1,
             "layer_after": layer_t2,
         },
         "compare_rasters_verdict": cmp.get("verdict"),
         "compare_rasters_message": cmp.get("message"),
+        "limits": cmp["limits"],
     }
     # Append timeline entries to BOTH layers' brain pages so the trigger
     # evaluation is recorded in either flight's history.
@@ -1417,18 +1123,7 @@ async def evaluate_insurance_trigger(
     # just a paragraph.
     try:
         if args.polygon_geojson and args.polygon_geojson.strip():
-            _polygon_obj = json.loads(args.polygon_geojson)
-            # Normalize: accept Polygon geometry, Feature, or FeatureCollection
-            if _polygon_obj.get("type") == "Polygon":
-                _geom = _polygon_obj
-            elif _polygon_obj.get("type") == "Feature":
-                _geom = _polygon_obj.get("geometry")
-            elif _polygon_obj.get("type") == "FeatureCollection":
-                _feats = _polygon_obj.get("features", [])
-                _geom = _feats[0].get("geometry") if _feats else None
-            else:
-                _geom = None
-
+            _geom = field
             if _geom is not None:
                 feature = {
                     "type": "Feature",

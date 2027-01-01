@@ -63,9 +63,42 @@ impl GdalArgv {
 
 #[derive(Clone)]
 struct AppState {
-    cache: Arc<Mutex<LruCache<String, Arc<Vec<u8>>>>>,
+    cache: Arc<Mutex<DrawnTiles>>,
     desks: Arc<Desks>,
     render_permits: Arc<Semaphore>,
+}
+
+/// The tiles drawn last, and how often a file was let go. A tile is kept only if no file was let go since it was begun:
+/// it could show the old file, and would be handed out for as long as it is remembered.
+struct DrawnTiles {
+    tiles: LruCache<String, Arc<Vec<u8>>>,
+    let_go: u64,
+}
+
+impl DrawnTiles {
+    fn new(cap: NonZeroUsize) -> Self {
+        Self {
+            tiles: LruCache::new(cap),
+            let_go: 0,
+        }
+    }
+
+    /// The tile if it is remembered, and the count to hand back to `keep` with the tile once it is drawn.
+    fn find(&mut self, key: &str) -> (Option<Arc<Vec<u8>>>, u64) {
+        (self.tiles.get(key).cloned(), self.let_go)
+    }
+
+    fn keep(&mut self, key: String, tile: Arc<Vec<u8>>, begun_at: u64) {
+        if begun_at == self.let_go {
+            self.tiles.put(key, tile);
+        }
+    }
+
+    /// A file was replaced: which tiles came from it is not known by their names, so all are drawn again when asked for.
+    fn forget(&mut self) {
+        self.let_go += 1;
+        self.tiles.clear();
+    }
 }
 
 type OpenRasters = LruCache<String, Dataset>;
@@ -187,7 +220,7 @@ async fn main() -> Result<()> {
         .filter(|v| *v > 0)
         .unwrap_or(16);
     let state = AppState {
-        cache: Arc::new(Mutex::new(LruCache::new(
+        cache: Arc::new(Mutex::new(DrawnTiles::new(
             NonZeroUsize::new(cache_cap).expect("cache cap is non-zero"),
         ))),
         desks: Arc::new(Desks::new(
@@ -233,6 +266,7 @@ async fn forget(State(state): State<AppState>, Query(query): Query<ForgetQuery>)
     let open_path = gdal_open_path(&query.url);
     let closing = tokio::task::spawn_blocking(move || -> Result<usize> {
         let closed = state.desks.close(&open_path)?;
+        state.cache.lock().expect("cache lock").forget();
         info!("forgot {open_path}: open {closed} times");
         Ok(closed)
     });
@@ -250,8 +284,8 @@ async fn debug_cache(State(state): State<AppState>) -> Json<CacheStats> {
     let cache = state.cache.lock().expect("cache lock");
     let (dataset_len, dataset_cap) = state.desks.open();
     Json(CacheStats {
-        len: cache.len(),
-        cap: cache.cap().get(),
+        len: cache.tiles.len(),
+        cap: cache.tiles.cap().get(),
         dataset_len,
         dataset_cap,
     })
@@ -272,13 +306,8 @@ async fn tile_png(
     };
 
     let cache_key = cache_key(query.layer_id.as_deref(), &query.url, z, x, y, &bands);
-    if let Some(bytes) = state
-        .cache
-        .lock()
-        .expect("cache lock")
-        .get(&cache_key)
-        .cloned()
-    {
+    let (remembered, begun_at) = state.cache.lock().expect("cache lock").find(&cache_key);
+    if let Some(bytes) = remembered {
         debug!("tile cache hit z={z} x={x} y={y}");
         return png_response(bytes.as_ref().clone());
     }
@@ -295,11 +324,14 @@ async fn tile_png(
     let started = Instant::now();
     let url = query.url.clone();
     let desks = state.desks.clone();
-    let render =
-        tokio::task::spawn_blocking(move || render_webmercator_tile(&desks, &url, z, x, y, &bands))
-            .await
-            .unwrap_or_else(|e| Err(TileError::Render(anyhow!("tile worker join failed: {e}"))));
-    drop(render_permit);
+    // The permit goes with the drawing, not with the request: a person who moves the map on ends the request, the drawing
+    // goes on, and without this more would be drawn at a time than there are desks.
+    let render = tokio::task::spawn_blocking(move || {
+        let _until_drawn = render_permit;
+        render_webmercator_tile(&desks, &url, z, x, y, &bands)
+    })
+    .await
+    .unwrap_or_else(|e| Err(TileError::Render(anyhow!("tile worker join failed: {e}"))));
     let elapsed_ms = started.elapsed().as_millis();
 
     match render {
@@ -320,7 +352,7 @@ async fn tile_png(
                 .cache
                 .lock()
                 .expect("cache lock")
-                .put(cache_key, bytes.clone());
+                .keep(cache_key, bytes.clone(), begun_at);
             png_response(bytes.as_ref().clone())
         }
         Err(TileError::Outside) => {
@@ -659,6 +691,21 @@ fn encode_rgba_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tile_begun_before_a_file_was_let_go_is_not_remembered() {
+        let mut drawn = DrawnTiles::new(NonZeroUsize::new(4).unwrap());
+        let (found, before) = drawn.find("a");
+        assert!(found.is_none());
+        drawn.keep("b".into(), Arc::new(vec![1]), before);
+        assert!(drawn.find("b").0.is_some());
+        drawn.forget();
+        drawn.keep("a".into(), Arc::new(vec![1]), before); // drawn from the old file, finished after it was let go
+        assert!(drawn.find("a").0.is_none() && drawn.find("b").0.is_none());
+        let (_, now) = drawn.find("a");
+        drawn.keep("a".into(), Arc::new(vec![2]), now);
+        assert_eq!(drawn.find("a").0.unwrap().as_ref(), &vec![2]);
+    }
 
     #[test]
     fn default_raw_bands_match_png_safe_upload_defaults() {

@@ -1,5 +1,6 @@
 """Vector upload handler — GeoJSON, FlatGeobuf, GeoPackage, KML, Shapefile (ZIP)."""
 
+import asyncio
 import json
 import logging
 import shutil
@@ -100,7 +101,7 @@ class VectorUploadHandler(BaseUploadHandler):
         try:
             from src.geoprocessing.vector_io import list_renderable_vector_layers
 
-            sublayers = list_renderable_vector_layers(temp_file_path)
+            sublayers = await asyncio.to_thread(list_renderable_vector_layers, temp_file_path)
         except Exception:
             logger.debug("Renderable layer listing failed for %s, treating as single layer", temp_file_path)
             sublayers = []

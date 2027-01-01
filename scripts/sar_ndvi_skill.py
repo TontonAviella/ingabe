@@ -113,7 +113,7 @@ def _optical_by_date(box: tuple, date_from: str, date_to: str) -> dict[str, dict
     start, last = date.fromisoformat(date_from), date.fromisoformat(date_to)
     while start <= last:
         end = min(last, start + timedelta(days=29))
-        res = _disk("dea_ndvi", (box, start.isoformat(), end.isoformat()),
+        res = _disk("dea_ndvi_middle", (box, start.isoformat(), end.isoformat()),
                     lambda: get_deafrica_service().get_field_stats(  # noqa: B023 (called at once)
                         geometry=polygon, date_from=start.isoformat(), date_to=end.isoformat(),
                         index="ndvi", max_cloud=80.0))
@@ -128,8 +128,8 @@ def _optical_by_date(box: tuple, date_from: str, date_to: str) -> dict[str, dict
         valid = st.get("valid_pixels", 0)
         box_pixels = max(box_pixels, valid + st.get("no_data_pixels", 0))
         acc = by_date.setdefault(iv["date_from"][:10], {"weighted": 0.0, "valid": 0})
-        if valid:  # a scene with no clear pixel reports mean 0.0: that is not a value
-            acc["weighted"] += st["mean"] * valid
+        if valid:  # a scene with no clear pixel has no value
+            acc["weighted"] += st["middle"] * valid
             acc["valid"] += valid
     out = {}
     for d, acc in by_date.items():

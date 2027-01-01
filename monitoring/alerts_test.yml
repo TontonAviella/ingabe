@@ -96,6 +96,31 @@ tests:
 
   # Sage: 10 turns in an hour, 1 crashed and 1 ended by an AI-model credit error (20% fail); one tool timed out
   # twice; one turn left hanging. The API key expires in 5 days.
+  # Sage's figures: 8 of 20 without a source is told, 1 of 21 is not.
+  - interval: 5m
+    input_series:
+      - series: 'sage_figures_total{source="found"}'
+        values: '0x2 12x20'
+      - series: 'sage_figures_total{source="none"}'
+        values: '0x2 8x20'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: SageFiguresWithoutSource
+        exp_alerts:
+          - exp_labels: {area: sage, severity: warning}
+            exp_annotations:
+              where: "Ingabe Health page, Sage: turns marked figure_without_source"
+              summary: "More than a quarter of the figures Sage told in the last day stand in nothing she was given"
+  - interval: 5m
+    input_series:
+      - series: 'sage_figures_total{source="found"}'
+        values: '0x2 20x20'
+      - series: 'sage_figures_total{source="none"}'
+        values: '0x2 1x20'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: SageFiguresWithoutSource
+        exp_alerts: []
   - interval: 5m
     input_series:
       - series: 'sage_turns_total{job="mundi-app",outcome="completed"}'
@@ -381,6 +406,35 @@ tests:
               summary: "Postgres is using over 80% of its allowed connections; new ones will soon be refused"
       - eval_time: 30m
         alertname: DomainExpiresSoon
+        exp_alerts: []
+
+  # 125 GB free and 5 GB a day used: full in 25 days, told a month ahead and not yet as a week ahead.
+  - interval: 5m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="docker-vm",mountpoint="/",device="/dev/sda1",fstype="ext4"}'
+        values: '125e9-17.36e6x170'
+    alert_rule_test:
+      - eval_time: 14h
+        alertname: DiskFullWithin7Days
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: DiskFullWithin30Days
+        exp_alerts:
+          - exp_labels: {area: server, severity: warning, job: docker-vm, mountpoint: "/", device: /dev/sda1, fstype: ext4}
+            exp_annotations:
+              where: "server disk: docker images and build cache (docker builder prune), MinIO photos, Loki logs"
+              summary: "At the pace of the last two weeks the server disk is full within 30 days"
+  # The pace of December 2026, 1.5 GB a day: 83 days, no alarm.
+  - interval: 5m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="docker-vm",mountpoint="/",device="/dev/sda1",fstype="ext4"}'
+        values: '125e9-5.21e6x170'
+    alert_rule_test:
+      - eval_time: 14h
+        alertname: DiskFullWithin7Days
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: DiskFullWithin30Days
         exp_alerts: []
 
   # One afternoon of app builds (2026-11-22): free disk flat at 136 GB for 60 hours, then 24 GB gone in 6 hours, then

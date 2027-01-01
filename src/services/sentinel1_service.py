@@ -12,28 +12,25 @@ Planetary Computer sentinel-1-rtc collection. Data is radiometrically
 terrain-corrected in COG format, no calibration needed.
 
 Used by:
-    - sar_water.py (water detection + flood delineation)
+    - sar_water.py (new open water between two passes)
     - sar_ndvi.py  (SAR → NDVI cloud gap filler)
 
-Usage:
-    from src.services.sentinel1_service import get_sentinel1_service
-    svc = get_sentinel1_service()
-    data = svc.get_backscatter(bbox=(29.0, -2.5, 30.0, -1.5), date_range="2025-01-01/2025-01-31")
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, datetime, timezone
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 import numpy as np
 
-from src.services import planetary_store, raster_process
+from src.services import planetary_store, raster_process, web_tls
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 logger = logging.getLogger(__name__)
@@ -51,8 +48,10 @@ def _search_items(
     bbox: Tuple[float, float, float, float],
     date_range: str,
     limit: int = 50,
-) -> List[Dict[str, Any]]:
-    """Search Planetary Computer for Sentinel-1 RTC items."""
+    *,
+    none_when_away: bool = False,
+) -> Any:
+    """Search Planetary Computer for Sentinel-1 RTC items. When the archive does not answer: none at all, or None if asked so."""
     url = f"{_STAC_ENDPOINT}/search"
     payload = {
         "collections": [_COLLECTION],
@@ -67,12 +66,13 @@ def _search_items(
             json=payload,
             headers={"Accept": "application/geo+json", "User-Agent": "mundi.ai/1.0"},
             timeout=60.0,
+            verify=web_tls.context(),
         )
         r.raise_for_status()
         return r.json().get("features", [])
     except Exception as e:
         logger.warning("S1 RTC STAC search failed: %s", e)
-        return []
+        return None if none_when_away else []
 
 
 def _read_window_raw(
@@ -122,67 +122,85 @@ def _read_band_window(
     return got
 
 
+class Frame(NamedTuple):
+    """Squares of the ground that pictures of different days are read on, so that one place is the same square in each."""
+    crs: str
+    transform: Any
+    height: int
+    width: int
+
+    @property
+    def side_m(self) -> float:
+        return float(self.transform.a)
+
+
+def _read_on_frame_raw(href: str, frame: Frame, env: Dict[str, Any]) -> np.ndarray:
+    """In a raster worker: the radar light of each square of `frame`, the mean of what lies in it; nan where nothing was seen."""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import array_bounds
+    from rasterio.warp import reproject, transform_bounds
+    from rasterio.windows import Window, from_bounds
+
+    light = np.full((frame.height, frame.width), np.nan, dtype="float32")
+    with rasterio.Env(**env), rasterio.open(href) as src:
+        edges = transform_bounds(frame.crs, src.crs, *array_bounds(frame.height, frame.width, frame.transform))
+        asked = from_bounds(*edges, transform=src.transform)
+        left, top = max(0, math.floor(asked.col_off)), max(0, math.floor(asked.row_off))
+        right = min(src.width, math.ceil(asked.col_off + asked.width))
+        bottom = min(src.height, math.ceil(asked.row_off + asked.height))
+        if left >= right or top >= bottom:
+            return light  # this picture lies beside the area
+        window = Window.from_slices((top, bottom), (left, right))
+        # read once, then laid on the frame: many small readings over the net were slow, and one that failed lost them all
+        found = src.read(1, window=window).astype("float32")
+        found[~(found > 0)] = np.nan
+        reproject(found, light, src_transform=src.window_transform(window), src_crs=src.crs, src_nodata=np.nan, dst_nodata=np.nan,
+                  dst_transform=frame.transform, dst_crs=frame.crs, resampling=Resampling.average)
+    return light
+
+
+class Pass(NamedTuple):
+    """One pass of a satellite over a place: its day, its orbit (the side it looks from) and its pictures of the area."""
+    day: date
+    orbit: str
+    hrefs: Tuple[str, ...]
+
+    def vv_db(self, frame: Frame) -> np.ndarray:
+        """The vertical channel in decibel on `frame`. A place on the edge of two pictures of the pass is read from both."""
+        whole: Optional[np.ndarray] = None
+        for href in self.hrefs:
+            part = None
+            for _ in range(2):  # the archive drops a reading now and then
+                try:
+                    part = raster_process.run(_read_on_frame_raw, planetary_store.signed(href), frame, GDAL_HTTP_TIMEOUTS)
+                    break
+                except Exception as error:  # noqa: BLE001 - its part of the area then counts as not seen
+                    logger.warning("S1 RTC picture could not be read: %r", error)
+            if part is None:
+                continue
+            whole = part if whole is None else np.where(np.isfinite(whole), whole, part)
+        if whole is None:
+            return np.full((frame.height, frame.width), np.nan, dtype="float32")
+        return 10.0 * np.log10(whole)
+
+
+def passes(bbox: Tuple[float, float, float, float], first: date, last: date) -> Optional[List[Pass]]:
+    """Every pass over the area from `first` to `last`; None when the archive did not answer."""
+    items = _search_items(bbox, f"{first}/{last}", limit=100, none_when_away=True)
+    if items is None:
+        return None
+    found: Dict[Tuple[date, str], List[str]] = {}
+    for item in items:
+        about, picture = item.get("properties", {}), item.get("assets", {}).get("vv")
+        if picture and about.get("datetime"):
+            orbit = f"{about.get('sat:orbit_state')} {about.get('sat:relative_orbit')}"
+            found.setdefault((date.fromisoformat(about["datetime"][:10]), orbit), []).append(picture["href"])
+    return [Pass(day, orbit, tuple(sorted(hrefs))) for (day, orbit), hrefs in sorted(found.items())]
+
+
 class Sentinel1Service:
     """Sentinel-1 RTC gamma-naught access via Planetary Computer STAC."""
-
-    def get_backscatter(
-        self,
-        bbox: Tuple[float, float, float, float],
-        date_range: str,
-        polarization: str = "vv",
-        limit: int = 20,
-    ) -> Dict[str, Any]:
-        """Fetch S1 RTC gamma-naught arrays for bbox and date range.
-
-        Args:
-            bbox: (lon_min, lat_min, lon_max, lat_max)
-            date_range: ISO 8601 range like "2025-01-01/2025-01-31"
-            polarization: "vv" or "vh"
-            limit: Max scenes to return
-
-        Returns:
-            {dates, arrays, transforms, crs, scene_count}
-        """
-        items = _search_items(bbox, date_range, limit=limit)
-        if not items:
-            return {"status": "no_data", "scene_count": 0, "dates": [], "arrays": []}
-
-        dates: List[str] = []
-        arrays: List[np.ndarray] = []
-        transforms: List[Any] = []
-        crs = None
-
-        for item in items:
-            assets = item.get("assets", {})
-            band_key = polarization.lower()
-            if band_key not in assets:
-                continue
-
-            dt = item.get("properties", {}).get("datetime", "")
-            result = _read_band_window(assets[band_key]["href"], bbox)
-            if result is None:
-                continue
-
-            arr, tfm, item_crs = result
-            # Replace nodata (0 or very small values) with NaN
-            arr[arr <= 0] = np.nan
-            # Convert linear power to dB (PC stores gamma-naught as linear)
-            arr = 10.0 * np.log10(arr)
-
-            dates.append(dt)
-            arrays.append(arr)
-            transforms.append(tfm)
-            if crs is None:
-                crs = str(item_crs)
-
-        return {
-            "status": "success" if arrays else "no_valid_data",
-            "scene_count": len(arrays),
-            "dates": dates,
-            "arrays": arrays,
-            "transforms": transforms,
-            "crs": crs,
-        }
 
     def get_time_series(
         self,
@@ -246,98 +264,6 @@ class Sentinel1Service:
             "vh_means": vh_means,
             "vh_stds": vh_stds,
             "scene_count": len(dates),
-        }
-
-    def get_pair(
-        self,
-        bbox: Tuple[float, float, float, float],
-        date_before: str,
-        date_after: str,
-        search_window_days: int = 12,
-    ) -> Dict[str, Any]:
-        """Fetch two S1 scenes (before/after) for change detection.
-
-        Searches +/- search_window_days around each target date
-        and returns the closest match.
-        """
-        def _find_nearest(target_date_str: str) -> Optional[Dict[str, Any]]:
-            target = datetime.strptime(target_date_str, "%Y-%m-%d")
-            start = (target - timedelta(days=search_window_days)).strftime("%Y-%m-%d")
-            end = (target + timedelta(days=search_window_days)).strftime("%Y-%m-%d")
-            dr = f"{start}/{end}"
-
-            # Single STAC search, read both VV+VH from each item
-            # (same alignment pattern as get_time_series)
-            items = _search_items(bbox, dr, limit=5)
-            if not items:
-                return None
-
-            scenes: List[Dict[str, Any]] = []
-            for item in items:
-                assets = item.get("assets", {})
-                if "vv" not in assets:
-                    continue
-                vv_result = _read_band_window(assets["vv"]["href"], bbox)
-                if vv_result is None:
-                    continue
-                vv_arr, tfm, item_crs = vv_result
-                vv_arr[vv_arr <= 0] = np.nan
-                vv_arr = 10.0 * np.log10(vv_arr)
-
-                vh_arr = None
-                if "vh" in assets:
-                    vh_result = _read_band_window(assets["vh"]["href"], bbox)
-                    if vh_result is not None:
-                        vh_arr = vh_result[0]
-                        vh_arr[vh_arr <= 0] = np.nan
-                        vh_arr = 10.0 * np.log10(vh_arr)
-
-                dt = item.get("properties", {}).get("datetime", "")
-                scenes.append({
-                    "vv": vv_arr, "vh": vh_arr, "date": dt,
-                    "transform": tfm, "crs": str(item_crs),
-                })
-
-            if not scenes:
-                return None
-
-            # Find closest to target date
-            best_idx = 0
-            best_diff = float("inf")
-            for i, s in enumerate(scenes):
-                try:
-                    scene_dt = datetime.fromisoformat(s["date"].replace("Z", "+00:00"))
-                    diff = abs((scene_dt.replace(tzinfo=None) - target).total_seconds())
-                    if diff < best_diff:
-                        best_diff = diff
-                        best_idx = i
-                except (ValueError, TypeError):
-                    pass
-
-            best = scenes[best_idx]
-            return {
-                "vv": best["vv"],
-                "vh": best["vh"],
-                "date": best["date"],
-                "transform": best["transform"],
-                "crs": best["crs"],
-            }
-
-        before = _find_nearest(date_before)
-        after = _find_nearest(date_after)
-
-        if before is None or after is None:
-            return {
-                "status": "insufficient_data",
-                "error": f"Could not find S1 scenes near {'before' if before is None else 'after'} date",
-                "before": before,
-                "after": after,
-            }
-
-        return {
-            "status": "success",
-            "before": before,
-            "after": after,
         }
 
 

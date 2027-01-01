@@ -9,7 +9,7 @@ import type { MapData, MapLayer, MapProject } from '@/lib/types';
 import { byButton, byText, click, findButton, findRole, findText, mount, unmountAll } from '@/test/dom';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn() }) }));
 const fetchMock = vi.mocked(apiFetch);
 
 afterEach(() => {
@@ -17,6 +17,7 @@ afterEach(() => {
   fetchMock.mockReset();
   vi.mocked(toast).mockClear();
   vi.mocked(toast.error).mockClear();
+  vi.mocked(toast.info).mockClear();
 });
 
 const photo: MapLayer = { id: 'photo', name: 'Murambi', type: 'raster', bounds: [29.52, -2.03, 29.53, -2.02] };
@@ -123,6 +124,53 @@ describe('the layers of a map', () => {
     const puts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url);
     await vi.waitFor(() => expect(puts()).toEqual(['/api/maps/M2/layer/places', '/api/maps/M2/layer/places']));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a layer that could not be taken off, and says so', async () => {
+    fetchMock.mockImplementation(async (_, init) => new Response('{}', { status: init?.method === 'DELETE' ? 500 : 200 }));
+    show([photo, places]);
+    (await findButton('Options for 172 photos')).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    click(await findRole('menuitem', 'Remove from this map'));
+    await vi.waitFor(() => expect(vi.mocked(toast.error).mock.calls).toEqual([["Couldn't remove the layer. Try again."]]));
+    expect(toast).not.toHaveBeenCalled();
+    expect(byButton('Options for 172 photos')).not.toBeNull();
+  });
+
+  it('goes to a layer whose place the server had to look up, and tells a failed look-up from a layer without a place', async () => {
+    const answers = [
+      new Response('{}', { status: 500 }),
+      new Response('{"detail":"Could not compute bounds for this layer"}', { status: 404 }),
+    ];
+    fetchMock.mockImplementation(async (url) => (String(url).endsWith('/bounds') ? (answers.shift() as Response) : new Response('{}')));
+    show([places]);
+    const go = async () => {
+      (await findButton('Options for 172 photos')).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      click(await findRole('menuitem', 'Go to this layer'));
+    };
+    await go();
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't look up where this layer lies. Try again."));
+    expect(toast.info).not.toHaveBeenCalled();
+    await go();
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledWith('Ingabe does not know where this layer lies.'));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the camera and the place for a document from "Add a photo or file", and closes them again', async () => {
+    fetchMock.mockImplementation(async () => new Response('{}'));
+    const phone = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    vi.stubGlobal('matchMedia', (asked: string) => ({ ...phone, matches: asked === '(pointer: coarse)' })); // only a phone has a camera
+    show([photo]);
+    for (const [item, title] of [
+      [/^Add a document for Sage/, 'Add a document for Sage'],
+      [/^Take a photo/, 'Take a photo'],
+    ] as const) {
+      (await findButton('Add a photo or file')).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      click(await findRole('menuitem', item));
+      await findText(title, 'h2');
+      click(await findButton('Close'));
+      await vi.waitFor(() => expect(byText(title, 'h2')).toBeNull());
+    }
+    vi.unstubAllGlobals();
   });
 
   it('lets a person who may only look switch layers on and off, and change none', async () => {

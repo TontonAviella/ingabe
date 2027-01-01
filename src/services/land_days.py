@@ -99,7 +99,7 @@ def nearest(days: Sequence[date], to: date) -> Optional[date]:
 
 
 def listed(land: Land, key: str) -> dict[str, Any]:
-    """What a person can choose from: {"newest": its words or None, "quick": [{"says", "day", "when"}], "days": [{"day", "when"}]};
+    """What a person can choose from: {"newest": its words or None, "newest_day": its day, "quick": [{"says", "day", "when"}], "days": [{"day", "when"}]};
     "months" when each is a whole month, "reading" while more of a place's days are being looked at."""
     last, days = newest(land, key), earlier(land, key)
     old = last is not None and (land.today - last).days > _FAR_DAYS  # "a month ago" of a newest picture a month old is two months ago
@@ -109,7 +109,7 @@ def listed(land: Land, key: str) -> dict[str, Any]:
         if near and last and abs((last - near).days - back) <= apart and near not in taken:
             taken.add(near)
             quick.append({"says": says.replace("ago", "before") if old else says, "day": near.isoformat(), "when": _said(land, key, near)})
-    return {"newest": _said(land, key, last) if last else None, "quick": quick, "note": _note(land, key),
+    return {"newest": _said(land, key, last) if last else None, "newest_day": last.isoformat() if last else None, "quick": quick, "note": _note(land, key),
             "days": [{"day": day.isoformat(), "when": _said(land, key, day)} for day in days],
             **({"months": True} if _by_month(land, key) else {}),
             **({"reading": True} if land.place and key != place_land.SOIL and not land.place.whole else {})}  # more of them come: the rest is still looked at

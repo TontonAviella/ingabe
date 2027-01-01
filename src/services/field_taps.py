@@ -54,6 +54,7 @@ from shapely.ops import transform as reproject, unary_union
 
 from src.services import ground_area, photo_bands, stored_files
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -800,7 +801,7 @@ async def keep(s3: Any, bucket: str, photo_key: str, layer_id: str, taps: Sequen
         _take_line(row, await asyncio.to_thread(moved_line, moved, taps[0]))
     if cog_url is not None and await cover_checked(s3, bucket, photo_key):
         try:  # not behind a whole background batch: past a short wait the field is kept and measured later
-            await asyncio.wait_for(_cover_work.acquire(), COVER_KEEP_WAIT_S)
+            await within(_cover_work.acquire(), COVER_KEEP_WAIT_S)
             try:
                 cover = await asyncio.to_thread(green_cover, cog_url, row["geometry"], row["area_ha"])
             finally:

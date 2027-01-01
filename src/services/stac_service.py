@@ -29,7 +29,7 @@ from typing import Optional, List, Dict, Any, Tuple
 import numpy as np
 import requests
 
-from src.services import raster_process
+from src.services import raster_process, withdrawn_pictures
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 try:
@@ -310,7 +310,8 @@ class STACService:
         datetime_range: str,
         max_cloud_cover: float,
     ) -> Dict[str, Any]:
-        """Build the standard search response envelope."""
+        """Build the standard search response envelope, without the pictures ESA has taken back."""
+        results = withdrawn_pictures.kept(results, lambda item: item["id"])
         return {
             "catalog": self.catalog_name,
             "collections": collections,
