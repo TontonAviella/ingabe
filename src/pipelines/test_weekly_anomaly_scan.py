@@ -36,7 +36,7 @@ def test_a_scan_leaves_one_transaction_with_a_row_for_every_district_it_judged(m
             written.extend(rows)
 
         def fetchall(self):
-            return [(name, first + timedelta(days=7 * n), value) for name, values in weeks.items() for n, value in enumerate(values)]
+            return [(name, first + timedelta(days=7 * n), 9_000 + n, value) for name, values in weeks.items() for n, value in enumerate(values)]
 
     class Connection:
         def cursor(self):

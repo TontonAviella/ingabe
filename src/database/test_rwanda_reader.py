@@ -22,8 +22,10 @@ _OTHER_PEOPLES_DATA = (
 
 
 async def _login(industry: str) -> asyncpg.Connection:
+    from src.routes.message_routes import _have_province_table
+
     async with get_async_db_connection() as conn:  # runs the migrations first
-        await conn.fetchval("SELECT 1")
+        await _have_province_table(conn)
     return await asyncpg.connect(reader_uri(industry).replace("?sslmode=disable", ""), ssl=False)
 
 

@@ -81,4 +81,5 @@ def test_all_three_indices_of_multi_are_read(scene):
 
 def test_a_scene_whose_clip_fails_is_skipped_not_widened(scene, monkeypatch):
     monkeypatch.setattr(deafrica_stac, "_inside_geometry", lambda *a, **k: None)
-    assert _stats(LEFT_HALF)["intervals"] == [] and _stats(LEFT_HALF)["middle"] == {"ndvi": None}
+    stats = _stats(LEFT_HALF)
+    assert stats["error"] == "None of the 1 satellite pictures of these days could be read" and "middle" not in stats
