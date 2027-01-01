@@ -39,6 +39,8 @@ Checks (rule id -> invariant in CODING_STANDARDS.md):
                         `.choices[0].delta` is fine)
   nobody-named      HW  the database is opened without `user_id=` and without `# no user: <reason>` on that line: its own
                         rules then let everything through, so the line says who has let the person in, or whose data it is
+  hidden-refusal    HW  a question to the database stands in a `try`, and `except Exception` neither raises, nor warns,
+                        nor hands the reason on, nor says `# quiet: <reason>` on its line: an answer is then told as missing
 
 Existing debt is listed in scripts/standards_baseline.json. The baseline is a
 ratchet:
@@ -759,6 +761,40 @@ def check_nobody_named() -> list[Violation]:
     return out
 
 
+_DATABASE_CALLS = {"fetch", "fetchrow", "fetchval", "fetchall", "fetchone", "executemany", "execute_query"}
+
+
+def _asks_the_database(body: list[ast.stmt]) -> bool:
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _DATABASE_CALLS for s in body for n in ast.walk(s))
+
+
+def check_hidden_refusals() -> list[Violation]:
+    """A question to the database whose refusal nobody hears of: no raise, no warning, and the reason not handed on."""
+    out: list[Violation] = []
+    for p in _iter_files(("src",), (".py",)):
+        rel = _rel(p)
+        tree = None if _is_test_file(rel) else _parse(p)
+        if tree is None:
+            continue
+        lines = p.read_text(encoding="utf-8").splitlines()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Try) or not _asks_the_database(node.body):
+                continue
+            for handler in node.handlers:
+                caught = {n.id for n in ast.walk(handler.type) if isinstance(n, ast.Name)} if handler.type else {"Exception"}
+                inside = [n for s in handler.body for n in ast.walk(s)]
+                told = any(isinstance(n, ast.Raise) for n in inside) or any(
+                    isinstance(n, ast.Attribute) and n.attr in {"warning", "error", "exception", "critical"} for n in inside
+                ) or (handler.name and any(isinstance(n, ast.Name) and n.id == handler.name for n in inside))
+                if not caught & {"Exception", "BaseException"} or told or re.search(r"# quiet: \S", lines[handler.lineno - 1]):
+                    continue
+                out.append(Violation(
+                    "hidden-refusal", rel, handler.lineno, ast.unparse(handler.body[0])[:80],
+                    "log it as a warning with exc_info=True, hand it on, or say on this line `# quiet: <why>`",
+                ))
+    return out
+
+
 def collect() -> list[Violation]:
     violations = (
         check_domain_imports()
@@ -776,6 +812,7 @@ def collect() -> list[Violation]:
         + check_industry_serves_gate()
         + check_unfinished_answers()
         + check_nobody_named()
+        + check_hidden_refusals()
     )
     return sorted(violations, key=lambda v: (v.rule, v.path, v.line, v.detail))
 

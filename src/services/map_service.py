@@ -820,8 +820,7 @@ async def get_map_style_internal(
                 map_id,
             )
     except Exception:
-        # Table may not exist yet if migration hasn't run — degrade gracefully
-        logger.debug("layer_paint_overrides query failed (table may not exist yet)", exc_info=True)
+        logger.warning("The strengths and colours chosen for the layers of map %s could not be read", map_id, exc_info=True)
     if override_rows:
         _OPACITY_PROP = {
             "fill": "fill-opacity", "line": "line-opacity", "circle": "circle-opacity",

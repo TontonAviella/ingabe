@@ -14,7 +14,8 @@ import pytest
 import pytest_asyncio
 
 from src.database.pool import _build_postgres_url
-from src.services import forecast_fusion
+from src.services import forecast_fusion, legacy_tool_shim, weather_service
+from src.services.legacy_tool_shim import LegacyToolContext, execute_legacy_tool
 from src.services.weather_accuracy import (
     NOT_RATED,
     RATED,
@@ -29,6 +30,7 @@ from src.services.weather_accuracy import (
 )
 
 RUN_TAG = uuid.uuid4().hex[:8]
+_DISTRICT = f"_test_days_{RUN_TAG}"
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
@@ -124,6 +126,68 @@ class TestLastCompletedSeason:
 # ---------------------------------------------------------------------------
 # DB Integration Tests
 # ---------------------------------------------------------------------------
+
+
+class TestWeatherOfCertainDays:
+    """Sage's tool, with the real database: it was given days as text, refused them unheard, and told our own record as missing."""
+
+    @pytest.fixture
+    def recent(self, monkeypatch):
+        asked = []
+
+        class Service:
+            def fetch_openmeteo_districts(self, places, past_days):
+                asked.append(past_days)
+                return [{"district": _DISTRICT, "date": str(date.today() - timedelta(days=n)), "temperature_mean": 1.0, "temperature_max": 1.0,
+                         "temperature_min": 1.0, "precipitation": 99.0, "solar_radiation": 1.0} for n in range(past_days)]
+
+        monkeypatch.setattr(weather_service, "get_weather_service", lambda: Service())
+        return asked
+
+    async def _ask(self, conn, **arguments):
+        return await execute_legacy_tool("get_weather_stats", LegacyToolContext(
+            user_id=str(uuid.uuid4()), partner_id="", conversation_id=0, map_id="M0", project_id="P0", conn=conn, arguments=arguments))
+
+    async def test_the_days_on_record_are_told(self, recent):
+        conn = await _get_conn()
+        try:
+            await _cleanup(conn, _DISTRICT)
+            held = [date.today() - timedelta(days=n) for n in range(8, 60)]
+            await conn.executemany("INSERT INTO weather_daily_cache (district, observation_date, precipitation) VALUES ($1, $2, $3)",
+                                   [(_DISTRICT, day, 1.5) for day in held])
+            first, last = held[40], held[20]
+            told = await self._ask(conn, district=_DISTRICT.upper(), date_from=str(first), date_to=str(last))
+            assert [r["date"] for r in told["weather_stats"]] == [str(day) for day in held[20:41]]
+            assert {r["precipitation_mm_day"] for r in told["weather_stats"]} == {1.5} and recent == []  # nobody outside is asked for old days
+            one_day = await self._ask(conn, district=_DISTRICT, date_from=f"{last}T00:00:00Z", date_to=str(last))
+            assert one_day["count"] == 1
+        finally:
+            await _cleanup(conn, _DISTRICT)
+            await conn.close()
+
+    async def test_the_record_goes_before_the_service_outside_day_by_day(self, recent, monkeypatch):
+        conn = await _get_conn()
+        try:
+            await _cleanup(conn, _DISTRICT)
+            await conn.execute("INSERT INTO rwanda_district_boundaries (district, geom) VALUES ($1, ST_Multi(ST_GeomFromText("
+                               "'POLYGON((29 -2, 29.1 -2, 29.1 -2.1, 29 -2.1, 29 -2))', 4326)))", _DISTRICT)
+            held = date.today() - timedelta(days=5)
+            await conn.execute("INSERT INTO weather_daily_cache (district, observation_date, precipitation) VALUES ($1, $2, 1.5)", _DISTRICT, held)
+            told = await self._ask(conn, district=_DISTRICT, date_from=str(held - timedelta(days=1)))
+            rain = {r["date"]: r["precipitation_mm_day"] for r in told["weather_stats"]}
+            assert rain == {str(held + timedelta(days=n)): 1.5 if n == 0 else 99.0 for n in range(-1, 6)}
+            monkeypatch.setattr(legacy_tool_shim, "_WEATHER_ROWS", 3)
+            short = await self._ask(conn, district=_DISTRICT, date_from=str(held - timedelta(days=1)))
+            assert short["count"] == 3 and "Only the newest 3 rows" in short["cut"] and "cut" not in told
+            before = await self._ask(conn, district=_DISTRICT, date_from="2001-01-01", date_to="2001-01-31")
+            assert (before["status"], before["message"]) == ("no_data", "The weather of these days is not in our record. It is not known: say so.")
+            unknown = await self._ask(conn, district="Nowhere", date_from=str(held))
+            assert unknown["error"] == "No district is called Nowhere. Ask which district is meant."
+            assert "A day is given as" in (await self._ask(conn, district=_DISTRICT, date_from="last week"))["error"]
+        finally:
+            await conn.execute("DELETE FROM rwanda_district_boundaries WHERE district = $1", _DISTRICT)
+            await _cleanup(conn, _DISTRICT)
+            await conn.close()
 
 
 class TestDrySpellDetector:
