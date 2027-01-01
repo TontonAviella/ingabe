@@ -69,17 +69,6 @@ class Settings(BaseSettings):
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 
-    @property
-    def postgres_read_dsn(self) -> Optional[str]:
-        if not self.postgres_read_host:
-            return None
-        port = self.postgres_read_port or self.postgres_port
-        return (
-            f"postgresql://{self.postgres_user}:{self.postgres_password}"
-            f"@{self.postgres_read_host}:{port}/{self.postgres_db}"
-        )
-
-
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()  # type: ignore[call-arg]

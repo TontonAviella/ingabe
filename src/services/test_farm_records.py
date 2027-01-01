@@ -240,3 +240,10 @@ def test_a_document_is_removed_with_its_file_and_the_others_stay(monkeypatch):
     assert s3.objects[second.file_key] == b"two"
     assert asyncio.run(farm_records.remove_document(s3, "b", "P1", "nope")) is None  # nothing changes
     assert [d.id for d in asyncio.run(farm_records.load_records(s3, "b", "P1"))] == [second.id]
+
+
+@pytest.mark.parametrize("unit", ["", None, "  "])
+def test_a_figure_without_a_unit_on_the_paper_is_not_used(unit):
+    """0.9 without a unit is 0.9 % or 0.9 g/kg, ten times apart. Until 2027-01-01 it was taken as %."""
+    for to in (farm_records.nitrogen_percent, farm_records.organic_carbon_percent, farm_records.phosphorus_mg_kg, farm_records.potassium_cmol_kg):
+        assert to(0.9, unit) is None

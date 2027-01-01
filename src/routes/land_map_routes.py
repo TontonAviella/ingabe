@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 async def _in_agriculture(layer: MapLayer, capability: str = "land_maps") -> bool:
-    async with async_read_conn(f"{capability}.industry") as conn:
+    async with async_read_conn(f"{capability}.industry") as conn:  # no user: get_layer has let them in
         return industry.available(capability, await industry.industry_of_layer(conn, str(layer.layer_id)))
 
 

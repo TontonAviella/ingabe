@@ -11,7 +11,7 @@ from src.services.fastsam_model import weights_status as _fastsam_weights_status
 
 
 def build_runtime_audit() -> dict[str, Any]:
-    fastsam_package = _package_status("ultralytics", "ultralytics")
+    fastsam_package = package_status("ultralytics", "ultralytics")
     fastsam_weights = _fastsam_weights_status()
     fastsam_ready = bool(
         fastsam_package["installed"] and fastsam_weights.get("available")
@@ -31,7 +31,7 @@ def build_runtime_audit() -> dict[str, Any]:
             "decision": "keep: low-overhead procedural and tool-contract guard",
         },
         "harnessx": {
-            **_package_status("harnessx", "harnessx"),
+            **package_status("harnessx", "harnessx"),
             "ready": False,
             "decision": (
                 "exclude: duplicates the Sage chat loop and Life-Harness and adds a "
@@ -47,7 +47,7 @@ def build_runtime_audit() -> dict[str, Any]:
             ),
         },
         "segment_geospatial_samgeo": {
-            **_package_status("samgeo", "segment-geospatial"),
+            **package_status("samgeo", "segment-geospatial"),
             "ready": False,
             "decision": (
                 "exclude: duplicates FastSAM, adds heavyweight SAM runtimes, and is "
@@ -69,7 +69,8 @@ def build_runtime_audit() -> dict[str, Any]:
     }
 
 
-def _package_status(import_name: str, package_name: str) -> dict[str, Any]:
+def package_status(import_name: str, package_name: str) -> dict[str, Any]:
+    """Whether a library is installed and which version, without loading it: some change the whole process when they are."""
     installed = importlib.util.find_spec(import_name) is not None
     version = None
     if installed:

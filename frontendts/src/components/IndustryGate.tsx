@@ -128,8 +128,8 @@ export function useFollowProjectIndustry(projectIndustry: IndustryKey | null | u
 /** True once new projects' industry is settled: known, or nothing to ask (signed out, legacy single-user mode). */
 export function useIndustryKnown(): boolean {
   const { data, isLoading, isError } = useIndustry();
-  if (isLoading || isError) return false;
-  return !data || !data.can_choose || data.industry !== null;
+  if (data) return !data.can_choose || data.industry !== null; // also while asking again failed
+  return !isLoading && !isError;
 }
 
 /** Asks a signed-in user which industry they work in, once, before anything else; also reopened from Account. */
@@ -144,7 +144,8 @@ export function IndustryGate() {
   }, []);
 
   // Fail closed: if the industry cannot be loaded, say so instead of letting the app run as agriculture (R1-31).
-  if (isError) {
+  // Known already, a failed refresh changes nothing and the screen stays.
+  if (isError && !data) {
     return (
       <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-canvas px-6 text-center text-fg">
         <div className="max-w-sm">

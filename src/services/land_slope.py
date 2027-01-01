@@ -80,6 +80,17 @@ def _heights(names: Sequence[str], bbox: Sequence[float], env: dict[str, Any]) -
         return "error", f"{type(why).__name__}: {why}"
 
 
+def height(lat: float, lon: float) -> Optional[float]:
+    """Metres above the sea at a place, or None when the heights cannot be read just now."""
+    here = (lon, lat, lon + 1e-9, lat + 1e-9)
+    how, got = raster_process.run(_heights, tiles(here), here, _ENV)
+    if how == "error":
+        logger.warning("land slope: the height of a place could not be read: %s", got)
+        return None
+    metres = float(got[0][0, 0])
+    return metres if math.isfinite(metres) else None
+
+
 def ready(bbox: Sequence[float]) -> Optional[Slope]:
     """The slope already kept for this box, or None. Reads nothing from outside."""
     kept = kept_files.read(KIND, satellite_view.box_name(bbox))
@@ -91,10 +102,18 @@ def ready(bbox: Sequence[float]) -> Optional[Slope]:
 
 
 def view(bbox: Sequence[float]) -> Optional[Slope]:
-    """The slope under bbox (west, south, east, north), or None when the heights cannot be read just now."""
+    """The slope under bbox (west, south, east, north), or None when the heights cannot be read just now. Read once, then kept."""
     kept = ready(bbox)
     if kept is not None or satellite_view.too_wide(bbox):
         return kept
+    slope = read(bbox)
+    if slope is not None:
+        kept_files.keep(KIND, satellite_view.box_name(bbox), {"transform": list(slope.grid.transform)}, KEEP_DAYS, percent=slope.percent)
+    return slope
+
+
+def read(bbox: Sequence[float]) -> Optional[Slope]:
+    """The slope under bbox from the world's files, kept nowhere; None when they cannot be read just now."""
     west, south, east, north = bbox
     edge = 3 / 3600  # three squares more on each side: a square's slope is read from its neighbours
     wider = (west - edge, south - edge, east + edge, north + edge)
@@ -105,7 +124,6 @@ def view(bbox: Sequence[float]) -> Optional[Slope]:
     heights, transform = got
     metres = 111_320.0
     percent = steepness(heights, abs(transform[0]) * metres * math.cos(math.radians((south + north) / 2)), abs(transform[4]) * 110_574.0)
-    kept_files.keep(KIND, satellite_view.box_name(bbox), {"transform": list(transform)}, KEEP_DAYS, percent=percent)
     return Slope(satellite_view.Grid("EPSG:4326", transform, tuple(percent.shape)), percent)  # type: ignore[arg-type]
 
 

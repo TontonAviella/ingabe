@@ -34,7 +34,8 @@ from datetime import date, timedelta
 from typing import Any, Awaitable, Callable
 
 from src.dependencies.redis_client import get_async_redis
-from src.services import gbrain
+from src.services import gbrain, web_tls
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ def _http(url: str, method: str = "GET", body: bytes | None = None, headers: dic
           timeout: float = 15) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, method=method, headers={**UA, **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=web_tls.context()) as resp:
             return resp.status, resp.read() if method != "HEAD" else b""
     except urllib.error.HTTPError as e:
         return e.code, b""
@@ -95,7 +96,7 @@ async def _get_json(url: str, timeout: float = 15) -> Any:
 async def check_postgis() -> str:
     from src.database.pool import get_async_db_connection
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: it looks at the program, not at anybody's data
         n, km2, version = await conn.fetchrow(
             "SELECT count(*), sum(ST_Area(geom::geography)) / 1e6, PostGIS_Lib_Version() FROM rwanda_district_boundaries")
     if n != 30:
@@ -109,7 +110,7 @@ async def check_geopandas() -> str:
     """GeoPandas + Shapely + pyproj (the vector upload path) agree with PostGIS on Rwanda's area."""
     from src.database.pool import get_async_db_connection
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: it looks at the program, not at anybody's data
         rows = await conn.fetch("SELECT district, ST_AsBinary(geom) AS wkb FROM rwanda_district_boundaries")
 
     def area() -> float:
@@ -417,7 +418,7 @@ async def run_one(check: Check, fails_before: int = 0) -> dict[str, Any]:
 async def _run(check: Check, fails_before: int) -> dict[str, Any]:
     started = time.monotonic()
     try:
-        detail, ok = await asyncio.wait_for(check.run(), check.timeout_s), 1
+        detail, ok = await within(check.run(), check.timeout_s), 1
     except asyncio.TimeoutError:
         detail, ok = f"no answer within {check.timeout_s:.0f} s", 0
     except CheckFailed as e:
@@ -470,11 +471,11 @@ async def runner_loop() -> None:
 
 
 async def metric_lines() -> list[str]:
-    r = get_async_redis()
+    r: Any = get_async_redis()
     if r is None:
         return []
     try:
-        stored = await asyncio.wait_for(r.hgetall(_KEY), 1.0)
+        stored = await within(r.hgetall(_KEY), 1.0)
     except Exception:  # noqa: BLE001
         logger.warning("component check results could not be read", exc_info=True)
         return []

@@ -428,7 +428,7 @@ async def survey(cog_url: str, plots: drone_plots.PlotSet, place: Optional[str],
     cost = 0.0
     done = 0
     gate = asyncio.Semaphore(CONCURRENT_LOOKS)
-    with rasterio.open(cog_url) as ds:
+    with await asyncio.to_thread(rasterio.open, cog_url) as ds:
         to_photo = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform
         read_lock = asyncio.Lock()  # one rasterio dataset: read one plot's pictures at a time
 

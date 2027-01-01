@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
+import { keepIt, readKept } from '@/lib/keptRecord';
 import { landLayer, landShown, landsBeside, NO_LAND } from '@/lib/landMaps';
 import { shownAtFirst } from '@/lib/openingView';
 import type { MapLayer } from '@/lib/types';
@@ -6,23 +7,6 @@ import type { MapLayer } from '@/lib/types';
 const KEY = 'ingabe.layersShown';
 const LAND_KEY = 'ingabe.landShown'; // by the photo's layer: the kind of map, not its layer, which is a new one after each redraw
 const NONE: readonly MapLayer[] = [];
-
-function read<T>(key: string): Record<string, T> {
-  try {
-    const kept = JSON.parse(localStorage.getItem(key) ?? '{}');
-    return kept && typeof kept === 'object' ? kept : {};
-  } catch {
-    return {}; // blocked storage or an unreadable value: the layers show as they do at first
-  }
-}
-
-function keep(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // private window or blocked storage: the choice lasts for this visit only
-  }
-}
 
 export interface LandChoice {
   shown: (photo: string) => string | null;
@@ -47,8 +31,8 @@ const onDay = (photo: string, day: string | null) => (before: Record<string, str
  * person switched off: the answers read from a layer that is off just to keep the photo clear (its close looks) still
  * show. */
 export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true) {
-  const [chosen, setChosen] = useState(() => read<boolean>(KEY));
-  const [lands, setLands] = useState(() => read<string>(LAND_KEY));
+  const [chosen, setChosen] = useState(() => readKept<boolean>(KEY));
+  const [lands, setLands] = useState(() => readKept<string>(LAND_KEY));
   const [days, setDays] = useState<Record<string, string | null>>({});
   const [drawnDays, setDrawn] = useState<Record<string, string | null>>({});
   const isShown = useCallback(
@@ -70,11 +54,9 @@ export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true)
     (photo: string, kind: string | null, day: string | null = null) => {
       setDays(onDay(photo, day));
       const away = kind ? landsBeside(layers, photo).map((other) => [other, NO_LAND]) : [];
-      setLands((before) => {
-        const next = { ...before, ...Object.fromEntries(away), [photo]: kind ?? NO_LAND };
-        keep(LAND_KEY, next);
-        return next;
-      });
+      const now = { ...Object.fromEntries(away), [photo]: kind ?? NO_LAND };
+      setLands((before) => ({ ...before, ...now }));
+      keepIt(LAND_KEY, { ...readKept<string>(LAND_KEY), ...now }); // what another window chose meanwhile stays
     },
     [layers],
   );
@@ -93,11 +75,11 @@ export function useHiddenLayers(layers: readonly MapLayer[] = NONE, farm = true)
     (layerId: string) => {
       const of = landLayer(layers.find((layer) => layer.id === layerId) ?? ({} as MapLayer));
       if (of) return show(of.photo, hidden.includes(layerId) ? of.kind : null);
-      const next = { ...chosen, [layerId]: hidden.includes(layerId) };
-      setChosen(next);
-      keep(KEY, next);
+      const now = { [layerId]: hidden.includes(layerId) };
+      setChosen((before) => ({ ...before, ...now }));
+      keepIt(KEY, { ...readKept<boolean>(KEY), ...now });
     },
-    [chosen, hidden, layers, show],
+    [hidden, layers, show],
   );
   return { hidden, byPerson, toggle, land };
 }

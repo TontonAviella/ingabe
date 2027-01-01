@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from src.dependencies.sage_routing import build_admin_boundary_tool_args
-from src.services.admin_boundaries import place_asked_for, places_named, resolve_admin_boundary
+from src.services.admin_boundaries import one_place, place_asked_for, places_named, resolve_admin_boundary
 
 RUN_TAG = "".join(chr(ord("a") + int(digit, 16)) for digit in uuid.uuid4().hex[:8])  # letters: no place has a digit in its name
 DA, DB = f"Da{RUN_TAG}", f"Db{RUN_TAG}"
@@ -309,3 +309,18 @@ async def test_a_place_not_where_the_parents_say_is_not_found(_empty_geometry_ca
     async with seeded() as conn:
         result = await resolve_admin_geometry(district=DB, cell=CSAME, conn=conn)
     assert result["status"] == "not_found" and "geometry" not in result
+
+
+@pytest.mark.anyio
+async def test_one_place_is_one_or_says_what_to_ask():
+    async with seeded() as conn:
+        found = await one_place(conn, {"admin_level": "auto", "name": ONLY.upper()})
+        assert (found["level"], found["name"], found["within"]) == ("sector", ONLY, {"district": DA}) and found["said"] == f"{ONLY} sector, {DA} district"
+        lat, lon = found["centre"]
+        assert lat == pytest.approx(-1.995) and lon == pytest.approx(30.025) and found["bounds"] == pytest.approx([30.02, -2, 30.03, -1.99])
+        assert found["outline"]["type"] in ("Polygon", "MultiPolygon")  # an island makes it several
+        assert (await one_place(conn, {"admin_level": "cell", "name": CSAME, "sector": ONLY}))["within"]["sector"] == ONLY
+        with pytest.raises(ValueError, match=f"2 sectors are called {SHARED}: .*Ask which one"):
+            await one_place(conn, {"admin_level": "auto", "name": SHARED})
+        with pytest.raises(ValueError, match="There is no Rwanda"):
+            await one_place(conn, {"admin_level": "auto", "name": f"Nowhere{RUN_TAG}"})

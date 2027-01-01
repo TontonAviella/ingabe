@@ -21,7 +21,7 @@ import logging
 import os
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,24 @@ def get(namespace: str, key: str) -> tuple[bool, Any]:
         logger.warning("disk memo: could not read %s %s; reading from the source", namespace, key, exc_info=True)
         return False, None
     return (False, None) if row is None else (True, json.loads(row[0]))
+
+
+def get_many(namespace: str, keys: Sequence[str]) -> dict[str, Any]:
+    """The kept ones of these keys with their values, in one look; a key that is not kept is not in the answer."""
+    found: dict[str, Any] = {}
+    try:
+        conn = _connect()
+        try:
+            for at in range(0, len(keys), 500):  # sqlite takes at most 999 values in one question
+                part = keys[at:at + 500]
+                found.update(conn.execute(f"SELECT key, value FROM memo WHERE namespace = ? AND key IN ({','.join('?' * len(part))})",
+                                          (namespace, *part)).fetchall())
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        logger.warning("disk memo: could not read %d keys of %s; reading from the source", len(keys), namespace, exc_info=True)
+        return {}
+    return {key: json.loads(value) for key, value in found.items()}
 
 
 def put(namespace: str, key: str, value: Any) -> None:

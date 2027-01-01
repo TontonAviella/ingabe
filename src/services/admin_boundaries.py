@@ -13,7 +13,7 @@ import re
 import asyncpg
 from collections import OrderedDict
 from datetime import date
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from src.database.pool import get_async_read_connection
 from src.services import registered_parcels
@@ -117,7 +117,7 @@ async def resolve_admin_geometry(
         return dict(_cache[cache_key])
 
     if conn is None:
-        async with get_async_read_connection() as read_conn:
+        async with get_async_read_connection() as read_conn:  # no user: public maps of the country
             return await resolve_admin_geometry(district, sector, cell, village, conn=read_conn)
     result = await resolve_admin_boundary(conn, {"admin_level": level, "name": name, **parents})
     if result.get("status") != "success":
@@ -408,6 +408,21 @@ async def resolve_admin_boundary(
         "admin_name": name,
         "error": await _not_found_message(conn, levels, name, given),
     }
+
+
+async def one_place(conn, args: dict[str, object]) -> dict[str, Any]:
+    """The one unit that `args` names (as for resolve_admin_boundary): `said` ("Gahondo cell, Busasamana sector, Nyanza district"),
+    `level`, `name`, `within` (its parents), `bounds`, its `outline` (GeoJSON) and its `centre` (lat, lon). Raises ValueError, in words that say what to ask,
+    when there is no such unit or the name is several places: until 2027-01-01 the first one found was taken without a word."""
+    found = await resolve_admin_boundary(conn, args)
+    if found["status"] == "ambiguous":
+        raise ValueError(f"{_what_it_is(found)}. Ask which one is meant, and name what it lies in.")
+    if found["status"] != "success":
+        raise ValueError(str(found["error"]))
+    row = await conn.fetchrow(
+        f"SELECT ST_AsGeoJSON(geom) AS outline, ST_Y(ST_Centroid(geom)) AS lat, ST_X(ST_Centroid(geom)) AS lon FROM ({found['query']}) AS place")
+    return {"said": _what_it_is(found), "level": found["admin_level"], "name": found["admin_name"], "within": found["within"],
+            "bounds": found["bounds"], "outline": json.loads(row["outline"]), "centre": (float(row["lat"]), float(row["lon"]))}
 
 
 async def _resolve_at_level(conn, level: str, name: str, given: dict[str, str]) -> dict[str, object]:

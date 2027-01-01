@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -174,3 +175,17 @@ def test_the_real_models_give_the_tested_answers_on_the_reference_squares():
         assert score == pytest.approx(expected["picture_score"][square], abs=0.001)
         flips += (score >= plant_finder.PICTURE_CUT) != (expected["picture_score"][square] >= plant_finder.PICTURE_CUT)
     assert len(off) <= 1 and flips == 0  # measured 2026-11-14: e172 gives 156 for 155; no square changes sides
+
+
+def test_a_plants_box_is_told_in_the_photos_own_pixels_and_each_plant_once():
+    asked = []
+
+    def run(names, feed):
+        asked.append(feed["images"])
+        return [np.array([[[100, 200, 164, 264, .9, 0], [102, 202, 166, 266, .8, 0], [300, 300, 320, 320, .05, 0]]], np.float32)]
+
+    red = np.zeros((384, 384, 3), np.uint8)
+    red[..., 0] = 255
+    boxes = plant_finder.plant_boxes(SimpleNamespace(student=SimpleNamespace(run=run, get_inputs=lambda: [SimpleNamespace(shape=[1, 3, 640, 640])])), red)
+    assert [[round(float(v), 1) for v in box[:4]] for box in boxes] == [[60.0, 120.0, 98.4, 158.4]]  # 384 pixels were shown as 640
+    assert asked[0].shape == (1, 3, 640, 640) and asked[0][0, 0].min() == 1 and asked[0][0, 1:].max() == 0  # red first

@@ -1,5 +1,6 @@
 import type { Map as MLMap } from 'maplibre-gl';
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawerPadding, OURS } from '@/components/MapDrawer';
 import { ParcelLines } from '@/components/ParcelLines';
@@ -199,6 +200,7 @@ it('opens a card for the parcel that is tapped: its size first, its number to co
   const m = fakeMap();
   const writeText = vi.fn(async () => undefined);
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  const [told, refused] = [vi.spyOn(toast, 'success'), vi.spyOn(toast, 'error')];
   mount(<Lines map={m.map} />);
   await vi.waitFor(() => expect(m.layers).toEqual(DRAWN));
   m.tap(here);
@@ -208,8 +210,12 @@ it('opens a card for the parcel that is tapped: its size first, its number to co
   expect(byText('The parcel map, read 28 Dec 2026. Its lines can be about 2 m off on a drone photo.')).not.toBeNull();
   await vi.waitFor(() => expect(m.drawn('parcel-open')).toHaveLength(1));
   click(document.querySelector('[aria-label="Copy parcel number 9/01/01/01/1"]') as HTMLButtonElement);
-  await vi.waitFor(() => expect(byText('Copied')).not.toBeNull());
+  await vi.waitFor(() => expect(told).toHaveBeenCalledWith('Parcel number copied'));
   expect(writeText).toHaveBeenCalledWith('9/01/01/01/1');
+  // a browser that refuses says so: nothing happened at all until 2027-01-01
+  writeText.mockRejectedValueOnce(new DOMException('no', 'NotAllowedError'));
+  click(document.querySelector('[aria-label="Copy parcel number 9/01/01/01/1"]') as HTMLButtonElement);
+  await vi.waitFor(() => expect(refused).toHaveBeenCalledWith('Could not copy here: select the text and copy it'));
   vi.unstubAllGlobals();
   click(document.querySelector('[aria-label="Close"]') as HTMLButtonElement);
   await vi.waitFor(() => expect(document.querySelector('section')).toBeNull());

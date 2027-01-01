@@ -3,6 +3,7 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from src.services import sar_water
 from src.tools.pyd import IngabeToolCallMetaArgs
 
 
@@ -49,7 +50,7 @@ def _enrich_with_displayable_geojson(
 class PredictNdviFromSarArgs(BaseModel):
     bbox: str = Field(..., description="Bounding box as 'minLon,minLat,maxLon,maxLat'.")
     target_date: str = Field(
-        ...,
+        "",
         description="Target date YYYY-MM-DD, OR empty string '' to use the most recent SAR scene.",
     )
 
@@ -60,6 +61,11 @@ class DetectFloodExtentArgs(BaseModel):
     date_after: str = Field(..., description="Post-flood date YYYY-MM-DD.")
 
 
+# It did not pass our own test, so whoever reads the figure is told.
+_RADAR_GREEN_TESTED = ("In our own test on Rwandan land this estimate was about 0.07 off, more than the 0.05 we allow. Say so with the figure, "
+                       "and do not use it for a decision or a comparison.")
+
+
 async def predict_ndvi_from_sar(
     args: PredictNdviFromSarArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
@@ -68,24 +74,22 @@ async def predict_ndvi_from_sar(
 
     svc = get_sar_ndvi_predictor()
     bbox = _parse_bbox(args.bbox)
-    return await asyncio.get_running_loop().run_in_executor(
+    told = await asyncio.get_running_loop().run_in_executor(
         None, lambda: svc.predict_ndvi(bbox, _none_if_empty(args.target_date))
     )
+    return {**told, "tested": _RADAR_GREEN_TESTED} if "predicted_ndvi" in told else told
 
 
 async def detect_flood_extent(
     args: DetectFloodExtentArgs, meta: IngabeToolCallMetaArgs
 ) -> dict:
-    """Detect flood extent by comparing two SAR images (before/after). Returns flood area, fraction, and polygon evidence in 'displayable_geojson' — call display_geojson_layer with style_hint='flood_extent' to paint the new flooded area on the map."""
-    from src.services.sar_water import get_sar_water_service
-
-    svc = get_sar_water_service()
+    """Find new open water by comparing two radar passes of one orbit, before and after a flood. Returns its area and, in 'displayable_geojson', its outlines: call display_geojson_layer with style_hint='flood_extent' to draw them. Water under a standing crop, papyrus or trees is not seen: say so when none is found."""
     bbox = _parse_bbox(args.bbox)
     result = await asyncio.get_running_loop().run_in_executor(
-        None, lambda: svc.detect_flood(bbox, args.date_before, args.date_after)
+        None, sar_water.detect_flood, bbox, args.date_before, args.date_after
     )
     return _enrich_with_displayable_geojson(
         result, bbox,
         style_hint="flood_extent",
-        title=f"Flood Extent — {args.date_before} → {args.date_after}",
+        title=f"New open water, {result.get('before_date')} to {result.get('after_date')}",
     )

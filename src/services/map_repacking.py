@@ -12,13 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from src.services import map_packing, raster_engine
+from src.services import disk_room, map_packing, raster_engine
 from src.utils import get_async_s3_client, get_bucket_name
 
 MAPS, PACKED = "cog/layer/", "packed/"
@@ -27,7 +26,6 @@ DONE = {"packed": "webp"}  # kept with a switched map, so that the next run need
 S_PER_GB = 420  # packing and comparing on the live server with four cores: 6 to 7 minutes per stored GB (2026-12-23)
 NIGHT_S = 2.5 * 3600  # from 23:00 in Kigali: done before the next night job
 QUIET_S = 2 * 3600  # a map stored since then may still be prepared or counted: the next night
-ROOM_LEFT = 20_000_000_000  # bytes of the disk that packing never takes: the database is on the same disk
 
 
 @dataclass
@@ -67,7 +65,7 @@ async def pack(s3: Any, bucket: str, done: Packing, say: Callable[[str], object]
                 if (done.packed or done.failed) and one["Size"] / 1e9 * S_PER_GB > left:
                     done.waiting.append(key)
                     continue
-                if shutil.disk_usage(folder).free < 3 * one["Size"] + ROOM_LEFT:  # the map, the packed one, its copy
+                if not disk_room.fits(one["Size"], folder=folder):  # the map, the packed one, its copy
                     raise RuntimeError("not enough room on the disk")
                 await s3.download_file(bucket, key, source)
                 await asyncio.to_thread(map_packing.pack_smallest, source, target)

@@ -16,46 +16,25 @@ class FakeDEA:
         self.result = result
         self.calls = []
 
-    def get_field_stats(self, **kwargs):
+    def get_agri_stats(self, **kwargs):
         self.calls.append(kwargs)
         return self.result
 
 
-def _scene(mean, pixels, inside=10_000):
-    """A clipped scene: the cell is 10,000 pixels on the grid read, so a week needs 2,000 clear."""
-    return {"ndvi": {"mean": mean, "valid_pixels": pixels, "inside_pixels": inside}}
+def _week(clear_share, *scenes, middle=0.5):
+    return {"clear_share": clear_share, "middle": {"ndvi": middle},
+            "intervals": [{"ndvi": {"middle": value, "valid_pixels": pixels}} for value, pixels in scenes]}
 
 
-def test_cell_row_clips_to_the_cell_and_drops_water():
-    dea = FakeDEA({"intervals": [_scene(0.5, 5000)]})
-    rwanda_assets._cell_ndvi_row(dea, CELL, "2026-10-15", "2026-10-22")
-    assert dea.calls[0]["clip_to_geometry"] is True
-    assert dea.calls[0]["drop_water"] is True
+def test_a_cells_week_is_the_middle_of_its_clear_pixels_and_how_the_days_differ():
+    dea = FakeDEA(_week(0.2, (0.6, 1500), (0.3, 500), (None, 0), middle=0.57))
+    assert rwanda_assets._cell_ndvi_row(dea, CELL, "2026-10-15", "2026-10-22") == (0.57, pytest.approx(0.15), 0.3, 0.6, 2000)
+    assert dea.calls == [{"geometry": CELL, "date_from": "2026-10-15", "date_to": "2026-10-22", "indices": ("ndvi",)}]
 
 
-def test_cell_row_pools_the_weeks_clear_pixels_weighting_each_scene():
-    # Two halves of a cell on a tile edge: neither alone is 20% of it, together they are.
-    dea = FakeDEA({"intervals": [_scene(0.6, 1500), _scene(0.3, 500), _scene(0.0, 0)]})
-    row = rwanda_assets._cell_ndvi_row(dea, CELL, "2026-10-15", "2026-10-22")
-    assert row is not None
-    mean, std, low, high, pixels = row
-    assert mean == pytest.approx(0.525)  # (0.6*1500 + 0.3*500) / 2000
-    assert std == pytest.approx(0.15)
-    assert (low, high) == (pytest.approx(0.3), pytest.approx(0.6))
-    assert pixels == 2000
-
-
-def test_cell_row_is_none_when_the_week_saw_too_little():
-    dea = FakeDEA({"intervals": [_scene(0.3, 1200), _scene(0.4, 700)]})  # 1,900 < 2,000
-    assert rwanda_assets._cell_ndvi_row(dea, CELL, "2026-10-15", "2026-10-22") is None
-    dea = FakeDEA({"intervals": []})
-    assert rwanda_assets._cell_ndvi_row(dea, CELL, "2026-10-15", "2026-10-22") is None
-
-
-def test_cell_row_bar_follows_the_pixels_read_not_the_area():
-    # A capped window (large cell) reads fewer, larger pixels: 1,000 clear of 4,000 inside is 25%.
-    dea = FakeDEA({"intervals": [_scene(0.4, 1000, inside=4000)]})
-    assert rwanda_assets._cell_ndvi_row(dea, CELL, "2026-10-15", "2026-10-22") is not None
+@pytest.mark.parametrize("week", [_week(0.19, (0.3, 1200), (0.4, 700)), _week(None), _week(0.0, (None, 0))])
+def test_cell_row_is_none_when_the_week_saw_too_little(week):
+    assert rwanda_assets._cell_ndvi_row(FakeDEA(week), CELL, "2026-10-15", "2026-10-22") is None
 
 
 def test_cell_row_raises_on_a_reader_error():

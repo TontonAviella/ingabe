@@ -10,6 +10,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from src.services import ultralytics_import
+
 # Ultralytics model objects are not safe to call from several threads, and the model is shared via load()'s cache;
 # one 4 MP run is ~40 s of CPU. Inference is serialized; a caller that cannot start within its own wait reports busy
 # instead of queueing on.
@@ -37,9 +39,7 @@ def weights_status() -> dict[str, Any]:
 
 @lru_cache(maxsize=2)
 def load(weights_path: str) -> Any:
-    from ultralytics import FastSAM  # lazy: heavy optional dependency, loaded only when something is outlined
-
-    return FastSAM(weights_path)
+    return ultralytics_import.ultralytics().FastSAM(weights_path)
 
 
 def device() -> str:

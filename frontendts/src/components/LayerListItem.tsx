@@ -63,6 +63,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
   const [isDebouncing, setIsDebouncing] = useState(false);
   const [strengthOpen, setStrengthOpen] = useState(false);
   const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const unsaved = useRef<(() => void) | null>(null); // a name typed less than a second ago
 
   const debouncedSave = useCallback(
     (value: string) => {
@@ -71,6 +72,7 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
       if (trimmedValue && trimmedValue !== name && onRename) {
         onRename(layerId, trimmedValue);
       }
+      unsaved.current = null;
       setIsDebouncing(false);
     },
     [name, onRename, layerId],
@@ -86,9 +88,8 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
 
     setIsDebouncing(true);
 
-    debounceTimeoutRef.current = setTimeout(() => {
-      debouncedSave(newValue);
-    }, 1000);
+    unsaved.current = () => debouncedSave(newValue);
+    debounceTimeoutRef.current = setTimeout(unsaved.current, 1000);
   };
 
   // Update local name when prop changes
@@ -96,12 +97,13 @@ export const LayerListItem: React.FC<LayerListItemProps> = ({
     setNameValue(name);
   }, [name]);
 
-  // Cleanup timeout on unmount
+  // The list closed within that second: the name is saved all the same
   useEffect(() => {
     return () => {
       if (debounceTimeoutRef.current) {
         clearTimeout(debounceTimeoutRef.current);
       }
+      unsaved.current?.();
     };
   }, []);
 

@@ -17,10 +17,10 @@ import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
-import { sendJson } from '@/lib/apiJson';
+import { getJson, sendJson } from '@/lib/apiJson';
 import { ordinaryLayers } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
-import { serverError } from '@/lib/serverError';
+import { ServerError, serverError } from '@/lib/serverError';
 import { MOST_ZOOM } from '@/lib/showOutline';
 import type { PaintOverrides } from '../hooks/useLayerPaintOverrides';
 import type { ErrorEntry } from '../lib/frontend-types';
@@ -290,17 +290,15 @@ const LayerList: React.FC<LayerListProps> = ({
                           // If bounds missing, fetch/compute them from the backend
                           if (!bounds || bounds.length !== 4) {
                             try {
-                              const res = await apiFetch(`/api/layer/${layerId}/bounds`);
-                              if (res.ok) {
-                                const data = await res.json();
-                                bounds = data.bounds;
-                                // Update the cached layer data so next click is instant
-                                if (bounds && bounds.length === 4) {
-                                  layer.bounds = bounds;
-                                }
+                              bounds = (await getJson<{ bounds: number[] | null }>(`/api/layer/${layerId}/bounds`)).bounds ?? undefined;
+                              // Update the cached layer data so next click is instant
+                              if (bounds?.length === 4) layer.bounds = bounds;
+                            } catch (error) {
+                              // 404: the server looked and found no place; anything else says nothing about the layer
+                              if (!(error instanceof ServerError && error.status === 404)) {
+                                toast.error("Couldn't look up where this layer lies. Try again.");
+                                return;
                               }
-                            } catch {
-                              // fall through to error below
                             }
                           }
                           if (bounds && bounds.length === 4 && mapRef.current) {

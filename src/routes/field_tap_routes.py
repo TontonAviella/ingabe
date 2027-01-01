@@ -111,7 +111,7 @@ class TurnDownIn(TapsIn):
 
 async def _photo_key(layer: MapLayer) -> str:
     """The stored photo behind a layer of a farm project. Runs after the layer access check."""
-    async with async_read_conn("field_taps.industry") as conn:
+    async with async_read_conn("field_taps.industry") as conn:  # no user: get_layer or edit_layer has let them in
         project_industry = await industry.industry_of_layer(conn, layer.layer_id)
     if not industry.available("field_taps", project_industry):
         raise HTTPException(404, "Field outlines are for farm photos.")
@@ -250,7 +250,7 @@ async def say_photo_flight_day(body: FlownIn, layer: MapLayer = Depends(edit_lay
                "$2::text, $3::text, $4::text, jsonb_build_object('by', $5::text, 'at', $6::text)) WHERE layer_id = $1")
         args = (layer.layer_id, field_flights.FLOWN_ON, body.day.isoformat(), field_flights.FLOWN_ON_BY,
                 session.get_user_id(), datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_layer or edit_layer has let them in
         await conn.execute(sql, *args)
     return {"flown_on": body.day.isoformat() if body.day else None}
 

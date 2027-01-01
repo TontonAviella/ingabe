@@ -82,6 +82,29 @@ describe('Companies: people asking to join', () => {
     expect(sent?.url).toBe('/api/admin/companies/access-requests/7/approve');
     expect(JSON.parse(String(sent?.init?.body))).toEqual({ organization_id: 'org_bk', role: 'member' });
   });
+
+  it('a form filled from a request is empty again after Cancel, and without a connection the page says so', async () => {
+    vi.stubGlobal('scrollTo', vi.fn());
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/access-requests')) return respond({ requests: [REQUEST] });
+        if (url.endsWith('/blocked')) return respond({ blocked: [] });
+        return respond({ companies: [], industries: [] });
+      }),
+    );
+    mount(<Companies />);
+    click(await findButton('New company for them'));
+    const typed = () =>
+      ['Company name', "First admin's email"].map((name) => document.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)?.value);
+    await vi.waitFor(() => expect(typed()).toEqual(['Youth Hub', 'alain@example.rw']));
+    click(await findButton('Cancel'));
+    await vi.waitFor(() => expect(typed()).toEqual(['', '']));
+
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'));
+    window.dispatchEvent(new Event('focus')); // coming back to the tab asks again
+    await findText('No connection. Try again when it returns.');
+  });
 });
 
 // Removing access (src/services/access_removal.py): staff take someone out of a company or block them from Ingabe.

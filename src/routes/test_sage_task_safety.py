@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from src.routes import message_routes
+from src.services import chat_turns
 
 
 @pytest.mark.anyio
@@ -13,7 +15,7 @@ async def test_safe_chat_task_cancellation_clears_frontend_state(monkeypatch):
     captured: list[tuple[str, dict]] = []
     stream_events: list[dict] = []
     error_messages: list[str] = []
-    deleted_keys: list[str] = []
+    freed_keys: list[str] = []
 
     async def cancel_task(*args, **kwargs):
         raise asyncio.CancelledError()
@@ -35,8 +37,8 @@ async def test_safe_chat_task_cancellation_clears_frontend_state(monkeypatch):
         captured.append((event, properties))
 
     class FakeRedis:
-        def delete(self, key):
-            deleted_keys.append(key)
+        def eval(self, script, count, key, *args):
+            freed_keys.append(key)
 
     monkeypatch.setattr(message_routes, "process_chat_interaction_task", cancel_task)
     monkeypatch.setattr(message_routes, "kue_stream_token", fake_stream_token)
@@ -73,10 +75,8 @@ async def test_safe_chat_task_cancellation_clears_frontend_state(monkeypatch):
             "turn_id": None,
         }
     ]
-    assert error_messages == [
-        "Sage stopped before finishing this request. Please try again.",
-    ]
-    assert deleted_keys == [message_routes.chat_lock_key(123)]
+    assert error_messages == [message_routes.UNFINISHED_TURN_REPLY]  # beside the chat, for there is no database here to keep it in
+    assert freed_keys == [chat_turns.lock_key(123)]
 
 
 @pytest.mark.asyncio
@@ -179,3 +179,56 @@ def test_a_half_written_tool_call_is_sent_back_and_not_run():
     for broken in ({"cut": True, "unreadable": False}, {"cut": False, "unreadable": True}):
         result = message_routes._call_not_run("get_ndvi_stats", **broken)
         assert result and result["status"] == "error" and "was not run" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_gets_no_more_than_the_turn_has_left():
+    async def stalled() -> dict:
+        await asyncio.sleep(60)
+        return {"status": "success"}
+
+    result = await asyncio.wait_for(message_routes._within_tool_limit("get_ndvi_stats", stalled(), 0.02), timeout=2)
+    assert result["status"] == "error" and "which part is missing" in result["error"]
+
+
+@pytest.mark.anyio
+async def test_a_turn_that_takes_too_long_ends_and_says_so(monkeypatch):
+    """Without this 25 steps of two minutes each were allowed: 50 minutes (2027-01-01)."""
+    closed, errors, outcomes = [], [], []
+
+    async def never_ends(*args, **kwargs):
+        await asyncio.sleep(60)
+
+    async def close(conversation_id, map_id, user_id, reply=message_routes.UNFINISHED_TURN_REPLY, **more):
+        closed.append(reply)
+        return True
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def error(conversation_id, text):
+        errors.append(text)
+
+    async def count(name, labels):
+        outcomes.append((name, labels.get("outcome")))
+
+    class FakeRedis:
+        def eval(self, *args):
+            return 1
+
+    monkeypatch.setattr(chat_turns, "ANSWER_WITHIN_S", 0.05)
+    monkeypatch.setattr(message_routes, "process_chat_interaction_task", never_ends)
+    monkeypatch.setattr(message_routes, "close_unfinished_turn", close)
+    monkeypatch.setattr(message_routes, "kue_stream_token", nothing)
+    monkeypatch.setattr(message_routes, "kue_notify_error", error)
+    monkeypatch.setattr(message_routes.health_metrics, "count", count)
+    monkeypatch.setattr(message_routes.health_metrics, "observe", nothing)
+    monkeypatch.setattr(message_routes, "capture_for_session", lambda *a, **k: None)
+    monkeypatch.setattr(message_routes, "redis", FakeRedis())
+
+    nobody: Any = None
+    chat: Any = SimpleNamespace(id=5)
+    await asyncio.wait_for(message_routes.process_chat_interaction_task_safely(
+        nobody, "M", nobody, "u", nobody, nobody, chat, nobody, nobody, {}), timeout=5)
+    assert closed == [message_routes.TOO_LONG_TURN_REPLY] and errors == []
+    assert ("sage_turns_total", "too_long") in outcomes

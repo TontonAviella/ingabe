@@ -7,6 +7,7 @@ import { INDUSTRY_KEY, type IndustryKey, type IndustryState } from '@/components
 import IndustryPicker from '@/components/IndustryPicker';
 import MapsList from '@/components/MapsList';
 import { ProjectsProvider } from '@/contexts/ProjectsContext';
+import { serverIsAway } from '@/lib/serverAway';
 import type { ProjectList } from '@/lib/types';
 import { byButton, byText, click, findButton, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
 
@@ -23,6 +24,8 @@ const INDUSTRIES: { key: IndustryKey; label: string; note: string }[] = [
   { key: 'telecom', label: 'Telecom Towers', note: 'Masts, antennas and sites' },
 ];
 const label = (key: IndustryKey) => INDUSTRIES.find((i) => i.key === key)?.label ?? key;
+
+const MADE = '2026-10-12T08:00:00Z';
 
 interface FakeProject {
   id: string;
@@ -60,7 +63,7 @@ function projectList(url: URL): ProjectList {
       id: p.id,
       title: p.id,
       maps: [],
-      created_on: '2026-10-12T08:00:00Z',
+      created_on: MADE,
       soft_deleted_at: p.deleted ? '2026-10-12T09:00:00Z' : undefined,
       is_owner: !p.shared,
       industry: p.industry,
@@ -114,7 +117,7 @@ const listCalls = () => calls.filter((u) => u.startsWith('/api/projects/'));
 const pageCalls = () => calls.filter((u) => u.startsWith('/api/projects/?'));
 
 function pageLink(n: number): Element {
-  const link = [...document.querySelectorAll('a[data-slot="pagination-link"]')].find((a) => a.textContent === String(n));
+  const link = [...document.querySelectorAll('button[data-slot="pagination-link"]')].find((b) => b.textContent === String(n));
   if (!link) throw new Error(`no link to page ${n}`);
   return link;
 }
@@ -249,8 +252,11 @@ describe('the home lists the maps of the industry the user works in now', () => 
     world.projects = [...projects('telecom', 13, 'T'), ...projects('agriculture', 2, 'A')];
     renderHome();
     await showing('Telecom Towers', 13);
+    const step = (name: string) => byButton(name) as HTMLButtonElement;
+    expect([step('Go to previous page').disabled, step('Go to next page').disabled]).toEqual([true, false]);
     click(pageLink(2));
     await findText('T13');
+    expect([step('Go to previous page').disabled, step('Go to next page').disabled]).toEqual([false, true]);
     expect(listCalls().some((u) => u.includes('page=2&'))).toBe(true);
 
     const before = calls.length;
@@ -370,9 +376,22 @@ describe('the home lists the maps of the industry the user works in now', () => 
     renderHome();
     await findText("Couldn't load your maps", '[role="alert"] p');
     expect(document.body.textContent).not.toMatch(/500|Failed to fetch/);
+    const [{ state: failed }] = client.getQueryCache().findAll({ queryKey: ['projects', 'telecom', 1] });
+    expect(serverIsAway(failed.error)).toBe(false); // it answered: it is not asked again until it is back
     click(await findButton('Try again'));
     await showing('Telecom Towers', 1);
     expect(byText('T1')).not.toBeNull();
+  });
+
+  it('a map changed by the clock of the server a little ahead of this one is edited now, not in five seconds', async () => {
+    world.projects = projects('telecom', 1, 'T');
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.parse(MADE) - 5000) });
+    try {
+      renderHome();
+      await findText('Edited now');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

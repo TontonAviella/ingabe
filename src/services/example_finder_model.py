@@ -8,8 +8,8 @@ picture that never finishes can be killed (a pool cannot stop a running task).
 
 * One picture at a time per app process (a lock); the app-wide limit is in example_finder (Redis), which also calls
   `stop` after a picture unless this app worker runs the next one, so one finder process lives in the whole app.
-* Torch threads capped by FINDER_THREADS (default 4); YOLO_OFFLINE and YOLO_AUTOINSTALL are set in the finder
-  process only, so Ultralytics never reaches the internet there (the app's FastSAM path is left as it was).
+* Torch threads capped by FINDER_THREADS (default 4); Ultralytics never reaches the internet
+  (`ultralytics_import.OFFLINE_ENV`).
 * Weights come only from object storage (MODEL_KEY), fetched once and checked by sha256 (stored_files).
 * The process is started on first use and stops when told (`stop`) or by itself after IDLE_EXIT_S (2 minutes)
   without a picture, giving its memory back; the next picture starts it again.
@@ -28,7 +28,7 @@ from typing import Any, Callable, Optional, Sequence
 import numpy as np
 from PIL import Image
 
-from src.services import stored_files
+from src.services import stored_files, ultralytics_import
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +47,6 @@ WAIT_LIMIT_S = 600.0
 # picture (same measurement). example_finder stops it after each picture unless the same app worker runs the next
 # one, so one lives in the whole app; this is the fallback: a process with no picture for this long stops itself.
 IDLE_EXIT_S = 120.0
-# Set in the finder process before Ultralytics is imported. Ultralytics 8.4 reads YOLO_OFFLINE as offline only
-# when it is "true" (utils.is_online), not "1"; YOLO_AUTOINSTALL=False stops it pip-installing what it misses.
-OFFLINE_ENV = {"YOLO_OFFLINE": "true", "YOLO_AUTOINSTALL": "False"}
 
 # (x0, y0, x1, y1, score, class) in the pixels of the picture the model was given
 Row = tuple[float, float, float, float, float, int]
@@ -105,7 +102,7 @@ def _predict(weights: str, rgb: np.ndarray, prompts: Sequence[Sequence[float]], 
 
 def _serve(conn: Connection, n_threads: int, idle_s: float) -> None:
     """The finder process: one picture at a time, until the app goes away or it has been idle `idle_s`."""
-    os.environ.update(OFFLINE_ENV)
+    os.environ.update(ultralytics_import.OFFLINE_ENV)
     import torch  # lazy: only the finder process holds torch
     import ultralytics.utils.torch_utils as ultralytics_torch  # lazy: as above
 

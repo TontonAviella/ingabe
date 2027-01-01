@@ -1,5 +1,6 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askUnlessRefused, askWhileAway } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
 import {
   type FinderJob,
@@ -34,9 +35,7 @@ const JOB_POLL_MS = 2_000;
 const workKey = (layerId: string, sha256: string) => ['tower-work', layerId, sha256];
 
 /** A 404 means "no towers here" (switched off, or not a telecom project): asking again will not change it. */
-// A 4xx is the server's answer (404: no towers here; 409: a conflict to show), so it is final; only a failed
-// request (no answer, or a 5xx) is tried again, twice.
-const retryFailedRequests = (count: number, error: ServerError) => !(error.status >= 400 && error.status < 500) && count < 2;
+// A 4xx is the server's answer (404: no towers here; 409: a conflict to show), so it is final.
 
 export function useInspectionPhotos(layerId: string | null) {
   return useQuery<InspectionPhotos, ServerError>({
@@ -44,7 +43,7 @@ export function useInspectionPhotos(layerId: string | null) {
     queryFn: () => getJson<InspectionPhotos>(`${base(layerId as string)}/photos`),
     enabled: !!layerId,
     staleTime: 5 * 60 * 1000,
-    retry: retryFailedRequests,
+    retry: askUnlessRefused,
   });
 }
 
@@ -58,7 +57,7 @@ export function usePhotoWork(layerId: string, sha256: string, scanning = false) 
   return useQuery<PhotoWork, ServerError>({
     queryKey: workKey(layerId, sha256),
     queryFn: () => fetchWork(layerId, sha256),
-    retry: retryFailedRequests,
+    retry: askUnlessRefused,
     refetchInterval: (query) => (scanning || anyJobActive(query.state.data) ? JOB_POLL_MS : false),
   });
 }
@@ -117,7 +116,7 @@ export function usePhotoQuestions(layerId: string, sha256: string, audience: Tow
     queryFn: () => getJson<PhotoQuestions>(`${photoBase(layerId, sha256)}/questions?audience=${audience}`),
     placeholderData: (previous) => previous,
     staleTime: 30_000,
-    retry: retryFailedRequests,
+    retry: askUnlessRefused,
   });
 }
 
@@ -155,7 +154,7 @@ export function useScan(layerId: string | null) {
       return state;
     },
     enabled: !!layerId,
-    retry: retryFailedRequests,
+    retry: askUnlessRefused,
     refetchInterval: (query) => (query.state.data?.running ? SCAN_POLL_MS : false),
   });
 }
@@ -167,7 +166,7 @@ export function useTowerCards(layerId: string | null, audience: TowerAudience) {
     enabled: !!layerId,
     placeholderData: (previous) => previous,
     staleTime: 60_000,
-    retry: retryFailedRequests,
+    retry: askUnlessRefused,
   });
 }
 
@@ -197,7 +196,7 @@ export function useTowerCardAnswer(layerId: string | null, cardId: string | null
     queryFn: () => fetchAnswer(layerId as string, cardId as string, audience),
     enabled: !!layerId && !!cardId,
     staleTime: 60_000,
-    retry: false,
+    retry: askWhileAway,
     refetchInterval: (query) => (query.state.data?.progress ? 15_000 : false),
   });
 }

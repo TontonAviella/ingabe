@@ -42,8 +42,9 @@ from src.postgis_tiles import MVT_LAYER_NAME
 from src.tile_cache import layer_version
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
-from src.services import admin_boundaries, background_jobs, photo_inspections, raster_display
+from src.services import admin_boundaries, background_jobs, map_versions, photo_inspections, raster_display
 from src.services.remote_cog_layer import build_remote_cog_maplibre_layer
+from src.time_limit import within
 from src.upload.pmtiles import postgis_layer_pmtiles_key
 
 logger = logging.getLogger(__name__)
@@ -329,7 +330,7 @@ async def internal_upload_layer(
     from src.upload.base import UploadContext
     from src.upload.registry import get_layer_type, handler_for
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: an editor's upload goes on a map that is not theirs; edit_map has let them in
         bucket_name = get_bucket_name()
 
         filename = file.filename
@@ -400,26 +401,7 @@ async def internal_upload_layer(
 
                     # Phase 4: Update map layer list
                     if add_layer_to_map and result.created_layer_ids:
-                        map_data = await conn.fetchrow(
-                            """
-                            SELECT layers FROM user_mundiai_maps
-                            WHERE id = $1
-                            """,
-                            map_id,
-                        )
-                        current_layers = (
-                            map_data["layers"] if map_data and map_data["layers"] else []
-                        )
-                        await conn.execute(
-                            """
-                            UPDATE user_mundiai_maps
-                            SET layers = $1,
-                                last_edited = CURRENT_TIMESTAMP
-                            WHERE id = $2
-                            """,
-                            current_layers + result.created_layer_ids,
-                            map_id,
-                        )
+                        await map_versions.add_layers(conn, map_id, result.created_layer_ids)
                 layer_created = bool(result.created_layer_ids)
             finally:
                 if result is not None and result.temp_dir_to_cleanup:
@@ -483,7 +465,7 @@ async def get_map_style_internal(
     inline_s3_endpoint_url: Optional[str] = None,
 ):
     # Get vector layers for this map from the database
-    async with async_conn("get_map_style_internal.fetch_layers") as conn:
+    async with async_conn("get_map_style_internal.fetch_layers") as conn:  # no user: get_map has let them in
         # Get layers and basemap from the map
         map_result = await conn.fetchrow(
             """
@@ -832,7 +814,7 @@ async def get_map_style_internal(
 
     override_rows = []
     try:
-        async with async_conn("get_map_style_internal.paint_overrides") as conn:
+        async with async_conn("get_map_style_internal.paint_overrides") as conn:  # no user: get_map has let them in
             override_rows = await conn.fetch(
                 "SELECT layer_id, overrides_json FROM layer_paint_overrides WHERE map_id = $1",
                 map_id,
@@ -952,7 +934,7 @@ async def pull_bounds_from_map(
     style_for_native_render) does not set the frame, so the picture centres on what it shows;
     unless no drawn layer has bounds, then every layer counts.
     """
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_map has let them in
         rows = await conn.fetch(
             """
             SELECT ml.layer_id, ml.bounds
@@ -1094,7 +1076,7 @@ async def style_for_native_render(style: dict, workdir: str) -> NativeRenderStyl
         return NativeRenderStyle(style, [], [], None)
 
     # Stored rasters are sourced as raster-source-<layer id>, PostGIS layers by their layer id.
-    async with async_conn("style_for_native_render.layers") as conn:
+    async with async_conn("style_for_native_render.layers") as conn:  # no user: get_map has let them in
         rows = await conn.fetch(
             "SELECT layer_id, type, bounds, metadata FROM map_layers WHERE layer_id = ANY($1)",
             [sid.removeprefix(INLINE_RASTER_SOURCE_PREFIX) for sid in unreachable],
@@ -1200,7 +1182,7 @@ async def render_map_internal(
                 )
 
                 try:
-                    stdout, stderr = await asyncio.wait_for(
+                    stdout, stderr = await within(
                         process.communicate(input=json.dumps(input_data).encode()), DRAWING_SECONDS
                     )
                 finally:
@@ -1351,7 +1333,7 @@ async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]
     """What a map's picture is drawn from, as one stamp that moves when any of it does (its layers, where they lie, their
     looks, the colours a person gave them here, the background), and the layers left out of it: the dots where single photos
     were taken, when there is a photo of the whole land for them to lie on. None: there is nothing on the map."""
-    async with async_conn("map_picture.shown") as conn:
+    async with async_conn("map_picture.shown") as conn:  # no user: get_map has let them in
         rows = await conn.fetch(
             """
             SELECT m.basemap, ml.layer_id, ml.type, ml.last_edited, ml.bounds, ml.metadata, mls.style_id, lpo.overrides_json::text AS paint

@@ -16,10 +16,14 @@ import asyncpg
 
 async def partner_for_project(conn: asyncpg.Connection, project_id: Optional[str], user_id: str,
                               session_partner: Optional[str]) -> Optional[str]:
-    """The organization this user's turn in this project acts for; None (no partner notes) if they are not in it."""
+    """The organization this user's turn in this project acts for; None (no partner notes) if they are not in it. `conn` may be in
+    the user's own name: who may only look reads which organization it is, and binds none."""
     if not project_id:
         return None
-    bound = await conn.fetchval(
+    project = await conn.fetchrow("SELECT partner_id::text AS partner_id FROM user_mundiai_projects WHERE id = $1", project_id)
+    if project is None:  # not theirs to see
+        return None
+    bound = project["partner_id"] or await conn.fetchval(
         "UPDATE user_mundiai_projects "
         "SET partner_id = COALESCE(partner_id, (SELECT id FROM organizations WHERE id::text = $2)) "
         "WHERE id = $1 RETURNING partner_id::text",

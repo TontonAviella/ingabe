@@ -28,8 +28,8 @@ The runner builds the request with the live code, not a copy:
    context from `DefaultMapStateProvider` (`<MapState>` with the internal
    Rwanda PostGIS connection and the case's layers, `<NoSelectedFeature />`,
    `<CurrentAOI>`), then the user message.
-4. **Model.** The configured model (`OPENAI_MODEL`; today Nemotron-3-Super
-   free via OpenRouter), with the live `tool_choice`, or the variant's.
+4. **Model.** The configured model (`OPENAI_MODEL`; today Sonnet 5.6,
+   see `AGENTS.md`), with the live `tool_choice`, or the variant's.
 5. **Chains.** For `chain` cases the loop continues: each tool call gets the
    case's stub result (or a generic success stub), up to `max_steps` model
    calls. No real tools run, so no data is read or written.

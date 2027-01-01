@@ -31,7 +31,8 @@ from src.dependencies.session import (
 from typing import Any, List, Optional
 import logging
 from fastapi import File, UploadFile, Form
-from src.dependencies.redis_client import get_redis_client
+from src.dependencies.redis_client import get_async_redis, get_redis_client
+import shutil
 import tempfile
 from starlette.requests import ClientDisconnect
 from starlette.responses import (
@@ -76,17 +77,22 @@ from src.services.posthog_analytics import (
 from src.services.raster_zoom import default_raster_maxzoom, raster_source_minzoom
 from src.services import (
     allowances,
+    disk_room,
     drone_first_look,
     industry,
+    layer_facts,
     layer_service,
     map_copies,
     map_packing,
+    map_versions,
     raster_engine,
     photo_content,
     photo_context,
     photo_inspections,
+    photo_work,
     raster_display,
     stored_files,
+    web_tls,
 )
 
 logger = logging.getLogger(__name__)
@@ -239,12 +245,6 @@ class LayerRemovalResponse(DAGEditOperationResponse):
     message: str = "Layer successfully removed from map"
 
 
-class PresignedUrlResponse(BaseModel):
-    url: str
-    expires_in_seconds: int = 3600 * 24  # Default 24 hours
-    format: str
-
-
 class MapUpdateRequest(BaseModel):
     basemap: Optional[str] = Field(None, description="Basemap style name")
 
@@ -292,7 +292,7 @@ async def create_map(
     map_id = generate_id(prefix="M")
 
     # Connect to database
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection(user_id=owner_id) as conn:
         # With sign-in on, a project waits until its creator works in an industry (industry.current_industry) instead
         # of silently becoming agriculture; the legacy single-user mode keeps the agriculture default (audit R1-31).
         if external_auth_enabled() and not await industry.current_industry(conn, owner_id, session.get_org_id()):
@@ -373,7 +373,7 @@ async def get_map_route(
             detail="Map is not part of a project",
         )
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_map has let them in
         # Load project and its changelog
         project = await conn.fetchrow(
             """
@@ -384,10 +384,7 @@ async def get_map_route(
             map.project_id,
         )
         if not project:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Project not found",
-            )
+            raise HTTPException(404, f"Map {map.id} not found")  # its project was deleted
 
         # Get last_edited times for maps in the project
         map_ids = project["maps"] or []
@@ -465,7 +462,7 @@ async def get_map_route(
 async def get_map_layers(
     map: MundiMap = Depends(get_map),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_map has let them in
         # Get all layers by their IDs using ANY() instead of f-string
         layers = await conn.fetch(
             """
@@ -683,6 +680,13 @@ async def get_map_style(
     basemap: Optional[str] = None,
     base_map: BaseMapProvider = Depends(get_base_map_provider),
 ):
+    if override_layers is not None:
+        try:
+            looks = json.loads(override_layers)
+        except ValueError:
+            looks = None
+        if not isinstance(looks, dict):
+            raise HTTPException(400, "override_layers is a JSON object: a layer's id and its look")
     return await get_map_style_internal(
         str(map.id), base_map, only_show_inline_sources, override_layers, basemap
     )
@@ -713,7 +717,7 @@ async def upsert_paint_overrides(
     if not data:
         return {"ok": True}
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
         # Merge new keys into existing overrides (if any)
         existing = await conn.fetchval(
             "SELECT overrides_json FROM layer_paint_overrides WHERE map_id = $1 AND layer_id = $2",
@@ -746,7 +750,7 @@ async def get_all_paint_overrides(
     map_id: str,
     map: MundiMap = Depends(get_map),
 ):
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_map has let them in
         rows = await conn.fetch(
             "SELECT layer_id, overrides_json FROM layer_paint_overrides WHERE map_id = $1",
             map_id,
@@ -1009,17 +1013,22 @@ async def _r2_delete_object(s3_key: str):
 
 
 async def _must_fit(session: UserContext, size: int, *, s3_key: Optional[str] = None) -> None:
-    """413 when a file of `size` bytes does not fit in what this person may upload. A file that is there already
-    (`s3_key`) is deleted then: no map would ever show it."""
+    """413 when a file of `size` bytes does not fit in what this person may upload, 507 when the server's disk has no room
+    for it. A file that is there already (`s3_key`) is deleted then: no map would ever show it."""
     try:
         await allowances.check_upload(session.get_user_id(), size, s3_key=s3_key)
+        if await asyncio.to_thread(disk_room.fits, size, copies=2 if s3_key else 3):
+            return
+        logger.error("An upload of %d bytes was refused: the disk has no room for it", size)
+        refused = HTTPException(status_code=status.HTTP_507_INSUFFICIENT_STORAGE, detail=disk_room.NO_ROOM)
     except allowances.Used as e:
-        if s3_key:
-            async with async_conn("upload.refused") as conn:
-                kept = await stored_files.layers_using(conn, s3_key)
-            if not kept:
-                await (await get_async_s3_client()).delete_object(Bucket=get_bucket_name(), Key=s3_key)
-        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e)) from e
+        refused = HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e))
+    if s3_key:
+        async with async_conn("upload.refused") as conn:  # no user: whether any layer at all still uses the file
+            kept = await stored_files.layers_using(conn, s3_key)
+        if not kept:
+            await (await get_async_s3_client()).delete_object(Bucket=get_bucket_name(), Key=s3_key)
+    raise refused
 
 
 def _own_upload(s3_key: str, session: UserContext, *, project_id: Optional[str] = None,
@@ -1316,44 +1325,38 @@ async def _set_layer_cog_status(
     cog_source: str | None = None,
     cog_srs: str | None = None,
 ) -> dict:
-    """Persist background COG worker state so upload UIs don't wait blindly."""
-    async with get_async_db_connection() as conn:
-        row = await conn.fetchrow(
-            "SELECT metadata FROM map_layers WHERE layer_id = $1",
-            layer_id,
-        )
-        metadata = {}
-        if row and row["metadata"]:
-            metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
-
-        metadata["cog_status"] = status
-        metadata["cog_status_detail"] = detail or {
+    """Persist background COG worker state so upload UIs don't wait blindly. A map that has its file is ready and stays so while
+    another is made for it, and when that fails or is cut off: it goes on drawing from the one it has."""
+    put = {
+        "cog_status": status,
+        "cog_status_detail": detail or {
             "generating": "Optimizing raster tiles",
             "ready": "Optimized raster tiles ready",
             "failed": "Raster tile optimization failed",
-        }.get(status, status)
-        metadata["cog_status_updated_at"] = datetime.now(timezone.utc).isoformat()
+        }.get(status, status),
+        "cog_status_updated_at": datetime.now(timezone.utc).isoformat(),
+        **{name: value for name, value in (("cog_key", cog_key), ("cog_source", cog_source), ("cog_srs", cog_srs),
+                                           ("cog_error", error and error[-2000:])) if value},
+    }
+    async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
+        if status != "ready" and await conn.fetchval("SELECT metadata->>'cog_key' FROM map_layers WHERE layer_id = $1", layer_id):
+            put.update(cog_status="ready", cog_status_detail="Optimized raster tiles ready")
+        now = await layer_facts.change(conn, layer_id, put, () if error or status == "failed" else ("cog_error",))
+    if status == "ready":
+        await tile_cache.invalidate_layer(layer_id)
+    return now.facts if now else put
 
-        if cog_key:
-            metadata["cog_key"] = cog_key
-        if cog_source:
-            metadata["cog_source"] = cog_source
-        if cog_srs:
-            metadata["cog_srs"] = cog_srs
 
-        if error:
-            metadata["cog_error"] = error[-2000:]
-        elif status != "failed":
-            metadata.pop("cog_error", None)
-
-        await conn.execute(
-            "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
-            json.dumps(metadata),
-            layer_id,
-        )
-        if status == "ready":
-            await tile_cache.invalidate_layer(layer_id)
-        return metadata
+async def _optimised_photo_ready(layer_id: str, cog_key: str, cog_srs: str | None, *, source: str | None = None,
+                                 detail: str = "Optimized raster tiles ready", **facts: Any) -> layer_facts.Changed | None:
+    """The layer draws from this optimised photo from now on. Returns its facts after it, None when the layer is gone."""
+    put = {**facts, "cog_key": cog_key, "cog_status": "ready", "cog_status_detail": detail,
+           "cog_status_updated_at": datetime.now(timezone.utc).isoformat(),
+           **({"cog_srs": cog_srs} if cog_srs else {}), **({"cog_source": source} if source else {})}
+    async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
+        now = await layer_facts.change(conn, layer_id, put, ("cog_error",))
+    await tile_cache.invalidate_layer(layer_id)
+    return now
 
 
 def _truthy_env(name: str, default: str = "0") -> bool:
@@ -1422,7 +1425,7 @@ async def _prewarm_raster_tiles_after_cog(
 
         started = asyncio.get_running_loop().time()
         warmed = 0
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=2.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=2.0), verify=web_tls.context()) as client:
             for dx, dy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
                 x, y = cx + dx, cy + dy
                 if x < 0 or y < 0 or x >= (1 << prewarm_zoom) or y >= (1 << prewarm_zoom):
@@ -1445,32 +1448,46 @@ async def _prewarm_raster_tiles_after_cog(
         logger.warning("Raster tile prewarm failed for %s (non-fatal)", layer_id, exc_info=True)
 
 
-async def _point_layer_at_cog(conn, layer_id: str, cog_key: str, cog_srs: str | None, source: str,
-                              extra: dict[str, Any]) -> None:
+async def _share_optimised_photo(s3: Any, bucket: str, layer_id: str, same: dict[str, Any], content_sha: str) -> bool:
     """Make a layer use an optimised photo that already exists. Plots, surveys and spots are kept per optimised
-    photo (photo_plots.photo_key), so the layer gets every analysis already made for it at no cost."""
-    row = await conn.fetchrow("SELECT metadata, bounds FROM map_layers WHERE layer_id = $1", layer_id)
-    metadata = (row["metadata"] if row else None) or {}
-    if isinstance(metadata, str):
-        metadata = json.loads(metadata)
-    metadata.update(extra)
-    metadata["cog_key"] = cog_key
-    metadata["cog_srs"] = cog_srs or "EPSG:3857"
-    metadata["cog_source"] = source
-    metadata["cog_status"] = "ready"
-    metadata["cog_status_detail"] = "Reused existing optimized raster tiles"
-    metadata["cog_status_updated_at"] = datetime.now(timezone.utc).isoformat()
-    metadata.pop("cog_error", None)
-    edited = await conn.fetchval(
-        "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2 RETURNING last_edited",
-        json.dumps(metadata),
-        layer_id,
-    )
+    photo (photo_plots.photo_key), so the layer gets every analysis already made for it at no cost. False when the photo
+    went with its last layer in the meantime: then this layer gets its own."""
+    async with get_async_db_connection() as conn, conn.transaction():  # no user: edit_map or edit_layer has let them in
+        if not await photo_content.still_there(conn, s3, bucket, same["cog_key"]):
+            return False
+        now = await layer_facts.change(conn, layer_id, {
+            "content_sha256": content_sha, "cog_key": same["cog_key"], "cog_srs": same.get("cog_srs") or "EPSG:3857",
+            "cog_source": "same_content", "cog_status": "ready", "cog_status_detail": "Reused existing optimized raster tiles",
+            "cog_status_updated_at": datetime.now(timezone.utc).isoformat(),
+        }, ("cog_error",))
     await tile_cache.invalidate_layer(layer_id)
-    await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None, edited)
+    if now:
+        await _prewarm_raster_tiles_after_cog(layer_id, same["cog_key"], now.facts, now.bounds, now.last_edited)
+    return True
 
 
 async def _background_generate_cog(
+    layer_id: str,
+    s3_key: str,
+    local_seed_path: str | None = None,
+    cleanup_dir: str | None = None,
+):
+    """Makes an uploaded drone map ready to look at, unless somebody is at it already. Held while it goes on, so that one cut off by
+    a restart is found and taken up again (photo_work)."""
+    async with photo_work.holding(get_async_redis(), layer_id) as mine:
+        if mine:
+            await _generate_cog(layer_id, s3_key, local_seed_path, cleanup_dir)
+        elif cleanup_dir:
+            await asyncio.to_thread(shutil.rmtree, cleanup_dir, ignore_errors=True)
+
+
+async def take_up_cut_off_photo(layer_id: str, s3_key: str) -> None:
+    """For photo_work.watch: what an upload does in the background, once more."""
+    await _background_generate_cog(layer_id, s3_key)
+    await photo_context.start_after_upload(layer_id)
+
+
+async def _generate_cog(
     layer_id: str,
     s3_key: str,
     local_seed_path: str | None = None,
@@ -1487,7 +1504,6 @@ async def _background_generate_cog(
     the temp-disk usage of an unnecessary re-encode.
     """
     from src.structures import get_async_db_connection
-    import shutil
     import time
 
     started_at = time.monotonic()
@@ -1527,20 +1543,17 @@ async def _background_generate_cog(
         keep_original = functools.partial(photo_content.keep_one_original, s3, bucket_name, s3_key, content_sha,
                                           os.path.getsize(local_input))
         same = await photo_content.find(s3, bucket_name, content_sha, target_srs)
-        if same:
-            async with get_async_db_connection() as conn:
-                await _point_layer_at_cog(conn, layer_id, same["cog_key"], same.get("cog_srs"), "same_content",
-                                          {"content_sha256": content_sha})
+        if same and await _share_optimised_photo(s3, bucket_name, layer_id, same, content_sha):
             logger.info("Background COG: %s has the same content as %s; reusing it", layer_id, same["cog_key"])
             capture_backend_event(
                 "backend_cog_generation_completed",
                 properties={"layer_id": layer_id, "duration_ms": elapsed_ms(started_at), "cog_source": "same_content"},
             )
             return
-        source_epsg = _raster_epsg(local_input)
+        source_epsg = await asyncio.to_thread(_raster_epsg, local_input)
 
         # Fast path: already a COG. Server-side copy to canonical key, skip gdalwarp.
-        if _is_already_cog(local_input) and (not target_epsg or source_epsg == target_epsg):
+        if await asyncio.to_thread(_is_already_cog, local_input) and (not target_epsg or source_epsg == target_epsg):
             cog_key = f"cog/layer/{layer_id}.cog.tif"
             logger.info("Background COG: input %s already COG-shaped, copying to %s without re-encode", layer_id, cog_key)
             await s3.copy_object(
@@ -1548,30 +1561,12 @@ async def _background_generate_cog(
                 CopySource={"Bucket": bucket_name, "Key": s3_key},
                 Key=cog_key,
             )
-            async with get_async_db_connection() as conn:
-                row = await conn.fetchrow("SELECT metadata, bounds FROM map_layers WHERE layer_id = $1", layer_id)
-                metadata = {}
-                if row and row["metadata"]:
-                    import json as _json
-                    metadata = _json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
-                metadata["cog_key"] = cog_key
-                metadata["content_sha256"] = content_sha
-                metadata["cog_source"] = "client_provided"
-                metadata["cog_status"] = "ready"
-                metadata["cog_status_detail"] = "Optimized raster tiles ready"
-                metadata["cog_status_updated_at"] = datetime.now(timezone.utc).isoformat()
-                metadata.pop("cog_error", None)
-                if source_epsg:
-                    metadata["cog_srs"] = f"EPSG:{source_epsg}"
-                edited = await conn.fetchval(
-                    "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2 "
-                    "RETURNING last_edited",
-                    json.dumps(metadata), layer_id,
-                )
-            await tile_cache.invalidate_layer(layer_id)
-            await photo_content.remember(s3, bucket_name, content_sha, target_srs, cog_key, metadata.get("cog_srs"))
+            now = await _optimised_photo_ready(layer_id, cog_key, f"EPSG:{source_epsg}" if source_epsg else None,
+                                               source="client_provided", content_sha256=content_sha)
+            await photo_content.remember(s3, bucket_name, content_sha, target_srs, cog_key, now and now.facts.get("cog_srs"))
             logger.info("Background COG fast-path complete for %s", layer_id)
-            await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None, edited)
+            if now:
+                await _prewarm_raster_tiles_after_cog(layer_id, cog_key, now.facts, now.bounds, now.last_edited)
             capture_backend_event(
                 "backend_cog_generation_completed",
                 properties={
@@ -1635,29 +1630,11 @@ async def _background_generate_cog(
         )
         await s3.upload_file(local_cog, bucket_name, cog_key)
 
-        async with get_async_db_connection() as conn:
-            row = await conn.fetchrow("SELECT metadata, bounds FROM map_layers WHERE layer_id = $1", layer_id)
-            metadata = {}
-            if row and row["metadata"]:
-                import json as _json
-                metadata = _json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
-            metadata["cog_key"] = cog_key
-            metadata["content_sha256"] = content_sha
-            metadata["cog_status"] = "ready"
-            metadata["cog_status_detail"] = "Optimized raster tiles ready"
-            metadata["cog_status_updated_at"] = datetime.now(timezone.utc).isoformat()
-            metadata.pop("cog_error", None)
-            if target_srs:
-                metadata["cog_srs"] = target_srs.upper()
-            edited = await conn.fetchval(
-                "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2 "
-                "RETURNING last_edited",
-                json.dumps(metadata), layer_id,
-            )
-        await tile_cache.invalidate_layer(layer_id)
-        await photo_content.remember(s3, bucket_name, content_sha, target_srs, cog_key, metadata.get("cog_srs"))
+        now = await _optimised_photo_ready(layer_id, cog_key, target_srs.upper() or None, content_sha256=content_sha)
+        await photo_content.remember(s3, bucket_name, content_sha, target_srs, cog_key, now and now.facts.get("cog_srs"))
         logger.info("Background COG uploaded for %s -> %s", layer_id, cog_key)
-        await _prewarm_raster_tiles_after_cog(layer_id, cog_key, metadata, row["bounds"] if row else None, edited)
+        if now:
+            await _prewarm_raster_tiles_after_cog(layer_id, cog_key, now.facts, now.bounds, now.last_edited)
         capture_backend_event(
             "backend_cog_generation_completed",
             properties={
@@ -1738,12 +1715,8 @@ async def generate_cog_for_layer(
             s3 = await get_async_s3_client(signature_version="s3v4")
             await s3.head_object(Bucket=get_bucket_name(), Key=expected_cog_key)
             # COG exists in S3 — just update DB metadata
-            metadata["cog_key"] = expected_cog_key
-            async with async_conn("generate_cog_update") as conn:
-                await conn.execute(
-                    "UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
-                    json.dumps(metadata), layer_id,
-                )
+            async with async_conn("generate_cog_update") as conn:  # no user: edit_map or edit_layer has let them in
+                await layer_facts.change(conn, layer_id, {"cog_key": expected_cog_key})
             # A new version of the layer: tiles drawn from the raw upload are not read again; this frees them.
             await tile_cache.invalidate_layer(layer_id)
             return {"status": "linked_existing", "cog_key": expected_cog_key}
@@ -1838,7 +1811,6 @@ async def _finish_upload(
         and _truthy_env("RASTER_UPLOAD_REMOTE_METADATA", "1")
     )
 
-    import shutil
     from src.utils import s3_op
     from src.structures import get_async_db_connection
 
@@ -1927,7 +1899,7 @@ async def _finish_upload(
             tmp_path = download_path
             file_size = os.path.getsize(tmp_path)
 
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
             ctx = UploadContext(
                 map_id=map_id,
                 layer_id=body.layer_id,
@@ -1971,19 +1943,7 @@ async def _finish_upload(
                     logger.info("upload-complete created DB layers for %s in %.2fs", body.layer_id, time.monotonic() - started_at)
 
                     if body.add_layer_to_map and result.created_layer_ids:
-                        map_data = await conn.fetchrow(
-                            "SELECT layers FROM user_mundiai_maps WHERE id = $1", map_id,
-                        )
-                        current_layers = (map_data["layers"] if map_data and map_data["layers"] else [])
-                        await conn.execute(
-                            """
-                            UPDATE user_mundiai_maps
-                            SET layers = $1, last_edited = CURRENT_TIMESTAMP
-                            WHERE id = $2
-                            """,
-                            current_layers + result.created_layer_ids,
-                            map_id,
-                        )
+                        await map_versions.add_layers(conn, map_id, result.created_layer_ids)
                 layer_created = bool(result.created_layer_ids)
             finally:
                 if not layer_created:
@@ -2032,7 +1992,7 @@ async def _finish_upload(
             )
             background_tasks.add_task(photo_context.start_after_upload, primary_id)  # before Sage's first look: that one waits long
             try:
-                async with get_async_db_connection() as conn:
+                async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
                     # The first look is a farm capability: other industries get no empty "Drone image" chat (R1-29).
                     if industry.available("drone_first_look", await industry.industry_of_project(conn, mundi_map.project_id)):
                         first_look_conversation = await drone_first_look.conversation_for_upload(
@@ -2311,7 +2271,7 @@ async def add_remote_layer(
             feature_count = None
             metadata.update(li.metadata_updates.model_dump(exclude_none=True))
 
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
           async with conn.transaction():
             await conn.fetchrow(
                 """
@@ -2356,17 +2316,7 @@ async def add_remote_layer(
                     )
 
             if request.add_layer_to_map:
-                map_data = await conn.fetchrow(
-                    "SELECT layers FROM user_mundiai_maps WHERE id=$1", forked_map.id
-                )
-                current_layers = (
-                    map_data["layers"] if map_data and map_data["layers"] else []
-                )
-                await conn.execute(
-                    "UPDATE user_mundiai_maps SET layers=$1, last_edited=CURRENT_TIMESTAMP WHERE id=$2",
-                    current_layers + [layer_id],
-                    forked_map.id,
-                )
+                await map_versions.add_layers(conn, str(forked_map.id), [layer_id])
 
             try:
                 from src.dependencies.brain_dep import get_brain_service
@@ -2427,31 +2377,14 @@ async def add_layer_to_map(
             detail="Layer is already associated with this map",
         )
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
         # A layer never joins another industry's map, and a layer of unknown origin joins none (as in the
         # add_layer_to_map tool, audit R1-16).
         layer_industry = await industry.industry_of_layer(conn, layer.layer_id)
         if layer_industry is None or layer_industry != await industry.industry_of_map(conn, map.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found")
 
-        async with conn.transaction():
-            now = await conn.fetchrow(
-                """
-                SELECT m.layers, b.layers AS before
-                FROM user_mundiai_maps m LEFT JOIN user_mundiai_maps b ON b.id = m.parent_map_id
-                WHERE m.id = $1 FOR UPDATE OF m
-                """,
-                map.id,
-            )
-            updated_map = now and await conn.fetchrow(
-                """
-                UPDATE user_mundiai_maps SET layers = $1, last_edited = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id
-                """,
-                layer_service.put_on(now["layers"] or [], layer.layer_id, now["before"]),
-                map.id,
-            )
-
-        if not updated_map:
+        if not await map_versions.put_back(conn, str(map.id), str(layer.layer_id)):
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to associate layer with map",
@@ -2520,7 +2453,7 @@ async def remove_layer_from_map(
         )
 
     forgotten: Optional[dict] = None  # what a layer deleted for good says of its files
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: edit_map or edit_layer has let them in
         async with conn.transaction():
             # Get layer name and metadata for response and S3 cleanup
             layer_result = await conn.fetchrow(
@@ -2574,18 +2507,7 @@ async def remove_layer_from_map(
                 # map still show the layer while the row exists, and a map given to somebody points at the same files.
                 forgotten = layer_metadata if isinstance(layer_metadata, dict) else None
 
-            # Remove the layer from the child map's layers array
-            updated_layers = [lid for lid in forked_map.layers if lid != layer_id]
-            await conn.execute(
-                """
-                UPDATE user_mundiai_maps
-                SET layers = $1,
-                    last_edited = CURRENT_TIMESTAMP
-                WHERE id = $2
-                """,
-                updated_layers,
-                forked_map.id,
-            )
+            await map_versions.take_off(conn, str(forked_map.id), layer_id)
         if forgotten:
             await map_copies.forget_files(conn, layer_id, forgotten)
 
@@ -2601,7 +2523,7 @@ async def remove_layer_from_map(
 @router.patch("/{map_id}", operation_id="update_map", summary="Update map")
 async def update_map(
     update_data: MapUpdateRequest,
-    map: MundiMap = Depends(get_map),
+    map: MundiMap = Depends(edit_map),
 ):
     """Updates an existing map's properties. Currently supports updating
     the map's basemap style.
@@ -2630,29 +2552,10 @@ async def update_map(
     if update_data.basemap is None:
         return {"message": "No basemap update provided"}
 
-    async with async_conn("update_map") as conn:
-        updated_map = await conn.fetchrow(
-            """
-            UPDATE user_mundiai_maps
-            SET basemap = $1, last_edited = CURRENT_TIMESTAMP
-            WHERE id = $2
-            RETURNING id, basemap
-        """,
-            update_data.basemap,
-            map.id,
-        )
-
-        if not updated_map:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to update map",
-            )
-
-        return {
-            "message": "Map updated successfully",
-            "map_id": updated_map["id"],
-            "basemap": updated_map["basemap"],
-        }
+    async with async_conn("update_map") as conn:  # no user: edit_map or edit_layer has let them in
+        if not await map_versions.set_basemap(conn, str(map.id), update_data.basemap):
+            raise HTTPException(404, f"Map {map.id} not found")
+    return {"message": "Map updated successfully", "map_id": str(map.id), "basemap": update_data.basemap}
 
 
 @router.get("/", operation_id="list_user_maps", response_model=UserMapsResponse)
@@ -2669,7 +2572,7 @@ async def get_user_maps(
     user_id = session.get_user_id()
 
     # Connect to database
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection(user_id=user_id) as conn:
         # Get all maps owned by this user that are not soft-deleted
         maps_data = await conn.fetch(
             """

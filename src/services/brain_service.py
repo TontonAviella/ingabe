@@ -25,6 +25,7 @@ from typing import Any, Optional
 
 import asyncpg
 
+from src.database.pool import BorrowingConnection
 from src.services import gbrain
 
 logger = logging.getLogger(__name__)
@@ -106,15 +107,18 @@ class NoteNotWritable(PermissionError):
         self.slug = slug
 
 
-async def _upsert_page(conn: asyncpg.Connection, sql: str, *args: Any) -> asyncpg.Record:
+async def _upsert_page(conn: asyncpg.Connection | BorrowingConnection, sql: str, *args: Any) -> asyncpg.Record:
     """Run a brain_pages upsert in a savepoint; an ON CONFLICT onto a note row security hides becomes
     NoteNotWritable instead of an InsufficientPrivilegeError that aborts the caller's transaction."""
     try:
         async with conn.transaction():
-            return await conn.fetchrow(sql, *args)
+            row = await conn.fetchrow(sql, *args)
     except asyncpg.exceptions.InsufficientPrivilegeError:
+        row = None
+    if row is None:
         logger.info("Brain write refused for slug %s (a note this session cannot see)", args[0])
-        raise NoteNotWritable(str(args[0])) from None
+        raise NoteNotWritable(str(args[0]))
+    return row
 
 
 # Agricultural page types for Rwanda insurance
@@ -387,7 +391,7 @@ class BrainService:
 
     async def put_page(
         self,
-        conn: asyncpg.Connection,
+        conn: asyncpg.Connection | BorrowingConnection,
         slug: str,
         page: PageInput,
         owner_uuid: str,
@@ -539,7 +543,7 @@ class BrainService:
 
     async def _upsert_facts_from_page(
         self,
-        conn: asyncpg.Connection,
+        conn: asyncpg.Connection | BorrowingConnection,
         page_id: int,
         page: PageInput,
     ) -> int:
@@ -1156,18 +1160,6 @@ class BrainService:
         if not result:
             raise ValueError(f"add_link failed: page '{from_slug}' or '{to_slug}' not found")
 
-    async def remove_link(
-        self, conn: asyncpg.Connection, from_slug: str, to_slug: str
-    ) -> None:
-        await conn.execute(
-            """
-            DELETE FROM brain_links
-            WHERE from_page_id = (SELECT id FROM brain_pages WHERE slug = $1)
-              AND to_page_id = (SELECT id FROM brain_pages WHERE slug = $2)
-            """,
-            from_slug, to_slug,
-        )
-
     async def get_links(self, conn: asyncpg.Connection, slug: str) -> list[dict]:
         rows = await conn.fetch(
             f"""
@@ -1280,7 +1272,7 @@ class BrainService:
 
     async def add_timeline_entry(
         self,
-        conn: asyncpg.Connection,
+        conn: asyncpg.Connection | BorrowingConnection,
         slug: str,
         entry: TimelineInput,
         owner_uuid: Optional[str] = None,
@@ -1619,24 +1611,7 @@ class BrainService:
             source_type, source_ref, json.dumps(pages_updated), summary,
         )
 
-    async def get_ingest_log(
-        self, conn: asyncpg.Connection, limit: int = 50
-    ) -> list[dict]:
-        rows = await conn.fetch(
-            "SELECT * FROM brain_ingest_log ORDER BY created_at DESC LIMIT $1", limit
-        )
-        return [dict(r) for r in rows]
-
     # ── Slug Management ─────────────────────────────────────────
-
-    async def update_slug(
-        self, conn: asyncpg.Connection, old_slug: str, new_slug: str
-    ) -> None:
-        new_slug = _validate_slug(new_slug)
-        await conn.execute(
-            "UPDATE brain_pages SET slug = $1, updated_at = now() WHERE slug = $2",
-            new_slug, old_slug,
-        )
 
     # ── Spatial Queries ─────────────────────────────────────────
 

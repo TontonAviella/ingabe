@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { Trouble } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { refusedWithoutWords } from '@/lib/mapLoadError';
+import { ServerError, serverError } from '@/lib/serverError';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.xlsx', '.pptx', '.txt', '.md', '.csv'];
 const KINDS = 'PDF, Word, Excel, PowerPoint, text or CSV';
@@ -47,8 +47,10 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const attempt = useRef(0); // counts sendings and closings: the answer to an older one changes nothing on this screen
 
   const handleClose = () => {
+    attempt.current++;
     setFile(null);
     setError('');
     setLoading(false);
@@ -70,6 +72,8 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
     if (!file || !projectId) return;
     setLoading(true);
     setError('');
+    const mine = ++attempt.current;
+    const stillHere = () => attempt.current === mine;
 
     try {
       const formData = new FormData();
@@ -78,20 +82,20 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
       const response = await fetchMaybeAuth(`/api/projects/${projectId}/upload-document`, {
         method: 'POST',
         body: formData,
+        signal: AbortSignal.timeout(10 * 60 * 1000), // 50 MB from a field, and its reading: not the usual 30 s
       });
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.detail || refusedWithoutWords(response.status));
-      }
+      if (!response.ok) throw await serverError(response);
 
       const result = await response.json();
       toast.success(`Sage can use “${result.title}” now.`);
-      handleClose();
+      if (stillHere()) handleClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The document could not be added. Try again in a moment.');
+      const why = err instanceof ServerError ? err.message : 'The document could not be added. Try again in a moment.';
+      if (stillHere()) setError(why);
+      else toast.error(`${file.name}: ${why}`);
     } finally {
-      setLoading(false);
+      if (stillHere()) setLoading(false);
     }
   };
 
@@ -108,7 +112,11 @@ const UploadDocument: React.FC<UploadDocumentProps> = ({ isOpen, onClose, projec
           role="button"
           tabIndex={0}
           onClick={() => fileInputRef.current?.click()}
-          onKeyDown={(e) => e.key === 'Enter' && fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault(); // Space would scroll the page
+            fileInputRef.current?.click();
+          }}
           onDrop={(e) => {
             e.preventDefault();
             const dropped = e.dataTransfer.files[0];

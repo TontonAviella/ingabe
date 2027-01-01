@@ -235,7 +235,9 @@ def validate_life_harness_tool_args(
             "missing_required_args": missing,
         }
 
-    if schema.get("additionalProperties") is False and isinstance(properties, dict):
+    # An input the tool does not know is refused, not ignored: the answer would be to another question than the one asked. Until
+    # 2027-01-01 only the tools whose schema says so did this, 30 of 59.
+    if not schema.get("additionalProperties") and isinstance(properties, dict):
         extras = sorted(str(name) for name in tool_args if name not in properties)
         if extras:
             return {
@@ -243,7 +245,7 @@ def validate_life_harness_tool_args(
                 "harness_layer": "H2",
                 "error": (
                     f"Unexpected arguments for {tool_name}: {', '.join(extras)}. "
-                    "Call the tool again using only schema-defined arguments."
+                    f"Call the tool again using only: {', '.join(properties) or 'no argument at all'}."
                 ),
                 "unexpected_args": extras,
             }

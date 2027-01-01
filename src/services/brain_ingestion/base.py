@@ -27,6 +27,7 @@ from typing import Any, AsyncIterator, Optional
 
 import httpx
 
+from src.services import web_tls
 from src.services.brain_ingestion.models import (
     FetchedContent,
     FetchResult,
@@ -68,6 +69,7 @@ class BaseFetcher(ABC):
                     "(+https://mundi.ai ; Ingabe SAS, Rwanda)"
                 ),
             },
+            verify=web_tls.context(),
         )
         self.run_uuid = str(uuid.uuid4())
 

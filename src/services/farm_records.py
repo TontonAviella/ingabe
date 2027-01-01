@@ -137,11 +137,11 @@ def _unit(text: Optional[str]) -> str:
 
 
 def nitrogen_percent(value: Optional[float], unit: Optional[str]) -> Optional[float]:
-    """Total nitrogen in % from % or g/kg (1 % = 10 g/kg); None for a unit not known here."""
+    """Total nitrogen in % from % or g/kg (1 % = 10 g/kg); None for a unit not known here, or none on the paper."""
     u = _unit(unit)
     if value is None:
         return None
-    if u in ("%", "percent", "pct", ""):
+    if u in ("%", "percent", "pct"):
         return value
     if u in ("g/kg", "gkg-1", "g/kgsoil"):
         return value / 10
@@ -156,7 +156,7 @@ def phosphorus_mg_kg(value: Optional[float], unit: Optional[str]) -> Optional[fl
     """Available phosphorus in mg/kg (= ppm)."""
     if value is None:
         return None
-    return value if _unit(unit) in ("mg/kg", "ppm", "mgkg-1", "µg/g", "ug/g", "") else None
+    return value if _unit(unit) in ("mg/kg", "ppm", "mgkg-1", "µg/g", "ug/g") else None
 
 
 def potassium_cmol_kg(value: Optional[float], unit: Optional[str]) -> Optional[float]:
@@ -164,7 +164,7 @@ def potassium_cmol_kg(value: Optional[float], unit: Optional[str]) -> Optional[f
     u = _unit(unit)
     if value is None:
         return None
-    if u in ("cmol/kg", "cmolc/kg", "cmolkg-1", "meq/100g", "me/100g", ""):
+    if u in ("cmol/kg", "cmolc/kg", "cmolkg-1", "meq/100g", "me/100g"):
         return value
     if u in ("mg/kg", "ppm"):
         return value / 391

@@ -20,7 +20,7 @@ introducing cross-route import dependencies.
 """
 
 import json
-from typing import Optional, Sequence
+from typing import Optional
 
 from fastapi import HTTPException, status
 
@@ -39,7 +39,7 @@ async def describe_layer_internal(
     Raises 404 if the layer does not exist, 403 if the caller does not own
     the map that contains it.
     """
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: whoever asks for a description has been let in to the layer
         layer = await conn.fetchrow(
             """
             SELECT layer_id, name, type, metadata, bounds, geometry_type,
@@ -104,15 +104,3 @@ async def describe_layer_internal(
                 markdown_response += style_section
 
         return markdown_response
-
-
-def put_on(layers: Sequence[Optional[str]], layer_id: str, before: Optional[Sequence[Optional[str]]]) -> list[str]:
-    """A map's layers with this one on it. Where the version of the map before had it, it goes back to its place, so
-    taking a layer off and putting it back leaves what is drawn over what as it was; a new one goes last, on top."""
-    rest = [one for one in layers if one and one != layer_id]
-    had = list(before or [])
-    if layer_id not in had:
-        return [*rest, layer_id]
-    under = [one for one in had[: had.index(layer_id)] if one in rest]
-    at = rest.index(under[-1]) + 1 if under else 0
-    return [*rest[:at], layer_id, *rest[at:]]

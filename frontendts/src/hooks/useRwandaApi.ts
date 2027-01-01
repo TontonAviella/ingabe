@@ -1,5 +1,6 @@
 import { apiFetch } from '@mundi/ee';
 import { useQuery } from '@tanstack/react-query';
+import { serverError } from '@/lib/serverError';
 
 const API_BASE = '/api/rwanda';
 
@@ -61,7 +62,7 @@ export function useAdminOutlines(level: AdminLevel, bbox: string | null) {
     queryKey: ['rwanda', 'admin-outlines', level, bbox],
     queryFn: async () => {
       const res = await apiFetch(`${API_BASE}/admin/${level}/outlines?bbox=${bbox}`);
-      if (!res.ok) throw new Error(`Failed to fetch ${level} outlines`);
+      if (!res.ok) throw await serverError(res);
       return res.json();
     },
     enabled: level !== 'district' && !!bbox,
@@ -78,7 +79,7 @@ export function useDistrictNdviMap(projectId?: string) {
     queryFn: async () => {
       const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
       const res = await apiFetch(`${API_BASE}/ndvi/districts${query}`);
-      if (!res.ok) throw new Error('Failed to fetch district NDVI');
+      if (!res.ok) throw await serverError(res);
       return res.json();
     },
   });

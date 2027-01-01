@@ -83,6 +83,14 @@ def day_said(day: date, flown: bool) -> str:
     return words if flown else f"added {words}"
 
 
+def map_day(metadata: dict[str, Any], uploaded: Any) -> Optional[str]:
+    """The day a drone map's figures are of, as Sage is told it with every one of them; None when no day is known at all."""
+    known = when(metadata, uploaded)
+    if known is None:
+        return None
+    return f"flown {day_said(*known)}" if known[1] else f"{day_said(*known)}; the day it was flown is not known"
+
+
 # --- The day a photo's own file gives: offered to the reader, never taken as the flight day -----------------------
 
 TAKEN, MADE = "taken", "made"  # what a date inside the file is the date of: the pictures, or the file's writing

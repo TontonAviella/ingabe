@@ -13,8 +13,9 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from typing import Optional
+from typing import Any, AsyncIterator, Optional
 
 import asyncpg
 from opentelemetry import trace
@@ -33,6 +34,11 @@ tracer = trace.get_tracer(__name__)
 def _configured_pool_size(env_name: str) -> int:
     """Keep each worker's pool within the shared Postgres connection budget."""
     return max(2, int(os.environ.get(env_name, "10")))
+
+
+# How long a request waits for a free connection. Nothing that holds one may ask for a second (test_one_connection.py), so
+# connections always come back; should one ever not, those who wait get an error instead of an app that stands still.
+CONNECTION_WAIT_S = 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -131,8 +137,16 @@ class AsyncDatabaseConnection:
                 self._pool = await _get_async_read_pool()
             else:
                 self._pool = await _get_async_connection_pool()
-            self.conn = await self._pool.acquire()
+            self.conn = await self._pool.acquire(timeout=CONNECTION_WAIT_S)
+        try:
+            await self._say_who()
+        except BaseException:  # also a cancelled request: __aexit__ does not run for it, and the pool must have its place back
+            self._end()
+            raise
+        return self.conn
 
+    async def _say_who(self) -> None:
+        assert self.conn is not None
         # Set RLS context so row-level security policies can filter by user.
         # is_local=false (session-level) so settings persist across implicit
         # transactions in asyncpg. With true the value is lost after execute().
@@ -154,32 +168,32 @@ class AsyncDatabaseConnection:
                 "SELECT set_config('app.industry', $1, false)", industry
             )
 
-        return self.conn
+    def _end(self) -> None:
+        """Ends the connection at once, without waiting for it; the pool then has its place back and opens a new one there."""
+        with suppress(asyncpg.InterfaceError):  # it ended by itself, and has left the pool already
+            if self.conn is not None:
+                self.conn.terminate()
+        if self.span:
+            self.span.end()
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if self.conn is not None:
-            if IS_RUNNING_PYTEST:
-                await self.conn.close()
-            else:
-                # Always reset ALL GUCs before returning to pool, regardless
-                # of which ones this request set. A previous request may have
-                # set partner_id on this connection; leaving it is a data leak.
-                reset_ok = True
-                try:
-                    await self.conn.execute(
-                        "RESET app.user_id; RESET app.partner_id; RESET app.role; RESET app.industry"
-                    )
-                except Exception:
-                    reset_ok = False
-                if reset_ok:
-                    await self._pool.release(self.conn)
-                else:
-                    # Connection broken or in error state. Discard it rather
-                    # than returning to pool with potentially stale GUCs.
-                    try:
-                        await self.conn.close()
-                    except Exception:
-                        pass
+        assert self.conn is not None
+        if self._pool is None:  # a test's own connection
+            await self.conn.close()
+        else:
+            # Always reset ALL GUCs before returning to pool, regardless
+            # of which ones this request set. A previous request may have
+            # set partner_id on this connection; leaving it is a data leak.
+            try:
+                await self.conn.execute(
+                    "RESET app.user_id; RESET app.partner_id; RESET app.role; RESET app.industry"
+                )
+            except BaseException as error:  # broken, or the request was cancelled just now: it may still say whose it was
+                self._end()
+                if not isinstance(error, Exception):
+                    raise
+                return
+            await self._pool.release(self.conn)
         if self.span:
             self.span.end()
 
@@ -249,6 +263,58 @@ def async_read_conn(
         f"pg:ro {span_name}", readonly=True,
         user_id=user_id, partner_id=partner_id, role=role,
     )
+
+
+class BorrowingConnection:
+    """A connection for work that waits for other things in between: one of Sage's tools asking satellites, weather services or a
+    model. It holds nothing. Each statement borrows a connection from the pool and gives it back; a transaction keeps one for as
+    long as it lasts.
+
+    Such work used to hold one connection from start to end and ask for a second to save its answer. Ten chats at once then held
+    all ten and waited for an eleventh, and the whole app stood still (found 2027-01-01).
+    """
+
+    def __init__(self, span_name: Optional[str] = None, user_id: Optional[str] = None, partner_id: Optional[str] = None):
+        self._span_name, self._user_id, self._partner_id = span_name, user_id, partner_id
+        self._kept: Optional[asyncpg.Connection] = None  # the transaction's own
+
+    @asynccontextmanager
+    async def _one(self) -> AsyncIterator[asyncpg.Connection]:
+        if self._kept is not None:
+            yield self._kept
+        else:
+            async with async_conn(self._span_name, user_id=self._user_id, partner_id=self._partner_id) as conn:
+                yield conn
+
+    async def fetch(self, query: str, *args: Any, **options: Any) -> list[asyncpg.Record]:
+        async with self._one() as conn:
+            return await conn.fetch(query, *args, **options)
+
+    async def fetchrow(self, query: str, *args: Any, **options: Any) -> Optional[asyncpg.Record]:
+        async with self._one() as conn:
+            return await conn.fetchrow(query, *args, **options)
+
+    async def fetchval(self, query: str, *args: Any, **options: Any) -> Any:
+        async with self._one() as conn:
+            return await conn.fetchval(query, *args, **options)
+
+    async def execute(self, query: str, *args: Any, **options: Any) -> str:
+        async with self._one() as conn:
+            return await conn.execute(query, *args, **options)
+
+    async def executemany(self, command: str, args: Any, **options: Any) -> None:
+        async with self._one() as conn:
+            await conn.executemany(command, args, **options)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        before = self._kept
+        async with self._one() as conn, conn.transaction():
+            self._kept = conn
+            try:
+                yield
+            finally:
+                self._kept = before
 
 
 # ---------------------------------------------------------------------------

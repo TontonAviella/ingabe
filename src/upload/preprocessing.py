@@ -187,6 +187,13 @@ async def get_layer_bounds_and_metadata(
     original_source: Optional[str] = None,
     dataset_layer: Optional[str] = None,
 ) -> LayerBoundsMetadata:
+    """_layer_bounds_and_metadata, off the app's loop: the source can be a large file, or far away."""
+    return await asyncio.to_thread(_layer_bounds_and_metadata, ogr_source, layer_type, original_source, dataset_layer)
+
+
+def _layer_bounds_and_metadata(
+    ogr_source: str, layer_type: str, original_source: Optional[str], dataset_layer: Optional[str],
+) -> LayerBoundsMetadata:
     """Extract bounds, geometry type, feature count from any OGR/GDAL source.
 
     Args:

@@ -72,3 +72,10 @@ def test_a_field_whose_line_crosses_itself_still_has_its_slope():
     west, south = BOX[0] + 2 * STEP, BOX[3] - 8 * STEP
     bow_tie = [[west, south], [west + 5 * STEP, south + 5 * STEP], [west + 5 * STEP, south], [west, south + 5 * STEP], [west, south]]
     assert ls.of_outline(slope, {"type": "Polygon", "coordinates": [bow_tie]}) == pytest.approx(12)
+
+
+def test_a_places_height_is_its_own_squares_and_unknown_where_no_file_is(tmp_path, monkeypatch):
+    path = _file(tmp_path / "a.tif", 29.5, -2.0, lambda lon, lat: 1500 + np.floor((lon - 29.5) / STEP))  # a metre each square to the east
+    monkeypatch.setattr(ls, "tiles", lambda box: [path] if box[0] < 29.6 else [str(tmp_path / "none.tif")])
+    assert ls.height(-2.01, 29.5 + 30.5 * STEP) == 1530.0
+    assert ls.height(-2.01, 29.7) is None

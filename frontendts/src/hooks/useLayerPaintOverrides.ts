@@ -7,9 +7,10 @@
  *   Replayed via map.on('styledata', replay)           ← same as visibility toggle
  */
 
-import { apiFetch } from '@mundi/ee';
 import type { Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import { getJson, sendJson } from '@/lib/apiJson';
 
 // Map from MapLibre layer type → opacity paint property
 // Direct port from anymap-ts MapLibreRenderer.ts:569-579
@@ -46,6 +47,17 @@ interface UseLayerPaintOverridesOptions {
   isMapReady: boolean;
 }
 
+/** Ends the id of the unseen fill under a layer drawn as lines, which takes the taps inside its shapes. */
+export const CLICK_FILL = '-click-fill';
+
+/** Whether a style layer draws this data layer: its source is the layer's id, or ends in it (cog-source-{layerId}). The
+ * fill that only takes taps does not: given the layer's strength, it covered the land in black. */
+function draws(styleLayer: { id?: unknown; source?: unknown }, layerId: string): boolean {
+  const source = styleLayer.source;
+  if (typeof source !== 'string' || String(styleLayer.id).endsWith(CLICK_FILL)) return false;
+  return source === layerId || source.endsWith(`-${layerId}`);
+}
+
 /**
  * Inject paint overrides directly into a MapLibre style JSON object.
  * This ensures overrides survive `setStyle()` calls by being part of the
@@ -59,9 +71,7 @@ export function injectOverridesIntoStyle(style: Record<string, unknown>, current
 
   for (const [layerId, override] of Object.entries(currentOverrides)) {
     for (const sl of layers) {
-      if (!sl.source) continue;
-      const src = sl.source as string;
-      if (src !== layerId && !src.endsWith(`-${layerId}`)) continue;
+      if (!draws(sl, layerId)) continue;
 
       const paint = ((sl.paint as Record<string, unknown>) ??= {});
       const layerType = sl.type as string;
@@ -109,17 +119,7 @@ export function useLayerPaintOverrides({ map, mapId, isMapReady }: UseLayerPaint
       const style = currentMap.getStyle();
       if (!style?.layers) continue;
 
-      const matchingLayers = style.layers.filter((sl) => {
-        if (!('source' in sl)) return false;
-        const src = sl.source as string;
-        return src === layerId || src.endsWith(`-${layerId}`);
-      });
-
-      if (matchingLayers.length === 0 && (override.choroplethExpression || override.color || override.opacity !== undefined)) {
-        console.warn('[paintOverrides] No matching layers for source', layerId, '— available sources:', [
-          ...new Set(style.layers.filter((sl) => 'source' in sl).map((sl) => (sl as any).source)),
-        ]);
-      }
+      const matchingLayers = style.layers.filter((sl) => draws(sl, layerId));
 
       for (const styleLayer of matchingLayers) {
         // Apply opacity
@@ -176,6 +176,35 @@ export function useLayerPaintOverrides({ map, mapId, isMapReady }: UseLayerPaint
     };
   }, [map, isMapReady, applyOverrides]);
 
+  // What was chosen before, for the slider and the colour: the server's style is drawn with it already. What a person
+  // chooses while this is on its way stays.
+  useEffect(() => {
+    if (!isMapReady) return;
+    let left = false;
+    getJson<PaintOverrides>(`/api/maps/${mapId}/layer-overrides`)
+      .then((kept) => {
+        if (left) return;
+        overridesRef.current = { ...kept, ...overridesRef.current };
+        setOverrides(overridesRef.current);
+      })
+      .catch(() => {
+        // the map stands as it was saved; only the slider begins at full strength
+      });
+    return () => {
+      left = true;
+    };
+  }, [mapId, isMapReady]);
+
+  /** Keeps a choice with the map, for everybody who opens it. One line however often a dragged slider is refused. */
+  const keep = useCallback(
+    (layerId: string, choice: LayerPaintOverride) => {
+      sendJson(`/api/maps/${mapId}/layer/${layerId}/overrides`, 'PATCH', choice).catch(() =>
+        toast.error("Couldn't save how this layer looks. Try again.", { id: 'layer-look' }),
+      );
+    },
+    [mapId],
+  );
+
   /**
    * Set opacity for a layer. Immediately applies and registers for replay.
    */
@@ -193,16 +222,9 @@ export function useLayerPaintOverrides({ map, mapId, isMapReady }: UseLayerPaint
       // Apply immediately — don't wait for next styledata event
       applyOverrides(map, next);
 
-      // Persist to DB (fire-and-forget, non-blocking)
-      apiFetch(`/api/maps/${mapId}/layer/${layerId}/overrides`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ opacity }),
-      }).catch(() => {
-        // Non-critical — overrides are in-memory anyway
-      });
+      keep(layerId, { opacity });
     },
-    [map, mapId, isMapReady, applyOverrides],
+    [map, isMapReady, applyOverrides, keep],
   );
 
   /**
@@ -223,15 +245,9 @@ export function useLayerPaintOverrides({ map, mapId, isMapReady }: UseLayerPaint
 
       applyOverrides(map, next);
 
-      apiFetch(`/api/maps/${mapId}/layer/${layerId}/overrides`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ color }),
-      }).catch(() => {
-        // Non-critical — overrides are in-memory anyway
-      });
+      keep(layerId, { color });
     },
-    [map, mapId, isMapReady, applyOverrides],
+    [map, isMapReady, applyOverrides, keep],
   );
 
   /**
@@ -261,43 +277,10 @@ export function useLayerPaintOverrides({ map, mapId, isMapReady }: UseLayerPaint
 
       applyOverrides(map, next);
 
-      // Persist to DB (fire-and-forget, non-blocking)
-      apiFetch(`/api/maps/${mapId}/layer/${layerId}/overrides`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ choroplethExpression: expression, choroplethColumn: column, opacity }),
-      }).catch(() => {
-        // Non-critical — overrides are in-memory anyway
-      });
+      keep(layerId, { choroplethExpression: expression, choroplethColumn: column, opacity });
     },
-    [map, mapId, isMapReady, applyOverrides],
+    [map, isMapReady, applyOverrides, keep],
   );
 
-  /**
-   * Load persisted overrides from DB on mount and apply them.
-   */
-  const loadOverrides = useCallback(
-    async (layerIds: string[]) => {
-      if (!map || !isMapReady || layerIds.length === 0) return;
-
-      try {
-        const res = await apiFetch(`/api/maps/${mapId}/layer-overrides`);
-        if (!res.ok) return;
-        const data = (await res.json()) as PaintOverrides;
-        // Filter to only layers currently on this map
-        const filtered: PaintOverrides = {};
-        for (const id of layerIds) {
-          if (data[id]) filtered[id] = data[id];
-        }
-        overridesRef.current = filtered;
-        setOverrides(filtered);
-        applyOverrides(map, filtered);
-      } catch {
-        // Non-critical
-      }
-    },
-    [map, mapId, isMapReady, applyOverrides],
-  );
-
-  return { overrides, overridesRef, setLayerOpacity, setLayerColor, setLayerChoropleth, loadOverrides };
+  return { overrides, overridesRef, setLayerOpacity, setLayerColor, setLayerChoropleth };
 }

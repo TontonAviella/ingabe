@@ -20,7 +20,7 @@ sensors, schedules, and resources defined in the pipelines package.
 
 Scheduled Rwanda jobs:
 - Admin boundary bootstrap and the H3 <-> admin index
-- Pre-compute caches Sage reads (field/parcel/cell NDVI, anomalies, yield risk,
+- Pre-compute caches Sage reads (field/cell NDVI, anomalies, yield risk,
   drought, phenology, weather) and their nightly cleanup
 
 Requires: dagster package. If not installed, this module exports HAS_DAGSTER=False
@@ -134,13 +134,6 @@ else:
         tags={"category": "rwanda", "precompute": "true"},
     )
 
-    nightly_parcel_ndvi_job = define_asset_job(
-        name="nightly_parcel_ndvi_job",
-        description="Nightly parcel-level NDVI for user-uploaded fields → DuckDB cache",
-        selection=AssetSelection.assets(rwanda_assets.nightly_parcel_ndvi),
-        tags={"category": "rwanda", "precompute": "true"},
-    )
-
     nightly_clear_days_job = define_asset_job(
         name="nightly_clear_days_job",
         description="Nightly: what each new satellite pass saw without clouds, and the newest land map → cache volume",
@@ -187,7 +180,6 @@ else:
         monthly_worldcover_stats_job,
         weekly_phenology_job,
         nightly_cache_cleanup_job,
-        nightly_parcel_ndvi_job,
         nightly_clear_days_job,
         nightly_satellite_views_job,
         nightly_map_packing_job,
@@ -204,7 +196,6 @@ else:
         schedules.monthly_worldcover_stats_schedule,
         schedules.weekly_phenology_schedule,
         schedules.nightly_cache_cleanup_schedule,
-        schedules.nightly_parcel_ndvi_schedule,
         schedules.nightly_clear_days_schedule,
         schedules.nightly_satellite_views_schedule,
         schedules.nightly_map_packing_schedule,

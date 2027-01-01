@@ -1,21 +1,20 @@
 import { refusedWithoutWords } from './mapLoadError';
 import { nobodyAnswered } from './serverAway';
 import { ServerError } from './serverError';
-import type { MapData } from './types';
+import type { MapData, MapLayer } from './types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isMapLayer(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  if (typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.type !== 'string') return false;
-  if (value.bounds !== undefined) {
-    if (!Array.isArray(value.bounds) || value.bounds.some((item) => typeof item !== 'number' || !Number.isFinite(item))) {
-      return false;
-    }
-  }
-  return value.metadata === undefined || isRecord(value.metadata);
+/** A layer as the map can draw it: without edges or details that are not ones, and null when it is no layer at all. One layer
+ *  saved without its edges closed the whole map for everybody, for good (2027-01-01). */
+function readableLayer(value: unknown): MapLayer | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.type !== 'string') return null;
+  const { bounds, metadata, ...layer } = value;
+  const edges = Array.isArray(bounds) && bounds.length > 0 && bounds.every((item) => typeof item === 'number' && Number.isFinite(item));
+  return { ...layer, ...(edges && { bounds }), ...(isRecord(metadata) && { metadata }) } as unknown as MapLayer;
 }
 
 function isChangelogEntry(value: unknown): boolean {
@@ -42,11 +41,11 @@ export async function parseMapResponse(response: Response): Promise<MapData> {
     typeof payload.map_id !== 'string' ||
     typeof payload.project_id !== 'string' ||
     !Array.isArray(payload.layers) ||
-    !payload.layers.every(isMapLayer) ||
     !Array.isArray(payload.changelog) ||
     !payload.changelog.every(isChangelogEntry)
   ) {
     throw new Error('Map response has an invalid shape');
   }
-  return payload as unknown as MapData;
+  const layers = payload.layers.map(readableLayer).filter((layer) => layer !== null);
+  return { ...payload, layers } as unknown as MapData;
 }

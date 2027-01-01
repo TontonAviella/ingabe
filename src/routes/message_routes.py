@@ -9,6 +9,7 @@ import base64
 import copy
 import hashlib
 import logging
+import math
 import os
 import json
 import re
@@ -72,8 +73,8 @@ from src.services.posthog_analytics import capture_for_session, elapsed_ms
 from src.dependencies import health_metrics
 from src.services.admin_boundaries import place_asked_for
 from src.services.sage_flight_recorder import sage_turn_trace
-from src.services import card_questions, chat_memory, data_coverage, industry, llm_cache, project_partner, registered_parcels
-from src.database.pool import get_request_industry, set_request_industry
+from src.services import allowances, card_questions, chat_memory, chat_turns, data_coverage, industry, llm_cache, map_versions, project_partner, registered_parcels, sage_numbers
+from src.database.pool import BorrowingConnection, get_request_industry, set_request_industry
 from src.database.rwanda_reader import READER_ROLES, RWANDA_INTERNAL_CONNECTION_NAME, reader_uri, tables_for
 from src.services.sage_result_checks import apply_result_checks
 from src.geoprocessing.dispatch import (
@@ -146,6 +147,7 @@ from src.dependencies.pydantic_tools import (
     get_pydantic_tool_calls,
     PydanticToolRegistry,
 )
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +233,70 @@ def is_internal_rwanda_connection(
     )
 
 
+_PROVINCES = """
+    CREATE OR REPLACE VIEW rwanda_province_boundaries AS
+    SELECT
+        province,
+        ST_Multi(ST_UnaryUnion(ST_Collect(geom)))::geometry(MultiPolygon, 4326) AS geom,
+        ST_XMin(ST_Extent(geom))::double precision AS bbox_west,
+        ST_YMin(ST_Extent(geom))::double precision AS bbox_south,
+        ST_XMax(ST_Extent(geom))::double precision AS bbox_east,
+        ST_YMax(ST_Extent(geom))::double precision AS bbox_north
+    FROM (
+        SELECT
+            CASE district
+                WHEN 'Gasabo' THEN 'Kigali City'
+                WHEN 'Kicukiro' THEN 'Kigali City'
+                WHEN 'Nyarugenge' THEN 'Kigali City'
+                WHEN 'Burera' THEN 'Northern Province'
+                WHEN 'Gakenke' THEN 'Northern Province'
+                WHEN 'Gicumbi' THEN 'Northern Province'
+                WHEN 'Musanze' THEN 'Northern Province'
+                WHEN 'Rulindo' THEN 'Northern Province'
+                WHEN 'Gisagara' THEN 'Southern Province'
+                WHEN 'Huye' THEN 'Southern Province'
+                WHEN 'Kamonyi' THEN 'Southern Province'
+                WHEN 'Muhanga' THEN 'Southern Province'
+                WHEN 'Nyamagabe' THEN 'Southern Province'
+                WHEN 'Nyanza' THEN 'Southern Province'
+                WHEN 'Nyaruguru' THEN 'Southern Province'
+                WHEN 'Ruhango' THEN 'Southern Province'
+                WHEN 'Bugesera' THEN 'Eastern Province'
+                WHEN 'Gatsibo' THEN 'Eastern Province'
+                WHEN 'Kayonza' THEN 'Eastern Province'
+                WHEN 'Kirehe' THEN 'Eastern Province'
+                WHEN 'Ngoma' THEN 'Eastern Province'
+                WHEN 'Nyagatare' THEN 'Eastern Province'
+                WHEN 'Rwamagana' THEN 'Eastern Province'
+                WHEN 'Karongi' THEN 'Western Province'
+                WHEN 'Ngororero' THEN 'Western Province'
+                WHEN 'Nyabihu' THEN 'Western Province'
+                WHEN 'Nyamasheke' THEN 'Western Province'
+                WHEN 'Rubavu' THEN 'Western Province'
+                WHEN 'Rusizi' THEN 'Western Province'
+                WHEN 'Rutsiro' THEN 'Western Province'
+            END AS province,
+            geom
+        FROM rwanda_district_boundaries
+    ) districts
+    WHERE province IS NOT NULL
+    GROUP BY province
+"""
+
+
+async def _have_province_table(conn) -> None:
+    """Makes the view of the provinces where it is missing. Until 2027-01-02 every question made it anew, and of two people who asked
+    at the same moment one was refused by the database ("tuple concurrently updated") and lost the quick answer."""
+    if not await conn.fetchval("SELECT to_regclass('public.rwanda_district_boundaries') IS NOT NULL "
+                               "AND to_regclass('public.rwanda_province_boundaries') IS NULL"):
+        return
+    async with conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('rwanda_province_boundaries', 0))")
+        await conn.execute(_PROVINCES)
+        for role in READER_ROLES:  # a view first made after the reader-role migration
+            await conn.execute(f"GRANT SELECT ON rwanda_province_boundaries TO {role}")
+
+
 async def _ensure_rwanda_postgis_connection(
     conn, project_id: str, user_id: str,
 ) -> str | None:
@@ -310,63 +376,7 @@ async def _ensure_rwanda_postgis_connection(
         # Province boundaries are derived from district polygons. Keeping this
         # as a view avoids a separate seed step while giving Sage a real
         # province polygon surface for map display.
-        if await conn.fetchval(
-            "SELECT to_regclass('public.rwanda_district_boundaries') IS NOT NULL"
-        ):
-            await conn.execute(
-                """
-                CREATE OR REPLACE VIEW rwanda_province_boundaries AS
-                SELECT
-                    province,
-                    ST_Multi(ST_UnaryUnion(ST_Collect(geom)))::geometry(MultiPolygon, 4326) AS geom,
-                    ST_XMin(ST_Extent(geom))::double precision AS bbox_west,
-                    ST_YMin(ST_Extent(geom))::double precision AS bbox_south,
-                    ST_XMax(ST_Extent(geom))::double precision AS bbox_east,
-                    ST_YMax(ST_Extent(geom))::double precision AS bbox_north
-                FROM (
-                    SELECT
-                        CASE district
-                            WHEN 'Gasabo' THEN 'Kigali City'
-                            WHEN 'Kicukiro' THEN 'Kigali City'
-                            WHEN 'Nyarugenge' THEN 'Kigali City'
-                            WHEN 'Burera' THEN 'Northern Province'
-                            WHEN 'Gakenke' THEN 'Northern Province'
-                            WHEN 'Gicumbi' THEN 'Northern Province'
-                            WHEN 'Musanze' THEN 'Northern Province'
-                            WHEN 'Rulindo' THEN 'Northern Province'
-                            WHEN 'Gisagara' THEN 'Southern Province'
-                            WHEN 'Huye' THEN 'Southern Province'
-                            WHEN 'Kamonyi' THEN 'Southern Province'
-                            WHEN 'Muhanga' THEN 'Southern Province'
-                            WHEN 'Nyamagabe' THEN 'Southern Province'
-                            WHEN 'Nyanza' THEN 'Southern Province'
-                            WHEN 'Nyaruguru' THEN 'Southern Province'
-                            WHEN 'Ruhango' THEN 'Southern Province'
-                            WHEN 'Bugesera' THEN 'Eastern Province'
-                            WHEN 'Gatsibo' THEN 'Eastern Province'
-                            WHEN 'Kayonza' THEN 'Eastern Province'
-                            WHEN 'Kirehe' THEN 'Eastern Province'
-                            WHEN 'Ngoma' THEN 'Eastern Province'
-                            WHEN 'Nyagatare' THEN 'Eastern Province'
-                            WHEN 'Rwamagana' THEN 'Eastern Province'
-                            WHEN 'Karongi' THEN 'Western Province'
-                            WHEN 'Ngororero' THEN 'Western Province'
-                            WHEN 'Nyabihu' THEN 'Western Province'
-                            WHEN 'Nyamasheke' THEN 'Western Province'
-                            WHEN 'Rubavu' THEN 'Western Province'
-                            WHEN 'Rusizi' THEN 'Western Province'
-                            WHEN 'Rutsiro' THEN 'Western Province'
-                        END AS province,
-                        geom
-                    FROM rwanda_district_boundaries
-                ) districts
-                WHERE province IS NOT NULL
-                GROUP BY province
-                """
-            )
-            # Grants survive CREATE OR REPLACE; this covers a view first created after the reader-role migration.
-            for role in READER_ROLES:
-                await conn.execute(f"GRANT SELECT ON rwanda_province_boundaries TO {role}")
+        await _have_province_table(conn)
 
         # Dynamically count which Rwanda admin tables actually exist
         _RWANDA_TABLES = [
@@ -512,7 +522,7 @@ async def label_conversation_inline(conversation_id: int) -> Optional[str]:
     Off from the first commit until 2026-10-26 (every chat read "title pending"); it also sent a temperature, which
     Claude Haiku 5.5 refuses. The database connection is not held while the model answers."""
     try:
-        async with async_conn("label_conversation") as conn:
+        async with async_conn("label_conversation") as conn:  # no user: the turn names its own chat
             messages = await conn.fetch(
                 "SELECT message_json FROM chat_completion_messages WHERE conversation_id = $1 "
                 "ORDER BY created_at ASC LIMIT 5",
@@ -552,7 +562,7 @@ async def label_conversation_inline(conversation_id: int) -> Optional[str]:
         title = _clean_title(named["title"])
         if not title:
             return None
-        async with async_conn("label_conversation") as conn:
+        async with async_conn("label_conversation") as conn:  # no user: the turn names its own chat
             await conn.execute(
                 "UPDATE conversations SET title = $1 WHERE id = $2 AND title = $3",
                 title, conversation_id, PENDING_TITLE,
@@ -570,7 +580,7 @@ async def name_after_question(conversation_id: int, question: str) -> None:
     if not title:
         return
     try:
-        async with async_conn("name_after_question") as conn:
+        async with async_conn("name_after_question") as conn:  # no user: the turn names its own chat
             await conn.execute("UPDATE conversations SET title = $1 WHERE id = $2 AND title = $3", title, conversation_id, PENDING_TITLE)
     except Exception:  # noqa: BLE001 - the answer is given: a chat without a name still works, it reads "New chat"
         logger.warning("Conversation %s was not named after its question", conversation_id, exc_info=True)
@@ -1147,18 +1157,7 @@ async def _maybe_run_fast_admin_boundary_turn(
                         layer_id,
                         style_id,
                     )
-                    await conn.execute(
-                        """
-                        UPDATE user_mundiai_maps
-                        SET layers = CASE
-                            WHEN layers IS NULL THEN ARRAY[$1]
-                            ELSE array_append(layers, $1)
-                        END
-                        WHERE id = $2 AND (layers IS NULL OR NOT ($1 = ANY(layers)))
-                        """,
-                        layer_id,
-                        map_id,
-                    )
+                    await map_versions.add_layers(conn, map_id, [layer_id])
             result["layer_id"] = layer_id
 
         assistant_text = _admin_boundary_fast_reply(result)
@@ -1193,6 +1192,8 @@ def _format_fast_ha(value: object) -> str:
         return str(value)
     if number >= 100:
         return f"{number:,.0f}"
+    if 0 < number < 0.1:  # a small field is not nothing: 0.04 ha was told as "0"
+        return f"{number:.2f}" if number >= 0.005 else "less than 0.01"
     return f"{number:,.1f}".rstrip("0").rstrip(".")
 
 
@@ -1702,12 +1703,13 @@ def _call_not_run(function_name: str, cut: bool, unreadable: bool) -> Optional[d
             "error": f"{function_name} was not run: {why}. Send the call again with all its arguments."}
 
 
-async def _within_tool_limit(function_name: str, call: Any) -> Any:
+async def _within_tool_limit(function_name: str, call: Any, left: float = math.inf) -> Any:
     """Runs one tool call. A tool that never returns (a stalled download, say) must not hold the
-    person's turn for ever: it is stopped and the model told, so it answers with what it has."""
-    limit = _tool_timeout_seconds()
+    person's turn for ever: it is stopped and the model told, so it answers with what it has. `left`: the seconds this turn
+    still has for looking things up."""
+    limit = min(_tool_timeout_seconds(), left)
     try:
-        result = await asyncio.wait_for(call, timeout=limit)
+        result = await within(call, timeout=limit)
     except TimeoutError:
         logger.warning("Sage tool %s stopped after %.0f s", function_name, limit)
         await health_metrics.count("sage_tool_calls_total", {"tool": function_name, "outcome": "timeout"})
@@ -1806,7 +1808,7 @@ async def _maybe_run_fast_raster_object_turn(
         layer_id=str(layer["layer_id"]),
     ):
         try:
-            result = await asyncio.wait_for(
+            result = await within(
                 analyze_raster_object_candidates(
                     AnalyzeRasterObjectCandidatesArgs(**tool_args),
                     IngabeToolCallMetaArgs(
@@ -2234,7 +2236,7 @@ async def _maybe_run_fast_photo_card_turn(
     layer_id = str(layer["layer_id"])
     async with kue_ephemeral_action(conversation.id, "Reading the answers of this photo...", layer_id=layer_id):
         try:
-            told = await asyncio.wait_for(drone_photo_tools.answer_from_card(
+            told = await within(drone_photo_tools.answer_from_card(
                 layer_id, **fast_call.arguments,  # type: ignore[arg-type]
                 meta=IngabeToolCallMetaArgs(user_uuid=user_id, conversation_id=conversation.id, map_id=map_id, project_id=str(project_id),
                                             session=session)), timeout=PHOTO_CARD_SECONDS)
@@ -2305,7 +2307,7 @@ async def _scope_request_to_map_industry(map_id: str) -> Optional[str]:
     """Look up the industry of the map's project and scope every connection this request opens from now on to it
     (app.industry, which Brain's row-level security reads). Returns the industry; None if the map's project cannot
     be found, in which case everything fails closed (shared tools only, general Brain notes only)."""
-    async with async_conn("request.project_industry") as conn:
+    async with async_conn("request.project_industry") as conn:  # no user: which industry the map is of, before anybody is let in
         project_industry = await industry.industry_of_map(conn, map_id)
     set_request_industry(project_industry)
     return project_industry
@@ -2320,6 +2322,9 @@ BRAIN_PACKET_TIMEOUT_SECONDS = float(os.environ.get("SAGE_BRAIN_PACKET_TIMEOUT_S
 UNFINISHED_TURN_REPLY = "Something went wrong on our side, so I have no answer for you yet. Please ask again."
 SAGE_STEPS = 25  # the most model steps of one turn; the last is for the answer
 STOPPED_TURN_REPLY = "Stopped."
+CHAT_TOO_LONG_REPLY = "This chat has become too long for me to read. Please start a new chat and ask again there."
+STILL_ANSWERING = "Sage is still answering your last question in this chat. Ask the next one when the answer is there."
+TOO_LONG_TURN_REPLY = ("This took longer than three minutes, so I stopped. Please ask about a smaller area, or about one thing at a time.")
 # A running turn saves a message at least every tool call (each at most SAGE_TOOL_TIMEOUT_SECONDS, 120 s by
 # default); a turn silent for longer than this is no longer running.
 STALE_TURN_SECONDS = 180
@@ -2366,11 +2371,6 @@ async def close_unfinished_turn(conversation_id: int, map_id: str, user_id: str,
     return True
 
 
-def chat_lock_key(conversation_id: int) -> str:
-    """Redis lock for one conversation's turn, per database (conversation ids repeat across databases)."""
-    return f"chat_lock:{os.environ.get('POSTGRES_DB', 'mundidb')}:{conversation_id}"
-
-
 def _stop_key(conversation_id: int) -> str:
     """The mark that stops Sage in one conversation. Never one for the map (until 2026-12-23): two people may ask on one
     map at the same moment, and each stops only their own answer."""
@@ -2388,7 +2388,7 @@ def _stop_asked(conversation_id: int) -> bool:
 
 async def _act_for_project(map_id: str, session: UserContext) -> UserContext:
     """The session acting for the map's project's organization (see src.services.project_partner)."""
-    async with async_conn("request.project_partner") as conn:
+    async with async_conn("request.project_partner", user_id=session.get_user_id()) as conn:
         project_id = await conn.fetchval("SELECT project_id FROM user_mundiai_maps WHERE id = $1", map_id)
         partner = await project_partner.partner_for_project(conn, project_id, session.get_user_id(),
                                                             session.get_org_id())
@@ -2409,9 +2409,11 @@ async def process_chat_interaction_task(
     client_turn_id: str | None = None,
     user_message_id: str | None = None,
     add_model_context: Callable[[list[dict]], Awaitable[None]] | None = None,
+    turn: chat_turns.Turn | None = None,
 ):
     """One turn: the quick readers, and for a question none of them takes the model. `add_model_context` saves what only the model
-    needs, and is awaited just before it is asked."""
+    needs, and is awaited just before it is asked. `turn` says how long Sage may still look things up."""
+    turn = turn or chat_turns.Turn(redis, conversation.id)
     # Everything this turn does follows the project's industry: the tools Sage is
     # offered and may run, and (through app.industry on every connection) which
     # Brain notes it can read or write. See src/services/industry.py.
@@ -2422,7 +2424,6 @@ async def process_chat_interaction_task(
     await asyncio.sleep(0.1)
     partner_id = session.get_org_id()
 
-    _lock_key = chat_lock_key(conversation.id)
     # tool_call_id -> (tool name, arguments), for result checks.
     _tool_calls_by_id: dict[str, tuple[str, Any]] = {}
     _rounds = ToolRounds(SAGE_STEPS)
@@ -2442,7 +2443,7 @@ async def process_chat_interaction_task(
                 _call_name,
                 _call_args,
                 message_dict.get("content"),
-                open_conn=lambda: async_conn("tool_result_check"),
+                open_conn=lambda: async_conn("tool_result_check"),  # no user: the turn writes into its own chat
                 project_id=current_project_id,
                 user_id=user_id,
                 connection_manager=connection_manager,
@@ -2456,7 +2457,7 @@ async def process_chat_interaction_task(
             if _covered is not None:
                 message_dict = {**message_dict, "content": _covered}
 
-        async with async_conn("add_chat_message") as msg_conn:
+        async with async_conn("add_chat_message") as msg_conn:  # no user: the turn writes into its own chat
             await msg_conn.execute(
                 """
                 INSERT INTO chat_completion_messages
@@ -2513,9 +2514,10 @@ async def process_chat_interaction_task(
                     await add_model_context(_said_so_far[:-1])
 
         for i in range(SAGE_STEPS):
-            _answer_now = _rounds.must_answer(i)
+            _out_of_time = turn.look_up_left() <= 0
+            _answer_now = _out_of_time or _rounds.must_answer(i)
             if _answer_now:
-                turn_trace.flag("tools_keep_failing" if _rounds.keep_failing else "step_limit")
+                turn_trace.flag("time_limit" if _out_of_time else "tools_keep_failing" if _rounds.keep_failing else "step_limit")
             # Check if the message processing has been cancelled
             if _stopped or _stop_asked(conversation.id):
                 turn_trace.flag("cancelled")
@@ -2618,7 +2620,7 @@ async def process_chat_interaction_task(
                 _without_other_industries_calls(openai_messages, project_industry))))
 
             with tracer.start_as_current_span("kue.fetch_unattached_layers"):
-                async with async_conn("fetch_unattached_layers") as ul_conn:
+                async with async_conn("fetch_unattached_layers") as ul_conn:  # no user: the turn was let in to this map when it began
                     # Only layers made in a project of this industry (audit R1-16).
                     unattached_layers = await ul_conn.fetch(
                         """
@@ -3054,17 +3056,9 @@ async def process_chat_interaction_task(
                         _quota_message = rate_limit_user_message(e, client.base_url)
                         if _quota_message:
                             turn_trace.flag("rate_limited")
-                            await kue_notify_error(conversation.id, _quota_message)
-                        elif _is_context_overflow:
-                            await kue_notify_error(
-                                conversation.id,
-                                "Maximum context length for LLM has been reached. Please create a new chat to continue using the chat feature.",
-                            )
-                        else:
-                            await kue_notify_error(
-                                conversation.id,
-                                "Error connecting to LLM. If trying again doesn't work, create a new chat in the top right to reset the chat history.",
-                            )
+                        # said in the chat itself, once: a second notice beside it told the same in other words
+                        await close_unfinished_turn(conversation.id, map_id, user_id, _quota_message or (
+                            CHAT_TOO_LONG_REPLY if _is_context_overflow else UNFINISHED_TURN_REPLY))
                         span.set_status(
                             trace.Status(trace.StatusCode.ERROR, str(e))
                         )
@@ -3078,10 +3072,7 @@ async def process_chat_interaction_task(
                         logger.error("LLM unexpected error: %s", e, exc_info=True)
                         turn_trace.flag("llm_error")
                         await health_metrics.count("sage_llm_errors_total", {"kind": "other", "stage": "final"})
-                        await kue_notify_error(
-                            conversation.id,
-                            "Error connecting to LLM. This is probably a bug with Mundi, please open a new issue on GitHub.",
-                        )
+                        await close_unfinished_turn(conversation.id, map_id, user_id)
                         span.set_status(
                             trace.Status(trace.StatusCode.ERROR, str(e))
                         )
@@ -3115,10 +3106,16 @@ async def process_chat_interaction_task(
 
             if not assistant_message.tool_calls:
                 turn_trace.set_output(assistant_message.content)
+                _told, _without = await asyncio.to_thread(
+                    sage_numbers.without_source, assistant_message.content or "", sage_numbers.given_to_her(_llm_messages, _system_prompt_content))
+                await health_metrics.count("sage_figures_total", {"source": "found"}, by=_told - _without)
+                await health_metrics.count("sage_figures_total", {"source": "none"}, by=_without)
+                if _without:
+                    turn_trace.flag("figure_without_source")
                 break
 
             # Fetch project_id for this map once for all tool calls
-            async with async_conn("tool.project_id_for_map") as proj_conn:
+            async with async_conn("tool.project_id_for_map") as proj_conn:  # no user: the turn was let in to this map when it began
                 row = await proj_conn.fetchrow(
                     "SELECT project_id FROM user_mundiai_maps WHERE id = $1",
                     map_id,
@@ -3127,87 +3124,55 @@ async def process_chat_interaction_task(
                 current_project_id: str = row["project_id"]
 
             # Process each tool call returned by the assistant
-            # Wrap tool processing in its own connection scope
-            # Tools run as the signed-in user and partner: with no user on the connection, row-level security treats
-            # it as a background worker and every user's rows are visible (audit 2026-10-09, round 2).
-            async with async_conn("tool_execution", user_id=user_id, partner_id=partner_id) as conn:
-                for tool_call in assistant_message.tool_calls:
-                    tool_call: ChatCompletionMessageToolCall = tool_call
-                    function_name = tool_call.function.name
-                    tool_args = _clean_tool_args(tool_call.function.arguments or "{}")
-                    turn_trace.tool_started(tool_call.id, function_name, tool_args)
-                    _tool_calls_by_id[tool_call.id] = (function_name, tool_args)
-                    tool_result = {}
+            # The older tools read and write as the signed-in user and partner: with no user on the connection, row-level
+            # security treats it as a background worker and every user's rows are visible (audit 2026-10-09, round 2).
+            conn = BorrowingConnection("tool_execution", user_id=user_id, partner_id=partner_id)
+            for tool_call in assistant_message.tool_calls:
+                tool_call: ChatCompletionMessageToolCall = tool_call
+                function_name = tool_call.function.name
+                tool_args = _clean_tool_args(tool_call.function.arguments or "{}")
+                turn_trace.tool_started(tool_call.id, function_name, tool_args)
+                _tool_calls_by_id[tool_call.id] = (function_name, tool_args)
+                tool_result = {}
 
-                    _not_run = _call_not_run(
-                        function_name,
-                        cut=llm_cache.ended_early(_finish_reason),
-                        unreadable=tool_call.id in _unreadable_calls,
+                _not_run = _call_not_run(
+                    function_name,
+                    cut=llm_cache.ended_early(_finish_reason),
+                    unreadable=tool_call.id in _unreadable_calls,
+                )
+                if not _not_run:  # sent again, as asked, it is no repeat
+                    _recent_tool_signatures.append(
+                        life_harness_tool_signature(function_name, tool_args)
                     )
-                    if not _not_run:  # sent again, as asked, it is no repeat
-                        _recent_tool_signatures.append(
-                            life_harness_tool_signature(function_name, tool_args)
-                        )
-                    tool_result = _not_run or industry.tool_refusal(
-                        function_name, project_industry
-                    ) or repeated_life_harness_tool_error(
-                        _recent_tool_signatures
-                    ) or validate_life_harness_tool_args(
-                        function_name,
-                        tool_args,
-                        tools_payload,
-                    ) or {}
-                    if tool_result:
-                        await add_chat_completion_message(
-                            ChatCompletionToolMessageParam(
-                                role="tool",
-                                tool_call_id=tool_call.id,
-                                content=json.dumps(tool_result),
-                            ),
-                        )
-                        continue
+                tool_result = _not_run or industry.tool_refusal(
+                    function_name, project_industry
+                ) or repeated_life_harness_tool_error(
+                    _recent_tool_signatures
+                ) or validate_life_harness_tool_args(
+                    function_name,
+                    tool_args,
+                    tools_payload,
+                ) or {}
+                if tool_result:
+                    await add_chat_completion_message(
+                        ChatCompletionToolMessageParam(
+                            role="tool",
+                            tool_call_id=tool_call.id,
+                            content=json.dumps(tool_result),
+                        ),
+                    )
+                    continue
 
-                    if function_name in pydantic_tool_calls:
-                        fn, ArgModel, MundiModel = pydantic_tool_calls[function_name]
-                        try:
-                            parsed_args = ArgModel(**(tool_args or {}))
+                if function_name in pydantic_tool_calls:
+                    fn, ArgModel, MundiModel = pydantic_tool_calls[function_name]
+                    try:
+                        parsed_args = ArgModel(**(tool_args or {}))
 
-                        except Exception as e:
-                            tool_result = {
-                                "status": "error",
-                                "error": f"Invalid arguments for {function_name}: {e}",
-                            }
-                            await add_chat_completion_message(
-                                ChatCompletionToolMessageParam(
-                                    role="tool",
-                                    tool_call_id=tool_call.id,
-                                    content=json.dumps(tool_result),
-                                ),
-                            )
-                            continue
-
-                        span.add_event(
-                            "kue.tool_call_started",
-                            {"tool_name": function_name},
-                        )
-                        with tracer.start_as_current_span(f"kue.{function_name}"):
-                            try:
-                                mundi_args = MundiModel(
-                                    user_uuid=user_id,
-                                    conversation_id=conversation.id,
-                                    map_id=map_id,
-                                    project_id=current_project_id,
-                                    session=session,
-                                )
-                                tool_result = await _within_tool_limit(function_name, fn(parsed_args, mundi_args))
-
-                            except Exception as e:
-                                logger.exception("Tool execution failed for %s", tool_call.function.name)
-                                tool_result = {
-                                    "status": "error",
-                                    "error": f"{function_name} failed: {e}",
-                                }
-
+                    except Exception as e:
+                        tool_result = {
+                            "status": "error",
+                            "error": f"Invalid arguments for {function_name}: {e}",
+                        }
                         await add_chat_completion_message(
                             ChatCompletionToolMessageParam(
                                 role="tool",
@@ -3221,57 +3186,82 @@ async def process_chat_interaction_task(
                         "kue.tool_call_started",
                         {"tool_name": function_name},
                     )
-                    with tracer.start_as_current_span(f"kue.{function_name}") as span:
-                        if function_name in LEGACY_HANDLERS:
-                            # Tools with no branch above run through the shared
-                            # handlers in src/services/legacy_tool_shim.py, on this
-                            # loop's tool connection (handlers that read the Brain
-                            # open their own user- and partner-scoped connection).
-                            tool_result = await _within_tool_limit(function_name, execute_legacy_tool(
-                                function_name,
-                                LegacyToolContext(
-                                    user_id=user_id,
-                                    partner_id=partner_id or "",
-                                    conversation_id=conversation.id,
-                                    map_id=map_id,
-                                    project_id=current_project_id,
-                                    conn=conn,
-                                    arguments=tool_args,
-                                ),
-                            ))
-                            await add_chat_completion_message(
-                                ChatCompletionToolMessageParam(
-                                    role="tool",
-                                    tool_call_id=tool_call.id,
-                                    content=json.dumps(tool_result, default=str),
-                                )
+                    with tracer.start_as_current_span(f"kue.{function_name}"):
+                        try:
+                            mundi_args = MundiModel(
+                                user_uuid=user_id,
+                                conversation_id=conversation.id,
+                                map_id=map_id,
+                                project_id=current_project_id,
+                                session=session,
                             )
+                            tool_result = await _within_tool_limit(function_name, fn(parsed_args, mundi_args), turn.look_up_left())
 
-                        else:
-                            # A name the model made up: tell it, instead of ending the turn.
+                        except Exception as e:
+                            logger.exception("Tool execution failed for %s", tool_call.function.name)
                             tool_result = {
                                 "status": "error",
-                                "error": f"There is no tool named {function_name!r}.",
+                                "error": f"{function_name} failed: {e}",
                             }
-                            await add_chat_completion_message(
-                                ChatCompletionToolMessageParam(
-                                    role="tool",
-                                    tool_call_id=tool_call.id,
-                                    content=json.dumps(tool_result),
-                                )
+
+                    await add_chat_completion_message(
+                        ChatCompletionToolMessageParam(
+                            role="tool",
+                            tool_call_id=tool_call.id,
+                            content=json.dumps(tool_result),
+                        ),
+                    )
+                    continue
+
+                span.add_event(
+                    "kue.tool_call_started",
+                    {"tool_name": function_name},
+                )
+                with tracer.start_as_current_span(f"kue.{function_name}") as span:
+                    if function_name in LEGACY_HANDLERS:
+                        # Tools with no branch above run through the shared
+                        # handlers in src/services/legacy_tool_shim.py, on this
+                        # loop's tool connection (handlers that read the Brain
+                        # open their own user- and partner-scoped connection).
+                        tool_result = await _within_tool_limit(function_name, execute_legacy_tool(
+                            function_name,
+                            LegacyToolContext(
+                                user_id=user_id,
+                                partner_id=partner_id or "",
+                                conversation_id=conversation.id,
+                                map_id=map_id,
+                                project_id=current_project_id,
+                                conn=conn,
+                                arguments=tool_args,
+                            ),
+                        ), turn.look_up_left())
+                        await add_chat_completion_message(
+                            ChatCompletionToolMessageParam(
+                                role="tool",
+                                tool_call_id=tool_call.id,
+                                content=json.dumps(tool_result, default=str),
                             )
+                        )
+
+                    else:
+                        # A name the model made up: tell it, instead of ending the turn.
+                        tool_result = {
+                            "status": "error",
+                            "error": f"There is no tool named {function_name!r}.",
+                        }
+                        await add_chat_completion_message(
+                            ChatCompletionToolMessageParam(
+                                role="tool",
+                                tool_call_id=tool_call.id,
+                                content=json.dumps(tool_result),
+                            )
+                        )
 
             _rounds.finish()
 
         # Name the chat once Sage has answered in it (in the background; the list shows "New chat" until then).
         if conversation.title == PENDING_TITLE:
             name_conversation_later(conversation.id)
-
-    # Unlock the conversation when processing is complete
-    try:
-        redis.delete(_lock_key)
-    except Exception:
-        logger.debug("Redis unavailable for chat lock cleanup")
 
 
 async def process_chat_interaction_task_safely(
@@ -3288,9 +3278,36 @@ async def process_chat_interaction_task_safely(
     client_turn_id: str | None = None,
     user_message_id: str | None = None,
     add_model_context: Callable[[list[dict]], Awaitable[None]] | None = None,
+    turn: chat_turns.Turn | None = None,
+):
+    """One turn, which always ends: with an answer, or with a line that says why there is none. The conversation is free for the
+    next question only after that."""
+    turn = turn or chat_turns.Turn(redis, conversation.id)
+    async with turn.working():
+        await _turn_to_its_end(request, map_id, session, user_id, chat_args, map_state, conversation, system_prompt_provider,
+                               connection_manager, pydantic_tool_calls, client_turn_id=client_turn_id,
+                               user_message_id=user_message_id, add_model_context=add_model_context, turn=turn)
+
+
+async def _turn_to_its_end(
+    request: Request,
+    map_id: str,
+    session: UserContext,
+    user_id: str,
+    chat_args: ChatArgsProvider,
+    map_state: MapStateProvider,
+    conversation: Conversation,
+    system_prompt_provider: SystemPromptProvider,
+    connection_manager: PostgresConnectionManager,
+    pydantic_tool_calls: PydanticToolRegistry,
+    *,
+    client_turn_id: str | None,
+    user_message_id: str | None,
+    add_model_context: Callable[[list[dict]], Awaitable[None]] | None,
+    turn: chat_turns.Turn,
 ):
     started_at = time.monotonic()
-    lock_key = chat_lock_key(conversation.id)
+    closing_reply = UNFINISHED_TURN_REPLY
 
     async def clear_streaming_state() -> None:
         try:
@@ -3302,21 +3319,23 @@ async def process_chat_interaction_task_safely(
             )
 
     try:
-        await process_chat_interaction_task(
-            request,
-            map_id,
-            session,
-            user_id,
-            chat_args,
-            map_state,
-            conversation,
-            system_prompt_provider,
-            connection_manager,
-            pydantic_tool_calls,
-            client_turn_id=client_turn_id,
-            user_message_id=user_message_id,
-            add_model_context=add_model_context,
-        )
+        async with asyncio.timeout(turn.left()):
+            await process_chat_interaction_task(
+                request,
+                map_id,
+                session,
+                user_id,
+                chat_args,
+                map_state,
+                conversation,
+                system_prompt_provider,
+                connection_manager,
+                pydantic_tool_calls,
+                client_turn_id=client_turn_id,
+                user_message_id=user_message_id,
+                add_model_context=add_model_context,
+                turn=turn,
+            )
         await health_metrics.count("sage_turns_total", {"outcome": "completed"})
         await health_metrics.observe("sage_turn_duration_seconds", time.monotonic() - started_at)
         capture_for_session(
@@ -3349,10 +3368,6 @@ async def process_chat_interaction_task_safely(
             },
         )
         await clear_streaming_state()
-        await kue_notify_error(
-            conversation.id,
-            "Sage stopped before finishing this request. Please try again.",
-        )
         raise
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Sage could not process this request."
@@ -3377,10 +3392,14 @@ async def process_chat_interaction_task_safely(
             },
         )
         await clear_streaming_state()
-        await kue_notify_error(conversation.id, detail)
     except Exception as exc:
-        logger.exception("Sage chat processing crashed for conversation %s", conversation.id)
-        await health_metrics.count("sage_turns_total", {"outcome": "failed"})
+        too_long = isinstance(exc, TimeoutError) and turn.left() <= 0
+        if too_long:
+            closing_reply = TOO_LONG_TURN_REPLY
+            logger.warning("Sage stopped after %.0f s in conversation %s", chat_turns.ANSWER_WITHIN_S, conversation.id)
+        else:
+            logger.exception("Sage chat processing crashed for conversation %s", conversation.id)
+        await health_metrics.count("sage_turns_total", {"outcome": "too_long" if too_long else "failed"})
         await health_metrics.observe("sage_turn_duration_seconds", time.monotonic() - started_at)
         capture_for_session(
             "backend_sage_message_failed",
@@ -3395,20 +3414,13 @@ async def process_chat_interaction_task_safely(
             },
         )
         await clear_streaming_state()
-        await kue_notify_error(
-            conversation.id,
-            "Sage hit an internal error while processing this request. Please try again.",
-        )
     finally:
         try:
-            if await close_unfinished_turn(conversation.id, map_id, user_id):
+            if await close_unfinished_turn(conversation.id, map_id, user_id, closing_reply):
                 await health_metrics.count("sage_turns_closed_unfinished_total", {"source": "turn_end"})
         except Exception:  # noqa: BLE001 - the conversation stays as it is; logged for follow-up
             logger.warning("Closing the unfinished turn of conversation %s failed", conversation.id, exc_info=True)
-        try:
-            redis.delete(lock_key)
-        except Exception:
-            logger.debug("Redis unavailable for chat lock cleanup")
+            await kue_notify_error(conversation.id, closing_reply)  # the chat cannot hold it: said beside it
 
 
 class MessageSendRequest(BaseModel):
@@ -3453,7 +3465,7 @@ async def _save_model_context(description: str, said_before: list[dict], body: M
                 else []
             )
             # Awaited before the model is called, so a slow Brain would delay every reply: bounded (audit R2-12).
-            brain_text = await asyncio.wait_for(
+            brain_text = await within(
                 build_brain_context_packet(
                     brain_conn,
                     brain_svc,
@@ -3532,118 +3544,122 @@ async def send_map_message(
         },
     )
 
-    # Check if map is already being processed
-    lock_key = chat_lock_key(conversation.id)
+    # One question at a time in one conversation
     try:
-        if redis.get(lock_key):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Conversation is currently being processed by another request",
+        turn = await chat_turns.Turn(redis, conversation.id).take_soon()
+    except chat_turns.Busy:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=STILL_ANSWERING) from None
+    try:
+        try:
+            redis.delete(_stop_key(conversation.id))  # a Stop pressed after the last answer does not stop this one
+        except Exception:
+            logger.warning("Redis unavailable: an older Stop may still stand in conversation %s", conversation.id)
+
+        # Before any database work (the Brain memory packet below included): this request reads and writes only
+        # the project's industry. The background turn runs in this request's context and keeps the same scope.
+        await _scope_request_to_map_industry(map_id)
+        # And to the project's organization, whichever one the user has active (Brain's partner-only notes).
+        session = await _act_for_project(map_id, session)
+        partner_id = session.get_org_id()
+
+        async with allowances.question_claimed(user_id) as conn:
+            # Add user's message to DB
+            user_msg_db = await conn.fetchrow(
+                """
+                INSERT INTO chat_completion_messages
+                (map_id, sender_id, message_json, conversation_id)
+                VALUES ($1, $2, $3, $4)
+                RETURNING id, conversation_id, map_id, sender_id, message_json, created_at
+                """,
+                map_id,
+                user_id,
+                json.dumps(body.message),
+                conversation.id,
             )
-        # Lock the conversation for processing
-        redis.set(lock_key, "locked", ex=30)  # 30 second expiry
-        redis.delete(_stop_key(conversation.id))  # a Stop pressed after the last answer does not stop this one
-    except HTTPException:
-        raise  # Re-raise the 409 conflict
-    except Exception:
-        logger.warning("Redis unavailable for chat lock, proceeding without lock")
 
-    # Before any database work (the Brain memory packet below included): this request reads and writes only
-    # the project's industry. The background turn runs in this request's context and keeps the same scope.
-    await _scope_request_to_map_industry(map_id)
-    # And to the project's organization, whichever one the user has active (Brain's partner-only notes).
-    session = await _act_for_project(map_id, session)
-    partner_id = session.get_org_id()
+        user_msg_dict = dict(user_msg_db)
+        user_msg_dict["message_json"] = json.loads(user_msg_dict["message_json"])
 
-    async with async_conn("send_map_message.update_messages", user_id=user_id) as conn:
-        # Add user's message to DB
-        user_msg_db = await conn.fetchrow(
-            """
-            INSERT INTO chat_completion_messages
-            (map_id, sender_id, message_json, conversation_id)
-            VALUES ($1, $2, $3, $4)
-            RETURNING id, conversation_id, map_id, sender_id, message_json, created_at
-            """,
-            map_id,
-            user_id,
-            json.dumps(body.message),
-            conversation.id,
-        )
+        user_msg = MundiChatCompletionMessage(**user_msg_dict)
+        sanitized_user_msg = convert_mundi_message_to_sanitized(user_msg)
+        user_message_id = str(user_msg_db["id"])
 
-    user_msg_dict = dict(user_msg_db)
-    user_msg_dict["message_json"] = json.loads(user_msg_dict["message_json"])
+        async def add_model_context(said_before: list[dict]) -> None:
+            # Describing a map with many layers took 2 to 6 s before any answer began, also of those the code gives by itself
+            # (2026-12-24). That the person may work on this map is known: get_or_create_conversation asked.
+            description = await get_map_description(
+                request,
+                map_id,
+                session,
+                postgis_provider=postgis_provider,
+                layer_describer=layer_describer,
+                connection_manager=connection_manager,
+            )
+            await _save_model_context(bytes(description.body).decode("utf-8"), said_before, body, map_id=map_id, user_id=user_id, partner_id=partner_id,
+                                      project_id=str(conversation.project_id), conversation_id=conversation.id, asked_at=user_msg.created_at, map_state=map_state)
 
-    user_msg = MundiChatCompletionMessage(**user_msg_dict)
-    sanitized_user_msg = convert_mundi_message_to_sanitized(user_msg)
-    user_message_id = str(user_msg_db["id"])
+        # Start processing either synchronously (await_end=True) or in background
+        if await_end:
+            async with turn.working():
+                await process_chat_interaction_task(
+                    request,
+                    map_id,
+                    session,
+                    user_id,
+                    chat_args,
+                    map_state,
+                    conversation,
+                    system_prompt_provider,
+                    connection_manager,
+                    pydantic_tool_calls,
+                    client_turn_id=body.client_turn_id,
+                    user_message_id=user_message_id,
+                    add_model_context=add_model_context,
+                    turn=turn,
+                )
+        else:
+            background_tasks.add_task(
+                process_chat_interaction_task_safely,
+                request,
+                map_id,
+                session,
+                user_id,
+                chat_args,
+                map_state,
+                conversation,
+                system_prompt_provider,
+                connection_manager,
+                pydantic_tool_calls,
+                client_turn_id=body.client_turn_id,
+                user_message_id=user_message_id,
+                add_model_context=add_model_context,
+                turn=turn,
+            )
 
-    async def add_model_context(said_before: list[dict]) -> None:
-        # Describing a map with many layers took 2 to 6 s before any answer began, also of those the code gives by itself
-        # (2026-12-24). That the person may work on this map is known: get_or_create_conversation asked.
-        description = await get_map_description(
-            request,
-            map_id,
+        capture_for_session(
+            "backend_sage_message_queued",
             session,
-            postgis_provider=postgis_provider,
-            layer_describer=layer_describer,
-            connection_manager=connection_manager,
+            {
+                "map_id": map_id,
+                "conversation_id": conversation.id,
+                "client_turn_id": body.client_turn_id,
+                "message_id": user_message_id,
+                "await_end": await_end,
+                "duration_ms": elapsed_ms(started_at),
+            },
         )
-        await _save_model_context(bytes(description.body).decode("utf-8"), said_before, body, map_id=map_id, user_id=user_id, partner_id=partner_id,
-                                  project_id=str(conversation.project_id), conversation_id=conversation.id, asked_at=user_msg.created_at, map_state=map_state)
-
-    # Start processing either synchronously (await_end=True) or in background
-    if await_end:
-        await process_chat_interaction_task(
-            request,
-            map_id,
-            session,
-            user_id,
-            chat_args,
-            map_state,
-            conversation,
-            system_prompt_provider,
-            connection_manager,
-            pydantic_tool_calls,
-            client_turn_id=body.client_turn_id,
-            user_message_id=user_message_id,
-            add_model_context=add_model_context,
+        return MessageSendResponse(
+            conversation_id=conversation.id,
+            sent_message=sanitized_user_msg,
+            message_id=str(user_msg_db["id"]),
+            status="processing_started",
         )
-    else:
-        background_tasks.add_task(
-            process_chat_interaction_task_safely,
-            request,
-            map_id,
-            session,
-            user_id,
-            chat_args,
-            map_state,
-            conversation,
-            system_prompt_provider,
-            connection_manager,
-            pydantic_tool_calls,
-            client_turn_id=body.client_turn_id,
-            user_message_id=user_message_id,
-            add_model_context=add_model_context,
-        )
-
-    capture_for_session(
-        "backend_sage_message_queued",
-        session,
-        {
-            "map_id": map_id,
-            "conversation_id": conversation.id,
-            "client_turn_id": body.client_turn_id,
-            "message_id": user_message_id,
-            "await_end": await_end,
-            "duration_ms": elapsed_ms(started_at),
-        },
-    )
-    return MessageSendResponse(
-        conversation_id=conversation.id,
-        sent_message=sanitized_user_msg,
-        message_id=str(user_msg_db["id"]),
-        status="processing_started",
-    )
+    except allowances.Used as used:  # several questions sent at the same moment
+        turn.end()
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(used)) from used
+    except BaseException:  # nothing works on it: the next question need not wait
+        turn.end()
+        raise
 
 
 class StopRequest(BaseModel):
@@ -3663,7 +3679,7 @@ async def cancel_map_message(
 ):
     """Stop Sage in one of the person's own conversations on this map; nobody else's answer is touched."""
     asked = body.conversation_id if body else None
-    async with async_conn("cancel_map_message") as conn:
+    async with async_conn("cancel_map_message", user_id=session.get_user_id()) as conn:
         # Authenticate and check map
         map_result = await conn.fetchrow(
             f"SELECT m.project_id, {MAP_WORK_COLUMNS} FROM user_mundiai_maps m "
@@ -3707,7 +3723,7 @@ async def cancel_map_message(
     # A running turn sees the flag and stops itself. One that is no longer running (it died with the server, or
     # ended without an answer) is closed here, or the screen would say "Sage working…" for ever.
     closed = False
-    if conversation_id is not None:
+    if conversation_id is not None and not chat_turns.running(redis, conversation_id):
         try:
             closed = await close_unfinished_turn(conversation_id, map_id, session.get_user_id(), STOPPED_TURN_REPLY,
                                                  older_than_seconds=STALE_TURN_SECONDS)

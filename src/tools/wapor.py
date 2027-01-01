@@ -17,12 +17,12 @@ class GetSoilMoistureArgs(BaseModel):
     latitude: float = Field(..., description="Latitude in decimal degrees, WGS84.")
     longitude: float = Field(..., description="Longitude in decimal degrees, WGS84.")
     date_from: str = Field(
-        ...,
-        description="Start date in YYYY-MM-DD format. Pass empty string '' for no lower bound.",
+        "",
+        description="Start date in YYYY-MM-DD format, or '' for the last 30 days.",
     )
     date_to: str = Field(
-        ...,
-        description="End date in YYYY-MM-DD format. Pass empty string '' for no upper bound.",
+        "",
+        description="End date in YYYY-MM-DD format, or '' for the newest there is.",
     )
 
 
@@ -30,15 +30,15 @@ class GetEvapotranspirationArgs(BaseModel):
     latitude: float = Field(..., description="Latitude in decimal degrees, WGS84.")
     longitude: float = Field(..., description="Longitude in decimal degrees, WGS84.")
     date_from: str = Field(
-        ...,
-        description="Start date in YYYY-MM-DD format. Pass empty string '' for no lower bound.",
+        "",
+        description="Start date in YYYY-MM-DD format, or '' for the last 30 days.",
     )
     date_to: str = Field(
-        ...,
-        description="End date in YYYY-MM-DD format. Pass empty string '' for no upper bound.",
+        "",
+        description="End date in YYYY-MM-DD format, or '' for the newest there is.",
     )
     include_components: bool = Field(
-        ...,
+        False,
         description="If true, return ET broken down into transpiration + interception + evaporation. If false, return total ET only.",
     )
 
@@ -98,7 +98,8 @@ async def get_soil_moisture(
             date_from=date_from, date_to=date_to,
         ),
     )
-    return _enrich_with_displayable_layer(
+    return await asyncio.to_thread(
+        _enrich_with_displayable_layer,
         result,
         layer_code="L2-RSM-D",
         style_hint="soil_moisture",
@@ -124,7 +125,8 @@ async def get_evapotranspiration(
             include_components=bool(args.include_components),
         ),
     )
-    return _enrich_with_displayable_layer(
+    return await asyncio.to_thread(
+        _enrich_with_displayable_layer,
         result,
         layer_code="L2-AETI-D",
         style_hint="evapotranspiration",

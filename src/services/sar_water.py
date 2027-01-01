@@ -5,403 +5,162 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
-"""SAR-based water detection and flood delineation.
+"""New open water between two radar passes of Sentinel-1.
 
-Detects water bodies from Sentinel-1 VV backscatter using adaptive local
-thresholding (quadtree tiling + coefficient of variation). Delineates
-flood extent by comparing pre/post SAR imagery.
+Smooth open water throws the radar away from the satellite, so it is darker than any land: below WATER_DB in the vertical channel.
+Water is new where a place is that dark now and was clearly brighter before. Radar shadow behind a hill, a road and a dry bare field
+are as dark on both days and are no flood. Until 2027-01-01 the limit was made up from each picture (about -10 dB, the darkest part of
+any hill), and six of six dry hill squares in July were told as flooded, 37 to 128 ha each.
 
-Algorithms are clean-room implementations inspired by published SAR
-textbook techniques (quadtree local thresholding, multilook averaging),
-adapted for Sentinel-1 C-band RTC data and Rwanda's hilly terrain.
-
-Usage:
-    from src.services.sar_water import get_sar_water_service
-    svc = get_sar_water_service()
-    water = svc.detect_water(bbox=(29.0, -2.5, 30.0, -1.5))
-    flood = svc.detect_flood(bbox=(29.0, -2.5, 30.0, -1.5),
-                             date_before="2025-01-01", date_after="2025-02-01")
+Both passes come from the same orbit, so the satellite looks at each slope from the same side, and both are read on one frame of
+ground squares. What radar cannot see: water under a standing crop, papyrus or trees.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
+from rasterio.enums import Resampling
+from rasterio.transform import Affine
+
+from src.services import land_slope
+from src.services.deafrica_stac import enrich_with_validation
+from src.services.sentinel1_service import Frame, Pass, passes
 
 logger = logging.getLogger(__name__)
 
+WATER_DB = -15.0  # open water lies at about -18 to -25 dB, land in Rwanda at about -5 to -13
+DARKER_DB = 3.0  # half the radar light, or less, comes back: more than a field changes by being ploughed or wet
+FLAT_PERCENT = 10.0  # water lies flat: a dark hillside is dry grass or the shadow behind a ridge
+SMALLEST_HA = 0.5
+SQUARE_M = 20.0  # four of the radar's own squares together: one alone flickers by more than a field differs from the next
+WIDEST_KM2 = 1_000  # most districts fit; the pictures of a wider place take minutes to read
+MOST_SQUARES = 1_000  # a side; over 20 km the squares grow
+DAYS_AROUND = 12  # a satellite comes back to one orbit after 12 days
+NOT_SEEN = "Water under a standing crop, papyrus or trees is not seen by radar."
 
-def _multilook(arr: np.ndarray, factor: int = 2) -> np.ndarray:
-    """Reduce speckle noise via block averaging (multilook).
-
-    Trims array to multiple of factor, then block-averages.
-    """
-    h, w = arr.shape
-    h_trim = (h // factor) * factor
-    w_trim = (w // factor) * factor
-    trimmed = arr[:h_trim, :w_trim]
-    return np.nanmean(
-        trimmed.reshape(h_trim // factor, factor, w_trim // factor, factor),
-        axis=(1, 3),
-    )
+Box = Tuple[float, float, float, float]
 
 
-def _compute_water_threshold(
-    arr: np.ndarray,
-    tile_size: int = 8,
-    sub_tile_size: int = 4,
-    cv_percentile: float = 90.0,
-) -> float:
-    """Compute adaptive water/land threshold using quadtree local method.
+def frame_of(bbox: Box) -> Frame:
+    """The ground squares both passes are read on: north up, in metres, in the UTM zone the area lies in."""
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform_bounds
 
-    1. Divide image into L+ tiles (tile_size x tile_size pixels)
-    2. Subdivide each L+ tile into L- sub-tiles (sub_tile_size x sub_tile_size)
-    3. Compute coefficient of variation: CV = std(L- means) / mean(L+ tile)
-    4. Select high-CV tiles (> cv_percentile) with below-average backscatter
-    5. Threshold = mean of selected tile pixels
-    """
-    h, w = arr.shape
-    if h < tile_size or w < tile_size:
-        # Too small for tiling, use global Otsu-like threshold
-        valid = arr[np.isfinite(arr)]
-        if valid.size == 0:
-            return -15.0  # sensible default for water in dB
-        return float(np.nanmean(valid) - np.nanstd(valid))
-
-    tile_cvs: List[float] = []
-    tile_means: List[float] = []
-    tile_pixels: List[np.ndarray] = []
-
-    n_tiles_y = h // tile_size
-    n_tiles_x = w // tile_size
-
-    for ty in range(n_tiles_y):
-        for tx in range(n_tiles_x):
-            y0, x0 = ty * tile_size, tx * tile_size
-            tile = arr[y0:y0 + tile_size, x0:x0 + tile_size]
-            tile_valid = tile[np.isfinite(tile)]
-            if tile_valid.size < sub_tile_size * sub_tile_size:
-                continue
-
-            tile_mean = float(np.nanmean(tile_valid))
-            if abs(tile_mean) < 1e-10:
-                continue
-
-            # Compute sub-tile means
-            sub_means: List[float] = []
-            n_sub_y = tile_size // sub_tile_size
-            n_sub_x = tile_size // sub_tile_size
-            for sy in range(n_sub_y):
-                for sx in range(n_sub_x):
-                    sy0, sx0 = sy * sub_tile_size, sx * sub_tile_size
-                    sub = tile[sy0:sy0 + sub_tile_size, sx0:sx0 + sub_tile_size]
-                    sub_valid = sub[np.isfinite(sub)]
-                    if sub_valid.size > 0:
-                        sub_means.append(float(np.nanmean(sub_valid)))
-
-            if len(sub_means) < 2:
-                continue
-
-            cv = float(np.std(sub_means)) / abs(tile_mean)
-            tile_cvs.append(cv)
-            tile_means.append(tile_mean)
-            tile_pixels.append(tile_valid)
-
-    if not tile_cvs:
-        valid = arr[np.isfinite(arr)]
-        return float(np.nanmean(valid) - np.nanstd(valid)) if valid.size > 0 else -15.0
-
-    cv_arr = np.array(tile_cvs)
-    mean_arr = np.array(tile_means)
-    cv_threshold = float(np.percentile(cv_arr, cv_percentile))
-    global_mean = float(np.nanmean(arr[np.isfinite(arr)]))
-
-    # Select high-CV tiles with below-average backscatter (water candidates)
-    selected_pixels: List[np.ndarray] = []
-    for i, (cv, tmean, tpix) in enumerate(zip(tile_cvs, tile_means, tile_pixels)):
-        if cv >= cv_threshold and tmean < global_mean:
-            selected_pixels.append(tpix)
-
-    if not selected_pixels:
-        # No water candidates found, use conservative threshold
-        return float(global_mean - 2.0 * np.nanstd(arr[np.isfinite(arr)]))
-
-    all_selected = np.concatenate(selected_pixels)
-    return float(np.nanmean(all_selected))
+    lon, lat = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
+    crs = f"EPSG:{(32700 if lat < 0 else 32600) + int((lon + 180) // 6) + 1}"
+    west, south, east, north = transform_bounds("EPSG:4326", crs, *bbox)
+    side = max(SQUARE_M, max(east - west, north - south) / MOST_SQUARES)
+    return Frame(crs, from_origin(west, north, side, side), max(1, math.ceil((north - south) / side)),
+                 max(1, math.ceil((east - west) / side)))
 
 
-def _water_mask(
-    arr: np.ndarray,
-    tile_size: int = 8,
-    sub_tile_size: int = 4,
-    cv_percentile: float = 90.0,
-    min_area_pixels: int = 9,
-) -> Tuple[np.ndarray, float]:
-    """Detect water pixels from SAR backscatter array.
-
-    Returns (binary_mask, threshold_value).
-    """
-    from scipy.ndimage import binary_opening, label
-
-    threshold = _compute_water_threshold(arr, tile_size, sub_tile_size, cv_percentile)
-
-    # Water = pixels below threshold
-    valid = np.isfinite(arr)
-    mask = valid & (arr < threshold)
-
-    # Morphological cleanup: remove isolated pixels
-    structure = np.ones((3, 3), dtype=bool)
-    mask = binary_opening(mask, structure=structure)
-
-    # Remove small components
-    if min_area_pixels > 1:
-        labeled, n_features = label(mask)
-        for i in range(1, n_features + 1):
-            component = labeled == i
-            if component.sum() < min_area_pixels:
-                mask[component] = False
-
-    return mask, threshold
+def _pair(before: Iterable[Pass], after: Iterable[Pass], day_before: date, day_after: date) -> Optional[Tuple[Pass, Pass]]:
+    """The two passes of one orbit closest to the days asked about, the first really before the second. One that flew before the day
+    after the flood may have seen no flood yet, and one after the day before it may have seen it already: only for want of another."""
+    pairs = [(b, a) for b in before for a in after if b.orbit == a.orbit and b.day < a.day]
+    return min(pairs, key=lambda two: (two[1].day < day_after, two[0].day > day_before,
+                                       abs((two[0].day - day_before).days) + abs((two[1].day - day_after).days)), default=None)
 
 
-def _mask_to_geojson(
-    mask: np.ndarray,
-    transform: Any,
-    crs: Any,
-    max_features: int = 500,
-) -> Dict[str, Any]:
-    """Convert binary mask to GeoJSON FeatureCollection."""
+def _warned(pair: Tuple[Pass, Pass], day_before: date, day_after: date) -> Dict[str, str]:
+    """What these two passes may not show, when they are not of the days asked about."""
+    told = []
+    if pair[0].day > day_before:
+        told.append(f"The first pass is of {pair[0].day.isoformat()}, after the day asked about: water that stood there by then does not count as new.")
+    if pair[1].day < day_after:
+        told.append(f"No pass of {day_after.isoformat()} or later is there yet: what came after {pair[1].day.isoformat()} is not seen.")
+    return {"warning": " ".join([*told, "Say so."])} if told else {}
+
+
+def _without_small(mask: np.ndarray, smallest: int) -> np.ndarray:
+    from scipy.ndimage import label
+
+    numbered, found = label(mask, output=np.int32)  # type: ignore[misc]
+    if not found:
+        return mask
+    large = np.bincount(numbered.ravel()) >= smallest
+    large[0] = False
+    return large[numbered]  # type: ignore[index]
+
+
+def _flat(bbox: Box, frame: Frame) -> Optional[np.ndarray]:
+    """Where the ground is flat enough for water to stay, on `frame`; None when the heights cannot be read."""
+    from rasterio.warp import reproject
+
+    slope = land_slope.read(bbox)
+    if slope is None:
+        return None
+    percent = np.full((frame.height, frame.width), np.nan, dtype="float32")
+    reproject(slope.percent, percent, src_transform=Affine(*slope.grid.transform[:6]), src_crs=slope.grid.crs, src_nodata=np.nan,
+              dst_nodata=np.nan, dst_transform=frame.transform, dst_crs=frame.crs, resampling=Resampling.bilinear)
+    return percent <= FLAT_PERCENT
+
+
+def new_water(before_db: np.ndarray, after_db: np.ndarray, flat: np.ndarray, square_ha: float) -> Tuple[np.ndarray, np.ndarray]:
+    """(water on the first day, new water on the second), both without spots under SMALLEST_HA. Not a number: not seen."""
+    smallest = max(2, math.ceil(SMALLEST_HA / square_ha))
+    with np.errstate(invalid="ignore"):
+        was = (before_db < WATER_DB) & flat
+        new = (after_db < WATER_DB) & flat & ~was & (before_db - after_db >= DARKER_DB)
+    return _without_small(was, smallest), _without_small(new, smallest)
+
+
+def _shapes(mask: np.ndarray, frame: Frame, most: int = 500) -> List[Dict[str, Any]]:
+    """The largest spots as GeoJSON features in longitude and latitude."""
     import rasterio.features
-    from shapely.geometry import shape, mapping
+    from rasterio.warp import transform_geom
+    from shapely.geometry import mapping, shape
 
-    features: List[Dict[str, Any]] = []
-    mask_uint8 = mask.astype(np.uint8)
-
-    try:
-        for geom, val in rasterio.features.shapes(mask_uint8, transform=transform):
-            if val == 1:
-                poly = shape(geom)
-                if poly.is_valid and poly.area > 0:
-                    simplified = poly.simplify(tolerance=0.0001, preserve_topology=True)
-                    features.append({
-                        "type": "Feature",
-                        "geometry": mapping(simplified),
-                        "properties": {"class": "water"},
-                    })
-                    if len(features) >= max_features:
-                        logger.warning("GeoJSON capped at %d features", max_features)
-                        break
-    except Exception as e:
-        logger.warning("Failed to vectorize water mask: %s", e)
-
-    return {
-        "type": "FeatureCollection",
-        "features": features,
-    }
+    spots = sorted((shape(geometry) for geometry, _ in rasterio.features.shapes(mask.astype(np.uint8), mask=mask, transform=frame.transform)),
+                   key=lambda spot: -spot.area)
+    return [{"type": "Feature", "properties": {"class": "new_water", "area_ha": round(spot.area / 10_000, 2)},
+             "geometry": transform_geom(frame.crs, "EPSG:4326", mapping(spot.simplify(frame.side_m / 2)))} for spot in spots[:most]]
 
 
-def _compute_area_ha(
-    mask: np.ndarray,
-    transform: Any,
-) -> float:
-    """Compute area of True pixels in hectares."""
-    n_pixels = int(mask.sum())
-    if n_pixels == 0:
-        return 0.0
-    # Pixel area from transform (assumes projected CRS or approximate)
-    pixel_w = abs(transform.a)  # degrees or meters
-    pixel_h = abs(transform.e)
-
-    # If in degrees, approximate meters at equator latitude
-    # For Rwanda (~-2 lat), 1 degree ≈ 111km
-    if pixel_w < 1.0:  # likely degrees
-        pixel_w_m = pixel_w * 111_000 * math.cos(math.radians(2.0))
-        pixel_h_m = pixel_h * 111_000
-    else:
-        pixel_w_m = pixel_w
-        pixel_h_m = pixel_h
-
-    pixel_area_m2 = pixel_w_m * pixel_h_m
-    return round(n_pixels * pixel_area_m2 / 10_000, 2)
-
-
-class SARWaterService:
-    """SAR water body detection and flood delineation."""
-
-    def detect_water(
-        self,
-        bbox: Tuple[float, float, float, float],
-        date: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Detect water bodies from latest S1 VV image.
-
-        Args:
-            bbox: (lon_min, lat_min, lon_max, lat_max)
-            date: Target date YYYY-MM-DD. Defaults to last 12 days.
-
-        Returns:
-            Dict with water_fraction, water_area_ha, threshold_db,
-            geojson FeatureCollection of water polygons.
-        """
-        from src.services.sentinel1_service import get_sentinel1_service
-        s1 = get_sentinel1_service()
-
-        if date:
-            target = datetime.strptime(date, "%Y-%m-%d")
-        else:
-            target = datetime.utcnow()
-
-        start = (target - timedelta(days=12)).strftime("%Y-%m-%d")
-        end = target.strftime("%Y-%m-%d")
-        date_range = f"{start}/{end}"
-
-        data = s1.get_backscatter(bbox, date_range, polarization="vv", limit=3)
-        if not data["arrays"]:
-            return {
-                "status": "no_data",
-                "error": f"No Sentinel-1 scenes found for {date_range}",
-            }
-
-        # Use most recent scene
-        vv = data["arrays"][-1]
-        scene_date = data["dates"][-1]
-        transform = data["transforms"][-1]
-        crs = data["crs"]
-
-        # Multilook for speckle reduction
-        vv_ml = _multilook(vv, factor=2)
-
-        # Detect water
-        mask, threshold = _water_mask(vv_ml, tile_size=8, sub_tile_size=4, cv_percentile=90.0)
-
-        total_valid = np.isfinite(vv_ml).sum()
-        water_pixels = int(mask.sum())
-        water_fraction = round(water_pixels / total_valid, 4) if total_valid > 0 else 0.0
-
-        # Note: transform needs scaling for multilooked array
-        from rasterio.transform import Affine
-        ml_transform = Affine(
-            transform.a * 2, transform.b, transform.c,
-            transform.d, transform.e * 2, transform.f,
-        )
-
-        water_area = _compute_area_ha(mask, ml_transform)
-        geojson = _mask_to_geojson(mask, ml_transform, crs)
-
-        result = {
-            "status": "success",
-            "scene_date": scene_date,
-            "water_fraction": water_fraction,
-            "water_area_ha": water_area,
-            "water_pixels": water_pixels,
-            "total_pixels": int(total_valid),
-            "threshold_db": round(threshold, 2),
-            "geojson": geojson,
-            "source": "Sentinel-1 RTC (Planetary Computer)",
-        }
-        from src.services.deafrica_stac import enrich_with_validation
-        return enrich_with_validation(result, bbox)
-
-    def detect_flood(
-        self,
-        bbox: Tuple[float, float, float, float],
-        date_before: str,
-        date_after: str,
-    ) -> Dict[str, Any]:
-        """Delineate flood extent by comparing pre/post S1 imagery.
-
-        Args:
-            bbox: (lon_min, lat_min, lon_max, lat_max)
-            date_before: Pre-flood date YYYY-MM-DD
-            date_after: Post-flood date YYYY-MM-DD
-
-        Returns:
-            Dict with flood_area_ha, permanent_water_ha, new_flood_ha,
-            geojson FeatureCollection of flood polygons.
-        """
-        from src.services.sentinel1_service import get_sentinel1_service
-        s1 = get_sentinel1_service()
-
-        pair = s1.get_pair(bbox, date_before, date_after)
-        if pair["status"] != "success":
-            return pair
-
-        before_vv = pair["before"]["vv"]
-        after_vv = pair["after"]["vv"]
-        transform = pair["before"]["transform"]
-        crs = pair["before"]["crs"]
-
-        # Multilook both images
-        before_ml = _multilook(before_vv, factor=2)
-        after_ml = _multilook(after_vv, factor=2)
-
-        # Ensure same shape (crop to smaller)
-        min_h = min(before_ml.shape[0], after_ml.shape[0])
-        min_w = min(before_ml.shape[1], after_ml.shape[1])
-        before_ml = before_ml[:min_h, :min_w]
-        after_ml = after_ml[:min_h, :min_w]
-
-        # Before: strict threshold (90th percentile) → permanent water
-        before_mask, before_thresh = _water_mask(
-            before_ml, tile_size=8, sub_tile_size=4, cv_percentile=90.0
-        )
-
-        # After: permissive threshold (80th percentile) → all water including flood
-        after_mask, after_thresh = _water_mask(
-            after_ml, tile_size=8, sub_tile_size=4, cv_percentile=80.0
-        )
-
-        # Refinement: re-detect before with smaller tiles
-        before_refined, _ = _water_mask(
-            before_ml, tile_size=4, sub_tile_size=2, cv_percentile=90.0
-        )
-
-        # Flood = new water (after water that wasn't permanent water before)
-        flood_mask = after_mask & ~before_refined
-
-        # Scaled transform for multilook
-        from rasterio.transform import Affine
-        ml_transform = Affine(
-            transform.a * 2, transform.b, transform.c,
-            transform.d, transform.e * 2, transform.f,
-        )
-
-        permanent_water_ha = _compute_area_ha(before_refined, ml_transform)
-        total_water_after_ha = _compute_area_ha(after_mask, ml_transform)
-        flood_area_ha = _compute_area_ha(flood_mask, ml_transform)
-
-        total_valid = np.isfinite(after_ml).sum()
-        flood_fraction = round(int(flood_mask.sum()) / total_valid, 4) if total_valid > 0 else 0.0
-
-        geojson = _mask_to_geojson(flood_mask, ml_transform, crs)
-
-        result = {
-            "status": "success",
-            "before_date": pair["before"]["date"],
-            "after_date": pair["after"]["date"],
-            "permanent_water_ha": permanent_water_ha,
-            "total_water_after_ha": total_water_after_ha,
-            "new_flood_ha": flood_area_ha,
-            "flood_fraction": flood_fraction,
-            "before_threshold_db": round(before_thresh, 2),
-            "after_threshold_db": round(after_thresh, 2),
-            "geojson": geojson,
-            "source": "Sentinel-1 RTC (Planetary Computer)",
-        }
-        from src.services.deafrica_stac import enrich_with_validation
-        return enrich_with_validation(result, bbox)
-
-
-_singleton: Optional[SARWaterService] = None
-
-
-def get_sar_water_service() -> SARWaterService:
-    """Return the shared SARWaterService instance."""
-    global _singleton
-    if _singleton is None:
-        _singleton = SARWaterService()
-    return _singleton
+def detect_flood(bbox: Box, date_before: str, date_after: str) -> Dict[str, Any]:
+    """Where open water stands near `date_after` that was not there near `date_before` (YYYY-MM-DD)."""
+    day_before, day_after = (datetime.strptime(day, "%Y-%m-%d").date() for day in (date_before, date_after))
+    if day_before >= day_after:
+        return {"status": "error", "error": "The day before the flood has to be earlier than the day after it."}
+    west, south, east, north = bbox
+    if (east - west) * 111.3 * math.cos(math.radians(south)) * (north - south) * 110.6 > WIDEST_KM2:
+        return {"status": "error", "error": f"This area is wider than {WIDEST_KM2:,} km2. Ask about one sector, or a part of a district."}
+    frame, around = frame_of(bbox), timedelta(days=DAYS_AROUND)
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(lambda day: passes(bbox, day - around, day + around), (day_before, day_after))
+    if first is None or second is None:
+        return {"status": "error", "error": "The radar archive did not answer. Nothing can be said about a flood now."}
+    pair = _pair(first, second, day_before, day_after)
+    if pair is None:
+        return {"status": "no_data", "error": f"There are no two radar passes of one orbit within {DAYS_AROUND} days of both days."}
+    with ThreadPoolExecutor(3) as pool:
+        heights, pictures = pool.submit(_flat, bbox, frame), [pool.submit(one.vv_db, frame) for one in pair]
+        flat, (before_db, after_db) = heights.result(), (one.result() for one in pictures)
+    if flat is None:
+        return {"status": "error", "error": "The heights of the ground could not be read, so a dark hillside and water look the same now."}
+    seen = np.isfinite(before_db) & np.isfinite(after_db)
+    if seen.mean() < 0.5:
+        return {"status": "no_data", "error": "The two radar passes show less than half of this area."}
+    square_ha = frame.side_m ** 2 / 10_000
+    was, new = new_water(before_db, after_db, flat, square_ha)
+    features = _shapes(new, frame)
+    return enrich_with_validation({
+        "status": "success",
+        "before_date": pair[0].day.isoformat(),
+        "after_date": pair[1].day.isoformat(),
+        **_warned(pair, day_before, day_after),
+        "new_flood_ha": round(float(new.sum()) * square_ha, 1),
+        "flood_fraction": round(float(new.sum() / seen.sum()), 4),
+        "open_water_before_ha": round(float((was & seen).sum()) * square_ha, 1),
+        "seen_ha": round(float(seen.sum()) * square_ha),
+        "how": (f"Open water is darker than {WATER_DB:.0f} dB on the second day and at least {DARKER_DB:.0f} dB darker than on the first, "
+                f"on ground flatter than {FLAT_PERCENT:.0f}%; spots under {SMALLEST_HA} ha are left out. {NOT_SEEN}"),
+        "geojson": {"type": "FeatureCollection", "features": features},
+        "source": "Sentinel-1 RTC (Planetary Computer)",
+    }, bbox)

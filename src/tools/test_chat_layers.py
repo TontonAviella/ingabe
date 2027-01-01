@@ -113,7 +113,7 @@ async def test_one_flight_is_no_before_and_after(monkeypatch):
     async def ndvi(args, meta):
         return {"raster_type": "ndvi"}
 
-    monkeypatch.setattr(raster_query, "describe_user_raster", ndvi)
+    monkeypatch.setattr(raster_interpret, "describe_user_raster", ndvi)
     monkeypatch.setattr(chat_layers, "read", None)  # not reached
     said = await raster_interpret.evaluate_insurance_trigger(
         raster_interpret.EvaluateInsuranceTriggerArgs.model_construct(layer_id_before="L1", layer_id_after="L1", band=1, crop="maize", polygon_geojson=None),

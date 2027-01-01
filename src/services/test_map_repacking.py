@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.services import map_packing, map_repacking, raster_engine
+from src.services import disk_room, map_packing, map_repacking, raster_engine
 from src.services.test_map_packing import drone_map  # noqa: F401 - the fixture
 from src.utils import get_async_s3_client, get_bucket_name
 
@@ -50,7 +50,7 @@ def store(drone_map, monkeypatch):  # noqa: F811
     monkeypatch.setattr(map_repacking, "MAPS", f"cog/layer/{tag}-")
     monkeypatch.setattr(map_repacking, "PACKED", f"packed-{tag}/")
     monkeypatch.setattr(map_repacking, "SMALL", 0)
-    monkeypatch.setattr(map_repacking, "ROOM_LEFT", 0)
+    monkeypatch.setattr(disk_room, "KEEP_FREE", 0)
     monkeypatch.setattr(map_repacking, "QUIET_S", -60)  # the store's clock may be a little ahead of this one
     store = Store(tag, drone_map)
     monkeypatch.setattr(raster_engine, "let_go", store.let_go)
@@ -139,7 +139,8 @@ async def test_a_map_that_changes_while_the_ones_before_it_are_switched_keeps_it
 @pytest.mark.anyio
 async def test_a_full_disk_leaves_every_map_as_it_is(store, monkeypatch):
     async with store:
-        monkeypatch.setattr(map_repacking, "ROOM_LEFT", 10**18)
+        monkeypatch.setattr(disk_room, "KEEP_FREE", 10**18)
+        monkeypatch.setattr(disk_room, "KEEP_FREE_SHARE", 2.0)
         done = await map_repacking.tonight(print)
         assert sorted(done.failed) == [store.one, store.other] and not done.packed
         assert await store.read(store.one) == await store.read(store.other) == store.map

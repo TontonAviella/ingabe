@@ -14,9 +14,8 @@ import time
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import HTTPException, status
-
 from src.services.photo_inspections import PHOTO_EXTENSIONS
+from src.upload import place
 from src.upload.base import BaseUploadHandler, HandlerResult, UploadContext
 
 logger = logging.getLogger(__name__)
@@ -100,12 +99,16 @@ class RasterUploadHandler(BaseUploadHandler):
         )
         started = time.monotonic()
         info = await gdalinfo_json(ctx.temp_file_path, stats=stats)
+        if info is None:  # once more: the store may have been away for a moment
+            info = await gdalinfo_json(ctx.temp_file_path, stats=stats)
         elapsed = time.monotonic() - started
         if info is None:
-            logger.warning("gdalinfo failed for %s", ctx.layer_id)
-            return None
-        if ctx.file_ext.lower() in PHOTO_EXTENSIONS and not has_map_position(info):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=NO_MAP_POSITION)
+            # Kept without its edges, this one layer closed the whole map for everybody (2027-01-01).
+            raise place.refuse(place.NOT_A_PICTURE)
+        if not has_map_position(info):
+            raise place.refuse(NO_MAP_POSITION if ctx.file_ext.lower() in PHOTO_EXTENSIONS else place.NO_MAP_SYSTEM)
+        if not await _whole(ctx.temp_file_path, info):
+            raise place.refuse(place.CUT_OFF)
 
         # Extract bounds in EPSG:4326
         bounds = None
@@ -120,6 +123,10 @@ class RasterUploadHandler(BaseUploadHandler):
             lr = cc.get("lowerRight", [0, 0])
             bounds = [ul[0], lr[1], lr[0], ul[1]]
 
+        if bounds is None:
+            raise place.refuse(place.NO_MAP_SYSTEM)
+        bounds = place.must_lie_on_earth(bounds)
+
         # Extract EPSG code from CRS
         # Use the LAST AUTHORITY["EPSG", ...] in the WKT — for projected CRS
         # (e.g. UTM), the outermost (last) AUTHORITY is the projected SRID,
@@ -130,8 +137,6 @@ class RasterUploadHandler(BaseUploadHandler):
             matches = re.findall(r'"EPSG",\s*"?(\d+)"?', wkt)
             if matches:
                 ctx.metadata_dict["original_srid"] = int(matches[-1])
-        else:
-            ctx.metadata_dict["crs_missing"] = True
 
         # Band statistics (single-band only)
         bands = info.get("bands", [])
@@ -169,10 +174,25 @@ class RasterUploadHandler(BaseUploadHandler):
 async def gdalinfo_json(path: str, *, stats: bool = False) -> Optional[dict]:
     """``gdalinfo -json`` of `path` (a local file or a /vsis3/ object), run in a subprocess so a GDAL crash cannot
     take the worker down. None when gdalinfo fails (its error is logged)."""
-    cmd = ["gdalinfo", "-json"]
-    if stats:
-        cmd.append("-stats")
+    code, out, err = await _gdal(path, "gdalinfo", "-json", *(["-stats"] if stats else []), path)
+    if code != 0:
+        logger.warning("gdalinfo failed for %s: %s", path, err)
+        return None
+    return json.loads(out)
 
+
+async def _whole(path: str, info: dict) -> bool:
+    """Whether the last corner of the picture is there. A picture cut off on its way still says its size and its place, and
+    was taken as whole."""
+    width, height = info.get("size") or (0, 0)
+    code, _, err = await _gdal(path, "gdallocationinfo", "-valonly", path, str(width - 1), str(height - 1))
+    if code != 0:
+        logger.warning("the last corner of %s could not be read: %s", path, err[-300:])
+    return code == 0
+
+
+async def _gdal(path: str, *command: str) -> tuple[int, str, str]:
+    """Runs one of GDAL's programs on `path`, with the keys of our store when it is an object there: (code, output, errors)."""
     env = os.environ.copy()
     if path.startswith("/vsis3/"):
         endpoint = urlparse(os.environ.get("S3_ENDPOINT_URL", "http://minio:9000"))
@@ -186,16 +206,13 @@ async def gdalinfo_json(path: str, *, stats: bool = False) -> Optional[dict]:
         env.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif,.tiff")
 
     proc = await asyncio.create_subprocess_exec(
-        *cmd, path,
+        *command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
     )
     stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        logger.warning("gdalinfo failed for %s: %s", path, stderr.decode())
-        return None
-    return json.loads(stdout)
+    return proc.returncode or 0, stdout.decode(errors="replace"), stderr.decode(errors="replace")
 
 
 def has_map_position(info: dict) -> bool:

@@ -115,7 +115,7 @@ groups:
         # (kind "context", the person's chat, not a fault).
         expr: |
           (
-            (sum(increase(sage_turns_total{outcome="failed"}[1h])) or vector(0))
+            (sum(increase(sage_turns_total{outcome=~"failed|too_long"}[1h])) or vector(0))
             + (sum(increase(sage_llm_errors_total{stage="final",kind!="context"}[1h])) or vector(0))
           ) / sum(increase(sage_turns_total[1h])) > 0.1
           and sum(increase(sage_turns_total[1h])) >= 3
@@ -367,6 +367,16 @@ groups:
         annotations:
           where: "server disk: docker images and build cache (docker builder prune), MinIO photos, Loki logs"
           summary: "At the current rate the server disk is full within 7 days"
+      - alert: DiskFullWithin30Days
+        # Two weeks of history, so that one afternoon of builds does not read as a month's pace.
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/"}[14d], 30 * 86400) < 0
+        for: 12h
+        labels:
+          severity: warning
+          area: server
+        annotations:
+          where: "server disk: docker images and build cache (docker builder prune), MinIO photos, Loki logs"
+          summary: "At the pace of the last two weeks the server disk is full within 30 days"
       - alert: MemoryRunsOutWithin24Hours
         expr: predict_linear(node_memory_MemAvailable_bytes[6h], 86400) < 1e9 and node_memory_MemAvailable_bytes < 6e9
         for: 30m
@@ -720,6 +730,21 @@ groups:
         annotations:
           where: "Postgres: shared_preload_libraries=pg_stat_statements (docker-compose.yml) and, as admin, CREATE EXTENSION pg_stat_statements in mundidb"
           summary: "Slow database queries are not being tracked"
+
+  # Her figures against what she was given (src/services/sage_numbers.py). In sixty days of chats about one in ten was
+  # not found again by this check, most of them worked out from two that were.
+  - name: sage-figures
+    rules:
+      - alert: SageFiguresWithoutSource
+        expr: |
+          sum(increase(sage_figures_total{source="none"}[1d])) / sum(increase(sage_figures_total[1d])) > 0.25
+          and sum(increase(sage_figures_total{source="none"}[1d])) >= 5
+        labels:
+          severity: warning
+          area: sage
+        annotations:
+          where: "Ingabe Health page, Sage: turns marked figure_without_source"
+          summary: "More than a quarter of the figures Sage told in the last day stand in nothing she was given"
 
   # People's ratings of Sage's answers (src/services/sage_answer_ratings.py).
   - name: sage-ratings

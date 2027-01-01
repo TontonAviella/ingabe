@@ -21,7 +21,7 @@ if it is not installed, returning informative error messages.
 
 import logging
 from datetime import date
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -33,6 +33,52 @@ logger = logging.getLogger(__name__)
 # needs that time of year in at least two earlier years.
 _SEASON_WINDOW_DAYS = 21
 _MIN_BASELINE_YEARS = 2
+_RECENT_DAYS = 35
+
+
+def _dated_values(series: List[Dict[str, Any]]) -> Tuple[List[date], List[float]]:
+    """The days that were measured and their NDVI, oldest first."""
+    known = sorted((date.fromisoformat(str(one["date"])[:10]), float(one["mean_ndvi"])) for one in series if one.get("mean_ndvi") is not None)
+    return [day for day, _ in known], [value for _, value in known]
+
+
+def _change_per_30_days(days: Sequence[date], values: Sequence[float], i: int) -> Optional[float]:
+    """How fast NDVI rises or falls up to observation i, by real days: the middle of all pairs of the last weeks (Theil-Sen), so
+    that one hazy day does not turn it. None with fewer than three looks, or two weeks, to go by."""
+    near = [j for j in range(i + 1) if (days[i] - days[j]).days <= _RECENT_DAYS]
+    if len(near) < 3 or (days[i] - days[near[0]]).days < 14:
+        return None
+    return float(np.median([(values[k] - values[j]) / (days[k] - days[j]).days * 30
+                            for j in near for k in near if days[k] > days[j]]))
+
+
+def _same_season(days: Sequence[date], values: Sequence[float], i: int) -> Dict[int, List[float]]:
+    """{how many years earlier: the NDVI seen around this time of year} for observation i."""
+    earlier: Dict[int, List[float]] = {}
+    for j in range(len(days)):
+        apart = (days[i] - days[j]).days
+        if apart < 300:
+            continue
+        gap = abs(days[i].timetuple().tm_yday - days[j].timetuple().tm_yday)
+        if min(gap, 365 - gap) <= _SEASON_WINDOW_DAYS:
+            earlier.setdefault(round(apart / 365.25), []).append(values[j])
+    return earlier
+
+
+def _stage(days: Sequence[date], values: Sequence[float], i: int) -> str:
+    """The stage at observation i, from nothing that came after it (analyze_crop_phenology)."""
+    now = values[i]
+    if now < 0.2:
+        return "dormant"
+    if any(values[j] - now > 0.15 for j in range(i) if (days[i] - days[j]).days <= 20):
+        return "harvest"
+    change = _change_per_30_days(days, values, i)
+    if change is None:
+        return "not_known"
+    if abs(change) >= STEADY:
+        return "green_up" if change > 0 else "senescence"
+    year = [values[j] for j in range(i + 1) if (days[i] - days[j]).days <= 365]
+    return "peak" if now >= float(np.percentile(year, 90)) - STEADY else "stable"
 
 # Check for optional ML dependencies
 _SKLEARN_AVAILABLE = False
@@ -54,7 +100,7 @@ class CropClassifier:
     """Crop type classification from satellite imagery bands.
 
     Uses spectral index thresholds (baseline), KMeans clustering (sklearn),
-    Mann-Kendall trend test, z-score anomaly detection, and temporal crop
+    comparison with the same weeks of earlier years, z-score anomaly detection, and temporal crop
     signature matching for parcel-level crop identification.
     """
 
@@ -496,110 +542,55 @@ class CropClassifier:
     def predict_yield_risk(
         self, ndvi_timeseries: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
-        """Predict yield risk from NDVI time series using Mann-Kendall trend test.
+        """Whether a district is less green than it was at this time of year in earlier years: the one thing that tells a poor
+        season from a harvest, when every field turns brown. Without _MIN_BASELINE_YEARS earlier years the risk is not known, and
+        only what greenness did in the last weeks is told.
 
-        Uses Theil-Sen slope estimator (non-parametric, robust to outliers) and
-        seasonal deviation analysis. Standard approach for environmental monitoring.
-        """
+        Until 2027-01-01 the fall of the last weeks itself was called a risk: after each harvest districts were "high", and the
+        same fall read as moderate or high by how often the satellite had looked."""
         if not ndvi_timeseries:
             return {"error": "No NDVI data provided"}
-
-        ndvi_values = [
-            d.get("mean_ndvi", 0)
-            for d in ndvi_timeseries
-            if d.get("mean_ndvi") is not None
-        ]
-
-        if len(ndvi_values) < 2:
+        days, values = _dated_values(ndvi_timeseries)
+        if len(values) < 2:
             return {"error": "Need at least 2 NDVI observations for trend analysis"}
 
-        arr = np.array(ndvi_values)
-
-        # Theil-Sen slope estimator: median of all pairwise slopes
-        n = len(arr)
-        slopes = []
-        for i in range(n):
-            for j in range(i + 1, n):
-                slope = (arr[j] - arr[i]) / (j - i)
-                slopes.append(slope)
-
-        trend_slope = float(np.median(slopes)) if slopes else 0.0
-
-        # Kendall's tau for trend significance (using numpy only)
-        # Compute concordant and discordant pairs
-        concordant = 0
-        discordant = 0
-        for i in range(n):
-            for j in range(i + 1, n):
-                diff = arr[j] - arr[i]
-                if diff > 0:
-                    concordant += 1
-                elif diff < 0:
-                    discordant += 1
-
-        # Kendall's tau statistic
-        tau = (concordant - discordant) / (n * (n - 1) / 2) if n > 1 else 0.0
-
-        # Approximate significance (simplified z-test)
-        # For n >= 10, tau is approximately normally distributed
-        if n >= 10:
-            var_s = n * (n - 1) * (2 * n + 5) / 18
-            z_score = (concordant - discordant) / np.sqrt(var_s)
-            # p-value approximation: |z| > 1.96 => significant at 95% confidence
-            trend_significant = abs(z_score) > 1.96
-        else:
-            z_score = None
-            trend_significant = abs(tau) > 0.5  # Simple threshold for small samples
-
-        # Seasonal deviation analysis
-        mean_ndvi = float(arr.mean())
-        std_ndvi = float(arr.std())
-        latest_ndvi = float(arr[-1])
-        seasonal_deviation = (latest_ndvi - mean_ndvi) / (std_ndvi + 1e-8)
-
-        # Risk classification based on trend, absolute level, and seasonal deviation
-        if latest_ndvi < 0.2:
-            risk_level = "critical"
-            risk_description = "Very low NDVI — bare soil or severe crop failure"
-        elif trend_slope < -0.02 and trend_significant:
-            risk_level = "high"
-            risk_description = (
-                "NDVI declining significantly (statistically significant) — "
-                "potential crop stress or drought"
-            )
-        elif seasonal_deviation < -2.0:
-            risk_level = "high"
-            risk_description = (
-                "NDVI >2 standard deviations below seasonal average — "
-                "abnormal crop condition"
-            )
-        elif trend_slope < -0.005 or seasonal_deviation < -1.0:
-            risk_level = "moderate"
-            risk_description = "NDVI declining or below seasonal norm — monitor for issues"
-        elif trend_slope > 0.02 and latest_ndvi > 0.4:
-            risk_level = "low"
-            risk_description = "NDVI increasing and healthy — good vegetation growth"
-        else:
-            risk_level = "normal"
-            risk_description = "NDVI stable — normal seasonal pattern"
-
-        result = {
-            "method": "mann_kendall_trend",
-            "observations": n,
-            "latest_ndvi": round(latest_ndvi, 4),
-            "mean_ndvi": round(mean_ndvi, 4),
-            "std_ndvi": round(std_ndvi, 4),
-            "trend_slope": round(trend_slope, 6),
-            "kendall_tau": round(tau, 4),
-            "trend_significant": trend_significant,
-            "seasonal_deviation": round(seasonal_deviation, 4),
-            "risk_level": risk_level,
-            "risk_description": risk_description,
+        latest = len(values) - 1
+        now, change = values[latest], _change_per_30_days(days, values, latest)
+        earlier = _same_season(days, values, latest)
+        result: Dict[str, Any] = {
+            "method": "same_time_of_year",
+            "observations": len(values),
+            "baseline_years": len(earlier),
+            "latest_ndvi": round(now, 4),
+            "mean_ndvi": None,
+            "trend_slope": None if change is None else round(change, 4),  # per 30 days
+            "kendall_tau": None,
+            "seasonal_deviation": None,
         }
-
-        if z_score is not None:
-            result["z_score"] = round(float(z_score), 4)
-
+        if change is None or abs(change) < STEADY:
+            lately = "Greenness hardly changed in the last weeks."
+        else:
+            lately = f"Greenness {'rose' if change > 0 else 'fell'} by {abs(change):.2f} in 30 days."
+        if len(earlier) < _MIN_BASELINE_YEARS:
+            result["risk_level"] = "not_known"
+            result["risk_description"] = (
+                f"Not known yet: this time of year was seen in {len(earlier)} earlier year(s), and {_MIN_BASELINE_YEARS} are needed "
+                f"(the figures start on {days[0].isoformat()}). {lately} A fall alone is no sign of harm: fields turn brown "
+                "at harvest too.")
+            return result
+        usual = float(np.median([v for year in earlier.values() for v in year]))
+        lowest = min(float(np.median(year)) for year in earlier.values())
+        result["mean_ndvi"], result["seasonal_deviation"] = round(usual, 4), round(now - usual, 4)
+        compared = f"now {now:.2f}, usually {usual:.2f} at this time of year ({len(earlier)} earlier years). {lately}"
+        if now < lowest - STEADY and now < usual - 2 * STEADY:
+            level, words = "high", "Less green than in any earlier year: "
+        elif now < usual - STEADY:
+            level, words = "moderate", "Less green than usual: "
+        elif now > usual + STEADY:
+            level, words = "low", "Greener than usual: "
+        else:
+            level, words = "normal", "As green as usual: "
+        result["risk_level"], result["risk_description"] = level, words + compared
         return result
 
     def detect_anomalies(
@@ -725,14 +716,7 @@ class CropClassifier:
         # drought (2026-10-05: "Bugesera severe drought" from 13 weeks of history).
         def seasonal_vci(i: int) -> Tuple[Optional[float], int, Optional[Tuple[float, float]]]:
             """(VCI or None if the range is too narrow, earlier years found, (min, max)) for observation i."""
-            baseline: Dict[int, List[float]] = {}
-            for j in range(len(days)):
-                apart = (days[i] - days[j]).days
-                if apart < 300:
-                    continue
-                gap = abs(days[i].timetuple().tm_yday - days[j].timetuple().tm_yday)
-                if min(gap, 365 - gap) <= _SEASON_WINDOW_DAYS:
-                    baseline.setdefault(round(apart / 365.25), []).append(ndvi_vals[j])
+            baseline = _same_season(days, ndvi_vals, i)
             if len(baseline) < _MIN_BASELINE_YEARS:
                 return None, len(baseline), None
             values = [v for year in baseline.values() for v in year] + [ndvi_vals[i]]
@@ -831,118 +815,50 @@ class CropClassifier:
     def analyze_crop_phenology(
         self, ndvi_timeseries: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
-        """Identify crop growth stages from NDVI phenology curve.
+        """Where the land's greenness is in its season, for each date, from what the weeks before it did:
 
-        Analyzes the seasonal NDVI profile to detect phenological stages:
-        - Dormant / bare soil: NDVI < 0.2
-        - Green-up / emergence: NDVI rising, slope > 0.01
-        - Peak vegetative: local maximum, NDVI > 0.5
-        - Senescence / ripening: NDVI declining after peak
-        - Harvest / post-harvest: NDVI drop > 0.15 in one step
+        - dormant: NDVI under 0.2, bare or nearly
+        - harvest: fell by more than 0.15 within 20 days
+        - green_up / senescence: rose / fell by 0.05 or more in 30 days
+        - peak: steady, and as green as the greenest weeks of the year
+        - stable: steady, and less green than that
+        - not_known: too few looks in the last 35 days
 
-        Uses first-derivative sign changes + absolute thresholds.
-
-        Args:
-            ndvi_timeseries: List of dicts with 'date' and 'mean_ndvi' keys
-
-        Returns:
-            Dictionary with per-date phenological stage labels, season summary,
-            and key inflection dates.
-        """
+        Until 2027-01-01 the newest date was only held against the greenest one: of 5,000 made-up fields that were greening up,
+        4,999 were told to be drying off, and "green_up" could never be today's stage."""
         if not ndvi_timeseries:
             return {"error": "No NDVI data provided"}
-
-        dates, ndvi_vals = [], []
-        for entry in ndvi_timeseries:
-            if entry.get("mean_ndvi") is not None:
-                dates.append(entry.get("date", "unknown"))
-                ndvi_vals.append(float(entry["mean_ndvi"]))
-
-        if len(ndvi_vals) < 4:
+        days, values = _dated_values(ndvi_timeseries)
+        n = len(values)
+        if n < 4:
             return {"error": "Need at least 4 observations for phenology analysis"}
 
-        ndvi = np.array(ndvi_vals)
-        n = len(ndvi)
+        stages = [{"date": days[i].isoformat(), "ndvi": round(values[i], 4), "stage": _stage(days, values, i)} for i in range(n)]
+        peak_idx = int(np.argmax(values))
 
-        # First derivative (finite differences)
-        dndvi = np.diff(ndvi)
+        def newest_start(stage: str) -> Optional[str]:
+            """When the newest unbroken run of this stage began."""
+            start = None
+            for i in range(n - 1, -1, -1):
+                if stages[i]["stage"] == stage:
+                    start = stages[i]["date"]
+                elif start is not None:
+                    break
+            return start
 
-        # Classify each date into a phenological stage
-        stages = []
-        peak_idx = int(np.argmax(ndvi))
-        peak_ndvi = float(ndvi[peak_idx])
-
-        for i in range(n):
-            val = float(ndvi[i])
-
-            if val < 0.15:
-                stage = "dormant"
-            elif i < n - 1 and dndvi[i] > 0.01 and val < peak_ndvi * 0.8:
-                stage = "green_up"
-            elif i > 0 and i < n - 1:
-                # Check if near peak (within 10% of max and derivative near zero)
-                if val >= peak_ndvi * 0.9 and abs(dndvi[min(i, n - 2)]) < 0.02:
-                    stage = "peak"
-                elif i > peak_idx and i < n - 1 and dndvi[min(i, n - 2)] < -0.01:
-                    stage = "senescence"
-                elif i > 0 and (ndvi[i - 1] - val) > 0.15:
-                    stage = "harvest"
-                elif dndvi[min(i, n - 2)] > 0.01:
-                    stage = "green_up"
-                elif dndvi[min(i, n - 2)] < -0.01:
-                    stage = "senescence"
-                else:
-                    stage = "stable"
-            elif i == n - 1:
-                if i > 0 and (ndvi[i - 1] - val) > 0.15:
-                    stage = "harvest"
-                elif val >= peak_ndvi * 0.9:
-                    stage = "peak"
-                elif i > peak_idx:
-                    stage = "senescence"
-                else:
-                    stage = "stable"
-            else:
-                stage = "stable"
-
-            stages.append({
-                "date": dates[i],
-                "ndvi": round(val, 4),
-                "stage": stage,
-            })
-
-        # Identify key inflection points
-        green_up_start = None
-        peak_date = dates[peak_idx]
-        senescence_start = None
-        harvest_date = None
-
-        for s in stages:
-            if s["stage"] == "green_up" and green_up_start is None:
-                green_up_start = s["date"]
-            if s["stage"] == "senescence" and senescence_start is None:
-                senescence_start = s["date"]
-            if s["stage"] == "harvest" and harvest_date is None:
-                harvest_date = s["date"]
-
-        # Season length (green_up to senescence/harvest)
-        growing_stages = [s for s in stages if s["stage"] in ("green_up", "peak", "stable")]
-        season_length = len(growing_stages)
-
-        # Stage distribution
-        stage_counts = {}
-        for s in stages:
-            stage_counts[s["stage"]] = stage_counts.get(s["stage"], 0) + 1
+        stage_counts: Dict[str, int] = {}
+        for one in stages:
+            stage_counts[one["stage"]] = stage_counts.get(one["stage"], 0) + 1
 
         return {
             "method": "ndvi_phenology_curve",
             "observations": n,
-            "peak_ndvi": round(peak_ndvi, 4),
-            "peak_date": peak_date,
-            "green_up_start": green_up_start,
-            "senescence_start": senescence_start,
-            "harvest_date": harvest_date,
-            "growing_season_observations": season_length,
+            "peak_ndvi": round(values[peak_idx], 4),
+            "peak_date": days[peak_idx].isoformat(),
+            "green_up_start": newest_start("green_up"),
+            "senescence_start": newest_start("senescence"),
+            "harvest_date": newest_start("harvest"),
+            "growing_season_observations": sum(stage_counts.get(stage, 0) for stage in ("green_up", "peak", "stable")),
             "current_stage": stages[-1]["stage"],
             "stage_distribution": stage_counts,
             "stages": stages,
@@ -1231,11 +1147,7 @@ class MLInferenceService:
     def predict_yield_risk(
         self, ndvi_timeseries: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
-        """Predict yield risk from NDVI time series.
-
-        Uses Mann-Kendall trend test with Theil-Sen slope estimator and
-        seasonal deviation analysis.
-        """
+        """See CropClassifier.predict_yield_risk."""
         return self.crop_classifier.predict_yield_risk(ndvi_timeseries)
 
     def detect_anomalies(
@@ -1260,22 +1172,11 @@ class MLInferenceService:
         """Identify crop growth stages from NDVI phenology curve."""
         return self.crop_classifier.analyze_crop_phenology(ndvi_timeseries)
 
-    def identify_crop(
-        self, ndvi_timeseries: List[Dict[str, Any]]
-    ) -> Dict[str, Any]:
-        """Identify the most likely crop from NDVI time-series.
-
-        Matches observed phenological features against Rwanda crop temporal
-        signatures. Returns top prediction with confidence score and ranked
-        alternatives.
-        """
-        return self.crop_classifier.identify_crop_from_timeseries(ndvi_timeseries)
-
     def get_status(self) -> Dict[str, Any]:
         """Get status of available ML methods and dependencies."""
         available_methods = [
             "spectral_threshold",
-            "mann_kendall_trend",
+            "same_time_of_year",
             "z_score_anomaly",
             "vci_drought",
             "ndvi_phenology",
@@ -1292,7 +1193,7 @@ class MLInferenceService:
             "method_descriptions": {
                 "spectral_threshold": "NDVI-based land cover classification (standard remote sensing)",
                 "kmeans_clustering": "Unsupervised multispectral classification using KMeans",
-                "mann_kendall_trend": "Non-parametric trend analysis with Theil-Sen slope",
+                "same_time_of_year": "Greenness now against the same weeks of earlier years",
                 "z_score_anomaly": "Statistical anomaly detection in time series",
                 "vci_drought": "Vegetation Condition Index + NDWI drought detection (WMO standard)",
                 "ndvi_phenology": "Crop growth stage identification from NDVI curve inflection points",

@@ -128,7 +128,7 @@ async def get_conversation_messages(
     conversation: Conversation = Depends(get_conversation),
 ):
     """Get all messages in a conversation"""
-    async with async_read_conn("get_conversation_messages") as conn:
+    async with async_read_conn("get_conversation_messages") as conn:  # no user: get_conversation lets in its owner alone
         rows = await conn.fetch(
             """
             SELECT id, conversation_id, map_id, sender_id, message_json, created_at

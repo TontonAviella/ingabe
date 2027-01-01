@@ -290,6 +290,28 @@ def test_a_models_answer_read_without_asking_whether_it_finished_is_flagged(repo
     ]
 
 
+def test_a_database_opened_in_nobodys_name_says_why(repo):
+    repo("src/routes/maps.py", """
+        async def one(session):
+            async with async_conn("a", user_id=session.get_user_id()) as conn: ...
+            async with async_conn("b") as conn:  # no user: get_map has let them in
+                ...
+            async with pool.async_read_conn(
+                "c"
+            ) as conn:  # no user: public maps of the country
+                ...
+            async with async_conn("d") as conn:  # no user:
+                ...
+            async with get_async_db_connection() as conn: ...
+    """)
+    repo("src/database/pool.py", "def async_conn(name): return get_async_db_connection()\n")
+    repo("src/routes/test_maps.py", "conn = async_conn('x')\n")
+    assert sorted((v.rule, v.path, v.detail) for v in cs.check_nobody_named()) == [
+        ("nobody-named", "src/routes/maps.py", "async_conn('d')"),
+        ("nobody-named", "src/routes/maps.py", "get_async_db_connection()"),
+    ]
+
+
 def test_number_tested_for_truth_before_rounding_is_flagged(repo):
     repo("src/routes/r.py", """
         def row(r, x):

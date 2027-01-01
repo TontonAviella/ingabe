@@ -319,8 +319,10 @@ async def test_sequential_response_handling(
     os.environ.get("OPENAI_API_KEY") is None or os.environ.get("OPENAI_API_KEY") == "",
     reason="OPENAI_API_KEY is required for these tests",
 )
-async def test_map_locking_prevents_concurrent_requests(auth_client):
+async def test_map_locking_prevents_concurrent_requests(auth_client, monkeypatch):
     import asyncio
+
+    monkeypatch.setattr("src.services.chat_turns.WAIT_FOR_LAST_S", 0.0)
 
     map_response = await auth_client.post(
         "/api/maps/create",
@@ -380,4 +382,41 @@ async def test_map_locking_prevents_concurrent_requests(auth_client):
     assert 409 in status_codes, "At least one request should be blocked by locking"
 
     conflict_response = next(r for r in responses if r.status_code == 409)
-    assert "currently being processed" in conflict_response.json()["detail"]
+    assert "still answering your last question" in conflict_response.json()["detail"]
+
+
+@pytest.mark.anyio
+@pytest.mark.timeout(120)
+async def test_a_figure_that_stands_nowhere_is_counted_after_the_answer(test_map_fixture, sync_auth_client, websocket_url_for_map, monkeypatch):
+    """Nothing looked at Sage's numbers once she was live; 731 stands in nothing she was given (src/services/sage_numbers.py)."""
+    import asyncio
+
+    from src.dependencies import health_metrics
+
+    counted: dict[str, int] = {}
+    real = health_metrics.count
+
+    async def count(name, labels=None, by=1):
+        if name == "sage_figures_total":
+            counted[labels["source"]] = counted.get(labels["source"], 0) + by
+        await real(name, labels, by)
+
+    monkeypatch.setattr(health_metrics, "count", count)
+    map_id = test_map_fixture["map_id"]
+    with patch("src.routes.message_routes.get_openai_client") as client:
+        model = AsyncMock()
+        model.chat.completions.create = AsyncMock(side_effect=lambda *a, **k: MockResponse("Your field of 14.9 ha holds 731 plants.", None))
+        client.return_value = model
+        chat = sync_auth_client.post("/api/conversations", json={"project_id": test_map_fixture["project_id"]}).json()["id"]
+        with sync_auth_client.websocket_connect(websocket_url_for_map(map_id, chat)) as websocket:
+            sent = sync_auth_client.post(f"/api/maps/conversations/{chat}/maps/{map_id}/send", json={
+                "message": {"role": "user", "content": "My field is 14.87 ha. Write one sentence about it."}, "selected_feature": None})
+            assert sent.status_code == 200
+            for _ in range(6):
+                if recv_non_streaming(websocket).get("role") == "assistant":
+                    break
+            for _ in range(50):
+                if counted:
+                    break
+                await asyncio.sleep(0.1)
+    assert counted == {"found": 1, "none": 1}

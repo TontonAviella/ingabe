@@ -211,9 +211,9 @@ are two pictures, because their finds are written in different coordinates.
   the finder process also sets Ultralytics' `NUM_THREADS`: before that,
   `FINDER_THREADS=1` still kept ~5.8 cores busy; after it, 1 thread used
   1 core and 4 threads 3.75.
-- In the finder process only: `YOLO_OFFLINE=true` (Ultralytics 8.4 reads
-  only `"true"`, not `"1"`) and `YOLO_AUTOINSTALL=False`. The app's FastSAM
-  path is left as it was.
+- Everywhere since 2027-01-01 (`src/services/ultralytics_import.py`), until
+  then in the finder process only: `YOLO_OFFLINE=true` (Ultralytics 8.4 reads
+  only `"true"`, not `"1"`) and `YOLO_AUTOINSTALL=False`.
 - Weights come only from object storage: key
   `models/yoloe-11s-seg-8e439445c87338b7.pt`, fetched once to
   `/tmp/ingabe_cache/models/` and refused when the sha256 differs

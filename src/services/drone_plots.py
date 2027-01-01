@@ -44,7 +44,7 @@ from shapely import STRtree
 from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
 from shapely.ops import transform as reproject, unary_union
 
-from src.services import background_jobs, ground_area, photo_bands, stored_files
+from src.services import background_jobs, ground_area, photo_bands, stored_files, ultralytics_import
 from src.services.grvi import BARE_PIXEL, grvi
 
 logger = logging.getLogger(__name__)
@@ -219,9 +219,7 @@ def ensure_model() -> Path:
 
 @lru_cache(maxsize=1)
 def _load_model(path: str) -> Any:
-    from ultralytics import YOLO
-
-    return YOLO(path)
+    return ultralytics_import.ultralytics().YOLO(path)
 
 
 # --- Finding the plots ----------------------------------------------------------------------

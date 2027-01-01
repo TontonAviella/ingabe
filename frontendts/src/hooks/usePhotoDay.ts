@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { landChanged } from '@/hooks/useFieldTaps';
 import { getJson, sendJson } from '@/lib/apiJson';
+import { askUnlessRefused } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
 
 /** The day a photo was flown, in the server's words (get_photo_flight_day, src/routes/field_tap_routes.py). */
@@ -20,7 +21,7 @@ export function usePhotoDay(layerId: string) {
   return useQuery<PhotoDay, ServerError>({
     queryKey: ['photo-day', layerId],
     queryFn: () => getJson<PhotoDay>(url(layerId)),
-    retry: (count, error) => !(error.status >= 400 && error.status < 500) && count < 2,
+    retry: askUnlessRefused,
     staleTime: 60_000,
   });
 }

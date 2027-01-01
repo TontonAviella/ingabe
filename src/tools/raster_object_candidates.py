@@ -23,6 +23,7 @@ from src.services.procedural_workflow import (
     ProceduralWorkflow,
     raster_object_workflow,
 )
+from src.time_limit import within
 from src.tools import chat_layers
 from src.tools.geojson_transport import geojson_layer_update
 from src.tools.pyd import IngabeToolCallMetaArgs
@@ -94,6 +95,7 @@ def args_for_industry(args: AnalyzeRasterObjectCandidatesArgs, agriculture: bool
     return args.model_copy(update={"target_classes": list(dict.fromkeys(targets))})
 
 
+@chat_layers.tells_the_day
 async def analyze_raster_object_candidates(
     args: AnalyzeRasterObjectCandidatesArgs,
     meta: IngabeToolCallMetaArgs,
@@ -484,7 +486,7 @@ async def _run_service_with_timeout(
     payload: RasterObjectCandidateInput,
     timeout_seconds: float,
 ) -> dict[str, Any]:
-    return await asyncio.wait_for(
+    return await within(
         asyncio.get_running_loop().run_in_executor(
             None,
             lambda: analyze_raster_object_candidates_service(payload),
@@ -660,7 +662,7 @@ async def _verify_persisted_delivery(
         "geoparquet": not bool(persisted_layer.geoparquet_key),
     }
     try:
-        async with get_async_read_connection() as conn:
+        async with get_async_read_connection() as conn:  # no user: the layer Sage just made, on the map the turn was let in to
             row = await conn.fetchrow(
                 """
                 SELECT ml.feature_count,
@@ -754,7 +756,8 @@ async def _upload_geoparquet_artifact(
         await s3_client.upload_file(local_path, get_bucket_name(), key)
     except Exception as exc:
         logger.warning("Failed to upload raster object GeoParquet artifact: %s", exc)
-        artifact["upload_error"] = chat_layers.why(exc)
+        artifact["upload_error"] = "the table of these places could not be stored just now"
+        artifact.pop("path", None)
         return
     finally:
         try:

@@ -168,11 +168,8 @@ def plants_legend(plants: satellite_view.Plants, hexagons: Optional[Sequence[dic
 
 
 def plants_style(layer_id: str, legend: dict[str, Any], bands: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    fresh: list[Any] = ["step", ["coalesce", ["get", "ndvi"], -1], ndvi_classes.NDVI_SHADES[0][1]]
-    for low, shade in ndvi_classes.NDVI_SHADES[1:]:
-        fresh += [low, shade]
     older = ["interpolate", ["linear"], ["coalesce", ["get", "ndvi"], 0], 0, OLDER_LIGHT, 0.8, OLDER_DARK]
-    colour = ["case", ["any", ["==", ["get", "older"], True], ["==", ["get", "newer"], True]], older, fresh]
+    colour = ["case", ["any", ["==", ["get", "older"], True], ["==", ["get", "newer"], True]], older, ndvi_classes.shade_colour()]
     return [layer for band in bands for layer in _filled(layer_id, band, "satellite-plants", colour, legend, NOT_A_FIGURE)] + _figures(
         layer_id, "satellite-plants", bands)
 
@@ -401,7 +398,7 @@ def loose(plan: Plan, source: str) -> dict[str, Any]:
 
 async def _already_on_map(map_id: str, photo_layer_id: str) -> dict[str, tuple[str, str, str, Optional[list[float]]]]:
     """kind -> (layer id, name, data stamp, bounds) for this photo's satellite layers on the map now."""
-    async with get_async_read_connection() as conn:
+    async with get_async_read_connection() as conn:  # no user: the map the turn was let in to
         rows = await conn.fetch(
             """
             SELECT l.layer_id, l.name, l.bounds, l.metadata->>'analysis_kind' AS kind, l.metadata->>'data_stamp' AS stamp

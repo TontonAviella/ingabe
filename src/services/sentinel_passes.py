@@ -33,7 +33,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds
 from rasterio.windows import Window
 
-from src.services import planetary_store, satellite_season
+from src.services import planetary_store, satellite_season, web_tls, withdrawn_pictures
 from src.services import satellite_view as sv
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ class Pass:
 def _near_items(bbox: Sequence[float], since: date, until: date) -> list[dict[str, Any]]:
     answer = httpx.post(f"{planetary_store.API}/stac/v1/search", timeout=httpx.Timeout(30.0, connect=10.0), headers={"User-Agent": "mundi.ai/1.0"}, json={
         "collections": ["sentinel-2-l2a"], "bbox": list(bbox), "limit": 1000,
-        "datetime": f"{since.isoformat()}T00:00:00Z/{until.isoformat()}T23:59:59Z"})
+        "datetime": f"{since.isoformat()}T00:00:00Z/{until.isoformat()}T23:59:59Z"}, verify=web_tls.context())
     answer.raise_for_status()
     return answer.json()["features"]
 
@@ -144,8 +144,13 @@ def search(bbox: Sequence[float], since: date, until: date) -> tuple[list[Pass],
         return paired(far.result(), []), False
     if (why := far.exception()) is not None:
         logger.warning("sentinel passes: the far archive could not be searched: %s: %s", type(why).__name__, why)
-        return paired([], near.result()), False
-    return paired(far.result(), near.result()), True
+        return paired([], _stand(near.result())), False
+    return paired(far.result(), _stand(near.result())), True
+
+
+def _stand(near: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without the pictures ESA has taken back (the far archive's search leaves them out itself)."""
+    return withdrawn_pictures.kept(near, lambda item: item["id"])
 
 
 def signed(one: Pass) -> Pass:

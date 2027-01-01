@@ -105,6 +105,34 @@ def test_every_tuft_in_the_plot_is_seen_once_and_grass_is_put_aside(sharp):
             assert np.hypot(*(middles - (col, row)).T).min() * PIXEL_M < 0.05
 
 
+def test_a_plant_on_the_line_between_two_pieces_is_counted_once(tmp_path):
+    """The photo is read in pieces of 2 m, and each piece places the middle of a plant a little differently: until 2027-01-01 a
+    plant on the line was now and then counted in both pieces, or in neither (4 of 3,876)."""
+    chance = np.random.default_rng(5)
+    line = 2 / PIXEL_M
+    rgb = np.empty((3, SIZE, SIZE), dtype="uint8")
+    for band, value in enumerate(SOIL):
+        rgb[band] = value
+    yy, xx = np.mgrid[:SIZE, :SIZE]
+    drawn = 0
+    for along in np.arange(EVERY / 2, SIZE - EVERY / 2, EVERY):
+        for n in range(1, 5):
+            for x, y in ((n * line, along), (along, n * line)):
+                if x != n * line and min(abs(x - m * line) for m in range(1, 5)) < 100:
+                    continue  # would stand on a plant of the other direction
+                x, y = x + chance.uniform(-4, 4), y + chance.uniform(-4, 4)
+                wide, high = chance.uniform(18, 30, 2)
+                rgb[:, ((xx - x) / wide) ** 2 + ((yy - y) / high) ** 2 <= 1] = np.array(GREEN)[:, None]
+                drawn += 1
+    path = str(tmp_path / "lines.tif")
+    with rasterio.open(path, "w", driver="GTiff", width=SIZE, height=SIZE, count=3, dtype="uint8", crs="EPSG:32735",
+                       transform=from_origin(X0, Y0, PIXEL_M, PIXEL_M)) as ds:
+        ds.write(rgb)
+    with rasterio.open(path) as ds:
+        found, *_ = sharp_plants.greens(ds, box(0, 0, SIZE, SIZE), 0.01 / PIXEL_M)
+    assert len(found) == drawn
+
+
 def test_two_plots_side_by_side_share_no_plant(sharp):
     line = EVERY // 2  # a line through a column of tufts: each tuft is in one plot or the other, never in both
     left = _count(sharp, _plot(0, 0, line + EVERY * 4, 2000, pixel_m=PIXEL_M))

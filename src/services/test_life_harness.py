@@ -194,3 +194,33 @@ def test_a_round_in_which_one_tool_answered_did_not_fail():
 def test_the_last_step_of_a_turn_is_for_the_answer():
     seen = _rounds((FOUND,))
     assert [step for step in range(25) if seen.must_answer(step)] == [24] and not seen.keep_failing
+
+
+def test_an_input_no_tool_knows_is_refused_by_every_tool():
+    """29 of 59 tools ignored it without a word (2027-01-01): the answer was to another question than the one asked."""
+    from src.dependencies.pydantic_tools import get_pydantic_tool_calls
+    from src.dependencies.sage_turn_request import build_sage_tools_payload
+
+    tools = build_sage_tools_payload(get_pydantic_tool_calls(), {})
+    assert len(tools) >= 55
+    for tool in tools:
+        name, schema = tool["function"]["name"], tool["function"]["parameters"]
+        given = {needed: "x" for needed in schema.get("required", [])}
+        assert validate_life_harness_tool_args(name, given, tools) is None, name
+        refused = validate_life_harness_tool_args(name, {**given, "provinces": "Kigali"}, tools)
+        assert refused is not None and refused["unexpected_args"] == ["provinces"], name
+        assert all(known in refused["error"] for known in schema.get("properties", {})), name
+
+
+def test_a_tool_takes_what_sage_was_told_it_takes():
+    """Seven tools are described in tools.json and run from a model of their own. Sage was told that a day may be left out, and the tool refused the
+    call without one (found 2027-01-01)."""
+    from src.dependencies.pydantic_tools import get_pydantic_tool_calls
+    from src.dependencies.sage_turn_request import build_sage_tools_payload
+
+    ours = get_pydantic_tool_calls()
+    told = {t["function"]["name"]: t["function"]["parameters"] for t in build_sage_tools_payload(ours, {})}
+    for name, (_, model, _) in ours.items():
+        needed = {field for field, about in model.model_fields.items() if about.is_required()}
+        assert set(told[name]["properties"]) == set(model.model_fields), name
+        assert needed <= set(told[name].get("required", [])), name

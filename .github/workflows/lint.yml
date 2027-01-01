@@ -27,7 +27,7 @@ jobs:
       - name: Test the gate, the routing-eval corpus and the alarm guide
         run: |
           python -m pip install --quiet pytest
-          python -m pytest tests/test_check_standards.py tests/test_check_types.py tests/test_sage_routing_eval.py tests/test_alarm_guide.py --noconftest -q -p no:cacheprovider
+          python -m pytest tests/test_check_standards.py tests/test_check_main_loop.py tests/test_check_types.py tests/test_sage_routing_eval.py tests/test_alarm_guide.py --noconftest -q -p no:cacheprovider
 
       - name: Check coding standards
         env:

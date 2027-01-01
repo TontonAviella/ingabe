@@ -13,6 +13,8 @@ from boto3.s3.transfer import TransferConfig
 from src.postgis_tiles import MVT_LAYER_NAME
 from src.structures import get_async_db_connection
 from src.symbology.llm import generate_maplibre_layers_for_layer_id
+from src.time_limit import within
+from src.upload import place
 from src.upload.geoparquet import generate_geoparquet_from_ogr_source
 from src.upload.models import VectorProcessingResult
 from src.upload.preprocessing import get_layer_bounds_and_metadata
@@ -197,7 +199,7 @@ async def generate_pmtiles_from_ogr_source(
         normalized_maxzoom = _normalize_tippecanoe_maxzoom(tippecanoe_maxzoom)
         if normalized_maxzoom is not None:
             metadata_update["pmtiles_maxzoom"] = normalized_maxzoom
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: background work after an upload
             await conn.execute(
                 """
                 UPDATE map_layers
@@ -213,7 +215,7 @@ async def generate_pmtiles_from_ogr_source(
 
 async def postgis_layer_pmtiles_key(layer_id: str) -> str:
     """The S3 key of a PostGIS layer's PMTiles, generating and recording the file first if it has none."""
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: background work after an upload
         row = await conn.fetchrow(
             """
             SELECT metadata, postgis_connection_id, postgis_query, feature_count, owner_uuid, source_map_id
@@ -266,7 +268,7 @@ async def generate_pmtiles_for_postgis_layer(
         raise ValueError("Cannot generate PMTiles for layer with no features")
 
     # Look up the connection URI
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: background work after an upload
         row = await conn.fetchrow(
             "SELECT connection_uri FROM project_postgres_connections WHERE id = $1",
             postgis_connection_id,
@@ -300,7 +302,7 @@ async def generate_pmtiles_for_postgis_layer(
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), EXPORT_SECONDS)
+            stdout, stderr = await within(process.communicate(), EXPORT_SECONDS)
         except TimeoutError:
             raise RuntimeError(f"the database did not give layer {layer_id} within {EXPORT_SECONDS:.0f} s") from None
         finally:
@@ -323,7 +325,7 @@ async def generate_pmtiles_for_postgis_layer(
         )
 
         # Update layer metadata with pmtiles_key (atomic JSONB merge)
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: background work after an upload
             await conn.execute(
                 """
                 UPDATE map_layers
@@ -371,6 +373,8 @@ async def process_vector_layer_common(
     )
 
     bounds = layer_info.bounds
+    if layer_info.feature_count:
+        bounds = place.must_lie_on_earth(bounds)
     geometry_type = layer_info.geometry_type
     feature_count = layer_info.feature_count
     metadata_updates = layer_info.metadata_updates

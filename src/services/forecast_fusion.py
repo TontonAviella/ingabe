@@ -67,7 +67,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from cachetools import TTLCache
+from cachetools import LRUCache, TTLCache
+
+from src.services import web_tls
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +90,11 @@ _CHIRPS_PRELIM_BASE = f"{CHIRPS_ROOT}/prelim/global_daily/tifs/p05"
 def chirps_final_url(day: date) -> str:
     """Where the final daily rain file for ``day`` lives. The rain reads and the health check both ask here."""
     return f"{_CHIRPS_BASE}/{day.year}/chirps-v2.0.{day:%Y.%m.%d}.tif.gz"
+
+
+def _chirps_prelim_url(day: date) -> str:
+    return f"{_CHIRPS_PRELIM_BASE}/{day.year}/chirps-v2.0.{day:%Y.%m.%d}.tif.gz"
+
 
 # Variables we correct — mapped to their archive API names
 _CORRECTABLE_VARS = {
@@ -141,7 +148,7 @@ class _ChirpsKept:
 def _chirps_download(url: str) -> bytes:
     """The decompressed GeoTIFF bytes of one CHIRPS file; HTTPError propagates."""
     req = urllib.request.Request(url, headers={"User-Agent": "mundi.ai/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=15, context=web_tls.context()) as resp:
         return gzip.decompress(resp.read())
 
 
@@ -150,14 +157,26 @@ def _chirps_cache_path(url: str) -> Path:
     return _CHIRPS_CACHE_DIR / f"{product}-{url.rsplit('/', 1)[-1].removesuffix('.tif.gz')}.npz"
 
 
+# Comparing the districts reads the same hundred days thirty times: a kept day (12 KB) is opened once, until its file changes.
+_chirps_open: LRUCache = LRUCache(maxsize=1200)  # (path, when it was written) -> _ChirpsKept
+_chirps_open_lock = threading.Lock()
+
+
 def _chirps_kept_from_disk(url: str) -> Optional[_ChirpsKept]:
     path = _chirps_cache_path(url)
     try:
-        if url.startswith(_CHIRPS_PRELIM_BASE) and time.time() - path.stat().st_mtime > _CHIRPS_PRELIM_MAX_AGE_S:
+        written = path.stat()
+        if url.startswith(_CHIRPS_PRELIM_BASE) and time.time() - written.st_mtime > _CHIRPS_PRELIM_MAX_AGE_S:
             return None
+        with _chirps_open_lock:
+            if opened := _chirps_open.get((path, written.st_mtime_ns)):
+                return opened
         with np.load(path) as kept:
             row_off, col_off = (int(v) for v in kept["offsets"])
-            return _ChirpsKept(kept["values"], row_off, col_off, tuple(float(v) for v in kept["transform"]))
+            opened = _ChirpsKept(kept["values"], row_off, col_off, tuple(float(v) for v in kept["transform"]))
+        with _chirps_open_lock:
+            _chirps_open[path, written.st_mtime_ns] = opened
+        return opened
     except FileNotFoundError:
         return None
     except Exception:
@@ -223,7 +242,28 @@ def _chirps_pixel(url: str, lat: float, lon: float) -> Optional[float]:
         with rasterio.open(io.BytesIO(tif if tif is not None else _chirps_download(url))) as src:
             row, col = src.index(lon, lat)
             val = float(src.read(1)[row, col])
-    return None if val < -9000 else round(max(0.0, val), 1)
+    return _rain(val)
+
+
+def _rain(stored: float) -> Optional[float]:
+    """Millimetres of a stored value; None where the file holds none."""
+    return None if stored < -9000 else round(max(0.0, stored), 1)
+
+
+def _chirps_kept_one(lat: float, lon: float, date_str: str) -> Optional[tuple[str, Optional[float], bool]]:
+    """What _fetch_chirps_one would say when nobody needs to be asked for it; None when somebody must be."""
+    day = datetime.strptime(date_str, "%Y-%m-%d")
+    final = chirps_final_url(day)
+    url = final
+    if (kept := _chirps_kept_from_disk(final)) is None:
+        with _chirps_unpublished_lock:
+            if final not in _chirps_unpublished:
+                return None
+        url = _chirps_prelim_url(day)
+        if (kept := _chirps_kept_from_disk(url)) is None:
+            return None
+    value = kept.raw_at(lat, lon)
+    return None if value is None else (date_str, _rain(value), url is not final)
 
 
 def _fetch_chirps_one(
@@ -231,7 +271,6 @@ def _fetch_chirps_one(
 ) -> tuple[str, Optional[float], bool]:
     """(date, mm, preliminary) for one day: the final product, else the preliminary one."""
     dt = datetime.strptime(date_str, "%Y-%m-%d")
-    fname = f"chirps-v2.0.{dt.strftime('%Y.%m.%d')}.tif.gz"
     try:
         return date_str, _chirps_pixel(chirps_final_url(dt), lat, lon), False
     except urllib.error.HTTPError as e:
@@ -240,7 +279,7 @@ def _fetch_chirps_one(
     except Exception:
         return date_str, None, False
     try:
-        return date_str, _chirps_pixel(f"{_CHIRPS_PRELIM_BASE}/{dt.year}/{fname}", lat, lon), True
+        return date_str, _chirps_pixel(_chirps_prelim_url(dt), lat, lon), True
     except Exception:
         return date_str, None, False
 
@@ -261,15 +300,19 @@ def fetch_chirps_daily(
         logger.info("rasterio not available — skipping CHIRPS")
         return {}, set()
 
+    # kept days need no thread each: thirty districts ask for a hundred days, and all but the newest are kept
+    found = {d: kept for d in dates if (kept := _chirps_kept_one(lat, lon, d)) is not None}
+    to_ask = [d for d in dates if d not in found]
     pool = ThreadPoolExecutor(max_workers=_CHIRPS_WORKERS)
-    futures = [pool.submit(_fetch_chirps_one, lat, lon, d) for d in dates]
+    futures = {pool.submit(_fetch_chirps_one, lat, lon, d): d for d in to_ask}
     done, not_done = wait(futures, timeout=timeout_s)
     pool.shutdown(wait=False, cancel_futures=True)
+    found.update({futures[f]: f.result() for f in done})
 
     result: Dict[str, Optional[float]] = {}
     prelim: set[str] = set()
-    for d, f in zip(dates, futures):
-        date_str, val, is_prelim = f.result() if f in done else (d, None, False)
+    for d in dates:
+        date_str, val, is_prelim = found.get(d, (d, None, False))
         result[date_str] = val
         if is_prelim and val is not None:
             prelim.add(date_str)
@@ -325,7 +368,7 @@ def _fetch_observed(
     era5_daily: Dict[str, Any] = {}
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "mundi.ai/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10, context=web_tls.context()) as resp:
             data = _json.loads(resp.read().decode())
         era5_daily = data.get("daily", {})
     except Exception as e:

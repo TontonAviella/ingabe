@@ -55,12 +55,12 @@ def test_only_days_that_are_a_picture_of_the_whole_farm_are_offered(land):
 
 def test_the_quick_choices_name_the_real_day_and_none_is_far_from_what_it_is_called(land):
     listed = ld.listed(land, "plants")
-    assert listed["newest"] == "22 Dec" and listed["days"][-1] == {"day": "2025-12-24", "when": "24 Dec 2025"}
+    assert listed["newest"] == "22 Dec" and listed["newest_day"] == "2026-12-22" and listed["days"][-1] == {"day": "2025-12-24", "when": "24 Dec 2025"}
     assert [(one["says"], one["when"]) for one in listed["quick"]] == [
         ("A month ago", "29 Nov"), ("3 months ago", "31 Aug"), ("A year ago", "24 Dec 2025")]
     assert [(one["says"], one["when"]) for one in ld.listed(land, "soil_moisture")["quick"]] == [
         ("A month ago", "11-20 Nov"), ("3 months ago", "11-20 Sep"), ("A year ago", "11-20 Dec 2025")]
-    assert ld.listed(land, "slope") == {"newest": None, "quick": [], "note": "", "days": []}
+    assert ld.listed(land, "slope") == {"newest": None, "newest_day": None, "quick": [], "note": "", "days": []}
     # clouds since: the days are counted from the newest picture, and it is itself weeks old
     later = ld.listed(replace(land, today=date(2027, 1, 12)), "plants")
     assert [(one["says"], one["when"]) for one in later["quick"]][0] == ("A month before", "29 Nov 2026")

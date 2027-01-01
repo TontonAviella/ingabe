@@ -12,16 +12,17 @@ import { apiFetch, fetchMaybeAuth, useIsReady, useIsSignedOut, useNoAnswer } fro
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Map as MLMap } from 'maplibre-gl';
 import { toast } from 'sonner';
+import { signInUrl } from '@/components/auth/WorkOSSession';
 import { NoAnswerYet } from '@/components/NoAnswerYet';
 import { type LandChoice, useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { useLandFigures } from '@/hooks/useLandFigures';
 import { CHAT_CONNECTION_TOAST, chatFailed, chatShouldConnect } from '@/lib/chatConnection';
-import { refusedWithoutWords } from '@/lib/mapLoadError';
 import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
 import { serverIsAway } from '@/lib/serverAway';
 import { serverError } from '@/lib/serverError';
 import { MOST_ZOOM } from '@/lib/showOutline';
+import { UPLOADS_TOAST, uploadLine } from '@/lib/uploadLine';
 import { createTurns, sendPiece, stoppedWaiting, waitForOutcome } from '@/lib/uploadTransfer';
 import { fileAnalytics, track, trackDuration, trackError } from '../lib/analytics';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
@@ -308,6 +309,19 @@ export default function ProjectView() {
     window.addEventListener('beforeunload', askFirst);
     return () => window.removeEventListener('beforeunload', askFirst);
   }, [isUploading]);
+  const uploadsSaid = uploadLine(uploadingFiles);
+  useEffect(() => {
+    if (!uploadsSaid) return;
+    toast.loading(uploadsSaid, {
+      id: UPLOADS_TOAST,
+      duration: Number.POSITIVE_INFINITY,
+      style: { width: 'min(356px, calc(100vw - 92px))' }, // it may stand for minutes: on a phone beside the zoom buttons, not over them
+    });
+  }, [uploadsSaid]);
+  useEffect(() => {
+    if (!isUploading) return;
+    return () => void toast.dismiss(UPLOADS_TOAST);
+  }, [isUploading]);
 
   const updateUploadFile = useCallback((fileId: string, patch: Partial<UploadingFile>) => {
     setUploadingFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, ...patch } : f)));
@@ -321,8 +335,8 @@ export default function ProjectView() {
       let lastProgress = 98;
 
       while (Date.now() - startedAt < timeoutMs) {
-        const res = await fetchMaybeAuth(`/api/layer/${layerId}/render-status`);
-        if (res.ok) {
+        const res = await fetchMaybeAuth(`/api/layer/${layerId}/render-status`).catch(() => null); // a missed answer is asked again
+        if (res?.ok) {
           const status = (await res.json()) as {
             ready?: boolean;
             status?: string;
@@ -788,6 +802,8 @@ export default function ProjectView() {
       const statusRes = await fetchMaybeAuth(
         `/api/maps/${saved.dag_child_map_id}/upload-multipart-status?upload_id=${encodeURIComponent(saved.upload_id)}&s3_key=${encodeURIComponent(saved.s3_key)}`,
       );
+      // Not answered is not "nothing there": what was sent stays known, for the next try. 403 and 404: not there, or not ours.
+      if (!statusRes.ok && statusRes.status !== 403 && statusRes.status !== 404) throw await serverError(statusRes);
       if (statusRes.ok) {
         const status = (await statusRes.json()) as {
           exists: boolean;
@@ -807,10 +823,7 @@ export default function ProjectView() {
             ...fileAnalytics(file),
           });
           const ok = window.confirm(
-            `Resume previous upload of "${saved.filename}"?\n\n` +
-              `${confirmed.length} of ${saved.total_parts} chunks already on the server (~${pct}%).\n\n` +
-              `OK = resume from where it left off.\n` +
-              `Cancel = start over from 0%.`,
+            `${pct}% of "${saved.filename}" has already arrived. Send only the rest? Cancel sends all of it again.`,
           );
           if (ok) {
             track('file_upload_resume_selected', {
@@ -850,8 +863,7 @@ export default function ProjectView() {
         { method: 'POST', headers: { 'Content-Type': 'application/json' } },
       );
       if (!initRes.ok) {
-        const err = await initRes.json().catch(() => ({ detail: initRes.statusText }));
-        const error = new Error(typeof err.detail === 'string' ? err.detail : 'Failed to init multipart upload');
+        const error = await serverError(initRes);
         trackError('file_upload_init_failed', error, {
           project_id: projectId,
           map_id: fromVersion,
@@ -950,7 +962,10 @@ export default function ProjectView() {
       while (queue.length > 0) {
         const pn = queue.shift();
         if (pn === undefined) return;
-        await uploadPart(pn);
+        await uploadPart(pn).catch((e) => {
+          queue.length = 0; // the file has stopped: the others send no more of it
+          throw e;
+        });
       }
     };
     const workerCount = Math.min(MULTIPART_CONCURRENCY, queue.length || 1);
@@ -988,8 +1003,7 @@ export default function ProjectView() {
       }),
     });
     if (!assembleRes.ok) {
-      const err = await assembleRes.json().catch(() => ({ detail: assembleRes.statusText }));
-      const error = new Error(typeof err.detail === 'string' ? err.detail : 'Failed to assemble multipart upload');
+      const error = await serverError(assembleRes);
       trackError('file_upload_assemble_failed', error, {
         project_id: projectId,
         map_id: fromVersion,
@@ -1040,8 +1054,7 @@ export default function ProjectView() {
     } else if (completeRes.ok) {
       completePayload = (await completeRes.json()) as UploadResponse;
     } else {
-      const err = await completeRes.json().catch(() => ({}));
-      const error = new Error(typeof err.detail === 'string' ? err.detail : refusedWithoutWords(completeRes.status));
+      const error = await serverError(completeRes);
       trackError('file_upload_processing_failed', error, {
         project_id: projectId,
         map_id: fromVersion,
@@ -1260,15 +1273,12 @@ export default function ProjectView() {
       <div className="flex items-center justify-center min-h-svh bg-background">
         <div className="text-center max-w-md px-6">
           <h1 className="text-xl font-medium mb-4">You're signed out</h1>
-          <button
-            type="button"
+          <a
+            href={signInUrl()}
             className="inline-flex items-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-            onClick={() => {
-              window.location.href = '/';
-            }}
           >
             Sign in
-          </button>
+          </a>
         </div>
       </div>
     );

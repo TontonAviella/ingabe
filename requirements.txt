@@ -10,7 +10,7 @@ aiofiles==25.1.0
     # via aioboto3
 aiohappyeyeballs==2.6.2
     # via aiohttp
-aiohttp==3.14.1
+aiohttp==3.14.4
     # via
     #   aiobotocore
     #   mundi-ai
@@ -30,7 +30,7 @@ anthropic==0.111.0
     # via mundi-ai
 antlr4-python3-runtime==4.13.2
     # via dagster
-anyio==4.14.0
+anyio==4.14.2
     # via
     #   anthropic
     #   httpx
@@ -69,7 +69,7 @@ cachetools==6.2.6
     # via rio-tiler
 cdsapi==0.7.7
     # via mundi-ai
-certifi==2026.6.17
+certifi==2026.10.18
     # via
     #   httpcore
     #   httpx
@@ -801,7 +801,7 @@ xarray==2024.11.0
     #   rioxarray
 xlsxwriter==3.2.9
     # via python-pptx
-yarl==1.24.2
+yarl==1.25.1
     # via aiohttp
 zipp==4.1.0
     # via importlib-metadata

@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
-from src.services.forecast_noaa_fallback import _fetch_single_model_cached
+from src.services.forecast_noaa_fallback import fetch_gefs
 from src.services.forecast_openmeteo import _has_data, fetch_openmeteo_multimodel
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ def get_farm_forecast(
 
     Uses 4 weather models via Open-Meteo:
       ECMWF IFS (9km) + GFS (13km) + ICON (11km) + GraphCast (28km)
-    Falls back to AWS S3 GEFS (28km) if Open-Meteo is unavailable.
+    Falls back to NOAA's GEFS (25 km, one model) if Open-Meteo is unavailable; `daily` is empty when neither answers.
 
     Args:
         lat: Farm latitude
@@ -109,7 +109,7 @@ def get_farm_forecast(
         _mem_cache_set(cache_key, result)
         return {**result, "location": {"lat": lat, "lon": lon, "grid_cell": grid_key}}
 
-    # Fallback to S3 GEFS if Open-Meteo fails
-    logger.warning("Open-Meteo failed — falling back to S3 GEFS for %s", grid_key)
-    result = _fetch_single_model_cached(grid_key, today, "GEFS", forecast_days)
+    logger.warning("Open-Meteo failed — asking NOAA's GEFS for %s", grid_key)
+    result = fetch_gefs(lat, lon, forecast_days)
+    _mem_cache_set(cache_key, result)
     return {**result, "location": {"lat": lat, "lon": lon, "grid_cell": grid_key}}

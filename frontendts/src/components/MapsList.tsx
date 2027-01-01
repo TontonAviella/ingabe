@@ -17,7 +17,8 @@ const PLACEHOLDERS = 4;
 
 /** "3 days ago". */
 function ago(when: string): string {
-  const diffSec = Math.floor((Date.now() - new Date(when).getTime()) / 1000);
+  // a clock behind the server's would make it "in 5 seconds"
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(when).getTime()) / 1000));
   const [value, unit]: [number, Intl.RelativeTimeFormatUnit] =
     diffSec < 60
       ? [diffSec, 'second']
@@ -95,10 +96,7 @@ export default function MapsList() {
       <Pagination>
         <PaginationContent>
           <PaginationItem>
-            <PaginationPrevious
-              onClick={() => currentPage > 1 && setCurrentPage(currentPage - 1)}
-              className={currentPage <= 1 ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
-            />
+            <PaginationPrevious onClick={() => setCurrentPage(currentPage - 1)} disabled={currentPage <= 1} className="cursor-pointer" />
           </PaginationItem>
           {Array.from({ length: totalPages }, (_, i) => i + 1)
             .filter((page) => totalPages <= 5 || Math.abs(page - currentPage) <= 2)
@@ -111,8 +109,9 @@ export default function MapsList() {
             ))}
           <PaginationItem>
             <PaginationNext
-              onClick={() => currentPage < totalPages && setCurrentPage(currentPage + 1)}
-              className={currentPage >= totalPages ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
+              onClick={() => setCurrentPage(currentPage + 1)}
+              disabled={currentPage >= totalPages}
+              className="cursor-pointer"
             />
           </PaginationItem>
         </PaginationContent>

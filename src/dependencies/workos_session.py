@@ -44,13 +44,20 @@ from src.services import access_removal, workos_auth
 logger = logging.getLogger(__name__)
 
 _SHARE_SECONDS = 60  # what a refresh decided
+# The answer that carries the new cookie can be lost on a weak signal: the browser then asks again with the old one, whose refresh
+# token is spent, and after a minute the person was signed out. So what a refresh decided holds until the new cookie is seen in use,
+# this long at most and never longer than WorkOS' own pass in it lasts (who was taken out of a company there is out as soon as
+# before); from then on the old one is good for a minute, as before (proved with TLA+, 2027-01-01).
+_UNSEEN_SECONDS = 600
 _CHECKED_SECONDS = 10  # that a cookie was good and needed nothing: as long as a removal may take to be seen (access_removal)
 # Threads of its own: a check is half a millisecond, but on the threads everybody shares it waited behind their long work.
 _THREADS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="sign-in")
 _Outcome = Union[Optional[workos_auth.WorkOSSession], workos_auth.SessionCheckUnavailable]
 _shared: dict[str, tuple[float, _Outcome]] = {}
 _locks: dict[str, asyncio.Lock] = {}
+_replaces: dict[str, str] = {}  # a new cookie -> the old one it came from, for as long as the old one's outcome is kept
 _KEEP = object()  # leave the browser's cookie as it is
+_COOKIE_IS = f"{workos_auth.COOKIE_NAME}=".encode()
 
 
 def is_secure(conn: HTTPConnection) -> bool:
@@ -66,6 +73,10 @@ def set_session_cookie(response: Response, value: Optional[str], secure: bool) -
             workos_auth.COOKIE_NAME, value, max_age=workos_auth.COOKIE_MAX_AGE,
             httponly=True, samesite="lax", secure=secure, path="/",
         )
+
+
+def _key(cookie: str) -> str:
+    return hashlib.sha256(cookie.encode()).hexdigest()
 
 
 def _shared_outcome(key: str) -> tuple[bool, Optional[workos_auth.WorkOSSession]]:
@@ -90,6 +101,32 @@ def _share(key: str, outcome: _Outcome, seconds: float = _SHARE_SECONDS) -> None
     _shared[key] = (now + seconds, outcome)
 
 
+def _share_refreshed(key: str, outcome: _Outcome, new_cookie: str) -> None:
+    lasts = outcome.valid_for if isinstance(outcome, workos_auth.WorkOSSession) else _UNSEEN_SECONDS
+    _share(key, outcome, max(_SHARE_SECONDS, min(_UNSEEN_SECONDS, lasts)))
+    for new in [new for new, old in _replaces.items() if old not in _shared]:
+        _replaces.pop(new)
+    _replaces[_key(new_cookie)] = key
+
+
+def _seen(key: str) -> None:
+    """The browser has the cookie: the one it replaced is needed only by requests that were already on their way."""
+    old = _replaces.get(key)
+    if old is not None and old in _shared:
+        until, outcome = _shared[old]
+        _shared[old] = (min(until, time.monotonic() + _SHARE_SECONDS), outcome)  # min: each later use makes it no longer
+
+
+def forget(cookie: str) -> None:
+    """The person signed out: what was decided for this cookie, and for the one it replaced, holds no longer. WorkOS has ended the
+    session, so whoever still shows either of them is refused."""
+    key = _key(cookie)
+    for ended in (key, _replaces.pop(key, None)):
+        if ended is not None:
+            _shared.pop(ended, None)
+            _locks.pop(ended, None)
+
+
 async def load_session(cookie: str, refresh: bool = True) -> Optional[workos_auth.WorkOSSession]:
     """The signed-in session in a cookie, or None, as `_check_cookie` decides; also None for a session that
     src.services.access_removal ended or a person it blocked, so a cut-off applies on the next request (the cookie
@@ -107,8 +144,9 @@ async def _check_cookie(cookie: str, refresh: bool = True) -> Optional[workos_au
     Refresh tokens are single-use. Requests that arrive together with the same expired
     cookie must not each refresh it, and a second refresh with the old cookie must not
     overrule the first (one response setting the new cookie while another deletes it).
-    So for a minute every request with that cookie gets the first outcome: the new
-    session, a sign-out, or "refreshed but not checkable yet" (with the new cookie).
+    So every request with that cookie gets the first outcome: the new session or
+    "refreshed but not checkable yet" (with the new cookie) until a minute after the
+    new cookie was first used, a sign-out for a minute.
     With ``refresh=False`` a shared outcome is still used, but an expired token raises
     workos_auth.RefreshNeeded instead of being refreshed.
 
@@ -116,7 +154,8 @@ async def _check_cookie(cookie: str, refresh: bool = True) -> Optional[workos_au
     in line for a check of its own: one waited 1.5 s for 0.2 s of drawing (2026-12-24). Whether the person was cut off
     meanwhile is asked on every request all the same (load_session).
     """
-    key = hashlib.sha256(cookie.encode()).hexdigest()
+    key = _key(cookie)
+    _seen(key)
     found, shared = _shared_outcome(key)
     if found:
         return shared
@@ -131,9 +170,12 @@ async def _check_cookie(cookie: str, refresh: bool = True) -> Optional[workos_au
             result = await asyncio.get_running_loop().run_in_executor(_THREADS, workos_auth.load, cookie)
         except workos_auth.SessionCheckUnavailable as e:
             if e.refreshed_cookie:
-                _share(key, e)
+                _share_refreshed(key, e, e.refreshed_cookie)
             raise
-        _share(key, result, _SHARE_SECONDS if result is None or result.refreshed_cookie else _CHECKED_SECONDS)
+        if result is not None and result.refreshed_cookie:
+            _share_refreshed(key, result, result.refreshed_cookie)
+        else:
+            _share(key, result, _SHARE_SECONDS if result is None else _CHECKED_SECONDS)
     return result
 
 
@@ -179,7 +221,10 @@ class WorkOSSessionMiddleware:
                 # A reply carrying someone's session cookie is theirs alone, whatever the route said (a basemap tile
                 # is public): a CDN keeping it would hand the cookie to the next request for the same address.
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
-                message["headers"] = headers + [(b"cache-control", b"private, no-store")] + extra
+                # Signing in and signing out set the cookie themselves, and theirs is the last word: a sign-out that came with
+                # an expired token was given the renewed cookie right after its own was taken away (found 2027-01-01).
+                decided = any(k.lower() == b"set-cookie" and v.startswith(_COOKIE_IS) for k, v in headers)
+                message["headers"] = headers + [(b"cache-control", b"private, no-store")] + ([] if decided else extra)
             await send(message)
 
         await self.app(scope, receive, send_with_cookie)

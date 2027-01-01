@@ -15,18 +15,20 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 import asyncpg
 
-from src.services.deafrica_stac import NDVI_MIN_CLEAR, over_scenes
+from src.database.pool import BorrowingConnection
+from src.services.deafrica_stac import AGRI_INDICES, NDVI_MIN_CLEAR, over_scenes
 from src.services.insurance_engine import season_rainfall_sentence, status_shown
 from src.services.numbers import round_or_none
-from src.services import farm_emissions, industry, land_surface_temperature, ndvi_classes
+from src.services import admin_boundaries, farm_emissions, forecast_accuracy, industry, land_surface_temperature, map_versions, ndvi_classes
 from src.services.forecast_openmeteo import without_farm_advice
-from src.services import satellite_analytics
+from src.services import place_indices, satellite_live, uploaded_fields
 from src import worldcover
+from src.utils import generate_id
 
 
 logger = logging.getLogger(__name__)
@@ -47,11 +49,9 @@ class LegacyToolContext:
     map_id: str                # 12-char L-prefixed ID, looked up from chat_completion_messages
     project_id: str            # 12-char P-prefixed ID, from conversations table
 
-    # Active asyncpg connection with RLS GUCs already set. The shim's caller
-    # opens this via `async_conn(user_id=..., partner_id=...)`; handlers
-    # inherit it instead of re-opening (saves a round-trip + keeps the
-    # transaction scope cohesive).
-    conn: asyncpg.Connection
+    # Scoped to this person and partner. The chat loop gives one that borrows a connection for each query, so a tool that
+    # waits for a satellite or a neighbour's server holds none (src/database/pool.py BorrowingConnection).
+    conn: asyncpg.Connection | BorrowingConnection
 
     # Tool arguments from the model's tool call. Each
     # handler reads what it needs from this dict (e.g. `arguments.get("query")`).
@@ -401,15 +401,7 @@ async def _handle_new_layer_from_postgis(
 
             # 9. Attach to the map's layer list. `layers` may be NULL (not []),
             #    so we COALESCE-then-append.
-            await ctx.conn.execute(
-                """
-                UPDATE user_mundiai_maps
-                SET layers = CASE WHEN layers IS NULL THEN ARRAY[$1]
-                                  ELSE array_append(layers, $1) END
-                WHERE id = $2 AND (layers IS NULL OR NOT ($1 = ANY(layers)))
-                """,
-                layer_id, ctx.map_id,
-            )
+            await map_versions.add_layers(ctx.conn, ctx.map_id, [layer_id])
 
             # 10. Background PMTiles generation. The chat loop kicks this off
             #     as a fire-and-forget asyncio task — we do the same. If the
@@ -529,15 +521,7 @@ async def _handle_add_layer_to_map(ctx: LegacyToolContext) -> Dict[str, Any]:
                 "UPDATE map_layers SET name = $1 WHERE layer_id = $2",
                 new_name, layer_id_to_add,
             )
-            await ctx.conn.execute(
-                """
-                UPDATE user_mundiai_maps
-                SET layers = CASE WHEN layers IS NULL THEN ARRAY[$1]
-                                  ELSE array_append(layers, $1) END
-                WHERE id = $2 AND (layers IS NULL OR NOT ($1 = ANY(layers)))
-                """,
-                layer_id_to_add, ctx.map_id,
-            )
+            await map_versions.add_layers(ctx.conn, ctx.map_id, [layer_id_to_add])
             _layer_bounds = layer_exists["bounds"]
             tool_result = {
                 "status": (
@@ -585,10 +569,7 @@ async def _handle_set_layer_style(ctx: LegacyToolContext) -> Dict[str, Any]:
     from fastapi import HTTPException
 
     from src.database.models import MapLayer
-    from src.routes.layer_router import (
-        SetStyleRequest,
-        set_layer_style as set_layer_style_route,
-    )
+    from src.routes.layer_router import style_on_map
     from src.routes.websocket import kue_ephemeral_action
 
     layer_id = ctx.arguments.get("layer_id")
@@ -622,14 +603,7 @@ async def _handle_set_layer_style(ctx: LegacyToolContext) -> Dict[str, Any]:
             ctx.conversation_id, f"Styling layer {layer.name}...",
             update_style_json=True,
         ):
-            style_response = await set_layer_style_route(
-                request=SetStyleRequest(
-                    maplibre_json_layers=layers,
-                    map_id=ctx.map_id,
-                ),
-                layer=layer,
-                user_id=ctx.user_id,
-            )
+            style_response = await style_on_map(layer, ctx.map_id, layers, ctx.user_id)
         return {
             "status": "success",
             "style_id": style_response.style_id,
@@ -801,13 +775,13 @@ async def _handle_get_forecast(ctx: LegacyToolContext) -> Dict[str, Any]:
     Rwanda location.
 
     Delegates the
-    actual model fusion to `get_farm_forecast`. Adds a district→centroid
-    convenience lookup so Sage can say "forecast for Bugesera" without
-    knowing coordinates. Defaults to Kigali if everything is missing.
+    actual model fusion to `get_farm_forecast`. A place can be given by its
+    name; one that is unknown or shared by several places gets no forecast
+    but the words to ask with (until 2027-01-01 it got Kigali's).
 
     Args (from ctx.arguments):
       - latitude / longitude: float (optional if district given)
-      - district: str (optional; resolved to centroid via rwanda_district_boundaries)
+      - district: str (optional; the name of a district, sector or cell)
       - forecast_days: int (1-16, default 10)
     """
     import asyncio as _aio
@@ -820,27 +794,15 @@ async def _handle_get_forecast(ctx: LegacyToolContext) -> Dict[str, Any]:
         district = ctx.arguments.get("district")
         days = min(max(1, ctx.arguments.get("forecast_days", 10)), 16)
 
-        # District → centroid fallback if no explicit lat/lon.
-        if district and (lat is None or lon is None):
+        place = None
+        if lat is None or lon is None:
+            if not district:
+                return {"status": "error", "error": "For which place? Give latitude and longitude, or the name of a district, sector or cell."}
             try:
-                row = await ctx.conn.fetchrow(
-                    "SELECT round(ST_Y(ST_Centroid(geom))::numeric, 4) as lat, "
-                    "round(ST_X(ST_Centroid(geom))::numeric, 4) as lon "
-                    "FROM rwanda_district_boundaries "
-                    "WHERE district ILIKE $1 LIMIT 1",
-                    district,
-                )
-                if row:
-                    lat = float(row["lat"])
-                    lon = float(row["lon"])
-            except Exception:
-                pass  # Centroid lookup is best-effort; fall through to Kigali default.
-
-        # Final fallback: center of Kigali.
-        if lat is None:
-            lat = -1.9403
-        if lon is None:
-            lon = 29.8739
+                found = await admin_boundaries.one_place(ctx.conn, {"admin_level": "auto", "name": district})
+            except ValueError as e:
+                return {"status": "not_found", "error": str(e)}
+            place, (lat, lon) = f"the middle of {found['said']}", found["centre"]
 
         # `get_farm_forecast` is sync (calls weather model HTTP APIs serially),
         # so we offload to the default executor so the event loop can serve
@@ -849,9 +811,11 @@ async def _handle_get_forecast(ctx: LegacyToolContext) -> Dict[str, Any]:
             None,
             lambda: get_farm_forecast(lat, lon, forecast_days=days),
         )
+        if not result.get("daily"):
+            return {"status": "error", "error": "The weather services do not answer just now, so there is no forecast. Try again in a few minutes."}
         if not industry.request_is_agriculture():  # masts get weather, not crop advice
             result = without_farm_advice(result)
-        return {"status": "success", **result}
+        return {"status": "success", **({"forecast_for": place} if place else {}), **result}
     except Exception as e:
         logger.exception("get_forecast tool failed")
         return {"status": "error", "error": str(e)}
@@ -977,7 +941,7 @@ def _build_insurance_briefing(data: Dict[str, Any], fired: list) -> str:
 
     briefing_parts = [
         f"Location: {loc}, Season {season}, currently in {phase} (day {dap}). Overall status: {status_}.",
-        f"{season_rainfall_sentence(data.get('season_rainfall_mm'))} {spi_str}.",
+        f"{season_rainfall_sentence(data.get('season_rainfall_mm'), data.get('rain_to'))} {spi_str}.",
     ]
     if ndvi_str:
         briefing_parts.append(ndvi_str + ".")
@@ -1234,81 +1198,10 @@ async def _handle_get_field_health(ctx: LegacyToolContext) -> Dict[str, Any]:
 
 
 async def _handle_get_parcel_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """Read parcel-level NDVI from the postgres cache (ndvi_parcel_cache).
-
-    Returns the
-    last 100 most-recently-computed rows, optionally filtered by parcel
-    name (ILIKE) or by layer_id. Pure cache read — never falls back to
-    real-time (parcel boundaries are user-uploaded so cache freshness is
-    the nightly Dagster job's problem).
-
-    Args (from ctx.arguments):
-      - parcel_name: str (optional, ILIKE %name%)
-      - layer_id: str (optional, exact match)
-    """
+    """How green each field is that the person uploaded as outlines on this map (uploaded_fields)."""
     try:
-        parcel = ctx.arguments.get("parcel_name")
-        layer = ctx.arguments.get("layer_id")
-
-        # Build WHERE clause + params positionally — safer than f-string
-        # interpolation of values. Column names ARE hardcoded.
-        where: list[str] = []
-        params: list[Any] = []
-        idx = 1
-        if parcel:
-            where.append(f"parcel_name ILIKE ${idx}")
-            params.append(f"%{parcel}%")
-            idx += 1
-        if layer:
-            where.append(f"layer_id = ${idx}")
-            params.append(layer)
-            idx += 1
-        # The cache holds every user's parcels and has no owner column: read only parcels from layers on this
-        # project's maps (audit 2026-10-09, round 2). No project, no parcels.
-        where.append(f"layer_id IN (SELECT unnest(layers) FROM user_mundiai_maps WHERE project_id = ${idx} "
-                     "AND soft_deleted_at IS NULL)")
-        params.append(ctx.project_id or "")
-        idx += 1
-        where_sql = f"WHERE {' AND '.join(where)}"
-
-        rows = await ctx.conn.fetch(
-            f"SELECT parcel_id, parcel_name, layer_id, week_start, "
-            f"mean_ndvi, std_ndvi, min_ndvi, max_ndvi, valid_pixels, area_ha "
-            f"FROM ndvi_parcel_cache {where_sql} "
-            f"ORDER BY computed_at DESC LIMIT 100",
-            *params,
-        )
-        if not rows:
-            return {
-                "status": "success",
-                "source": "postgres_cache",
-                "parcel_ndvi_stats": [],
-                "message": (
-                    "No parcel NDVI data yet. Upload field boundaries through "
-                    "the Ingabe app and tag with rwanda_parcels=true in layer "
-                    "metadata. The nightly pipeline processes them."
-                ),
-            }
-        return {
-            "status": "success",
-            "source": "postgres_cache",
-            "count": len(rows),
-            "parcel_ndvi_stats": [
-                {
-                    "parcel_id": r["parcel_id"],
-                    "parcel_name": r["parcel_name"],
-                    "layer_id": r["layer_id"],
-                    "week_start": str(r["week_start"]) if r["week_start"] else None,
-                    "mean_ndvi": round_or_none(r["mean_ndvi"], 4),
-                    "std_ndvi": round_or_none(r["std_ndvi"], 4),
-                    "min_ndvi": round_or_none(r["min_ndvi"], 4),
-                    "max_ndvi": round_or_none(r["max_ndvi"], 4),
-                    "valid_pixels": r["valid_pixels"],
-                    "area_ha": r["area_ha"],
-                }
-                for r in rows
-            ],
-        }
+        return await uploaded_fields.figures(ctx.conn, ctx.project_id or "", name=ctx.arguments.get("parcel_name") or None,
+                                             layer_id=ctx.arguments.get("layer_id") or None)
     except Exception as e:
         logger.exception("get_parcel_ndvi_stats tool failed")
         return {"status": "error", "error": str(e)}
@@ -1325,11 +1218,7 @@ _NDVI_VIS_INSTRUCTIONS = (
     "— always create a NEW layer from PostGIS."
 )
 
-# A live satellite read takes about 40 s an area and blocks (HTTP, rasterio). Run on the event loop it
-# froze the whole app: a district with 14 sectors held every request for ten minutes. So reads run in
-# threads, a few at a time, for a limited number of areas, and the answer goes out at a deadline.
 LIVE_NDVI_MAX_AREAS = 12
-LIVE_NDVI_AT_ONCE = 4
 LIVE_NDVI_DEADLINE_S = 75.0
 
 
@@ -1344,6 +1233,8 @@ class LiveNdvi:
     failed: list[tuple[Any, str]] = field(default_factory=list)
     # Areas whose land was seen too little to tell: unknown, not bare and not forgotten.
     cloudy: list[Any] = field(default_factory=list)
+    # Areas without one picture in these days.
+    no_picture: list[Any] = field(default_factory=list)
 
     def note(self) -> Optional[str]:
         notes = []
@@ -1351,23 +1242,36 @@ class LiveNdvi:
             notes.append(f"Live satellite NDVI was read for {self.total - self.not_read} of {self.total} areas; "
                          f"{self.not_read} were left out (too many to read live, or not read in time). "
                          "Say so, and offer to look at fewer areas.")
-        if self.cloudy:
-            names = sorted(row.get("sector_name") or row.get("district") for row in self.cloudy)
-            notes.append(f"Unknown, too cloudy in these days (under {NDVI_MIN_CLEAR:.0%} of the land seen): {', '.join(names)}.")
+        for rows, why in ((self.cloudy, f"too cloudy in these days (under {NDVI_MIN_CLEAR:.0%} of the land seen)"),
+                          (self.no_picture, "no satellite picture of these days")):
+            if rows:
+                notes.append(f"Unknown, {why}: {', '.join(sorted(row.get('sector_name') or row.get('district') for row in rows))}.")
         return " ".join(notes) or None
+
+
+def _indices_told(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A row of agri_indices_cache under the names of what it holds: each index's middle value, and how the scenes differ."""
+    return {key.removesuffix("_mean") if key.endswith("_mean") else f"{key.removesuffix('_std')}_std_between_days" if key.endswith("_std") else key: value
+            for key, value in row.items()}
+
+
+def _between_days(spread: Optional[float], lowest: Optional[float], highest: Optional[float]) -> Dict[str, Any]:
+    """How far a week's days lie apart, each day's figure the middle value of its land: nothing when one day was seen. Until 2027-01-01 a stored week's
+    lowest and highest were copies of its mean, and the difference between days was told as the difference within the land."""
+    if lowest is None or highest is None or lowest == highest:
+        return {}
+    return {"std_between_days": round_or_none(spread, 4), "lowest_day": round(lowest, 4), "highest_day": round(highest, 4)}
 
 
 def _ndvi_summary(stats: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """NDVI of a get_agri_stats answer by the nightly job's rule, or None when too little of the land was seen to tell."""
-    mean, spread = over_scenes(stats, "ndvi")
-    if mean is None or stats.get("clear_share", 1.0) < NDVI_MIN_CLEAR:
+    middle, spread = over_scenes(stats, "ndvi")
+    if middle is None or stats.get("clear_share", 1.0) < NDVI_MIN_CLEAR:
         return None
     seen = [iv["ndvi"] for iv in stats["intervals"] if iv.get("ndvi", {}).get("valid_pixels", 0) > 0]
     return {
-        "mean_ndvi": mean,
-        "std_ndvi": spread,
-        "min_ndvi": round(min(one["mean"] for one in seen), 4),
-        "max_ndvi": round(max(one["mean"] for one in seen), 4),
+        "ndvi": middle,
+        **_between_days(spread, min(one["middle"] for one in seen), max(one["middle"] for one in seen)),
         "valid_pixels": sum(one["valid_pixels"] for one in seen),
         "backend": stats.get("backend", "satellite"),
     }
@@ -1375,40 +1279,11 @@ def _ndvi_summary(stats: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 async def _live_ndvi(rows: list[Any], date_from: str, date_to: str) -> LiveNdvi:
     """Reads NDVI for each row's `geom` (GeoJSON text) off the event loop, within the limits above."""
-    chosen = rows[:LIVE_NDVI_MAX_AREAS]
-    gate = asyncio.Semaphore(LIVE_NDVI_AT_ONCE)
-
-    async def one(row: Any) -> tuple[Any, Dict[str, Any]]:
-        async with gate:
-            stats = await asyncio.to_thread(satellite_analytics.get_agri_stats, geometry=json.loads(row["geom"]),
-                                            date_from=date_from, date_to=date_to)
-        return row, stats
-
-    tasks = [asyncio.create_task(one(row)) for row in chosen]
-    done, pending = await asyncio.wait(tasks, timeout=LIVE_NDVI_DEADLINE_S) if tasks else (set(), set())
-    for task in pending:
-        task.cancel()  # a read already in its thread finishes there; its result is dropped
-    read: list[tuple[Any, Dict[str, Any]]] = []
-    failed: list[tuple[Any, str]] = []
-    cloudy: list[Any] = []
-    for task, row in zip(tasks, chosen):
-        if task not in done:
-            continue
-        if task.exception() is not None:
-            logger.warning("Live NDVI read failed: %s", task.exception())
-            failed.append((row, str(task.exception())))
-            continue
-        _, stats = task.result()
-        if "error" in stats:
-            logger.warning("Live NDVI read failed: %s", stats["error"])
-            failed.append((row, stats["error"]))
-            continue
-        summary = _ndvi_summary(stats)
-        if summary is not None:
-            read.append((row, summary))
-        else:
-            cloudy.append(row)
-    return LiveNdvi(read=read, total=len(rows), not_read=len(rows) - len(done), failed=failed, cloudy=cloudy)
+    live = await satellite_live.read_places(rows, date_from, date_to, LIVE_NDVI_MAX_AREAS, LIVE_NDVI_DEADLINE_S)
+    told = [(row, _ndvi_summary(stats)) for row, stats in live.read if stats.get("intervals")]
+    return LiveNdvi(read=[(row, summary) for row, summary in told if summary is not None], total=len(rows), not_read=len(live.not_read),
+                    failed=live.failed, cloudy=[row for row, summary in told if summary is None],
+                    no_picture=[row for row, stats in live.read if not stats.get("intervals")])
 
 
 def _search_failed_text(failed: Dict[str, str], source: str = "Sentinel-2") -> str:
@@ -1417,11 +1292,7 @@ def _search_failed_text(failed: Dict[str, str], source: str = "Sentinel-2") -> s
 
 
 async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """District-level NDVI stats with 3-tier fallback (cache → DE Africa
-    real-time → STAC COG).
-
-    Big handler
-    with three independent data sources tried in order:
+    """District-level NDVI: the weekly table, else a live reading by the same rule.
 
       1. PostgreSQL `ndvi_field_cache` populated by the nightly Dagster
          job. Returns recent rows (top 50 per district, top 200 across
@@ -1431,9 +1302,7 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
          in agri_indices_cache and none here), fetch live
          from Digital Earth Africa via `satellite_analytics.get_agri_stats`
          for each district's PostGIS geometry. Aggregates per-district
-         means/stdev/min/max from the satellite-returned intervals.
-      3. If both above produce nothing, STAC COG fallback via
-         `stac_service.compute_admin_ndvi` over each district's bbox.
+         figures from the satellite-returned intervals.
 
     Returns 'source' field indicating which tier(s) the data came from.
     Includes kue_instructions for the LLM to visualize via PostGIS.
@@ -1473,10 +1342,8 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
             ndvi_stats.append({
                 "district": r["district"],
                 "week_start": str(r["week_start"]) if r["week_start"] else None,
-                "mean_ndvi": round_or_none(r["mean_ndvi"], 4),
-                "std_ndvi": round_or_none(r["std_ndvi"], 4),
-                "min_ndvi": round_or_none(r["min_ndvi"], 4),
-                "max_ndvi": round_or_none(r["max_ndvi"], 4),
+                "ndvi": round_or_none(r["mean_ndvi"], 4),
+                **_between_days(r["std_ndvi"], r["min_ndvi"], r["max_ndvi"]),
                 "valid_pixels": r["valid_pixels"],
                 "source": "deafrica_cache",
             })
@@ -1554,7 +1421,7 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                 "cached_records": len(ndvi_stats),
                 "realtime_records": len(realtime_stats),
                 "note": (
-                    f"{ndvi_classes.scale_text()} "
+                    f"{ndvi_classes.scale_text()} {ndvi_classes.OF_A_PLACE} "
                     "Only the district's own land counts, without open water and haze; a week that saw too little of it is left out. "
                     "Source: Sentinel-2 L2A via Digital Earth Africa (free, public). "
                     "Each record has a 'source' field: 'deafrica_cache' (nightly batch) "
@@ -1574,93 +1441,11 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                 result["kue_instructions"] = _NDVI_VIS_INSTRUCTIONS.format(pgc_id=pgc_id)
             return result
 
-        # Tier 3: STAC COG fallback (free, no API key). A failed search is reported,
-        # never read as "no scenes" (2026-10-07).
-        stac_stats: list = []
-        stac_failed: Dict[str, str] = {}
-        stac_crash: Optional[str] = None
-        try:
-            from src.services.stac_service import get_stac_service as _get_stac
-
-            stac = _get_stac()
-            sdist = ctx.arguments.get("district")
-            if sdist:
-                bbox_rows = await ctx.conn.fetch(
-                    "SELECT district, bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_district_boundaries WHERE LOWER(district) = LOWER($1)",
-                    sdist,
-                )
-            else:
-                bbox_rows = await ctx.conn.fetch(
-                    "SELECT district, bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_district_boundaries ORDER BY district LIMIT 10"
-                )
-
-            for sbr in bbox_rows:
-                bbox = [
-                    float(sbr["bbox_west"]), float(sbr["bbox_south"]),
-                    float(sbr["bbox_east"]), float(sbr["bbox_north"]),
-                ]
-                stac_ts = await _aio.get_event_loop().run_in_executor(
-                    None,
-                    lambda bb=bbox: stac.compute_admin_ndvi(bb, days=30, max_scenes=4),
-                )
-                if "error" in stac_ts:
-                    logger.warning("STAC NDVI search failed for %s: %s", sbr["district"], stac_ts["error"])
-                    stac_failed[sbr["district"]] = stac_ts["error"]
-                    continue
-                for obs in stac_ts.get("observations", []):
-                    stac_stats.append({
-                        "district": sbr["district"],
-                        "week_start": obs.get("datetime", "")[:10] if obs.get("datetime") else None,
-                        "mean_ndvi": obs.get("mean_ndvi"),
-                        "std_ndvi": obs.get("std_ndvi"),
-                        "min_ndvi": obs.get("min_ndvi"),
-                        "max_ndvi": obs.get("max_ndvi"),
-                        "valid_pixels": obs.get("valid_pixel_count"),
-                        "source": "stac_cog_realtime",
-                    })
-        except Exception as e:
-            logger.exception("STAC NDVI fallback failed")
-            stac_crash = str(e)
-
-        if stac_stats:
-            result = {
-                "status": "success",
-                "source": "stac_cog_realtime",
-                "count": len(stac_stats),
-                "cached_records": 0,
-                "realtime_records": len(stac_stats),
-                "note": (
-                    "NDVI of the whole rectangle around the district, its lakes and neighbours too: say so, and call it a rough figure. "
-                    "Computed in real-time from Sentinel-2 COGs via STAC "
-                    f"(free, no API key). {ndvi_classes.scale_text()}"
-                ),
-                "ndvi_stats": stac_stats,
-            }
-            if stac_failed:
-                result["search_failed"] = stac_failed
-            if realtime_failed:
-                result["realtime_failed"] = realtime_failed
-            pgc_id = await _ensure_rwanda_postgis_connection(
-                ctx.conn, ctx.project_id, ctx.user_id,
-            )
-            if pgc_id:
-                result["postgis_connection_id"] = pgc_id
-                result["kue_instructions"] = _NDVI_VIS_INSTRUCTIONS.format(pgc_id=pgc_id)
-            return result
-
-        failures = []
+        # Until 2027-01-01 the rectangle around a district was read from a second archive here, its lakes and neighbours too:
+        # another figure for the same week. No figure is better than a second one.
         if realtime_failed:
-            failures.append(_search_failed_text(realtime_failed, "Digital Earth Africa"))
-        if stac_failed:
-            failures.append(_search_failed_text(stac_failed))
-        if stac_crash:
-            failures.append(f"Sentinel-2 NDVI fallback failed: {stac_crash}")
-        if failures:
-            return {"status": "error", "error": "; ".join(failures)}
+            return {"status": "error", "error": _search_failed_text(realtime_failed, "Digital Earth Africa")}
 
-        # All three tiers empty.
         return {
             "status": "success",
             "ndvi_stats": [],
@@ -1736,10 +1521,8 @@ async def _handle_get_cell_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                         "sector_name": r["sector_name"],
                         "district_name": r["district_name"],
                         "week_start": str(r["week_start"]) if r["week_start"] else None,
-                        "mean_ndvi": round_or_none(r["mean_ndvi"], 4),
-                        "std_ndvi": round_or_none(r["std_ndvi"], 4),
-                        "min_ndvi": round_or_none(r["min_ndvi"], 4),
-                        "max_ndvi": round_or_none(r["max_ndvi"], 4),
+                        "ndvi": round_or_none(r["mean_ndvi"], 4),
+                        **_between_days(r["std_ndvi"], r["min_ndvi"], r["max_ndvi"]),
                         "valid_pixels": r["valid_pixels"],
                     }
                     for r in rows
@@ -1844,412 +1627,73 @@ async def _handle_get_cell_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
 
 
 async def _handle_get_agri_indices(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """Multi-index Sentinel-2 stats (NDVI, EVI, NDWI, SAVI, NDRE, NDBI) for
-    Rwanda admin boundaries, with cache write-back and direct layer creation.
-
-    The biggest
-    inline handler — does six things in sequence:
-
-      1. Selects the right admin table (district/sector/cell) based on
-         the admin_level argument.
-      2. Reads cache from agri_indices_cache with a 7-day TTL (Sentinel-2
-         revisit ~5 days).
-      3. For cache misses, calls satellite_analytics.get_agri_stats per
-         admin unit, aggregates the six indices via numpy.
-      4. Writes the fresh rows back to agri_indices_cache.
-      5. Auto-provisions the Rwanda PostGIS connection and builds a
-         `SELECT … FROM admin_tbl JOIN (VALUES …)` query embedding all
-         the computed stats inline.
-      6. CREATES the layer directly (inserts map_layers + layer_styles +
-         map_layer_styles + appends to user_mundiai_maps.layers) with a
-         red→green NDVI choropleth + 3D extrusion metadata. The LLM is
-         instructed NOT to also call new_layer_from_postgis/set_layer_style
-         because the work is already done.
-
-    The inline layer-creation logic duplicates pieces of
-    _handle_new_layer_from_postgis + _handle_set_layer_style. A
-    follow-up PR can refactor this to call those shared helpers; for
-    now keeping byte-for-byte parity with the inline handler to avoid
-    behavior drift.
-
-    Args (from ctx.arguments):
-      - admin_level: 'district' (default) | 'sector' | 'cell'
-      - name: str (optional, ILIKE on the admin name column)
-      - district: str (optional, parent filter for sector/cell levels)
-      - date_from / date_to: ISO date strings (defaults: last 7 days)
-    """
-    import json as _json
-    from datetime import date as _date, datetime as _datetime, timedelta as _td
-
+    """The six satellite indices of districts, sectors or cells (src/services/place_indices.py), and a layer that shows their greenness.
+    The layer is made here, so Sage is told not to make one."""
+    args = ctx.arguments
+    level = str(args.get("admin_level") or "district")
+    if level not in place_indices.LEVELS:
+        return {"status": "error", "error": f"admin_level is one of {', '.join(place_indices.LEVELS)}."}
     try:
-        from src.services.satellite_analytics import get_agri_stats as _get_agri_stats
+        since, until = (date.fromisoformat(str(args[k])[:10]) if args.get(k) else None for k in ("date_from", "date_to"))
+        found = await place_indices.of_places(ctx.conn, level, args.get("name"), args.get("district"), since, until)
+    except ValueError as e:
+        return {"status": "error", "error": str(e)}
+    if not found.places:
+        return {"status": "success", "agri_indices": [], "message": f"No {level} fits that name. Ask which place is meant."}
+    answer: Dict[str, Any] = {
+        "status": "success", "admin_level": level, "count": len(found.rows), "places_that_fit": found.places, "kept": found.kept,
+        "read_now": len(found.rows) - found.kept, "indices": list(AGRI_INDICES),
+        "note": (f"Sentinel-2, cloud left out; each place says its own days. {ndvi_classes.scale_text()} {ndvi_classes.OF_A_PLACE} "
+                 "EVI less sensitive to atmosphere. NDWI <0=vegetation, >0=water. SAVI adjusts for soil. NDRE=nitrogen/chlorophyll. "
+                 "NDBI >0=built-up, <0=vegetation. A null index means too little clear view in those days: say it is unknown, never 0."),
+        "agri_indices": [_indices_told({"admin_level": level, **{k: v for k, v in row.items() if k != "key"}}) for row in found.rows],
+    }
+    if note := found.note():
+        answer["coverage"] = note
+    drawn = [row for row in found.rows if row["ndvi_mean"] is not None]  # unknown is not drawn as bare ground
+    if drawn:
         from src.routes.message_routes import _ensure_rwanda_postgis_connection
         from src.routes.websocket import kue_ephemeral_action
-        from src.utils import generate_id
 
-        AGRI_INDICES = ["ndvi", "evi", "ndwi", "savi", "ndre", "ndbi"]
-        CACHE_TTL_DAYS = 7  # Sentinel-2 revisit ~5 days
+        connection_id = await _ensure_rwanda_postgis_connection(ctx.conn, ctx.project_id, ctx.user_id)
+        if connection_id:
+            async with kue_ephemeral_action(ctx.conversation_id, "Creating agri indices layer...", update_style_json=True, bounds=found.bounds):
+                layer_id = await _draw_indices(ctx, connection_id, level, drawn, found.bounds or [])
+            answer["layer_id"] = layer_id
+            answer["kue_instructions"] = (
+                f"The layer {layer_id} is on the map: the {level}s by how green they are, from sand (bare) to deep green, higher where greener. "
+                "Do NOT call new_layer_from_postgis or set_layer_style. Say which are greenest and which least green, and what stands out.")
+    return answer
 
-        level = ctx.arguments.get("admin_level", "district")
-        name_filter = ctx.arguments.get("name")
-        district_filter = ctx.arguments.get("district")
-        date_from = ctx.arguments.get("date_from")
-        date_to = ctx.arguments.get("date_to")
-        if not date_to:
-            date_to = _datetime.utcnow().strftime("%Y-%m-%d")
-        if not date_from:
-            date_from = (_datetime.utcnow() - _td(days=7)).strftime("%Y-%m-%d")
 
-        table_map = {
-            "district": ("rwanda_district_boundaries", "district", None),
-            "sector": ("rwanda_sector_boundaries", "sector_name", "district_name"),
-            "cell": ("rwanda_cell_boundaries", "cell_name", "district_name"),
-        }
-        tbl, name_col, parent_col = table_map.get(level, table_map["district"])
-
-        # Build WHERE for admin boundary lookup.
-        conditions: list[str] = []
-        params: list[Any] = []
-        pidx = 1
-        if name_filter:
-            conditions.append(f"{name_col} ILIKE ${pidx}")
-            params.append(f"%{name_filter}%")
-            pidx += 1
-        if district_filter and parent_col:
-            conditions.append(f"{parent_col} ILIKE ${pidx}")
-            params.append(f"%{district_filter}%")
-            pidx += 1
-        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-
-        # Fetch admin boundaries (cap at 30 — covers all 30 districts, more
-        # would slow real-time fetches beyond reasonable LLM-turn budget).
-        async with ctx.conn.transaction():
-            admin_rows = await ctx.conn.fetch(
-                f"SELECT {name_col} AS name, "
-                f"{parent_col + ' AS parent,' if parent_col else ''} "
-                f"ST_AsGeoJSON(geom) AS geom "
-                f"FROM {tbl} {where} "
-                f"ORDER BY {name_col} LIMIT 30",
-                *params,
-            )
-
-        if not admin_rows:
-            return {
-                "status": "success",
-                "agri_indices": [],
-                "message": f"No {level} boundaries found matching filters.",
-            }
-
-        # ---- Step 1: read cache ----
-        admin_names = [r["name"] for r in admin_rows]
-        cutoff = _datetime.utcnow() - _td(days=CACHE_TTL_DAYS)
-        cached_rows = await ctx.conn.fetch(
-            "SELECT admin_name, parent_name, week_start, "
-            "ndvi_mean, ndvi_std, evi_mean, evi_std, "
-            "ndwi_mean, ndwi_std, savi_mean, savi_std, "
-            "ndre_mean, ndre_std, ndbi_mean, ndbi_std, "
-            "valid_pixels, computed_at "
-            "FROM agri_indices_cache "
-            "WHERE admin_level = $1 "
-            "AND admin_name = ANY($2::text[]) "
-            "AND computed_at >= $3 "
-            "AND (ndvi_mean IS NOT NULL OR computed_at >= $4) "  # too cloudy to tell holds until the next pass, not a week
-            "ORDER BY (ndvi_mean IS NULL), computed_at DESC",
-            level, admin_names, cutoff, _datetime.utcnow() - _td(hours=36),
-        )
-
-        # Dedup cache rows: keep most-recent per admin_name, one with values before a
-        # week that was too cloudy to tell (empty indices).
-        cached_by_name: Dict[str, Dict[str, Any]] = {}
-        for cr in cached_rows:
-            cname = cr["admin_name"]
-            if cname not in cached_by_name:
-                cached_by_name[cname] = {
-                    "admin_level": level,
-                    "name": cname,
-                    "district": cr["parent_name"] if cr["parent_name"] else None,
-                    "date_from": str(cr["week_start"]),
-                    "date_to": date_to,
-                    "ndvi_mean": cr["ndvi_mean"], "ndvi_std": cr["ndvi_std"],
-                    "evi_mean": cr["evi_mean"], "evi_std": cr["evi_std"],
-                    "ndwi_mean": cr["ndwi_mean"], "ndwi_std": cr["ndwi_std"],
-                    "savi_mean": cr["savi_mean"], "savi_std": cr["savi_std"],
-                    "ndre_mean": cr["ndre_mean"], "ndre_std": cr["ndre_std"],
-                    "ndbi_mean": cr["ndbi_mean"], "ndbi_std": cr["ndbi_std"],
-                    "valid_pixels": cr["valid_pixels"],
-                    "source": "cache",
-                }
-
-        # ---- Step 2: identify cache misses ----
-        miss_rows = [r for r in admin_rows if r["name"] not in cached_by_name]
-        cache_hits = len(admin_names) - len(miss_rows)
-        logger.info(
-            "agri_indices cache: %d hits, %d misses for %s level",
-            cache_hits, len(miss_rows), level,
-        )
-
-        # ---- Step 3: realtime fetch for misses + cache write-back ----
-        results: list[Dict[str, Any]] = list(cached_by_name.values())
-        errors: list[str] = []
-        if miss_rows:
-            for ar in miss_rows:
-                geom = _json.loads(ar["geom"])
-                aname = ar["name"]
-                aparent = ar.get("parent")
-                try:
-                    stats = _get_agri_stats(
-                        geometry=geom, date_from=date_from, date_to=date_to,
-                    )
-                    if "error" in stats:
-                        errors.append(f"{aname}: {stats['error']}")
-                        continue
-                    intervals = stats.get("intervals", [])
-                    if not intervals:
-                        continue
-                    # As the nightly job: a few gaps in the cloud do not describe a place, and this answer is kept for others.
-                    known = stats.get("clear_share", 1.0) >= NDVI_MIN_CLEAR
-
-                    row: Dict[str, Any] = {"admin_level": level, "name": aname}
-                    if aparent:
-                        row["district"] = aparent
-                    row["date_from"] = date_from
-                    row["date_to"] = date_to
-
-                    total_px = 0
-                    for idx in AGRI_INDICES:
-                        row[f"{idx}_mean"], row[f"{idx}_std"] = over_scenes(stats, idx) if known else (None, None)
-                    for iv in intervals:
-                        if "ndvi" in iv:
-                            total_px += iv["ndvi"].get("valid_pixels", 0)
-                    row["valid_pixels"] = total_px
-                    row["source"] = stats.get("backend", "satellite_realtime")
-                    results.append(row)
-
-                    # Step 4: cache write-back (best-effort).
-                    try:
-                        week_start_date = (
-                            _date.fromisoformat(date_from)
-                            if isinstance(date_from, str) else date_from
-                        )
-                        await ctx.conn.execute(
-                            "INSERT INTO agri_indices_cache "
-                            "(admin_level, admin_name, parent_name, week_start, "
-                            "ndvi_mean, ndvi_std, evi_mean, evi_std, "
-                            "ndwi_mean, ndwi_std, savi_mean, savi_std, "
-                            "ndre_mean, ndre_std, ndbi_mean, ndbi_std, "
-                            "valid_pixels) VALUES "
-                            "($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
-                            level, aname, aparent, week_start_date,
-                            row.get("ndvi_mean"), row.get("ndvi_std"),
-                            row.get("evi_mean"), row.get("evi_std"),
-                            row.get("ndwi_mean"), row.get("ndwi_std"),
-                            row.get("savi_mean"), row.get("savi_std"),
-                            row.get("ndre_mean"), row.get("ndre_std"),
-                            row.get("ndbi_mean"), row.get("ndbi_std"),
-                            total_px,
-                        )
-                    except Exception as ce:
-                        logger.warning("Cache write failed for %s: %s", aname, ce)
-                except Exception as e:
-                    errors.append(f"{aname}: {str(e)}")
-
-        results.sort(key=lambda r: r.get("name", ""))
-        source_desc = "cache" if not miss_rows else (
-            "satellite_realtime" if cache_hits == 0
-            else f"mixed ({cache_hits} cached, {len(miss_rows)} realtime)"
-        )
-
-        tool_result: Dict[str, Any] = {
-            "status": "success",
-            "source": source_desc,
-            "admin_level": level,
-            "date_range": f"{date_from} to {date_to}",
-            "count": len(results),
-            "cache_hits": cache_hits,
-            "cache_misses": len(miss_rows),
-            "indices": list(AGRI_INDICES),
-            "note": (
-                "Sentinel-2 L2A data with SCL cloud masking. "
-                "Cache TTL: 7 days (satellite revisit ~5 days). "
-                f"{ndvi_classes.scale_text()} "
-                "EVI less sensitive to atmosphere. "
-                "NDWI <0=vegetation, >0=water. "
-                "SAVI adjusts for soil. NDRE=nitrogen/chlorophyll. "
-                "NDBI >0=built-up, <0=vegetation. "
-                "A null index means too little clear view that week: say it is unknown, never 0."
-            ),
-            "agri_indices": results,
-        }
-        if errors:
-            tool_result["errors"] = errors
-
-        # ---- Steps 5-6: auto-provision PostGIS conn + create the layer ----
-        pgc_id = await _ensure_rwanda_postgis_connection(
-            ctx.conn, ctx.project_id, ctx.user_id,
-        )
-        drawn = [r for r in results if r.get("ndvi_mean") is not None]  # unknown is not drawn as bare ground
-        if not (pgc_id and drawn):
-            return tool_result
-
-        tool_result["postgis_connection_id"] = pgc_id
-
-        pg_tbl_map = {
-            "district": ("rwanda_district_boundaries", "district"),
-            "sector": ("rwanda_sector_boundaries", "sector_name"),
-            "cell": ("rwanda_cell_boundaries", "cell_name"),
-        }
-        pg_tbl, pg_col = pg_tbl_map.get(level, pg_tbl_map["district"])
-
-        # Build VALUES clause embedding the computed indices. Single-quote
-        # escaping handled at row-build time (replace ' with '').
-        val_rows: list[str] = []
-        for r in drawn:
-            sn = r["name"].replace("'", "''")
-            nv = r["ndvi_mean"]
-            ev = r.get("evi_mean") or 0
-            wv = r.get("ndwi_mean") or 0
-            sv = r.get("savi_mean") or 0
-            rv = r.get("ndre_mean") or 0
-            bv = r.get("ndbi_mean") or 0
-            val_rows.append(f"('{sn}',{nv},{ev},{wv},{sv},{rv},{bv})")
-        values_sql = ",".join(val_rows)
-        postgis_query = (
-            f"SELECT ROW_NUMBER() OVER() AS id, "
-            f"d.{pg_col} AS name, "
-            f"v.ndvi, v.evi, v.ndwi, v.savi, v.ndre, v.ndbi, "
-            f"d.geom FROM {pg_tbl} d "
-            f"JOIN (VALUES {values_sql}) "
-            f"AS v(name,ndvi,evi,ndwi,savi,ndre,ndbi) "
-            f"ON d.{pg_col} = v.name"
-        )
-
-        # Create the layer + style inline (bypasses Sage). Same DB-write
-        # pattern as _handle_new_layer_from_postgis but with hardcoded
-        # Rwanda bounds + 3D extrusion metadata. Follow-up PR can DRY this
-        # up by calling the shared helper; for now byte-for-byte parity.
-        layer_id = generate_id(prefix="L")
-        layer_name = f"{level.title()} Agri Indices"
-        nvals = [r["ndvi_mean"] for r in drawn]
-        nmin = round(min(nvals), 2)
-        nmax = round(max(nvals), 2)
-        nmid1 = round(nmin + (nmax - nmin) * 0.33, 2)
-        nmid2 = round(nmin + (nmax - nmin) * 0.66, 2)
-        meta = {"deckgl_3d": True}
-        attr_cols = ["name", "ndvi", "evi", "ndwi", "savi", "ndre", "ndbi"]
-        bounds = [28.86, -2.84, 30.90, -1.05]  # Rwanda approximate bbox
-
-        async with kue_ephemeral_action(
-            ctx.conversation_id, "Creating agri indices layer...",
-            update_style_json=True, bounds=bounds,
-        ):
-            await ctx.conn.execute(
-                """
-                INSERT INTO map_layers
-                (layer_id, owner_uuid, name, type,
-                 postgis_connection_id, postgis_query,
-                 metadata, feature_count, bounds,
-                 geometry_type, source_map_id,
-                 created_on, last_edited,
-                 postgis_attribute_column_list)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-                        CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,$12)
-                """,
-                layer_id, ctx.user_id, layer_name, "postgis",
-                pgc_id, postgis_query, _json.dumps(meta),
-                len(drawn), bounds, "multipolygon",
-                ctx.map_id, attr_cols,
-            )
-
-            # MapLibre choropleth + outline + label layers. source-layer
-            # must match the MVT_LAYER_NAME constant ("reprojectedfgb").
-            sl = "reprojectedfgb"
-            ml_layers = [
-                {
-                    "id": f"{layer_id}-fill",
-                    "type": "fill",
-                    "source": layer_id,
-                    "source-layer": sl,
-                    "paint": {
-                        "fill-color": [
-                            "interpolate", ["linear"], ["get", "ndvi"],
-                            nmin, ndvi_classes.NDVI_CLASSES[0].color,
-                            nmid1, ndvi_classes.NDVI_CLASSES[1].color,
-                            nmid2, ndvi_classes.NDVI_CLASSES[2].color,
-                            nmax, ndvi_classes.NDVI_CLASSES[3].color,
-                        ],
-                        "fill-opacity": 0.85,
-                    },
-                },
-                {
-                    "id": f"{layer_id}-outline",
-                    "type": "line",
-                    "source": layer_id,
-                    "source-layer": sl,
-                    "paint": {"line-color": "#222222", "line-width": 1.5},
-                },
-                {
-                    "id": f"{layer_id}-label",
-                    "type": "symbol",
-                    "source": layer_id,
-                    "source-layer": sl,
-                    "layout": {
-                        "text-field": [
-                            "concat", ["get", "name"], "\n",
-                            "NDVI ", ["to-string", ["get", "ndvi"]],
-                        ],
-                        "text-size": 11,
-                        "text-anchor": "center",
-                        "text-allow-overlap": True,
-                    },
-                    "paint": {
-                        "text-color": "#ffffff",
-                        "text-halo-color": "#000000",
-                        "text-halo-width": 1.5,
-                    },
-                },
-            ]
-
-            style_id = generate_id(prefix="S")
-            await ctx.conn.execute(
-                """
-                INSERT INTO layer_styles
-                (style_id, layer_id, style_json, created_by, created_on)
-                VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
-                """,
-                style_id, layer_id, _json.dumps(ml_layers), ctx.user_id,
-            )
-            await ctx.conn.execute(
-                """
-                INSERT INTO map_layer_styles (map_id, layer_id, style_id)
-                VALUES ($1, $2, $3)
-                """,
-                ctx.map_id, layer_id, style_id,
-            )
-            await ctx.conn.execute(
-                """
-                UPDATE user_mundiai_maps
-                SET layers = CASE WHEN layers IS NULL THEN ARRAY[$1]
-                                  ELSE array_append(layers, $1) END
-                WHERE id = $2 AND (layers IS NULL OR NOT ($1 = ANY(layers)))
-                """,
-                layer_id, ctx.map_id,
-            )
-
-        tool_result["layer_id"] = layer_id
-        tool_result["kue_instructions"] = (
-            f"The layer '{layer_name}' (ID: {layer_id}) has been created "
-            f"and added to the map with a Red→Green choropleth (NDVI) and 3D "
-            f"extrusion. Do NOT call new_layer_from_postgis or set_layer_style "
-            f"— it is already done.\n\nDescribe the results to the user: "
-            f"which {level}s have the highest NDVI (greenest, healthiest "
-            f"vegetation) and which have the lowest (stressed). Mention the "
-            f"3D extrusion where taller = higher NDVI. Highlight any notable "
-            f"patterns or outliers."
-        )
-        return tool_result
-    except Exception as e:
-        logger.exception("get_agri_indices tool failed")
-        return {"status": "error", "error": str(e)}
+async def _draw_indices(ctx: LegacyToolContext, connection_id: str, level: str, rows: list[Dict[str, Any]], bounds: list[float]) -> str:
+    """The layer of these places, coloured by their greenness, on the map; its id."""
+    layer_id, style_id = generate_id(prefix="L"), generate_id(prefix="S")
+    look = {"source": layer_id, "source-layer": "reprojectedfgb"}  # MVT_LAYER_NAME
+    two_places = {"min-fraction-digits": 2, "max-fraction-digits": 2}
+    style = [
+        {"id": f"{layer_id}-fill", "type": "fill", **look, "paint": {"fill-color": ndvi_classes.shade_colour(), "fill-opacity": 0.85}},
+        {"id": f"{layer_id}-outline", "type": "line", **look, "paint": {"line-color": "#222222", "line-width": 1.5}},
+        {"id": f"{layer_id}-label", "type": "symbol", **look,
+         "layout": {"text-field": ["concat", ["get", "name"], "\n", "NDVI ", ["number-format", ["get", "ndvi"], two_places]],
+                    "text-size": 11, "text-anchor": "center", "text-allow-overlap": True},
+         "paint": {"text-color": "#ffffff", "text-halo-color": "#000000", "text-halo-width": 1.5}},
+    ]
+    about = {"deckgl_3d": True, "mundi:legend": ndvi_classes.shade_legend("Plants from the satellite (NDVI)")}
+    await ctx.conn.execute(
+        """
+        INSERT INTO map_layers
+        (layer_id, owner_uuid, name, type, postgis_connection_id, postgis_query, metadata, feature_count, bounds,
+         geometry_type, source_map_id, created_on, last_edited, postgis_attribute_column_list)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,$12)
+        """,
+        layer_id, ctx.user_id, f"{level.title()} Agri Indices", "postgis", connection_id, place_indices.drawing(level, rows),
+        json.dumps(about), len(rows), bounds, "multipolygon", ctx.map_id, ["name", *AGRI_INDICES])
+    await ctx.conn.execute("INSERT INTO layer_styles (style_id, layer_id, style_json, created_by, created_on) "
+                           "VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)", style_id, layer_id, json.dumps(style), ctx.user_id)
+    await ctx.conn.execute("INSERT INTO map_layer_styles (map_id, layer_id, style_id) VALUES ($1, $2, $3)", ctx.map_id, layer_id, style_id)
+    await map_versions.add_layers(ctx.conn, ctx.map_id, [layer_id])
+    return layer_id
 
 
 async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
@@ -2324,7 +1768,7 @@ async def _handle_get_anomaly_alerts(ctx: LegacyToolContext) -> Dict[str, Any]:
 
 
 async def _handle_get_yield_risk(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """Read yield_risk_cache (Mann-Kendall + seasonal deviation analysis).
+    """Read yield_risk_cache (weekly: greenness against the same weeks of earlier years).
 
     """
     args = ctx.arguments
@@ -2760,7 +2204,7 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
             if _centroids:
                 _ws = _get_ws()
                 if _ws:
-                    _om_data = _ws.fetch_openmeteo_districts(_centroids, past_days=10)
+                    _om_data = await asyncio.to_thread(_ws.fetch_openmeteo_districts, _centroids, past_days=10)
                     _filter_district = args.get("district")
                     _filter_from = args.get("date_from")
                     _filter_to = args.get("date_to")
@@ -2827,12 +2271,9 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                 )
             return tool_result
         return {
-            "status": "success",
+            "status": "no_data",
             "weather_stats": [],
-            "message": (
-                "No weather data available. DuckDB cache is empty and real-time weather "
-                "fetch did not return results. Check network connectivity."
-            ),
+            "message": "The weather of these days is not in our record, and the weather service did not answer just now. It is not known: say so.",
         }
     except Exception as e:
         logger.exception("get_weather_stats tool failed")
@@ -2840,133 +2281,31 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
 
 
 async def _handle_get_forecast_accuracy(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """Forecast vs AgERA5 reanalysis (ground truth), MAE + bias per district.
-
-    Compares forecast.daily.temperature_max & precipitation_mm against the
-    weather_daily_cache. Defaults to 30-day lookback, configurable. Iterates
-    district centroids; failures per-district are silently skipped (LLM gets
-    the surviving sample).
-
-    """
-    args = ctx.arguments
+    """What our forecast said one and three days ahead, beside what was then observed (src/services/forecast_accuracy.py)."""
+    named = str(ctx.arguments.get("district") or "").strip()
+    back = min(max(int(ctx.arguments.get("lookback_days") or 30), 1), forecast_accuracy.MOST_DAYS)
     try:
-        import asyncio as _aio2
-        from src.services.forecast_service import get_farm_forecast
-
-        _acc_district = args.get("district")
-
-        if _acc_district:
-            _acc_rows = await ctx.conn.fetch(
-                "SELECT district, "
-                "round(ST_Y(ST_Centroid(geom))::numeric, 4) as lat, "
-                "round(ST_X(ST_Centroid(geom))::numeric, 4) as lon "
-                "FROM rwanda_district_boundaries WHERE district ILIKE $1",
-                _acc_district,
-            )
-        else:
-            _acc_rows = await ctx.conn.fetch(
-                "SELECT district, "
-                "round(ST_Y(ST_Centroid(geom))::numeric, 4) as lat, "
-                "round(ST_X(ST_Centroid(geom))::numeric, 4) as lon "
-                "FROM rwanda_district_boundaries ORDER BY district"
-            )
-
-        from datetime import date as _date, timedelta as _td
-        _lookback = int(args.get("lookback_days", 30))
-        _cutoff = _date.today() - _td(days=_lookback)
-        _obs_rows = await ctx.conn.fetch(
-            "SELECT district, observation_date, temperature_mean, "
-            "temperature_max, temperature_min, precipitation "
-            "FROM weather_daily_cache "
-            "WHERE observation_date >= $1 "
-            "ORDER BY observation_date DESC, district",
-            _cutoff,
-        )
-
-        _obs_lookup: Dict[tuple, Dict[str, Any]] = {}
-        for r in _obs_rows:
-            key = (r["district"], str(r["observation_date"]))
-            _obs_lookup[key] = {
-                "temp_mean": round_or_none(r["temperature_mean"]),
-                "temp_max": round_or_none(r["temperature_max"]),
-                "temp_min": round_or_none(r["temperature_min"]),
-                "precip": round_or_none(r["precipitation"]),
-            }
-
-        _model_errors: Dict[str, list] = {"temp_errors": [], "precip_errors": [], "comparisons": []}
-
-        for _r in _acc_rows:
-            _d_name = _r["district"]
-            _d_lat, _d_lon = float(_r["lat"]), float(_r["lon"])
-
-            try:
-                _fc = await _aio2.get_event_loop().run_in_executor(
-                    None,
-                    lambda lat=_d_lat, lon=_d_lon: get_farm_forecast(
-                        lat, lon, forecast_days=3,
-                    ),
-                )
-            except Exception:
-                continue
-
-            _fc_daily = _fc.get("daily", [])
-            for _fd in _fc_daily:
-                _fd_date = _fd.get("date")
-                _obs = _obs_lookup.get((_d_name, _fd_date))
-                if not _obs:
-                    continue
-
-                _fc_tmax = _fd.get("temperature_max")
-                _fc_precip = _fd.get("precipitation_mm")
-
-                if _fc_tmax is not None and _obs["temp_max"] is not None:
-                    _fc_t = _fc_tmax["mean"] if isinstance(_fc_tmax, dict) else _fc_tmax
-                    _model_errors["temp_errors"].append(_fc_t - _obs["temp_max"])
-
-                if _fc_precip is not None and _obs["precip"] is not None:
-                    _fc_p = _fc_precip["mean"] if isinstance(_fc_precip, dict) else _fc_precip
-                    _model_errors["precip_errors"].append(_fc_p - _obs["precip"])
-
-                _model_errors["comparisons"].append({
-                    "district": _d_name,
-                    "date": _fd_date,
-                    "forecast_tmax": _fc_tmax["mean"] if isinstance(_fc_tmax, dict) else _fc_tmax,
-                    "observed_tmax": _obs["temp_max"],
-                    "forecast_precip": _fc_precip["mean"] if isinstance(_fc_precip, dict) else _fc_precip,
-                    "observed_precip": _obs["precip"],
-                })
-
-        _te = _model_errors["temp_errors"]
-        _pe = _model_errors["precip_errors"]
-        _accuracy_result = {
-            "comparison_count": len(_model_errors["comparisons"]),
-            "temperature": {
-                "mae_celsius": round(sum(abs(e) for e in _te) / len(_te), 2) if _te else None,
-                "bias_celsius": round(sum(_te) / len(_te), 2) if _te else None,
-            },
-            "precipitation": {
-                "mae_mm": round(sum(abs(e) for e in _pe) / len(_pe), 2) if _pe else None,
-                "bias_mm": round(sum(_pe) / len(_pe), 2) if _pe else None,
-            },
-            "sample_comparisons": _model_errors["comparisons"][:10],
-        }
-
-        _obs_dates = sorted(set(str(r["observation_date"]) for r in _obs_rows))
-        return {
-            "status": "success",
-            "source": "Multi-model ensemble — ECMWF IFS + GFS + ICON + GraphCast",
-            "note": (
-                "Accuracy = forecast vs AgERA5 reanalysis (ground truth). "
-                "MAE = mean absolute error. Bias = systematic over/under prediction. "
-                "Positive bias = forecast runs hot/wet. "
-                "AgERA5 has ~5-8 day latency so comparisons are for recent overlapping dates."
-            ),
-            "observed_dates": _obs_dates,
-            **_accuracy_result,
-        }
-    except Exception as e:
-        logger.exception("get_forecast_accuracy tool failed")
-        return {"status": "error", "error": str(e)}
+        district = (await admin_boundaries.one_place(ctx.conn, {"admin_level": "district", "name": named}))["name"] if named else None
+    except ValueError as e:
+        return {"status": "not_found", "error": str(e)}
+    places = [(r["district"], float(r["lat"]), float(r["lon"])) for r in await ctx.conn.fetch(
+        "SELECT district, ST_Y(ST_Centroid(geom)) AS lat, ST_X(ST_Centroid(geom)) AS lon FROM rwanda_district_boundaries "
+        "WHERE $1::text IS NULL OR district = $1 ORDER BY district", district)]
+    until = date.today() - timedelta(days=forecast_accuracy.OBSERVED_BEHIND)
+    was = await forecast_accuracy.observed(ctx.conn, [name for name, _, _ in places], until - timedelta(days=back - 1))
+    if not was:
+        return {"status": "no_data", "error": "The observed weather of these days is not in our record, so how right the forecast was is not known."}
+    days = [day for _, day in was]
+    try:
+        said = await asyncio.to_thread(forecast_accuracy.said_earlier, places, min(days), max(days))
+    except (OSError, ValueError, KeyError) as e:
+        logger.warning("Earlier forecasts could not be read: %s: %s", type(e).__name__, e)
+        return {"status": "error", "error": "What the forecast said on those days could not be read just now, so how right it was is not known."}
+    result = {name: forecast_accuracy.compared(said[ahead], was) for name, ahead in forecast_accuracy.AHEAD.items()}
+    if not any(result.values()):
+        return {"status": "no_data", "error": "There is no day with both a forecast and an observation, so how right the forecast was is not known."}
+    return {"status": "success", "from": min(days).isoformat(), "to": max(days).isoformat(), "districts": len(places),
+            **({"district": district} if district else {}), **result, "limits": forecast_accuracy.LIMITS, "source": forecast_accuracy.SOURCES}
 
 
 async def _handle_get_insurance_accuracy(ctx: LegacyToolContext) -> Dict[str, Any]:
@@ -3370,267 +2709,60 @@ async def _handle_query_worldcover_stats(ctx: LegacyToolContext) -> Dict[str, An
         _wc_lon = args.get("lon")
         _wc_limit = args.get("limit", 10)
 
-        # Reverse-geocode lat/lon → most-specific admin when nothing else given
         if _wc_lat is not None and _wc_lon is not None and not (_wc_district or _wc_sector or _wc_cell or _wc_bbox):
-            try:
-                import asyncpg as _asyncpg_rg
-                _pg_host_rg = os.environ.get("POSTGRES_HOST", "postgresdb")
-                _pg_port_rg = int(os.environ.get("POSTGRES_PORT", "5432"))
-                _pg_db_rg = os.environ.get("POSTGRES_DB", "mundidb")
-                _pg_user_rg = os.environ.get("POSTGRES_USER", "mundiuser")
-                _pg_pass_rg = os.environ.get("POSTGRES_PASSWORD", "gdalpassword")
-                _pg_conn_rg = await _asyncpg_rg.connect(
-                    host=_pg_host_rg, port=_pg_port_rg,
-                    database=_pg_db_rg, user=_pg_user_rg, password=_pg_pass_rg,
-                )
-                try:
-                    _rg_row = await _pg_conn_rg.fetchrow(
-                        "SELECT cell_name, sector_name, district_name "
-                        "FROM rwanda_cell_boundaries "
-                        "WHERE ST_Contains(geom, ST_SetSRID(ST_Point($1, $2), 4326)) "
-                        "LIMIT 1",
-                        float(_wc_lon), float(_wc_lat),
-                    )
-                    if _rg_row:
-                        _wc_cell = _rg_row["cell_name"]
-                        _wc_sector = _rg_row["sector_name"]
-                        _wc_district = _rg_row["district_name"]
-                        logger.info(
-                            "Reverse-geocoded %.4f,%.4f → cell=%s sector=%s district=%s",
-                            _wc_lat, _wc_lon, _wc_cell, _wc_sector, _wc_district,
-                        )
-                    else:
-                        _rg_row = await _pg_conn_rg.fetchrow(
-                            "SELECT district FROM rwanda_district_boundaries "
-                            "WHERE ST_Contains(geom, ST_SetSRID(ST_Point($1, $2), 4326)) "
-                            "LIMIT 1",
-                            float(_wc_lon), float(_wc_lat),
-                        )
-                        if _rg_row:
-                            _wc_district = _rg_row["district"]
-                            logger.info(
-                                "Reverse-geocoded %.4f,%.4f → district=%s",
-                                _wc_lat, _wc_lon, _wc_district,
-                            )
-                finally:
-                    await _pg_conn_rg.close()
-            except Exception as _rg_err:
-                logger.warning("Reverse-geocode failed for %.4f,%.4f: %s", _wc_lat, _wc_lon, _rg_err)
+            _here = await ctx.conn.fetchrow(  # the cell the point lies in
+                "SELECT cell_name, sector_name, district_name FROM rwanda_cell_boundaries "
+                "WHERE ST_Contains(geom, ST_SetSRID(ST_Point($1, $2), 4326)) LIMIT 1", float(_wc_lon), float(_wc_lat))
+            if _here is None:
+                return {"status": "not_found", "error": "That point lies in no cell of Rwanda."}
+            _wc_cell, _wc_sector, _wc_district = _here["cell_name"], _here["sector_name"], _here["district_name"]
+
+        _box: Optional[Dict[str, Any]] = None
+        _w, _s, _e, _n = _edges = _wc_bbox if isinstance(_wc_bbox, list) and len(_wc_bbox) == 4 else (0.0, 0.0, 0.0, 0.0)
+        if any(_edges):
+            _box = {"type": "Polygon", "coordinates": [[[_w, _s], [_e, _s], [_e, _n], [_w, _n], [_w, _s]]]}
 
         if _wc_query_type == "largest_cropland":
-            import asyncpg as _asyncpg
-            import numpy as _np
-            from rasterio.merge import merge as _rio_merge
-            from rasterio.features import geometry_mask as _geo_mask
-            from scipy.ndimage import label as _scipy_label
-
-            _PIXEL_HA = 0.01  # 10m x 10m = 0.01 ha
-
-            if _wc_cell:
-                _boundary_sql = (
-                    "SELECT cell_name, sector_name, district_name, "
-                    "ST_AsGeoJSON(geom)::text, bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_cell_boundaries "
-                    "WHERE LOWER(cell_name) = LOWER($1) LIMIT 1"
-                )
-                _boundary_params = [_wc_cell]
-                _admin_level = "cell"
-            elif _wc_sector:
-                _boundary_sql = (
-                    "SELECT sector_name, sector_name, district_name, "
-                    "ST_AsGeoJSON(geom)::text, bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_sector_boundaries "
-                    "WHERE LOWER(sector_name) = LOWER($1) LIMIT 1"
-                )
-                _boundary_params = [_wc_sector]
-                _admin_level = "sector"
-            elif _wc_district:
-                _boundary_sql = (
-                    "SELECT district, district, district, "
-                    "ST_AsGeoJSON(geom)::text, bbox_west, bbox_south, bbox_east, bbox_north "
-                    "FROM rwanda_district_boundaries "
-                    "WHERE LOWER(district) = LOWER($1) LIMIT 1"
-                )
-                _boundary_params = [_wc_district]
-                _admin_level = "district"
-            elif _wc_bbox and isinstance(_wc_bbox, list) and len(_wc_bbox) == 4:
-                _boundary_sql = None
-                _boundary_params = None
-                _admin_level = "bbox"
+            _named = {k: v for k, v in (("district", _wc_district), ("sector", _wc_sector), ("cell", _wc_cell)) if v}
+            if _named:
+                _admin_level = [*_named][-1]  # the smallest one named
+                try:
+                    _place = await admin_boundaries.one_place(
+                        ctx.conn, {"admin_level": _admin_level, "name": _named.pop(_admin_level), **_named})
+                except ValueError as e:
+                    return {"status": "not_found", "error": str(e)}
+                _boundary_name, _outline, _bounds = _place["name"], _place["outline"], _place["bounds"]
+            elif _box:
+                _admin_level, _boundary_name = "bbox", f"bbox({_w:.4f},{_s:.4f},{_e:.4f},{_n:.4f})"
+                _outline, _bounds = _box, _edges
             else:
                 return {
                     "status": "error",
                     "error": "Please specify a district, sector, cell, or bbox for cropland analysis.",
                 }
-
-            if _admin_level == "bbox":
-                _w, _s, _e, _n = _wc_bbox
-                _boundary_name = f"bbox({_w:.4f},{_s:.4f},{_e:.4f},{_n:.4f})"
-                _geom = {
-                    "type": "Polygon",
-                    "coordinates": [[
-                        [_w, _s], [_e, _s], [_e, _n], [_w, _n], [_w, _s],
-                    ]],
-                }
-                _bbox = (_w, _s, _e, _n)
-            else:
-                _pg_host = os.environ.get("POSTGRES_HOST", "postgresdb")
-                _pg_port = int(os.environ.get("POSTGRES_PORT", "5432"))
-                _pg_db = os.environ.get("POSTGRES_DB", "mundidb")
-                _pg_user = os.environ.get("POSTGRES_USER", "mundiuser")
-                _pg_pass = os.environ.get("POSTGRES_PASSWORD", "gdalpassword")
-                _pg_conn = await _asyncpg.connect(
-                    host=_pg_host, port=_pg_port,
-                    database=_pg_db, user=_pg_user, password=_pg_pass,
-                )
-                try:
-                    _brow = await _pg_conn.fetchrow(_boundary_sql, *_boundary_params)
-                finally:
-                    await _pg_conn.close()
-
-                if not _brow:
-                    return {
-                        "status": "error",
-                        "error": f"Boundary not found: {_wc_cell or _wc_sector or _wc_district}",
-                    }
-
-                _boundary_name = _brow[0]
-                _geom = json.loads(_brow[3])
-                _bbox = (_brow[4], _brow[5], _brow[6], _brow[7])
-
-            from src.worldcover import open_rwanda_datasets_warped as _open_warped
-            from src.worldcover import CROPLAND_CLASS as _CROP_CLS
-
-            _wc_pairs = []
-            try:
-                _wc_year = await asyncio.to_thread(worldcover.newest_year)
-                _wc_pairs = _open_warped(_wc_year)
-                _wc_datasets = [vrt for vrt, _ds in _wc_pairs]
-
-                _buf = 0.001
-                _bounds = (
-                    _bbox[0] - _buf, _bbox[1] - _buf,
-                    _bbox[2] + _buf, _bbox[3] + _buf,
-                )
-                _arr, _tfm = _rio_merge(_wc_datasets, bounds=_bounds)
-                _data = _arr[0]
-                _h, _w_dim = _data.shape
-
-                _mask = _geo_mask(
-                    [_geom], out_shape=(_h, _w_dim),
-                    transform=_tfm, invert=True,
-                )
-
-                _cropland = ((_data == _CROP_CLS) & _mask).astype(_np.uint8)
-                _labeled, _num = _scipy_label(_cropland)
-
-                _regions = []
-                if _num > 0:
-                    _rids, _rcounts = _np.unique(_labeled, return_counts=True)
-                    _pairs = sorted(
-                        [
-                            (int(_r), int(_c))
-                            for _r, _c in zip(_rids, _rcounts)
-                            if _r > 0
-                        ],
-                        key=lambda x: x[1],
-                        reverse=True,
-                    )[: _wc_limit]
-
-                    for _rank, (_rid, _pc) in enumerate(_pairs, 1):
-                        _ha = round(_pc * _PIXEL_HA, 2)
-                        _ys, _xs = _np.where(_labeled == _rid)
-                        _cy = int(_np.mean(_ys))
-                        _cx = int(_np.mean(_xs))
-                        _lon, _lat = _tfm * (_cx, _cy)
-                        _regions.append({
-                            "rank": _rank,
-                            "area_hectares": _ha,
-                            "centroid_lon": round(_lon, 6),
-                            "centroid_lat": round(_lat, 6),
-                        })
-
-                return {
-                    "status": "success",
-                    "query_type": "largest_cropland",
-                    "admin_level": _admin_level,
-                    "boundary_name": _boundary_name,
-                    "total_cropland_pixels": int(_np.sum(_cropland)),
-                    "total_cropland_hectares": round(
-                        float(_np.sum(_cropland)) * _PIXEL_HA, 2
-                    ),
-                    "num_regions": _num,
-                    "count": len(_regions),
-                    "data": _regions,
-                    "source": worldcover.source(_wc_year),
-                    "care": worldcover.CARE,
-                }
-            finally:
-                for _vrt, _raw in _wc_pairs:
-                    _vrt.close()
-                    _raw.close()
-        # land_cover branch
-        if _wc_bbox and isinstance(_wc_bbox, list) and len(_wc_bbox) == 4:
-            import numpy as _np
-            from rasterio.merge import merge as _rio_merge
-            from rasterio.features import geometry_mask as _geo_mask
-            from src.worldcover import open_rwanda_datasets_warped as _open_warped
-            from src.worldcover import CLASS_NAMES as _CLASS_NAMES
-
-            _PIXEL_HA = 0.01
-            _w, _s, _e, _n = _wc_bbox
-            _geom = {
-                "type": "Polygon",
-                "coordinates": [[
-                    [_w, _s], [_e, _s], [_e, _n], [_w, _n], [_w, _s],
-                ]],
+            _wc_year = await asyncio.to_thread(worldcover.newest_year)
+            return {
+                "status": "success",
+                "query_type": "largest_cropland",
+                "admin_level": _admin_level,
+                "boundary_name": _boundary_name,
+                **await asyncio.to_thread(worldcover.largest_cropland, _outline, _bounds, _wc_year, int(_wc_limit or 10)),
+                "source": worldcover.source(_wc_year),
+                "care": worldcover.CARE,
             }
-
-            _wc_pairs = []
-            try:
-                _wc_year = await asyncio.to_thread(worldcover.newest_year)
-                _wc_pairs = _open_warped(_wc_year)
-                _wc_datasets = [vrt for vrt, _ds in _wc_pairs]
-
-                _buf = 0.001
-                _bounds = (_w - _buf, _s - _buf, _e + _buf, _n + _buf)
-                _arr, _tfm = _rio_merge(_wc_datasets, bounds=_bounds)
-                _data = _arr[0]
-                _h, _ww = _data.shape
-
-                _mask = _geo_mask(
-                    [_geom], out_shape=(_h, _ww),
-                    transform=_tfm, invert=True,
-                )
-                _masked = _data[_mask]
-
-                _classes, _counts = _np.unique(_masked, return_counts=True)
-                _lc_data = []
-                for _cls, _cnt in sorted(zip(_classes, _counts), key=lambda x: x[1], reverse=True):
-                    _cls_int = int(_cls)
-                    if _cls_int == 0:
-                        continue  # nodata
-                    _lc_data.append({
-                        "class_id": _cls_int,
-                        "class_name": _CLASS_NAMES.get(_cls_int, f"class_{_cls_int}"),
-                        "area_hectares": round(float(_cnt) * _PIXEL_HA, 2),
-                        "pixel_count": int(_cnt),
-                    })
-
-                return {
-                    "status": "success",
-                    "query_type": "land_cover",
-                    "area": "custom_bbox",
-                    "bbox": _wc_bbox,
-                    "count": len(_lc_data),
-                    "data": _lc_data,
-                    "source": worldcover.source(_wc_year),
-                    "care": worldcover.CARE,
-                }
-            finally:
-                for _vrt, _raw in _wc_pairs:
-                    _vrt.close()
-                    _raw.close()
+        if _box:
+            _wc_year = await asyncio.to_thread(worldcover.newest_year)
+            _lc_data = await asyncio.to_thread(worldcover.classes_in, _box, _edges, _wc_year)
+            return {
+                "status": "success",
+                "query_type": "land_cover",
+                "area": "custom_bbox",
+                "bbox": _wc_bbox,
+                "count": len(_lc_data),
+                "data": _lc_data,
+                "source": worldcover.source(_wc_year),
+                "care": worldcover.CARE,
+            }
         else:
             # Filled monthly by the Dagster asset worldcover_zonal_stats (PostgreSQL since 2026-10-25).
             _sql = ("SELECT admin_level, admin_name, district_name, sector_name, class_name, area_hectares, lulc_year "
@@ -3701,7 +2833,7 @@ async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]
     """Insert a raster overlay layer of the newest ESRI 10m land cover, with admin clipping; the layer keeps its year.
 
     Reverse-geocodes lat/lon → admin (cell > sector > district), then:
-    1. Resolves bounds (admin bbox via _lookup_admin_bbox > explicit bbox >
+    1. Resolves bounds (the one named place > explicit bbox >
        Rwanda national bounds).
     2. Inserts map_layers + layer_styles + map_layer_styles rows.
     3. Emits a kue_ephemeral_action so the frontend shows "Adding ..." +
@@ -3766,6 +2898,14 @@ async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]
                 logger.warning("Reverse-geocode failed for land cover: %s", _rg_err)
 
         _admin_name = _wc_cell or _wc_sector or _wc_district
+        _place = None
+        if _admin_name:
+            _named = {k: v for k, v in (("district", _wc_district), ("sector", _wc_sector), ("cell", _wc_cell)) if v}
+            _level = [*_named][-1]  # the smallest one named
+            try:
+                _place = await admin_boundaries.one_place(ctx.conn, {"admin_level": _level, "name": _named.pop(_level), **_named})
+            except ValueError as e:
+                return {"status": "not_found", "error": str(e)}
 
         _area_label = _admin_name or ("Clipped" if _wc_bbox else None)
         _wc_year = await asyncio.to_thread(worldcover.newest_year)
@@ -3777,29 +2917,15 @@ async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]
             "worldcover_year": _wc_year,
             "worldcover_mode": _wc_mode,
         }
-        if _wc_district:
-            _wc_meta["clip_district"] = _wc_district
-        if _wc_sector:
-            _wc_meta["clip_sector"] = _wc_sector
-        if _wc_cell:
-            _wc_meta["clip_cell"] = _wc_cell
+        if _place:
+            _wc_meta |= {f"clip_{level}": name for level, name in {**_place["within"], _place["level"]: _place["name"]}.items() if level != "province"}
         if _wc_bbox and isinstance(_wc_bbox, list) and len(_wc_bbox) == 4:
             _wc_meta["clip_bbox"] = _wc_bbox
         _meta = json.dumps(_wc_meta)
 
         _bounds = [28.86, -2.84, 30.90, -1.05]
-        if _wc_district or _wc_sector or _wc_cell:
-            try:
-                from src.routes.rwanda_routes import _lookup_admin_bbox
-                _admin_bbox = await _lookup_admin_bbox(
-                    district=_wc_district,
-                    sector=_wc_sector,
-                    cell=_wc_cell,
-                )
-                if _admin_bbox:
-                    _bounds = _admin_bbox
-            except Exception:
-                pass
+        if _place:
+            _bounds = _place["bounds"]
         elif _wc_bbox and isinstance(_wc_bbox, list) and len(_wc_bbox) == 4:
             _bounds = _wc_bbox
 
@@ -3840,17 +2966,7 @@ async def _handle_add_land_cover_layer(ctx: LegacyToolContext) -> Dict[str, Any]
                 ctx.map_id, _layer_id, _style_id,
             )
 
-            await ctx.conn.execute(
-                """
-                UPDATE user_mundiai_maps
-                SET layers = CASE
-                    WHEN layers IS NULL THEN ARRAY[$1]
-                    ELSE array_append(layers, $1)
-                END
-                WHERE id = $2 AND (layers IS NULL OR NOT ($1 = ANY(layers)))
-                """,
-                _layer_id, ctx.map_id,
-            )
+            await map_versions.add_layers(ctx.conn, ctx.map_id, [_layer_id])
 
         _class_desc = (
             "Cropland highlighted in green, other land cover muted"

@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import { Trouble } from '@/components/Trouble';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { askUnlessRefused } from '@/lib/serverAway';
+import { serverError } from '@/lib/serverError';
 import { MapLayer } from '@/lib/types';
 
 type AttributeData = {
@@ -30,9 +32,7 @@ const PAGE_SIZE = 100;
 const fetchLayerAttributes = async (layerId: string, offset: number): Promise<AttributeData> => {
   const response = await apiFetch(`/api/layer/${layerId}/attributes?offset=${offset}&limit=${PAGE_SIZE}`);
 
-  if (!response.ok) {
-    throw new Error('Failed to fetch layer data');
-  }
+  if (!response.ok) throw await serverError(response);
 
   return response.json();
 };
@@ -54,7 +54,7 @@ export default function AttributeTable({ layer, isOpen, onClose }: AttributeTabl
     queryFn: () => fetchLayerAttributes(layer.id, currentOffset),
     enabled: isOpen, // Only fetch when dialog is open
     staleTime: 5 * 60 * 1000, // Data is fresh for 5 minutes
-    retry: 2,
+    retry: askUnlessRefused,
     placeholderData: keepPreviousData, // Keep previous data while loading new data with different keys
   });
 
@@ -86,7 +86,7 @@ export default function AttributeTable({ layer, isOpen, onClose }: AttributeTabl
   const canGoPrevious = currentOffset > 0;
   const canGoNext = data?.has_more === true;
 
-  const totalFeatures = data?.total_count || layer.feature_count;
+  const totalFeatures = data?.total_count ?? layer.feature_count ?? null; // null: nobody counted them
   const currentStart = currentOffset + 1;
   const currentEnd = Math.min(currentOffset + PAGE_SIZE, currentStart + (data?.data.length || 0) - 1);
 
@@ -96,7 +96,11 @@ export default function AttributeTable({ layer, isOpen, onClose }: AttributeTabl
         <DialogHeader>
           <DialogTitle className="font-semibold text-base">
             Attributes: {layer.name}
-            <span className="text-muted-foreground ml-2">({totalFeatures} features)</span>
+            {totalFeatures !== null && (
+              <span className="text-muted-foreground ml-2">
+                ({totalFeatures} {totalFeatures === 1 ? 'feature' : 'features'})
+              </span>
+            )}
             {isPlaceholderData && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground ml-2 inline" />}
           </DialogTitle>
         </DialogHeader>
@@ -117,7 +121,9 @@ export default function AttributeTable({ layer, isOpen, onClose }: AttributeTabl
 
             {data && (
               <span className="text-sm text-muted-foreground">
-                Showing {currentStart}-{currentEnd} of {totalFeatures}
+                {data.data.length === 0
+                  ? 'No rows'
+                  : `Showing ${currentStart}-${currentEnd}${totalFeatures === null ? '' : ` of ${totalFeatures}`}`}
               </span>
             )}
           </div>
@@ -173,7 +179,7 @@ export default function AttributeTable({ layer, isOpen, onClose }: AttributeTabl
           {data && (
             <div className="text-xs text-muted-foreground text-center py-2">
               {data.field_names.length} field{data.field_names.length !== 1 ? 's' : ''} • Page {Math.floor(currentOffset / PAGE_SIZE) + 1}
-              {data.total_count && ` of ${Math.ceil(data.total_count / PAGE_SIZE)}`}
+              {data.total_count ? ` of ${Math.ceil(data.total_count / PAGE_SIZE)}` : ''}
             </div>
           )}
         </div>

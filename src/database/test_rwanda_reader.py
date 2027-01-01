@@ -1,12 +1,14 @@
 """The internal Rwanda connection's logins read only their approved tables (audit R1-5), and only agriculture
 projects' login reads the farm caches (R1-13)."""
 
+import contextlib
 import uuid
 
 import asyncpg
 import pytest
 
 from src.database.pool import get_async_db_connection
+from src.database import rwanda_reader
 from src.database.rwanda_reader import GENERAL_READER_ROLE, READER_ROLE, reader_uri
 
 _OTHER_PEOPLES_DATA = (
@@ -97,3 +99,39 @@ async def test_internal_connections_log_in_as_their_industrys_reader(industry, r
 
         with pytest.raises(HTTPException):
             validate_internal_rwanda_query("SELECT * FROM ndvi_cell_cache", industry)
+
+
+@pytest.mark.parametrize("role", rwanda_reader.READER_ROLES)
+def test_a_restored_database_gives_each_login_its_tables_and_no_other(role):
+    """A backup holds the tables, not who may read them (scripts/restore.sh)."""
+    mine = [line for line in rwanda_reader.rights() if role in line.replace(";", " ").split() or f"'{role}'" in line]
+    given = {line.split("GRANT SELECT ON public.")[1].split()[0] for line in mine if "GRANT SELECT" in line}
+    assert given == rwanda_reader.tables_of_role(role) and len(given) > 5
+    assert not [line for line in mine if "ALL TABLES" in line or "INSERT" in line or "UPDATE" in line]
+    assert any("default_transaction_read_only = on" in line for line in mine)
+    # a login that is there already is the running app's too: its password is set only when it is made
+    with_password = [line for line in mine if "PASSWORD" in line]
+    assert len(with_password) == 1 and with_password[0].startswith("DO $$ BEGIN IF NOT EXISTS")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("missing", [True, False])
+async def test_the_table_of_provinces_is_made_only_where_it_is_missing(missing):
+    """Every question made it anew; of two at the same moment the database refused one."""
+    from src.routes.message_routes import _have_province_table
+
+    said = []
+
+    class Conn:
+        async def fetchval(self, sql):
+            return missing
+
+        async def execute(self, sql):
+            said.append(" ".join(sql.split())[:40])
+
+        def transaction(self):
+            return contextlib.nullcontext()
+
+    await _have_province_table(Conn())
+    assert len(said) == (2 + len(rwanda_reader.READER_ROLES) if missing else 0)
+    assert all(line.startswith("SELECT pg_advisory_xact_lock") for line in said[:1])  # of two at once the second waits

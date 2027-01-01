@@ -9,7 +9,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -34,6 +33,7 @@ from src.services import (
     card_memory,
     close_look,
     crop_calendar,
+    disk_room,
     drone_cards,
     drone_first_look,
     drone_plots,
@@ -51,10 +51,12 @@ from src.services import (
     record_links,
     satellite_view,
     tower_inspection,
+    layer_facts,
 )
 from src.structures import async_read_conn, get_async_db_connection
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.tile_cache import tile_cache
+from src.time_limit import within
 from src.utils import get_async_s3_client, get_bucket_name, get_s3_client
 
 logger = logging.getLogger(__name__)
@@ -65,7 +67,7 @@ async def _agriculture_project(layer: MapLayer = Depends(get_layer)) -> None:
     """The cards (plots, crops, bare ground, the crop survey) are an agriculture capability: a photo in a Telecom
     project gets a 404 (the panel shows nothing; 409 already means "still processing, ask again").
     Runs after the layer access check (get_layer), so it never tells a stranger anything about a layer (R1-21)."""
-    async with async_read_conn("drone_cards.industry") as conn:
+    async with async_read_conn("drone_cards.industry") as conn:  # no user: get_layer or edit_layer has let them in
         project_industry = await industry.industry_of_layer(conn, layer.layer_id)
     if not industry.available("drone_cards", project_industry):
         label = industry.INDUSTRIES[project_industry]["label"] if project_industry else "not a farm project"
@@ -345,7 +347,7 @@ async def _place_of(photo: photo_inspections.PhotoFacts) -> str:
     district its position falls in, looked up only for a position worth naming."""
     lat, lon, named = photo.lat, photo.lon, None
     if lat is not None and lon is not None and close_look.known_position(lat, lon):
-        async with async_read_conn("ground_look.place") as conn:
+        async with async_read_conn("ground_look.place") as conn:  # no user: get_layer or edit_layer has let them in
             named = await drone_first_look.place_at(conn, lat, lon)
     return close_look.ground_place(lat, lon, named)
 
@@ -538,16 +540,8 @@ MAX_NAMED_BYTES = 8 * 1024 ** 3  # a larger photo is not rewritten by this route
 
 async def _save_layer_details(layer_id: str, put: dict[str, Any], drop: tuple[str, ...] = ()) -> None:
     """Change some of a layer's stored details. They are how every worker knows a rewrite is running or failed."""
-    async with get_async_db_connection() as conn:
-        row = await conn.fetchrow("SELECT metadata FROM map_layers WHERE layer_id = $1", layer_id)
-        metadata: dict[str, Any] = {}
-        if row and row["metadata"]:
-            metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
-        metadata.update(put)
-        for key in drop:
-            metadata.pop(key, None)
-        await conn.execute("UPDATE map_layers SET metadata = $1, last_edited = CURRENT_TIMESTAMP WHERE layer_id = $2",
-                           json.dumps(metadata), layer_id)
+    async with get_async_db_connection() as conn:  # no user: get_layer or edit_layer has let them in
+        await layer_facts.change(conn, layer_id, put, drop)
 
 
 def _naming_now(metadata: dict[str, Any]) -> bool:
@@ -576,7 +570,7 @@ async def _bands_state(key: str, order: Optional[list[str]] = None) -> dict[str,
             return state
 
     try:
-        return await asyncio.wait_for(asyncio.to_thread(read), timeout=60)
+        return await within(asyncio.to_thread(read), timeout=60)
     except asyncio.TimeoutError:
         raise HTTPException(503, "The photo could not be opened in time. Try again.") from None
 
@@ -625,7 +619,7 @@ async def say_drone_photo_bands(
                                  "it is not a thermal photo.")
     bucket, layer_id, user_id = get_bucket_name(), layer.layer_id, session.get_user_id()
     size = int((await (await get_async_s3_client()).head_object(Bucket=bucket, Key=source_key)).get("ContentLength") or 0)
-    if size > MAX_NAMED_BYTES or shutil.disk_usage(tempfile.gettempdir()).free < 3 * size:
+    if size > MAX_NAMED_BYTES or not disk_room.fits(size):
         raise HTTPException(413, "This photo is too large to be written again with band names here")
     now = datetime.now(timezone.utc).isoformat()
     await _save_layer_details(layer_id, {"bands_naming": {"at": now, "by": user_id}}, drop=("bands_naming_failed",))

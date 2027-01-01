@@ -304,7 +304,7 @@ async def start_after_upload(layer_id: str) -> None:
 
 
 async def _start_after_upload(layer_id: str) -> None:
-    async with async_read_conn("photo_context.after_upload") as conn:
+    async with async_read_conn("photo_context.after_upload") as conn:  # no user: background work after an upload
         row = await conn.fetchrow("SELECT type, metadata, bounds FROM map_layers WHERE layer_id = $1", layer_id)
         project_industry = await industry.industry_of_layer(conn, layer_id)
     metadata = (row["metadata"] if row else None) or {}

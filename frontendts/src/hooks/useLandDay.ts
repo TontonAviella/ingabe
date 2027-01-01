@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { getJson } from '@/lib/apiJson';
 import { landDaysUrl, landLayer } from '@/lib/landMaps';
+import { newSinceLastVisit } from '@/lib/lastSeen';
+import { askWhileAway } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
 import type { MapLayer } from '@/lib/types';
 
@@ -18,6 +20,7 @@ const ASK_AGAIN_MS = 20_000; // while more days of a place are looked at
 interface LandDays {
   /** The day the map itself is of, in words. */
   newest: string | null;
+  newest_day?: string | null;
   quick: { says: string; day: string; when: string }[];
   /** Newest first. */
   days: { day: string; when: string }[];
@@ -46,6 +49,8 @@ export interface LandDay {
   /** The day drawn now; null: the map's own, the newest. */
   day: string | null;
   choose: (day: string | null) => void;
+  /** Its newest picture is newer than the one this person saw when they were last here. */
+  isNew: boolean;
   reading: boolean;
   problem: string | null;
   /** The figures of the fields on that day; null: their newest ones hold. */
@@ -82,8 +87,12 @@ export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidde
     enabled: !!base,
     staleTime: LONG,
     refetchInterval: (query) => (query.state.data?.reading ? ASK_AGAIN_MS : false),
-    retry: false, // the map is whole without it
+    retry: askWhileAway, // the map is whole without it
   });
+  const landed = of && `${of.photo}|${of.kind}`;
+  const newest = days.data?.newest_day;
+  const [isNew, setIsNew] = useState(false);
+  useEffect(() => setIsNew(!!landed && !!newest && newSinceLastVisit(landed, newest)), [landed, newest]);
   // what the map holds now: the map's own layer gives way only once the day is drawn, or the farm would be bare in between
   const [onMap, setOnMap] = useState<{ layerId: string; picture: DayPicture | null } | null>(null);
   const drawn = onMap && onMap.layerId === layerId ? onMap.picture : null;
@@ -92,7 +101,7 @@ export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidde
     queryFn: () => getJson<DayPicture>(`${base}/${chosen}`),
     enabled: !!base && !!chosen,
     staleTime: LONG,
-    retry: false,
+    retry: askWhileAway,
     // while a day is read what is drawn stays, and the key says that day: figures and day always belong together
     placeholderData: drawn ?? undefined,
   });
@@ -138,6 +147,7 @@ export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidde
     days: days.data,
     day: drawnDay,
     choose: (day) => land.choose(of.photo, day),
+    isNew,
     reading: !!chosen && (picture.isFetching || (!!wanted && drawn !== wanted)),
     problem: chosen && picture.isError ? picture.error.message : null,
     fields: drawn?.fields ?? null,

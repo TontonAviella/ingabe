@@ -500,8 +500,12 @@ services:
     container_name: mundi-container-watch
     mem_limit: 48m
     command: ["python", "-u", "/app/container_watch.py"]
+    environment:
+      - NTFY_TOPIC=${NTFY_TOPIC:-} # it tells by itself when the sender of the alarms stops
+      - NTFY_URL=${NTFY_URL:-https://ntfy.sh}
     volumes:
       - ./scripts/container_watch.py:/app/container_watch.py:ro
+      - ./scripts/alert_notifier.py:/app/alert_notifier.py:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - health-textfile:/textfile
     restart: unless-stopped

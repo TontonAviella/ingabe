@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NO_CONNECTION_TRY_AGAIN, TOOK_TOO_LONG } from './mapLoadError';
+import { isConnectionFailure, NO_CONNECTION_TRY_AGAIN, TOOK_TOO_LONG } from './mapLoadError';
 import { getProjectViewLoadState, shouldRetryProjectQuery } from './projectViewLoadState';
 import { askAgain, askAgainIn, serverIsAway } from './serverAway';
 import { ServerError, serverError } from './serverError';
@@ -10,6 +10,15 @@ const app = (status: number) =>
   serverError(new Response('{"detail":"The archive is closed"}', { status, headers: { 'content-type': 'application/json' } }));
 
 describe('a server that is away is asked until it answers', () => {
+  it("no error of our own starts with a browser's words for a lost connection: a refusal was asked for ever", () => {
+    const files = import.meta.glob<string>(['/src/**/*.{ts,tsx}', '!/src/**/*.test.*'], { query: '?raw', import: 'default', eager: true });
+    const said = Object.entries(files).flatMap(([file, text]) =>
+      [...text.matchAll(/new \w*Error\((['"`])(.*?)\1/g)].filter(([, , words]) => isConnectionFailure(undefined, words)).map(() => file),
+    );
+    expect(Object.keys(files).length).toBeGreaterThan(100);
+    expect(said).toEqual([]);
+  });
+
   it.each([502, 503, 520, 521, 522, 523, 530])('a gateway with nobody behind it (%i) is away', async (status) => {
     expect(askAgain(500, await gateway(status))).toBe(true);
   });

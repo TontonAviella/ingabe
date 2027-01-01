@@ -34,11 +34,12 @@ export function DateButton({
   onPress: () => void;
   className?: string;
 }) {
+  const fresh = dates.isNew && !dates.day;
   return (
     <button
       type="button"
       aria-expanded={open}
-      aria-label={`${when}. Choose another date`}
+      aria-label={`${when}${fresh ? ', new since your last visit' : ''}. Choose another date`}
       onClick={onPress}
       className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md text-[11.5px] tabular-nums hover:text-fg ${dates.day ? 'font-semibold text-caramel' : 'font-medium text-fg-soft'} ${className}`}
     >
@@ -48,6 +49,7 @@ export function DateButton({
         <CalendarDays className="size-3" aria-hidden="true" />
       )}
       {when}
+      {fresh && <span className="font-semibold text-kivu">new</span>}
     </button>
   );
 }
@@ -69,7 +71,10 @@ export function DateChoice({ dates, onChosen }: { dates: LandDay; onChosen: () =
       <div className="grid grid-cols-2 gap-1">
         <button type="button" aria-pressed={!day} className={`${chip(!day)} py-1.5 text-left`} onClick={() => choose(null)}>
           Newest
-          <span className="mt-1 block text-[10.5px] font-normal text-fg-muted">{days.newest}</span>
+          <span className="mt-1 block text-[10.5px] font-normal text-fg-muted">
+            {days.newest}
+            {dates.isNew && ', new since your last visit'}
+          </span>
         </button>
         {days.quick.map((one) => (
           <button

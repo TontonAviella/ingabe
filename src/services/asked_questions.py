@@ -119,7 +119,7 @@ async def _read(industry: str, question: str, cards: dict[str, str], learned: di
 async def learn(asked_id: int) -> str:
     """Read one asked question with the model and file it (card, learned, new or skipped); the status it got.
     A reading that breaks the rules (an unknown id, a rewrite with a name or number) is filed as skipped."""
-    async with async_conn("asked_questions.learn") as conn:
+    async with async_conn("asked_questions.learn") as conn:  # no user: questions without a name on them, of everybody
         row = await conn.fetchrow("SELECT industry, question FROM asked_questions WHERE id = $1", asked_id)
         if row is None or not row["question"]:
             return "missing"
@@ -136,7 +136,7 @@ async def learn(asked_id: int) -> str:
         status, card_id, common_id, new = "failed", None, None, None
     else:
         status, card_id, common_id, new = _file(reading, cards, learned)
-    async with async_conn("asked_questions.learn") as conn:
+    async with async_conn("asked_questions.learn") as conn:  # no user: questions without a name on them, of everybody
         if new is not None:
             common_id = await conn.fetchval(
                 "INSERT INTO common_questions (industry, question) VALUES ($1, $2) "
@@ -163,7 +163,7 @@ def _file(reading: dict[str, Any], cards: dict[str, str],
 async def offered(industry: str, reader: str, target: str) -> list[str]:
     """The learned questions offered to one reader on one photo today: SHOWN of those asked by at least MIN_ASKERS
     people in the industry, the most asked the likeliest, a different few each day (card_memory.daily_seed)."""
-    async with async_conn("asked_questions.offered") as conn:
+    async with async_conn("asked_questions.offered") as conn:  # no user: questions without a name on them, of everybody
         rows = await conn.fetch(
             "SELECT c.question, count(DISTINCT a.user_id) AS askers FROM common_questions c "
             "JOIN asked_questions a ON a.common_id = c.id WHERE c.industry = $1 "

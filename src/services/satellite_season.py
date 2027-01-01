@@ -28,7 +28,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 from pyproj import Transformer
 
-from src.services import kept_files, raster_process
+from src.services import kept_files, raster_process, withdrawn_pictures
 from src.services import satellite_view as sv
 from src.services.stac_service import STACService
 
@@ -214,7 +214,10 @@ def refresh(bbox: Sequence[float], today: date) -> Season:
     """The season with every pass until today, kept. The first time reads the whole year. Raises sv.NoPicture."""
     if sv.too_wide(bbox):
         raise sv.NoPicture(sv.too_wide(bbox))
-    season = read(bbox, today, ready(bbox))
+    old = ready(bbox)
+    if old and withdrawn_pictures.touch(old.tile, old.days):
+        old = None  # one of its days is no longer one to go by: the year is read again
+    season = read(bbox, today, old)
     _keep(bbox, season)
     return season
 

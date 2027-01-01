@@ -3,7 +3,7 @@ import json
 import asyncpg
 import gzip
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -13,7 +13,7 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse, Response, RedirectResponse
 from src.dependencies.db_pool import get_pooled_connection
-from src.dependencies.dag import get_layer
+from src.dependencies.dag import edit_layer, edit_map, get_layer
 from pydantic import BaseModel, Field
 from src.database.models import MapLayer, LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.dependencies.session import (
@@ -24,6 +24,7 @@ from src.dependencies.session import (
 import logging
 import re
 from src.dependencies.redis_client import get_redis_client
+from src.time_limit import within
 import tempfile
 import asyncio
 import io
@@ -139,6 +140,7 @@ def _get_raster_engine_client():
                 max_connections=concurrency,
                 max_keepalive_connections=concurrency,
             ),
+            verify=web_tls.context(),
         )
     return _raster_engine_client
 
@@ -203,7 +205,7 @@ from src.structures import get_async_db_connection, async_conn
 from src.postgis_tiles import fetch_mvt_tile, MVT_LAYER_NAME
 from src.dependencies.layer_describer import LayerDescriber, get_layer_describer
 from src.services.raster_zoom import DEEPEST_ZOOM, raster_source_minzoom
-from src.services import photo_inspections, raster_display
+from src.services import layer_facts, photo_inspections, raster_display, web_tls
 from src.services.raster_engine import asset_url as _get_raster_engine_asset_url, url as _get_raster_engine_url
 from opentelemetry import trace
 from src.dependencies.base_map import get_base_map_provider
@@ -269,7 +271,7 @@ async def get_layer_render_status(
     layer_id: str,
 ):
     """Return whether a layer has enough assets to render quickly."""
-    async with async_conn("render_status") as conn:
+    async with async_conn("render_status") as conn:  # no user: shared links ask it; it tells only whether a picture is ready
         row = await conn.fetchrow(
             "SELECT layer_id, type, metadata, bounds, s3_key FROM map_layers WHERE layer_id = $1",
             layer_id,
@@ -382,7 +384,7 @@ async def get_layer_cog_tif(
     if layer.remote_url and layer.remote_url.endswith(".tif"):
         return RedirectResponse(url=layer.remote_url, status_code=302)
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: get_layer has let them in
         bucket_name = get_bucket_name()
 
         # Check if metadata has cog_key
@@ -469,23 +471,9 @@ async def get_layer_cog_tif(
                         await s3_op(s3.upload_file(local_cog_file, bucket_name, cog_key, Config=one_shot_config),
                                     "COG upload", f"layer {layer.layer_id}")
 
-                        # Update the layer metadata with the COG key
-                        metadata = layer.metadata_dict or {}
-                        if not isinstance(metadata, dict):
-                            metadata = {}
-                        metadata["cog_key"] = cog_key
-
                         # Update the database, and the layer's version with it: tiles drawn from the raw upload (the
                         # tile engine draws it without its transparency band) are not read again
-                        await conn.execute(
-                            """
-                            UPDATE map_layers
-                            SET metadata = $1, last_edited = CURRENT_TIMESTAMP
-                            WHERE layer_id = $2
-                            """,
-                            json.dumps(metadata),
-                            layer.layer_id,
-                        )
+                        await layer_facts.change(conn, str(layer.layer_id), {"cog_key": cog_key})
 
                         # Invalidate cached tiles — the COG has changed
                         await tile_cache.invalidate_layer(layer.layer_id)
@@ -601,7 +589,7 @@ async def _generate_cog_subprocess(
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            stdout_bytes, stderr_bytes = await within(
                 proc.communicate(), timeout=timeout_seconds
             )
         except asyncio.TimeoutError:
@@ -717,7 +705,7 @@ async def get_layer_pmtiles(
             )
         try:
             # Re-check after acquiring lock (another request may have finished)
-            async with get_async_db_connection() as conn:
+            async with get_async_db_connection() as conn:  # no user: get_layer has let them in
                 row = await conn.fetchrow(
                     "SELECT metadata FROM map_layers WHERE layer_id = $1",
                     layer.layer_id,
@@ -1234,7 +1222,7 @@ async def get_layer_mvt_tile(
             headers=_mvt_headers_base,
         )
 
-    async with async_conn("mvt") as conn:
+    async with async_conn("mvt") as conn:  # no user: get_layer has let them in
         # Get PostGIS connection details (authorization handled by get_layer)
         connection_details = await conn.fetchrow(
             """
@@ -1330,7 +1318,7 @@ async def get_layer_geojson(
 ):
     # ─── PostGIS layers: execute query and return GeoJSON directly ────────
     if layer.type == LAYER_TYPE_POSTGIS and layer.postgis_connection_id and layer.postgis_query:
-        async with async_conn("geojson") as conn:
+        async with async_conn("geojson") as conn:  # no user: get_layer has let them in
             connection_details = await conn.fetchrow(
                 """
                 SELECT connection_uri
@@ -1473,8 +1461,8 @@ class SetStyleResponse(BaseModel):
 )
 async def set_layer_style(
     request: SetStyleRequest,
-    layer: MapLayer = Depends(get_layer),
-    user_id: str = Depends(session_user_id),
+    layer: MapLayer = Depends(edit_layer),
+    session: UserContext = Depends(verify_session_required),
 ) -> SetStyleResponse:
     """Sets a layer's active style in the map to a MapLibre JSON layer list.
 
@@ -1484,9 +1472,13 @@ async def set_layer_style(
 
     Returns the created style_id and confirmation that it has been applied.
     """
-    layer_id = layer.layer_id
+    await edit_map(request.map_id, session)  # the map comes in the message: whose it is was not asked until 2027-01-01
+    return await style_on_map(layer, request.map_id, request.maplibre_json_layers, session.get_user_id())
 
-    layers = request.maplibre_json_layers
+
+async def style_on_map(layer: MapLayer, map_id: str, layers: Any, user_id: str) -> SetStyleResponse:
+    """A layer's new look on one map, once it is checked. Whoever calls it has asked whether this person may."""
+    layer_id = layer.layer_id
     if not isinstance(layers, list):
         raise HTTPException(
             status_code=400,
@@ -1527,7 +1519,7 @@ async def set_layer_style(
 
     style_id = generate_id(prefix="S")
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: an editor styles the owner's map; edit_map has let them in
         await conn.execute(
             """
             INSERT INTO layer_styles
@@ -1547,7 +1539,7 @@ async def set_layer_style(
             ON CONFLICT (map_id, layer_id)
             DO UPDATE SET style_id = $3
             """,
-            request.map_id,
+            map_id,
             layer_id,
             style_id,
         )
@@ -1575,7 +1567,7 @@ class LayerUpdateResponse(BaseModel):
 )
 async def update_layer(
     update_data: LayerUpdateRequest,
-    layer: MapLayer = Depends(get_layer),
+    layer: MapLayer = Depends(edit_layer),
     user_id: str = Depends(session_user_id),
 ) -> LayerUpdateResponse:
     """Updates properties of an existing layer. Currently supports updating
@@ -1600,7 +1592,7 @@ async def update_layer(
             detail="Only the layer owner can update this layer",
         )
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection(user_id=user_id) as conn:
         await conn.execute(
             """
             UPDATE map_layers SET name = $1, last_edited = CURRENT_TIMESTAMP
@@ -1644,7 +1636,7 @@ async def get_layer_bounds(
 
     if bounds and len(bounds) == 4:
         # Persist so future lookups are instant
-        async with get_async_db_connection() as conn:
+        async with get_async_db_connection() as conn:  # no user: get_layer has let them in
             await conn.execute(
                 "UPDATE map_layers SET bounds = $1 WHERE layer_id = $2",
                 bounds,
@@ -1670,7 +1662,7 @@ async def _compute_vector_bounds(layer: MapLayer) -> list | None:
                 s3_client.download_file(bucket, layer.s3_key, tmp.name),
                 "download", f"bounds for {layer.layer_id}",
             )
-            return compute_vector_bounds(tmp.name)
+            return await asyncio.to_thread(compute_vector_bounds, tmp.name)
     except Exception as e:
         logger.warning("Failed to compute vector bounds for %s: %s", layer.layer_id, e)
         return None

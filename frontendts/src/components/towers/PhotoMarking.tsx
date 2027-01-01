@@ -34,12 +34,14 @@ import {
   suggestedLine,
   unanswered,
 } from '@/lib/photoCheck';
-import type { Box, Point } from '@/lib/photoView';
+import { type Box, type Point, sameBox } from '@/lib/photoView';
+import { askAgainIn, serverIsAway } from '@/lib/serverAway';
 import {
   type CloseLookRegion,
   type CountedPart,
   type InspectionPhoto,
   type PartLabel,
+  type PartWork,
   type PhotoCloseLook,
   type PhotoQuestion,
   TOWER_AUDIENCES,
@@ -460,8 +462,8 @@ function PhotoWorkspace({
   const [addKind, setAddKind] = useState<TowerPart | null>(scanned[0]?.id ?? null);
   const [traced, setTraced] = useState<(Traced & { part: TowerPart }) | null>(null);
   const [drawInstead, setDrawInstead] = useState(false);
-  const [addedOutlines, setAddedOutlines] = useState<Record<string, number[][][]>>({});
-  const [history, setHistory] = useState<DeckItem[]>([]);
+  const [addedOutlines, setAddedOutlines] = useState<{ part: TowerPart; box: Box; polygons: number[][][] }[]>([]);
+  const [history, setHistory] = useState<{ item: DeckItem; added: Box[] }[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [findError, setFindError] = useState<string | null>(null);
   const [remarking, setRemarking] = useState<Partial<Record<TowerPart, boolean>>>({});
@@ -501,12 +503,16 @@ function PhotoWorkspace({
   const missedItem = missed.find((m) => m.key === currentMissed) ?? missed[0] ?? null;
   const shownStep: Step =
     step ?? (open.length > 0 ? 'check' : missed.length > 0 && !scanBusy ? 'extra' : allCounted && !scanBusy ? 'done' : 'missed');
-  const currentItem =
-    (current && deck.find((d) => d.key === current && !draft[d.part].review.decisions[d.suggestion.id])) || open[0] || null;
+  const chosen = deck.find((d) => d.key === current) ?? null;
+  // One that waits comes first; with every one answered, the chosen one is looked at again.
+  const currentItem = chosen && open.length > 0 && !open.includes(chosen) ? open[0] : (chosen ?? open[0] ?? null);
 
   // --- Each answer is kept as it is given: one save per part at a time, the newest answers sent next. ---
   const versions = useRef<Partial<Record<TowerPart, number>>>({});
   const inFlight = useRef<Partial<Record<TowerPart, boolean>>>({});
+  // A refused save is not sent again until the person or the server changed something: it was asked for ever.
+  const refused = useRef<Partial<Record<TowerPart, { version: number; work: PartWork }>>>({});
+  const timesAway = useRef(0);
   const [tick, setTick] = useState(0);
   const act = useCallback((action: PhotoAction) => {
     if ('part' in action) versions.current[action.part] = (versions.current[action.part] ?? 0) + 1;
@@ -518,15 +524,23 @@ function PhotoWorkspace({
       const partWork = work.data?.parts[id];
       const review = draft[id].review;
       if (!partWork || !review.dirty || inFlight.current[id] || !jobState(partWork.job).done) continue;
-      inFlight.current[id] = true;
       const sent = versions.current[id] ?? 0;
+      if (refused.current[id]?.version === sent && refused.current[id]?.work === partWork) continue;
+      inFlight.current[id] = true;
       saveReview
         .mutateAsync(reviewPayload(id, review, partWork.suggestions))
         .then((saved) => {
           setSaveError(null);
+          timesAway.current = 0;
           if ((versions.current[id] ?? 0) === sent) dispatch({ type: 'saved', part: id, work: saved });
         })
-        .catch((error: Error) => setSaveError(error.message))
+        .catch(async (error: Error) => {
+          setSaveError(error.message);
+          if (serverIsAway(error)) return new Promise<void>((again) => setTimeout(again, askAgainIn(timesAway.current++)));
+          refused.current[id] = { version: sent, work: partWork };
+          // Somebody else changed this photo's work: the newest is read, and the answers given here stay (syncPart).
+          if ('status' in error && error.status === 409) await work.refetch();
+        })
         .finally(() => {
           inFlight.current[id] = false;
           setTick((t) => t + 1);
@@ -540,8 +554,8 @@ function PhotoWorkspace({
 
   // A part added with its outline (traced by a tap, or outlined by the close look), shown with it until saved.
   const addOutlined = useCallback(
-    (part: TowerPart, box: Box, polygons: number[][][], index: number) => {
-      if (polygons.length) setAddedOutlines((o) => ({ ...o, [`${part}:${index}`]: polygons }));
+    (part: TowerPart, box: Box, polygons: number[][][]) => {
+      if (polygons.length) setAddedOutlines((o) => [...o, { part, box, polygons }]);
       act({ type: 'review/add', part, box });
     },
     [act],
@@ -550,19 +564,20 @@ function PhotoWorkspace({
     (kind: 'keep' | 'reject' | 'separate') => {
       const item = currentItem;
       if (!item) return;
+      let added: Box[] = [];
       if (kind === 'separate') {
         // The box holds several parts: it becomes the one that fills most of it, the others are added as their own.
         const inBox = countedInside(counted, item.part, item.suggestion.box);
         const own = inBox.reduce((a, b) => (boxArea(b.box) > boxArea(a.box) ? b : a));
         act({ type: 'review/fix', part: item.part, id: item.suggestion.id, box: own.box });
-        const start = draft[item.part].review.added.length;
-        inBox.filter((c) => c !== own).forEach((c, j) => addOutlined(item.part, c.box, c.outline, start + j));
+        const others = inBox.filter((c) => c !== own && !draft[item.part].review.added.some((box) => sameBox(box, c.box)));
+        for (const c of others) addOutlined(item.part, c.box, c.outline);
+        added = others.map((c) => c.box);
       } else act({ type: kind === 'keep' ? 'review/keep' : 'review/reject', part: item.part, id: item.suggestion.id });
-      setHistory((h) => [...h, item]);
-      const next = deck.find(
-        (d) => d.key !== item.key && deck.indexOf(d) > deck.indexOf(item) && !draft[d.part].review.decisions[d.suggestion.id],
-      );
-      const after = next ?? open.find((d) => d.key !== item.key) ?? null;
+      setHistory((h) => [...h, { item, added }]);
+      const rest = deck.slice(deck.indexOf(item) + 1);
+      // Looking again at what is answered goes through the rest of it; else the next that waits.
+      const after = (open.length === 0 ? rest[0] : (rest.find((d) => open.includes(d)) ?? open.find((d) => d.key !== item.key))) ?? null;
       setCurrent(after?.key ?? null);
       setSelected(null);
       if (after) setFocus({ box: after.suggestion.box, nonce: Date.now() });
@@ -574,8 +589,9 @@ function PhotoWorkspace({
     const last = history[history.length - 1];
     if (!last) return;
     setHistory((h) => h.slice(0, -1));
-    act({ type: 'review/undo', part: last.part, id: last.suggestion.id });
-    setCurrent(last.key);
+    const { item, added } = last;
+    act({ type: 'review/undo', part: item.part, id: item.suggestion.id, boxes: added });
+    setCurrent(item.key);
     setStep('check');
   }, [history, act]);
 
@@ -598,7 +614,7 @@ function PhotoWorkspace({
     else if (c.check !== null) {
       setDrawingMissed(true);
       return;
-    } else addOutlined(c.part, c.box, c.outline, draft[c.part].review.added.length);
+    } else addOutlined(c.part, c.box, c.outline);
     nextMissed(key);
   };
   // The keys below answer through the latest one (it changes with every render).
@@ -632,9 +648,12 @@ function PhotoWorkspace({
     // A part the models found nothing of, or every suggestion answered, is counted once its review is saved.
     for (const { id } of scanned) {
       const partWork = work.data?.parts[id];
-      if (!partWork || draft[id].review.dirty || !maySaveReview(partWork, draft[id].review)) continue;
+      const { review } = draft[id];
+      // An answer not kept yet is on its way, unless it was refused: then it is sent once more.
+      if (!partWork || (review.dirty && !refused.current[id]) || !maySaveReview(partWork, review)) continue;
       try {
-        const saved = await saveReview.mutateAsync(reviewPayload(id, draft[id].review, partWork.suggestions));
+        const saved = await saveReview.mutateAsync(reviewPayload(id, review, partWork.suggestions));
+        setSaveError(null);
         dispatch({ type: 'saved', part: id, work: saved });
       } catch (error) {
         setSaveError(error instanceof Error ? error.message : String(error));
@@ -651,7 +670,7 @@ function PhotoWorkspace({
   };
   const keepTraced = () => {
     if (!traced) return;
-    addOutlined(traced.part, traced.box, traced.polygons, draft[traced.part].review.added.length);
+    addOutlined(traced.part, traced.box, traced.polygons);
     setTraced(null);
   };
 
@@ -715,7 +734,7 @@ function PhotoWorkspace({
           box,
           kind: 'added',
           color: PART_COLOR[id],
-          outline: addedOutlines[`${id}:${i}`],
+          outline: addedOutlines.find((o) => o.part === id && sameBox(o.box, box))?.polygons,
           lit: true,
           selectable: view.kind === 'check',
           editable: view.kind === 'check',
@@ -1012,7 +1031,7 @@ function PhotoWorkspace({
             )}
           </div>
           <span className={EYEBROW}>
-            Check {answered + 1} of {deck.length}
+            Check {open.length > 0 ? answered + 1 : deck.indexOf(item) + 1} of {deck.length}
           </span>
           <PartCrop url={photo.url} part={item.part} box={item.suggestion.box} outline={item.suggestion.outline} useBox={!!useBox[key]} />
           <h2 className="m-0 text-[21px] font-bold leading-tight">Is this a {label(item.part).label.toLowerCase()}?</h2>
@@ -1085,7 +1104,7 @@ function PhotoWorkspace({
                   type="button"
                   aria-label={`${label(d.part).label} ${i + 1}${decision ? (decision.kind === 'rejected' ? ': no' : ': yes') : ''}`}
                   onClick={() => {
-                    if (!decision) {
+                    if (!decision || open.length === 0) {
                       setCurrent(d.key);
                       setFocus({ box: d.suggestion.box, nonce: Date.now() });
                     }

@@ -31,7 +31,7 @@ import torch
 from PIL import Image
 from redis.asyncio import Redis
 
-from src.services import answer_levels, boxes, example_finder, example_finder_model
+from src.services import answer_levels, boxes, example_finder, example_finder_model, ultralytics_import
 from src.services.answer_levels import NADIR, OBLIQUE
 from src.services.example_finder_pictures import FinderInputError, Picture
 from src.utils import get_async_s3_client, get_bucket_name, get_s3_client
@@ -416,7 +416,7 @@ def test_a_picture_that_takes_too_long_stops_the_finder_process(monkeypatch):
 def test_the_finder_process_settings_keep_ultralytics_offline():
     """What the finder process sets before importing Ultralytics, checked against Ultralytics itself."""
     code = "import ultralytics.utils as u; print(repr((u.ONLINE, u.AUTOINSTALL)))"
-    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, **example_finder_model.OFFLINE_ENV},
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, **ultralytics_import.OFFLINE_ENV},
                           capture_output=True, text=True, timeout=500)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip().splitlines()[-1] == "(False, False)"

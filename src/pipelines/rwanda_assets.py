@@ -30,8 +30,9 @@ import json
 import logging
 import os
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Sequence
 
+import httpx
 import numpy as np
 import requests
 from dagster import AssetExecutionContext, asset
@@ -394,22 +395,58 @@ def rwanda_cell_boundaries(
 
 
 
-AGRI_INDEX_NAMES = ["ndvi", "evi", "ndwi", "savi", "ndre", "ndbi"]
-
-
 def _district_index_stats(stats: dict[str, Any]) -> dict[str, float | None]:
-    """Mean and std of each index over a district's scenes of the week, from get_agri_stats.
+    """Each index over a district's clear land of the week (its middle value), and how the scenes differ, from get_agri_stats.
 
     All None when less than NDVI_MIN_CLEAR of the district was seen clearly: a few gaps in the cloud do not
     describe a district.
     """
-    from src.services.deafrica_stac import NDVI_MIN_CLEAR, over_scenes
+    from src.services.deafrica_stac import AGRI_INDICES, NDVI_MIN_CLEAR, over_scenes
 
-    known = stats["clear_share"] >= NDVI_MIN_CLEAR
+    known = stats["clear_share"] is not None and stats["clear_share"] >= NDVI_MIN_CLEAR  # None: the week has no picture
     result: dict[str, float | None] = {}
-    for name in AGRI_INDEX_NAMES:
+    for name in AGRI_INDICES:
         result[f"{name}_mean"], result[f"{name}_std"] = over_scenes(stats, name) if known else (None, None)
     return result
+
+
+def store_district_week(cur: Any, district: str, week_start: str, stats: dict[str, Any]) -> float | None:
+    """One district's week in both of its tables, in the place of what stood there; returns its NDVI. agri_indices_cache (Sage's
+    get_agri_indices) gets a row without figures when too little was seen, ndvi_field_cache (the weekly scans) gets none."""
+    from src.services.deafrica_stac import AGRI_INDICES
+
+    figures = _district_index_stats(stats)
+    clear = sum(one["ndvi"]["valid_pixels"] for one in stats["intervals"] if "ndvi" in one)
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"week:{district}",))  # a night that runs twice leaves one row
+    cur.execute("DELETE FROM agri_indices_cache WHERE admin_level = 'district' AND admin_name = %s AND week_start = %s", (district, week_start))
+    cur.execute("DELETE FROM ndvi_field_cache WHERE district = %s AND week_start = %s", (district, week_start))
+    columns = [f"{index}_{what}" for index in AGRI_INDICES for what in ("mean", "std")]
+    cur.execute(
+        f"INSERT INTO agri_indices_cache (admin_level, admin_name, parent_name, week_start, {', '.join(columns)}, valid_pixels) "
+        f"VALUES ('district', %s, NULL, %s, {', '.join(['%s'] * len(columns))}, %s)",
+        (district, week_start, *(figures[column] for column in columns), clear))
+    if figures["ndvi_mean"] is not None:
+        cur.execute("INSERT INTO ndvi_field_cache (district, week_start, mean_ndvi, std_ndvi, valid_pixels) VALUES (%s, %s, %s, %s, %s)",
+                    (district, week_start, figures["ndvi_mean"], figures["ndvi_std"], clear))
+    return figures["ndvi_mean"]
+
+
+def looks_by_district(rows: Iterable[tuple[Any, ...]], *more: str) -> dict[str, list[dict[str, Any]]]:
+    """Each district's looks from space, oldest first, out of (district, day, valid_pixels, mean_ndvi, *more) in that order.
+
+    A row is about the seven days before it, so one picture comes back on the days after: 1.9 times on average (1,430 rows, July to
+    December 2026). Counted each time it made the ups and downs look smaller than they are, and all five alerts of that time came of it.
+    """
+    series: dict[str, list[dict[str, Any]]] = {}
+    last: dict[str, tuple[Any, Any]] = {}
+    for district, day, squares, ndvi, *others in rows:
+        if last.get(district) == (squares, ndvi):
+            continue
+        last[district] = squares, ndvi
+        series.setdefault(district, []).append({
+            "date": str(day), "mean_ndvi": float(ndvi),
+            **{name: None if value is None else float(value) for name, value in zip(more, others, strict=True)}})
+    return series
 
 
 @asset(
@@ -447,7 +484,7 @@ def nightly_field_ndvi(
     Sectors and cells are NOT pre-warmed here — they use cache-on-first-
     request in the get_agri_indices handler to stay within API limits.
     """
-    from src.services.deafrica_stac import get_deafrica_service
+    from src.services.deafrica_stac import AGRI_INDICES, get_deafrica_service
 
     dea = get_deafrica_service()
 
@@ -498,49 +535,9 @@ def nightly_field_ndvi(
             if not intervals:
                 continue
 
-            index_stats = _district_index_stats(stats)
-            total_pixels = 0
-            for iv in intervals:
-                if "ndvi" in iv:
-                    total_pixels += iv["ndvi"].get("valid_pixels", 0)
-
             with postgres.get_sync_connection() as pg_conn:
                 with pg_conn.cursor() as cur:
-                    # Write to agri_indices_cache (primary cache for get_agri_indices tool)
-                    cur.execute(
-                        """
-                        INSERT INTO agri_indices_cache
-                            (admin_level, admin_name, parent_name, week_start,
-                             ndvi_mean, ndvi_std, evi_mean, evi_std,
-                             ndwi_mean, ndwi_std, savi_mean, savi_std,
-                             ndre_mean, ndre_std, ndbi_mean, ndbi_std,
-                             valid_pixels)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            "district", district, None, week_start,
-                            index_stats.get("ndvi_mean"), index_stats.get("ndvi_std"),
-                            index_stats.get("evi_mean"), index_stats.get("evi_std"),
-                            index_stats.get("ndwi_mean"), index_stats.get("ndwi_std"),
-                            index_stats.get("savi_mean"), index_stats.get("savi_std"),
-                            index_stats.get("ndre_mean"), index_stats.get("ndre_std"),
-                            index_stats.get("ndbi_mean"), index_stats.get("ndbi_std"),
-                            total_pixels,
-                        ),
-                    )
-
-                    # Write to ndvi_field_cache (backward compat for weekly analytics)
-                    ndvi_mean = index_stats.get("ndvi_mean")
-                    ndvi_std = index_stats.get("ndvi_std")
-                    if ndvi_mean is not None:
-                        cur.execute(
-                            """
-                            INSERT INTO ndvi_field_cache
-                                (district, week_start, mean_ndvi, std_ndvi, min_ndvi, max_ndvi, valid_pixels)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)
-                            """,
-                            (district, week_start, ndvi_mean, ndvi_std, ndvi_mean, ndvi_mean, total_pixels),
-                        )
+                    ndvi_mean = store_district_week(cur, district, week_start, stats)
                 pg_conn.commit()
 
             rows_written += 1
@@ -555,12 +552,14 @@ def nightly_field_ndvi(
             context.log.error("Failed for district %s: %s", district, e)
             errors.append({"district": district, "error": str(e)})
 
+    if not rows_written:  # every district failed: the night made nothing, and somebody has to know
+        return {"status": "error", "error": errors[0]["error"] if errors else "no district had a satellite picture this week"}
     return {
         "status": "ok",
         "backend": "deafrica",
         "districts_processed": rows_written,
         "too_cloudy": too_cloudy,
-        "indices": list(AGRI_INDEX_NAMES),
+        "indices": list(AGRI_INDICES),
         "errors": errors,
         "date_range": f"{date_from}/{date_to}",
     }
@@ -622,211 +621,25 @@ def nightly_cache_cleanup(
     }
 
 
-@asset(
-    group_name="rwanda_precompute",
-    description="Nightly: compute parcel-level NDVI for user-uploaded fields → PostgreSQL cache",
-)
-@observed_dagster_asset(
-    asset_name="nightly_parcel_ndvi",
-    pipeline_family="satellite_parcel_ndvi",
-    source_category="satellite",
-    analysis_domain="agriculture",
-    evidence_kind="parcel_ndvi_cache",
-)
-def nightly_parcel_ndvi(
-    context: AssetExecutionContext,
-    postgres: PostgresResource,
-) -> dict[str, Any]:
-    """Compute NDVI statistics for user-uploaded parcel boundaries.
+# What each weekly scan keeps of a district, named as the column and as ml_inference's answer are.
+YIELD_RISK_CACHE_KEYS = ("risk_level", "risk_description", "trend_slope", "kendall_tau", "latest_ndvi", "mean_ndvi", "seasonal_deviation",
+                         "observations")
+DROUGHT_CACHE_KEYS = ("drought_status", "current_vci", "latest_ndvi", "latest_ndwi", "drought_period_count", "description")
+PHENOLOGY_CACHE_KEYS = ("current_stage", "peak_ndvi", "peak_date", "green_up_start", "senescence_start", "harvest_date", "observations")
 
-    Runs nightly at 3 AM UTC.  Finds vector layers tagged with
-    metadata->>'rwanda_parcels' = true, extracts individual feature
-    geometries, and computes NDVI via Digital Earth Africa at 10m
-    native resolution.
 
-    Results go into ndvi_parcel_cache for Sage to read instantly.
-    """
-    import math
-    import uuid
-
-    from src.services.deafrica_stac import get_deafrica_service
-
-    dea = get_deafrica_service()
-
-    # Find parcel layers: user-uploaded vectors tagged as rwanda_parcels
-    try:
-        parcel_layers = postgres.execute_query("""
-            SELECT layer_id, name
-            FROM map_layers
-            WHERE type = 'vector'
-              AND (metadata->>'rwanda_parcels')::boolean = true
-        """)
-    except Exception:
-        parcel_layers = []
-
-    if not parcel_layers:
-        context.log.info("No user-uploaded parcel layers found")
-        return {"status": "no_parcels", "parcels_processed": 0}
-
-    context.log.info("Found %d parcel layers to process", len(parcel_layers))
-
-    now = datetime.utcnow()
-    date_from = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-    date_to = now.strftime("%Y-%m-%d")
-    week_start = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-
-    total_parcels = 0
-    errors = []
-
-    for layer_id, layer_name in parcel_layers:
-        try:
-            # Try to get individual feature geometries from PostGIS
-            # User-uploaded layers store features in a layer-specific table
-            # or in the postgis_features table
-            feature_rows = []
-
-            # Check for features in the layer's PostGIS table
-            try:
-                feature_rows = postgres.execute_query(
-                    """
-                    SELECT
-                        COALESCE(properties->>'name', properties->>'id',
-                                 properties->>'parcel_id', 'parcel_' || ROW_NUMBER() OVER()),
-                        ST_AsGeoJSON(geom)
-                    FROM postgis_layer_%s
-                    WHERE geom IS NOT NULL
-                    LIMIT 500
-                    """,
-                    (layer_id.replace("-", "_"),),
-                )
-            except Exception:
-                pass
-
-            # Fallback: check if features stored via s3_key FlatGeoBuf
-            if not feature_rows:
-                context.log.info(
-                    "No PostGIS features for layer %s — will process as single geometry",
-                    layer_id,
-                )
-                # Get the layer's bounds as a single geometry
-                try:
-                    bounds_rows = postgres.execute_query(
-                        """
-                        SELECT name, ST_AsGeoJSON(
-                            ST_MakeEnvelope(
-                                (bounds->>'west')::float,
-                                (bounds->>'south')::float,
-                                (bounds->>'east')::float,
-                                (bounds->>'north')::float,
-                                4326
-                            )
-                        )
-                        FROM map_layers
-                        WHERE layer_id = %s
-                        """,
-                        (layer_id,),
-                    )
-                    if bounds_rows:
-                        feature_rows = [(bounds_rows[0][0], bounds_rows[0][1])]
-                except Exception:
-                    pass
-
-            if not feature_rows:
-                context.log.warning("No features found for layer %s", layer_id)
-                continue
-
-            context.log.info(
-                "Processing %d parcels from layer %s (%s)",
-                len(feature_rows), layer_id, layer_name,
-            )
-
-            for parcel_name, geom_geojson in feature_rows:
-                try:
-                    if not geom_geojson:
-                        continue
-
-                    geometry = json.loads(geom_geojson)
-
-                    stats = dea.get_field_stats(
-                        geometry=geometry,
-                        date_from=date_from,
-                        date_to=date_to,
-                        index="ndvi",
-                    )
-
-                    if "error" in stats:
-                        errors.append({"parcel": parcel_name, "error": stats["error"]})
-                        continue
-
-                    intervals = stats.get("intervals", [])
-                    if not intervals:
-                        continue
-
-                    ndvi_means = [
-                        iv["ndvi"]["mean"]
-                        for iv in intervals
-                        if "ndvi" in iv
-                        and iv["ndvi"].get("valid_pixels", 0) > 0
-                        and not math.isnan(iv["ndvi"]["mean"])
-                    ]
-                    if not ndvi_means:
-                        continue
-
-                    mean_ndvi = float(np.mean(ndvi_means))
-                    std_ndvi = float(np.std(ndvi_means))
-                    min_ndvi = float(np.min(ndvi_means))
-                    max_ndvi = float(np.max(ndvi_means))
-                    total_pixels = sum(
-                        iv["ndvi"].get("valid_pixels", 0)
-                        for iv in intervals
-                        if "ndvi" in iv
-                    )
-
-                    # Estimate area from pixel count (10m resolution = 0.01 ha/pixel)
-                    area_ha = round(total_pixels * 0.01, 2)
-
-                    parcel_id = str(uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        f"{layer_id}/{parcel_name}",
-                    ))
-
-                    with postgres.get_sync_connection() as pg_conn:
-                        with pg_conn.cursor() as cur:
-                            cur.execute(
-                                """
-                                INSERT INTO ndvi_parcel_cache
-                                    (parcel_id, parcel_name, layer_id, week_start,
-                                     mean_ndvi, std_ndvi, min_ndvi, max_ndvi,
-                                     valid_pixels, area_ha)
-                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                                """,
-                                (parcel_id, parcel_name, str(layer_id), week_start,
-                                 mean_ndvi, std_ndvi, min_ndvi, max_ndvi,
-                                 total_pixels, area_ha),
-                            )
-                        pg_conn.commit()
-
-                    total_parcels += 1
-
-                except Exception as e:
-                    errors.append({"parcel": parcel_name, "error": str(e)})
-
-        except Exception as e:
-            context.log.error("Failed processing layer %s: %s", layer_id, e)
-            errors.append({"layer_id": str(layer_id), "error": str(e)})
-
-    context.log.info(
-        "Parcel NDVI complete: %d parcels processed, %d errors",
-        total_parcels, len(errors),
-    )
-    return {
-        "status": "ok",
-        "parcels_processed": total_parcels,
-        "layers_checked": len(parcel_layers),
-        "errors_count": len(errors),
-        "errors": errors[:10],
-        "date_range": f"{date_from}/{date_to}",
-    }
+def store_scan(postgres: PostgresResource, table: str, columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
+    """Puts a scan's rows in place of an earlier run of the same day, all at one moment: a scan that runs twice leaves what one run
+    leaves. On 28 December 2026 three scans ran again and 97 rows stood twice, among them 30 alerts. The rows share one time, by
+    which Sage's reader knows the newest scan. A scan that could read no district is a failed one, and takes nothing away."""
+    if not rows:
+        raise ValueError(f"the scan for {table} could read no district: what stood there stays")
+    with postgres.get_sync_connection() as pg_conn:
+        with pg_conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"scan:{table}",))
+            cur.execute(f"DELETE FROM {table} WHERE computed_at::date = CURRENT_DATE")
+            cur.executemany(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))})", rows)
+        pg_conn.commit()
 
 
 @asset(
@@ -864,7 +677,7 @@ def weekly_anomaly_scan(
             with pg_conn.cursor() as cur:
                 # Get NDVI time series per district (last 8 weeks)
                 cur.execute("""
-                    SELECT district, week_start, mean_ndvi
+                    SELECT district, week_start, valid_pixels, mean_ndvi
                     FROM ndvi_field_cache
                     WHERE week_start >= CURRENT_DATE - INTERVAL '56 days'
                     ORDER BY district, week_start
@@ -875,15 +688,7 @@ def weekly_anomaly_scan(
             context.log.info("No NDVI cache data available — skipping anomaly scan")
             return {"status": "no_data", "alerts_created": 0}
 
-        # Group by district
-        district_series: Dict[str, List[Dict[str, Any]]] = {}
-        for district, week_start, mean_ndvi in rows:
-            if district not in district_series:
-                district_series[district] = []
-            district_series[district].append({
-                "date": str(week_start),
-                "mean_ndvi": float(mean_ndvi),
-            })
+        district_series = looks_by_district(rows)
 
         total_alerts = 0
         district_results = []
@@ -927,20 +732,8 @@ def weekly_anomaly_scan(
                 "District %s: %d anomalies detected", district, alert_count
             )
 
-        # One transaction: a scan's rows share one time, by which Sage's reader knows the newest scan.
-        with postgres.get_sync_connection() as pg_conn:
-            with pg_conn.cursor() as cur:
-                for row in found:
-                    cur.execute(
-                        """
-                        INSERT INTO anomaly_alerts_cache
-                            (district, anomaly_date, observed_ndvi, expected_ndvi,
-                             z_score, severity)
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        """,
-                        row,
-                    )
-            pg_conn.commit()
+        store_scan(postgres, "anomaly_alerts_cache",
+                   ("district", "anomaly_date", "observed_ndvi", "expected_ndvi", "z_score", "severity"), found)
 
         return {
             "status": "ok",
@@ -969,11 +762,10 @@ def weekly_yield_risk(
     context: AssetExecutionContext,
     postgres: PostgresResource,
 ) -> dict[str, Any]:
-    """Predict yield risk per district using Mann-Kendall trend analysis.
+    """Whether each district is less green than at this time of year in earlier years (ml_inference.predict_yield_risk).
 
-    Runs Monday 2 AM UTC.  Reads NDVI time series from ndvi_field_cache
-    (populated by nightly_field_ndvi), runs Mann-Kendall trend + Theil-Sen
-    slope per district, and writes risk assessments to yield_risk_cache.
+    Runs Monday 2 AM UTC.  Reads every kept week of ndvi_field_cache (populated by nightly_field_ndvi) and writes
+    to yield_risk_cache. Until the record holds two earlier years the risk is "not_known".
 
     Sage reads this table via the get_yield_risk tool.
     """
@@ -985,9 +777,9 @@ def weekly_yield_risk(
         with postgres.get_sync_connection() as pg_conn:
             with pg_conn.cursor() as cur:
                 cur.execute("""
-                    SELECT district, week_start, mean_ndvi
+                    SELECT district, week_start, valid_pixels, mean_ndvi
                     FROM ndvi_field_cache
-                    WHERE week_start >= CURRENT_DATE - INTERVAL '90 days'
+                    WHERE week_start >= CURRENT_DATE - INTERVAL '6 years'
                     ORDER BY district, week_start
                 """)
                 rows = cur.fetchall()
@@ -996,18 +788,11 @@ def weekly_yield_risk(
             context.log.info("No NDVI cache data — skipping yield risk")
             return {"status": "no_data", "districts_assessed": 0}
 
-        # Group by district
-        district_series: Dict[str, List[Dict[str, Any]]] = {}
-        for district, week_start, mean_ndvi in rows:
-            if district not in district_series:
-                district_series[district] = []
-            district_series[district].append({
-                "date": str(week_start),
-                "mean_ndvi": float(mean_ndvi),
-            })
+        district_series = looks_by_district(rows)
 
         assessed = 0
         results = []
+        rows_found: list[tuple[Any, ...]] = []
 
         for district, timeseries in district_series.items():
             if len(timeseries) < 3:
@@ -1018,33 +803,13 @@ def weekly_yield_risk(
                 context.log.warning("Yield risk failed for %s: %s", district, risk["error"])
                 continue
 
-            with postgres.get_sync_connection() as pg_conn:
-                with pg_conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO yield_risk_cache
-                            (district, risk_level, risk_description, trend_slope,
-                             kendall_tau, latest_ndvi, mean_ndvi, seasonal_deviation, observations)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            district,
-                            risk.get("risk_level"),
-                            risk.get("risk_description"),
-                            risk.get("trend_slope"),
-                            risk.get("kendall_tau"),
-                            risk.get("latest_ndvi"),
-                            risk.get("mean_ndvi"),
-                            risk.get("seasonal_deviation"),
-                            risk.get("observations"),
-                        ),
-                    )
-                pg_conn.commit()
+            rows_found.append((district, *(risk.get(key) for key in YIELD_RISK_CACHE_KEYS)))
 
             assessed += 1
             results.append({"district": district, "risk_level": risk.get("risk_level")})
             context.log.info("Yield risk: %s → %s", district, risk.get("risk_level"))
 
+        store_scan(postgres, "yield_risk_cache", ("district", *YIELD_RISK_CACHE_KEYS), rows_found)
         return {"status": "ok", "districts_assessed": assessed, "results": results}
 
     except Exception as e:
@@ -1081,7 +846,7 @@ def weekly_drought_scan(
         with postgres.get_sync_connection() as pg_conn:
             with pg_conn.cursor() as cur:
                 cur.execute("""
-                    SELECT n.district, n.week_start, n.mean_ndvi,
+                    SELECT n.district, n.week_start, n.valid_pixels, n.mean_ndvi,
                            a.ndwi_mean AS mean_ndwi
                     FROM ndvi_field_cache n
                     LEFT JOIN agri_indices_cache a
@@ -1096,18 +861,11 @@ def weekly_drought_scan(
             context.log.info("No NDVI cache data — skipping drought scan")
             return {"status": "no_data", "districts_scanned": 0}
 
-        district_series: Dict[str, List[Dict[str, Any]]] = {}
-        for district, week_start, mean_ndvi, mean_ndwi in rows:
-            if district not in district_series:
-                district_series[district] = []
-            district_series[district].append({
-                "date": str(week_start),
-                "mean_ndvi": float(mean_ndvi),
-                "mean_ndwi": float(mean_ndwi) if mean_ndwi is not None else None,
-            })
+        district_series = looks_by_district(rows, "mean_ndwi")
 
         scanned = 0
         results = []
+        rows_found: list[tuple[Any, ...]] = []
 
         for district, timeseries in district_series.items():
             if len(timeseries) < 3:
@@ -1117,32 +875,14 @@ def weekly_drought_scan(
             if "error" in drought:
                 continue
 
-            with postgres.get_sync_connection() as pg_conn:
-                with pg_conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO drought_cache
-                            (district, drought_status, current_vci, latest_ndvi,
-                             latest_ndwi, drought_period_count, description)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            district,
-                            drought.get("drought_status"),
-                            drought.get("current_vci"),
-                            drought.get("latest_ndvi"),
-                            drought.get("latest_ndwi"),
-                            drought.get("drought_period_count"),
-                            drought.get("description"),
-                        ),
-                    )
-                pg_conn.commit()
+            rows_found.append((district, *(drought.get(key) for key in DROUGHT_CACHE_KEYS)))
 
             scanned += 1
             results.append({"district": district, "status": drought.get("drought_status")})
             context.log.info("Drought: %s → %s (VCI=%s)",
                              district, drought.get("drought_status"), drought.get("current_vci"))
 
+        store_scan(postgres, "drought_cache", ("district", *DROUGHT_CACHE_KEYS), rows_found)
         return {"status": "ok", "districts_scanned": scanned, "results": results}
 
     except Exception as e:
@@ -1165,33 +905,62 @@ CELL_MAX_ERROR_SHARE = 0.25
 def _cell_ndvi_row(
     dea: Any, geometry: dict[str, Any], date_from: str, date_to: str,
 ) -> tuple[float, float, float, float, int] | None:
-    """(mean, std, min, max, pixels) for a cell's week, or None if too little was clear.
+    """(middle value, then how the scenes' middle values differ: std, lowest, highest; clear pixels) for a cell's week, or None
+    if too little of the cell was clear.
 
-    Each scene is clipped to the cell outline with water left out. The mean is
-    over all clear pixels of the week (each scene weighted by its clear pixels);
-    std, min and max are over the scene means. Remote reads run under the GDAL
-    HTTP limits, so a stalled read fails this cell instead of holding the run.
+    The same reading as the districts' and the maps': the cell's own land without cloud, haze or water. Remote reads run under
+    the GDAL HTTP limits, so a stalled read fails this cell instead of holding the run.
     """
     import rasterio
 
+    from src.services.deafrica_stac import over_scenes
     from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
     with rasterio.Env(**GDAL_HTTP_TIMEOUTS):
-        stats = dea.get_field_stats(
-            geometry=geometry, date_from=date_from, date_to=date_to, index="ndvi",
-            clip_to_geometry=True, drop_water=True,
-        )
+        stats = dea.get_agri_stats(geometry=geometry, date_from=date_from, date_to=date_to, indices=("ndvi",))
     if "error" in stats:
         raise RuntimeError(stats["error"])
-    scenes = [iv["ndvi"] for iv in stats.get("intervals", []) if "ndvi" in iv]
-    seen = [s for s in scenes if s.get("valid_pixels", 0) > 0]
-    cell_pixels = max((int(s.get("inside_pixels", 0)) for s in scenes), default=0)
-    pixels = sum(int(s["valid_pixels"]) for s in seen)
-    if not seen or pixels < CELL_MIN_CLEAR_SHARE * cell_pixels:
+    middle, spread = over_scenes(stats, "ndvi")
+    if middle is None or spread is None or stats["clear_share"] < CELL_MIN_CLEAR_SHARE:
         return None
-    means = [float(s["mean"]) for s in seen]
-    mean = sum(float(s["mean"]) * int(s["valid_pixels"]) for s in seen) / pixels
-    return mean, float(np.std(means)), float(np.min(means)), float(np.max(means)), pixels
+    seen = [one["ndvi"] for one in stats["intervals"] if one["ndvi"]["valid_pixels"] > 0]
+    days = [one["middle"] for one in seen]
+    return middle, spread, min(days), max(days), sum(one["valid_pixels"] for one in seen)
+
+
+def read_cells(
+    dea: Any, cells: Sequence[Sequence[Any]], date_from: str, date_to: str, log: Any,
+) -> tuple[list[tuple[Any, ...]], int, list[dict[str, Any]]]:
+    """(a row of ndvi_cell_cache for every cell seen enough in these days, how many were not, what failed); `cells`: their id,
+    name, district and outline (GeoJSON)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    rows: list[tuple[Any, ...]] = []
+    no_scene = 0
+    errors: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=CELL_NDVI_WORKERS) as pool:
+        futures = {
+            pool.submit(_cell_ndvi_row, dea, json.loads(geom), date_from, date_to):
+                (cell_id, cell, district)
+            for cell_id, cell, district, geom in cells
+        }
+        for done, future in enumerate(as_completed(futures), start=1):
+            cell_id, cell, district = futures[future]
+            try:
+                result = future.result()
+            except Exception as e:
+                errors.append({"cell_id": cell_id, "cell": cell, "district": district, "error": str(e)[:200]})
+                continue
+            if result is None:
+                no_scene += 1
+            else:
+                rows.append((cell_id, cell, district, date_from, *result))
+            if done % 100 == 0:
+                log.info(
+                    "Cell NDVI %d/%d: %d rows, %d seen too little, %d errors",
+                    done, len(cells), len(rows), no_scene, len(errors),
+                )
+    return rows, no_scene, errors
 
 
 @asset(
@@ -1218,8 +987,6 @@ def weekly_cell_ndvi(
     Until 2026-10-22 only run_cell_ndvi.py wrote this table, into a DuckDB file
     the app never reads, so the Postgres table stayed empty.
     """
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
     from src.services.deafrica_stac import get_deafrica_service
 
     cells = postgres.execute_query("""
@@ -1238,32 +1005,7 @@ def weekly_cell_ndvi(
     week_start = date_from
     dea = get_deafrica_service()
 
-    rows: list[tuple[Any, ...]] = []
-    no_scene = 0
-    errors: list[dict[str, str]] = []
-    with ThreadPoolExecutor(max_workers=CELL_NDVI_WORKERS) as pool:
-        futures = {
-            pool.submit(_cell_ndvi_row, dea, json.loads(geom), date_from, date_to):
-                (cell_id, cell, district)
-            for cell_id, cell, district, geom in cells
-        }
-        for done, future in enumerate(as_completed(futures), start=1):
-            cell_id, cell, district = futures[future]
-            try:
-                result = future.result()
-            except Exception as e:
-                errors.append({"cell": cell, "district": district, "error": str(e)[:200]})
-                continue
-            if result is None:
-                no_scene += 1
-            else:
-                rows.append((cell_id, cell, district, week_start, *result))
-            if done % 100 == 0:
-                context.log.info(
-                    "Cell NDVI %d/%d: %d rows, %d seen too little, %d errors",
-                    done, len(cells), len(rows), no_scene, len(errors),
-                )
-
+    rows, no_scene, errors = read_cells(dea, cells, date_from, date_to, context.log)
     for err in errors[:10]:
         context.log.warning("Cell NDVI failed for %s/%s: %s", err["district"], err["cell"], err["error"])
     if len(errors) > CELL_MAX_ERROR_SHARE * len(cells):
@@ -1417,9 +1159,9 @@ def weekly_phenology(
         with postgres.get_sync_connection() as pg_conn:
             with pg_conn.cursor() as cur:
                 cur.execute("""
-                    SELECT district, week_start, mean_ndvi
+                    SELECT district, week_start, valid_pixels, mean_ndvi
                     FROM ndvi_field_cache
-                    WHERE week_start >= CURRENT_DATE - INTERVAL '180 days'
+                    WHERE week_start >= CURRENT_DATE - INTERVAL '400 days'
                     ORDER BY district, week_start
                 """)
                 rows = cur.fetchall()
@@ -1428,17 +1170,11 @@ def weekly_phenology(
             context.log.info("No NDVI cache data — skipping phenology")
             return {"status": "no_data", "districts_analyzed": 0}
 
-        district_series: Dict[str, List[Dict[str, Any]]] = {}
-        for district, week_start, mean_ndvi in rows:
-            if district not in district_series:
-                district_series[district] = []
-            district_series[district].append({
-                "date": str(week_start),
-                "mean_ndvi": float(mean_ndvi),
-            })
+        district_series = looks_by_district(rows)
 
         analyzed = 0
         results = []
+        rows_found: list[tuple[Any, ...]] = []
 
         for district, timeseries in district_series.items():
             if len(timeseries) < 4:
@@ -1448,32 +1184,13 @@ def weekly_phenology(
             if "error" in pheno:
                 continue
 
-            with postgres.get_sync_connection() as pg_conn:
-                with pg_conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO phenology_cache
-                            (district, current_stage, peak_ndvi, peak_date,
-                             green_up_start, senescence_start, harvest_date, observations)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            district,
-                            pheno.get("current_stage"),
-                            pheno.get("peak_ndvi"),
-                            pheno.get("peak_date"),
-                            pheno.get("green_up_start"),
-                            pheno.get("senescence_start"),
-                            pheno.get("harvest_date"),
-                            pheno.get("observations"),
-                        ),
-                    )
-                pg_conn.commit()
+            rows_found.append((district, *(pheno.get(key) for key in PHENOLOGY_CACHE_KEYS)))
 
             analyzed += 1
             results.append({"district": district, "stage": pheno.get("current_stage")})
             context.log.info("Phenology: %s → %s", district, pheno.get("current_stage"))
 
+        store_scan(postgres, "phenology_cache", ("district", *PHENOLOGY_CACHE_KEYS), rows_found)
         return {"status": "ok", "districts_analyzed": analyzed, "results": results}
 
     except Exception as e:
@@ -1590,8 +1307,10 @@ def daily_weather_ingest(
                     INSERT INTO weather_daily_cache
                         (district, observation_date, temperature_mean, temperature_max,
                          temperature_min, precipitation, solar_radiation)
-                    VALUES (%(district)s, %(observation_date)s, %(temperature_mean)s, %(temperature_max)s,
-                            %(temperature_min)s, %(precipitation)s, %(solar_radiation)s)
+                    SELECT %(district)s, %(observation_date)s, %(temperature_mean)s, %(temperature_max)s,
+                           %(temperature_min)s, %(precipitation)s, %(solar_radiation)s
+                     WHERE NOT EXISTS (SELECT 1 FROM weather_daily_cache w
+                                        WHERE w.district = %(district)s AND w.observation_date = %(observation_date)s)
                     """,
                     rows,
                 )
@@ -1647,9 +1366,7 @@ def worldcover_zonal_stats(
     from rasterio.features import geometry_mask
     from rasterio.merge import merge
 
-    from src.worldcover import WORLDCOVER_CLASSES, newest_year, open_rwanda_datasets_warped
-
-    PIXEL_AREA_HA = 0.01  # 10m x 10m = 100 m^2 = 0.01 hectares
+    from src.worldcover import WORLDCOVER_CLASSES, newest_year, open_rwanda_datasets_warped, read_part, square_ha
 
     # ── Step 1: Open COG datasets via WarpedVRT (UTM -> EPSG:4326) ────────
     year = newest_year()  # one for the whole run: the table never holds two
@@ -1662,14 +1379,6 @@ def worldcover_zonal_stats(
 
     datasets = [vrt for vrt, _raw in wc_pairs]
     context.log.info("Opened %d COG datasets via WarpedVRT (EPSG:4326)", len(datasets))
-
-    def _read_window(bbox: tuple[float, float, float, float]):
-        """Read WorldCover data for a bounding box window from COGs."""
-        west, south, east, north = bbox
-        buf = 0.001  # small buffer to avoid edge clipping
-        bounds = (west - buf, south - buf, east + buf, north + buf)
-        arr, tfm = merge(datasets, bounds=bounds)
-        return arr[0], tfm  # single band
 
     # ── Step 2: Zonal stats per boundary (windowed reads) ─────────────────
     context.log.info("Computing zonal stats with per-boundary windowed reads...")
@@ -1716,7 +1425,7 @@ def worldcover_zonal_stats(
 
             try:
                 geom = json.loads(geojson_str)
-                data, tfm = _read_window(bbox)
+                data, tfm = read_part(datasets, bbox)
                 h, w = data.shape
                 mask = geometry_mask(
                     [geom], out_shape=(h, w), transform=tfm, invert=True
@@ -1726,11 +1435,12 @@ def worldcover_zonal_stats(
                     continue
 
                 vals, counts = np.unique(inside, return_counts=True)
+                one = square_ha(tfm, h)
                 for val, cnt in zip(vals, counts):
                     if val == 0:
                         continue
                     class_name = WORLDCOVER_CLASSES.get(int(val), f"unknown_{val}")
-                    hectares = round(float(cnt) * PIXEL_AREA_HA, 2)
+                    hectares = round(float(cnt) * one, 2)
                     all_stats_rows.append([
                         level, name, district_name, sector_name,
                         int(val), class_name, int(cnt), hectares,
@@ -1815,19 +1525,30 @@ def nightly_clear_days(context: AssetExecutionContext) -> dict[str, Any]:
     own disk (src/services/clear_days.py) and leaves out its lakes with our own copy of the land map (src/worldcover.py). Runs at
     23:40 UTC (01:40 in Kigali), before the maps of the places are drawn again. When the kept days fall behind, or the land map
     cannot be fetched, the run fails, so that the alarm says so; questions then ask the archives, slower and just as right.
+    It also asks ESA which pictures it has taken back (src/services/withdrawn_pictures.py): a night without ESA's answer is no
+    fault, two weeks are.
     """
     from src import worldcover
-    from src.services import clear_days, place_land
+    from src.services import clear_days, place_land, withdrawn_pictures
 
     os.nice(15)
     today = date.today()
     night = clear_days.add(place_land.first_day(today), today, CLEAR_DAYS_S)
     context.log.info("Clear days: %s", night)
+    listed = clear_days.known()
+    try:
+        gone = withdrawn_pictures.look(clear_days.COUNTRY, [one.name for one in listed.passes] if listed else [], today)
+    except (httpx.HTTPError, ValueError) as why:
+        gone = withdrawn_pictures.known()
+        context.log.warning("ESA's list of pictures was not read: %s: %s", type(why).__name__, why)
+    context.log.info("Pictures ESA has taken back: %d", len(gone.pictures))
     fetched = worldcover.keep(year := worldcover.newest_year())
     context.log.info("Land map of %d: fetched %s", year, fetched or "nothing, it is here")
     if wrong := clear_days.behind(night, today):
         raise RuntimeError(f"The kept clear days fall behind: {wrong}")
-    return {"status": "ok", **night, "land_map": year}
+    if gone.asked is None or (today - gone.asked).days > withdrawn_pictures.SILENT_DAYS:
+        raise RuntimeError(f"ESA has not said which pictures it has taken back since {gone.asked or 'the first night'}")
+    return {"status": "ok", **night, "land_map": year, "withdrawn_pictures": len(gone.pictures)}
 
 
 @asset(

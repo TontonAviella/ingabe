@@ -33,7 +33,7 @@ from shapely.errors import ShapelyError
 from shapely.geometry import shape
 from shapely.ops import polylabel
 
-from src.services import background_jobs, field_facts, ground_area
+from src.services import background_jobs, field_facts, ground_area, web_tls
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -196,7 +196,7 @@ def _ask(district: str, **which: Any) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     rows = 0
     try:
-        with httpx.Client(timeout=TIMEOUT_S, headers={"User-Agent": "mundi.ai/1.0"}) as client:
+        with httpx.Client(timeout=TIMEOUT_S, headers={"User-Agent": "mundi.ai/1.0"}, verify=web_tls.context()) as client:
             while rows < MOST_PARCELS:
                 said = _answer(client, f"{SERVICE}/{layer}/query", {**asked, "resultOffset": rows}, begun + DEADLINE_S)
                 page = said["features"]

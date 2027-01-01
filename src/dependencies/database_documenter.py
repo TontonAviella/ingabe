@@ -177,7 +177,7 @@ Schema:
             # Save the generated summary to the new table
             summary_id = generate_id(prefix="S")
             table_count = len(table_names)
-            async with get_async_db_connection() as doc_conn:
+            async with get_async_db_connection() as doc_conn:  # no user: background work on a database somebody connected
                 await doc_conn.execute(
                     """
                     INSERT INTO project_postgres_summary

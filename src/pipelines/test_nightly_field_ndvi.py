@@ -18,11 +18,12 @@ SQUARE = '{"type": "Polygon", "coordinates": [[[30, -1], [30.1, -1], [30.1, -1.1
 
 
 def _interval(ndvi, pixels):
-    return {name: {"mean": ndvi, "valid_pixels": pixels} for name in rwanda_assets.AGRI_INDEX_NAMES}
+    return {name: {"middle": ndvi, "valid_pixels": pixels} for name in deafrica_stac.AGRI_INDICES}
 
 
-def _stats(clear_share, *intervals):
-    return {"intervals": list(intervals), "interval_count": len(intervals), "clear_share": clear_share}
+def _stats(clear_share, *intervals, middle=None):
+    return {"intervals": list(intervals), "interval_count": len(intervals), "clear_share": clear_share,
+            "middle": dict.fromkeys(deafrica_stac.AGRI_INDICES, middle)}
 
 
 @pytest.fixture
@@ -43,7 +44,8 @@ def run(monkeypatch):
                 return False
 
             def execute(self, sql, params):
-                written[sql.split("INSERT INTO")[1].split()[0]].append(params)
+                if "INSERT INTO" in sql:
+                    written[sql.split("INSERT INTO")[1].split()[0]].append(params)
 
         class Connection:
             def cursor(self):
@@ -71,19 +73,19 @@ def test_below_the_bar_the_week_is_unknown_and_at_it_the_mean_is_kept(run):
     bar = deafrica_stac.NDVI_MIN_CLEAR
     result, written = run({
         "Nyabihu": _stats(bar - 0.01, _interval(-0.08, 41_388)),
-        "Bugesera": _stats(bar, _interval(0.4, 900_000), _interval(0.5, 800_000)),
+        "Bugesera": _stats(bar, _interval(0.4, 900_000), _interval(0.5, 800_000), middle=0.44),
     })
     cloudy, clear = written["agri_indices_cache"]
     # The cloudy district still gets its row (the freshness alarm reads the newest one), with no index in it.
-    assert cloudy[1] == "Nyabihu" and set(cloudy[4:16]) == {None} and cloudy[16] == 41_388
-    # every clear pixel counts alike: the scene that saw more weighs more
-    assert clear[1] == "Bugesera" and clear[4] == pytest.approx((0.4 * 900_000 + 0.5 * 800_000) / 1_700_000, abs=1e-4)
+    assert cloudy[0] == "Nyabihu" and set(cloudy[2:14]) == {None} and cloudy[14] == 41_388
+    # the middle value of all clear pixels, not of the two days
+    assert clear[0] == "Bugesera" and clear[2] == 0.44 and clear[3] == pytest.approx(0.05)
     assert [row[0] for row in written["ndvi_field_cache"]] == ["Bugesera"]
     assert result["too_cloudy"] == ["Nyabihu"] and result["districts_processed"] == 2
 
 
 def test_a_week_with_no_clear_view_at_all_is_not_an_error(run):
     # 2026-12-15: the log line formatted None and the district was reported as failed after its row was written.
-    result, written = run({"Rubavu": _stats(0.0, _interval(0.0, 0))})
+    result, written = run({"Rubavu": _stats(0.0, _interval(None, 0))})
     assert result["errors"] == [] and result["too_cloudy"] == ["Rubavu"]
     assert written["ndvi_field_cache"] == []

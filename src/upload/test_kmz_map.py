@@ -231,7 +231,8 @@ async def test_the_upload_becomes_a_raster_layer_stored_as_a_geotiff(metashape_l
     async def info(path, *, stats=False):
         assert path.endswith("L1.tif")
         return {"size": [64, 64], "bands": [{"band": 1}, {"band": 2}, {"band": 3}, {"band": 4, "colorInterpretation": "Alpha"}],
-                 "cornerCoordinates": {"upperLeft": [29, -2], "lowerRight": [30, -3]}}
+                 "cornerCoordinates": {"upperLeft": [29, -2], "lowerRight": [30, -3]},
+                 "coordinateSystem": {"wkt": 'GEOGCRS["WGS 84",ID["EPSG",4326]]'}}
 
     monkeypatch.setattr("src.upload.handlers.raster_handler.gdalinfo_json", info)
     ctx = _context(metashape_like[0], SimpleNamespace(execute=execute))

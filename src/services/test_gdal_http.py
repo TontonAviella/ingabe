@@ -56,8 +56,8 @@ def test_the_limits_are_set():
 def test_a_wapor_point_read_gives_up(silent_server, monkeypatch):
     monkeypatch.setattr(wapor_service, "GDAL_COG_ENV", {**wapor_service.GDAL_COG_ENV, **SHORT})
     started = time.monotonic()
-    value = wapor_service._read_point(f"{silent_server}/WAPOR-3.L2-AETI-D.2026-09-D1.tif", -1.9, 30.1, 0.1, 0.0)
-    assert value is None
+    monkeypatch.setattr(wapor_service, "GCS_BASE", silent_server)
+    assert wapor_service.point_series("L2-AETI-D", ["2026-09-D1"], -1.9, 30.1) == {"2026-09-D1": None}
     assert time.monotonic() - started < 20
 
 

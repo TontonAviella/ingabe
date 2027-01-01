@@ -125,17 +125,6 @@ def _clip_block(text: str, limit: int) -> str:
     return text[: max(0, limit - 3)].rstrip() + "..."
 
 
-def _fm_value(frontmatter: Any, key: str, default: Any = None) -> Any:
-    if isinstance(frontmatter, str):
-        try:
-            frontmatter = json.loads(frontmatter) if frontmatter.strip() else {}
-        except json.JSONDecodeError:
-            frontmatter = {}
-    if isinstance(frontmatter, Mapping):
-        return frontmatter.get(key, default)
-    return default
-
-
 def _page_entry(page: Page, source: str) -> _MemoryEntry:
     text = page.compiled_truth or page.timeline or ""
     return _MemoryEntry(
@@ -157,17 +146,6 @@ def _search_entry(result: SearchResult) -> _MemoryEntry:
         text=result.chunk_text,
         score=result.score,
     )
-
-
-def _row_get(row: Any, key: str, default: Any = None) -> Any:
-    try:
-        value = row[key]
-    except (KeyError, IndexError, TypeError):
-        getter = getattr(row, "get", None)
-        if getter is None:
-            return default
-        value = getter(key, default)
-    return value if value is not None else default
 
 
 def _said_just_before(chat: Sequence[Any]) -> list[tuple[str, str]]:

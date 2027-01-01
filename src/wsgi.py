@@ -285,7 +285,15 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 - they start with the first question then
             logging.getLogger("src.services.raster_process").warning("The raster workers could not be started ahead", exc_info=True)
 
+    async def _watch_photo_work():
+        from src.dependencies.redis_client import get_async_redis
+        from src.routes.postgres_routes import take_up_cut_off_photo
+        from src.services import photo_work
+
+        await photo_work.watch(get_async_redis(), take_up_cut_off_photo)
+
     workers_enabled = _background_workers_enabled()
+    photo_work_task = asyncio.create_task(_watch_photo_work()) if workers_enabled else None
     raster_warm_task = asyncio.create_task(_warm_raster_workers()) if workers_enabled else None
     hook_task = asyncio.create_task(_brain_hook_loop()) if workers_enabled else None
     # One process reads WorkOS' log, so a request is pushed once.
@@ -315,6 +323,8 @@ async def lifespan(app: FastAPI):
     workos_warm_task.cancel()
     if raster_warm_task is not None:
         raster_warm_task.cancel()
+    if photo_work_task is not None:
+        photo_work_task.cancel()
     if access_task is not None:
         access_task.cancel()
     if checks_task is not None:
@@ -660,7 +670,7 @@ async def readiness():
     """Readiness probe — returns 200 only when critical dependencies are up."""
     try:
         from src.structures import async_read_conn
-        async with async_read_conn("readiness") as conn:
+        async with async_read_conn("readiness") as conn:  # no user: whether the database answers
             await conn.fetchval("SELECT 1")
         return JSONResponse(status_code=200, content={"ready": True})
     except Exception as e:
@@ -755,7 +765,7 @@ async def health_check():
     async def _check_postgres() -> str:
         try:
             from src.structures import async_read_conn
-            async with async_read_conn("health_check") as conn:
+            async with async_read_conn("health_check") as conn:  # no user: whether the database answers
                 await conn.fetchval("SELECT 1")
             return "ok"
         except Exception as e:

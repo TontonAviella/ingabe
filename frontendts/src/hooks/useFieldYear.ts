@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { Geometry } from 'geojson';
 import { sendJson } from '@/lib/apiJson';
+import { askWhileAway } from '@/lib/serverAway';
 
 export interface FieldThrough {
   /** How green it was (NDVI) on each clear day of the last 13 months, oldest first; null until the satellites were read. */
@@ -19,6 +20,6 @@ export function useFieldYear(photoId: string | undefined, outline: Geometry | un
     queryFn: () => sendJson<FieldThrough>(`/api/layer/${photoId}/field-year`, 'POST', outline),
     enabled: !!photoId && outline?.type === 'Polygon',
     staleTime: 10 * 60_000,
-    retry: false, // the card is whole without it
+    retry: askWhileAway, // the card is whole without it
   }).data;
 }

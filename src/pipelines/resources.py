@@ -58,16 +58,6 @@ class PostgresResource(ConfigurableResource):
         finally:
             conn.close()
 
-    async def get_async_connection(self) -> asyncpg.Connection:
-        """Get an async connection (for wrapping async code)."""
-        return await asyncpg.connect(
-            host=self.host,
-            port=self.port,
-            database=self.database,
-            user=self.user,
-            password=self.password,
-        )
-
     def execute_query(self, query: str, params: tuple = ()) -> list[tuple]:
         """Execute a query and return results (sync version)."""
         with self.get_sync_connection() as conn:

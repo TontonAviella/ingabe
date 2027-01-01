@@ -4,13 +4,15 @@ import time
 from datetime import date
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 import httpx
 import numpy as np
+from shapely.geometry import box
 
-from src.services import kept_files
+from src.services import kept_files, web_tls
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +65,7 @@ def newest_year() -> int:
 def _is_settled(year: int, today: date) -> bool:
     """Whether the files of every zone are there and were last changed SETTLED_DAYS ago or longer."""
     for url in get_tile_urls(_RWANDA_MGRS_ZONES, year):
-        answer = httpx.head(url, timeout=5.0)
+        answer = httpx.head(url, timeout=5.0, verify=web_tls.context())
         if answer.status_code in (403, 404):  # the bucket says "forbidden" of a file it does not have
             return False
         answer.raise_for_status()
@@ -77,7 +79,7 @@ def tile_url(metadata: Dict[str, Any]) -> str:
     url = f"/api/worldcover/{{z}}/{{x}}/{{y}}.png?mode={metadata.get('worldcover_mode', 'all')}"
     if metadata.get("worldcover_year"):
         url += f"&year={metadata['worldcover_year']}"
-    url += "".join(f"&{level}={metadata[f'clip_{level}']}" for level in ("district", "sector", "cell") if metadata.get(f"clip_{level}"))
+    url += "".join(f"&{level}={quote(str(metadata[f'clip_{level}']))}" for level in ("district", "sector", "cell") if metadata.get(f"clip_{level}"))
     return url + (f"&bbox={','.join(str(v) for v in metadata['clip_bbox'][:4])}" if metadata.get("clip_bbox") else "")
 
 # ---------------------------------------------------------------------------
@@ -257,6 +259,68 @@ def open_rwanda_datasets_warped(year: int):
         )
         pairs.append((vrt, ds))
     return pairs
+
+
+_EDGE = 0.001  # degrees read around a place, so that its border is not clipped
+
+
+def square_ha(transform: Any, rows: int) -> float:
+    """Hectares of one square of a part read in longitude and latitude, in the part's middle. Told as 0.01 until 2027-01-01: 0.34% too little."""
+    from src.services.ground_area import area_ha  # lazy: pyproj and shapely, which drawing tiles does not need
+
+    west, north = transform * (0, rows / 2)
+    east, south = transform * (1, rows / 2 + 1)
+    return area_ha(box(west, south, east, north))
+
+
+def read_part(datasets: Sequence[Any], bounds: Sequence[float]) -> Tuple[np.ndarray, Any]:
+    """The classes over a place's bounds (west, south, east, north), and where they lie."""
+    from rasterio.merge import merge
+
+    west, south, east, north = bounds
+    data, transform = merge(datasets, bounds=(west - _EDGE, south - _EDGE, east + _EDGE, north + _EDGE))
+    return data[0], transform
+
+
+def _read(outline: Dict[str, Any], bounds: Sequence[float], year: int) -> Tuple[np.ndarray, np.ndarray, Any]:
+    """(classes, which of them lie inside the outline, where they lie)."""
+    from rasterio.features import geometry_mask
+
+    pairs = open_rwanda_datasets_warped(year)
+    try:
+        data, transform = read_part([vrt for vrt, _ in pairs], bounds)
+    finally:
+        for vrt, raw in pairs:
+            vrt.close()
+            raw.close()
+    return data, geometry_mask([outline], out_shape=data.shape, transform=transform, invert=True), transform
+
+
+def classes_in(outline: Dict[str, Any], bounds: Sequence[float], year: int) -> List[Dict[str, Any]]:
+    """Each class inside an outline with its hectares, the largest first. Blocking: the files are far away."""
+    data, inside, transform = _read(outline, bounds, year)
+    one = square_ha(transform, data.shape[0])
+    found = [(int(cls), int(count)) for cls, count in zip(*np.unique(data[inside], return_counts=True)) if cls]  # 0: no data
+    return [{"class_id": cls, "class_name": CLASS_NAMES.get(cls, f"class_{cls}"), "area_hectares": round(count * one, 2), "pixel_count": count}
+            for cls, count in sorted(found, key=lambda pair: pair[1], reverse=True)]
+
+
+def largest_cropland(outline: Dict[str, Any], bounds: Sequence[float], year: int, most: int) -> Dict[str, Any]:
+    """The largest pieces of cropland inside an outline that hang together, and all of it. Blocking."""
+    from scipy.ndimage import center_of_mass, label
+
+    data, inside, transform = _read(outline, bounds, year)
+    one = square_ha(transform, data.shape[0])
+    crops = (data == CROPLAND_CLASS) & inside
+    pieces, count = label(crops)
+    sizes = np.bincount(pieces.ravel())[1:]
+    largest = [int(n) + 1 for n in np.argsort(-sizes, kind="stable")[:most]]
+    regions = []
+    for rank, (number, (row, col)) in enumerate(zip(largest, center_of_mass(crops, pieces, largest) if largest else []), 1):
+        lon, lat = transform * (col + 0.5, row + 0.5)
+        regions.append({"rank": rank, "area_hectares": round(float(sizes[number - 1]) * one, 2), "centroid_lon": round(lon, 6), "centroid_lat": round(lat, 6)})
+    squares = int(crops.sum())
+    return {"total_cropland_pixels": squares, "total_cropland_hectares": round(squares * one, 2), "num_regions": int(count), "count": len(regions), "data": regions}
 
 
 # ---------------------------------------------------------------------------

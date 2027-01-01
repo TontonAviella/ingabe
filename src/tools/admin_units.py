@@ -34,7 +34,7 @@ async def list_admin_units(args: ListAdminUnitsArgs, meta: IngabeToolCallMetaArg
     from src.structures import get_async_read_connection
 
     try:
-        async with get_async_read_connection() as conn:
+        async with get_async_read_connection() as conn:  # no user: public maps of the country
             result = await _list_admin_units(
                 conn, args.level, district=args.district, sector=args.sector, cell=args.cell
             )

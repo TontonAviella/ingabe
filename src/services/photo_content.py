@@ -95,17 +95,27 @@ async def keep_one_original(s3: Any, bucket: str, uploaded_key: str, sha256: str
             await s3.copy({"Bucket": bucket, "Key": uploaded_key}, bucket, kept)  # in parts when over 5 GB
             if await _stored_size(s3, bucket, kept) != size:
                 raise OSError("the stored copy is not as long as the upload")
-        async with async_conn("photo_content.keep_one_original") as conn:  # no user: every partner's layers are seen
+        # no user: every partner's layers are seen
+        async with async_conn("photo_content.keep_one_original") as conn, conn.transaction():  # no user: two people can have uploaded one file
+            await stored_files.hold(conn, kept)
             # Twice: the first waits for a map that is being given to somebody (map_copies locks its layers), and the
             # second then finds the copy. A map given after the first already takes the new key along.
             for _ in range(2):
                 await conn.execute("UPDATE map_layers SET s3_key = $1 WHERE s3_key = $2", kept, uploaded_key)
+            if await _stored_size(s3, bucket, kept) != size:  # its last layer was removed since it was looked at above
+                await s3.copy({"Bucket": bucket, "Key": uploaded_key}, bucket, kept)
         await s3.delete_object(Bucket=bucket, Key=uploaded_key)
     except Exception:  # noqa: BLE001 - the layer works with either key
         logger.warning("the original of photo %s is stored more than once", sha256[:12], exc_info=True)
         return uploaded_key
     logger.info("the original of photo %s is stored once", sha256[:12])
     return kept
+
+
+async def still_there(conn: Any, s3: Any, bucket: str, cog_key: str) -> bool:
+    """Whether this optimised photo is stored; inside a transaction, it then stays until that ends."""
+    await stored_files.hold(conn, cog_key)
+    return await _stored_size(s3, bucket, cog_key) is not None
 
 
 async def forget_if_unused(conn: Any, s3: Any, bucket: str, metadata: dict[str, Any]) -> list[str]:
@@ -120,26 +130,28 @@ async def forget_if_unused(conn: Any, s3: Any, bucket: str, metadata: dict[str, 
     cog_key = metadata.get("cog_key") if isinstance(metadata, dict) else None
     if not cog_key:
         return []
-    if await stored_files.layers_using(conn, cog_key):
-        return []
-    keys = [cog_key, drone_plots.stored_plots_key(cog_key), field_flights.file_day_key(cog_key)]
-    sha = metadata.get("content_sha256")
-    if sha:
-        listed = await s3.list_objects_v2(Bucket=bucket, Prefix=f"{_INDEX_PREFIX}/{sha}-")
-        for item in listed.get("Contents", []):
+    async with conn.transaction():
+        await stored_files.hold(conn, cog_key)
+        if await stored_files.layers_using(conn, cog_key):
+            return []
+        keys = [cog_key, drone_plots.stored_plots_key(cog_key), field_flights.file_day_key(cog_key)]
+        sha = metadata.get("content_sha256")
+        if sha:
+            listed = await s3.list_objects_v2(Bucket=bucket, Prefix=f"{_INDEX_PREFIX}/{sha}-")
+            for item in listed.get("Contents", []):
+                try:
+                    response = await s3.get_object(Bucket=bucket, Key=item["Key"])
+                    async with response["Body"] as body:
+                        if json.loads(await body.read()).get("cog_key") == cog_key:
+                            keys.append(item["Key"])
+                except Exception:  # noqa: BLE001 - an unreadable entry is left; find() checks the photo still exists
+                    logger.warning("photo content index entry %s unreadable", item["Key"], exc_info=True)
+        deleted = []
+        for key in keys:
             try:
-                response = await s3.get_object(Bucket=bucket, Key=item["Key"])
-                async with response["Body"] as body:
-                    if json.loads(await body.read()).get("cog_key") == cog_key:
-                        keys.append(item["Key"])
-            except Exception:  # noqa: BLE001 - an unreadable entry is left; find() checks the photo still exists
-                logger.warning("photo content index entry %s unreadable", item["Key"], exc_info=True)
-    deleted = []
-    for key in keys:
-        try:
-            await s3.delete_object(Bucket=bucket, Key=key)
-            deleted.append(key)
-        except Exception:  # noqa: BLE001 - a missing object is already gone
-            logger.warning("could not delete %s", key, exc_info=True)
+                await s3.delete_object(Bucket=bucket, Key=key)
+                deleted.append(key)
+            except Exception:  # noqa: BLE001 - a missing object is already gone
+                logger.warning("could not delete %s", key, exc_info=True)
     logger.info("Deleted unused optimised photo %s and %d related objects", cog_key, len(deleted) - 1)
     return deleted

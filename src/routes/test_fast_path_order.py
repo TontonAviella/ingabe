@@ -77,3 +77,9 @@ def test_the_photos_names_are_read_once_and_only_for_a_question_about_a_photo(mo
 
     assert tool("Show me Karongi district") == "show_admin_boundary" and tool("hello") is None and read == []
     assert tool("When should beans be planted on East field map?") is None and len(read) == 1
+
+
+def test_a_small_field_is_not_told_as_nothing():
+    """0.04 ha was told as "0" (2027-01-01)."""
+    said = {0.04: "0.04", 0.004: "less than 0.01", 0: "0", 0.1: "0.1", 2.0: "2", 14.87: "14.9", 1234.6: "1,235", None: "None"}
+    assert {value: message_routes._format_fast_ha(value) for value in said} == said

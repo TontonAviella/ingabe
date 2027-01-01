@@ -41,7 +41,8 @@ from openai import AsyncOpenAI
 from PIL import Image, ImageDraw, ImageFont
 
 from src.llm_defaults import ChatEndpoint, resolve_chat_endpoint, thinking_kwargs
-from src.services import background_jobs, llm_cache, part_outlines, stored_files
+from src.services import background_jobs, llm_cache, part_outlines, photo_bands, stored_files
+from src.time_limit import within
 
 logger = logging.getLogger(__name__)
 
@@ -229,8 +230,8 @@ async def look_at_photo(redis: Any, photo: Image.Image, facts: str, shown: Seque
                         nouns: dict[str, str]) -> dict[str, Any]:
     """The close look at one tower photo: the worries, the close-ups and the checked boxes, all in the photo's own
     pixels."""
-    whole_bytes = jpeg(photo)
-    sent = Image.open(io.BytesIO(whole_bytes)).size
+    whole_bytes = await asyncio.to_thread(jpeg, photo)
+    sent = await asyncio.to_thread(lambda: Image.open(io.BytesIO(whole_bytes)).size)
     k = photo.width / sent[0]
     whole = await _ask(redis, "tower_whole", f"""A drone photo of a telecom tower ({facts}; the photo is {photo.width}x{photo.height} px, sent at {sent[0]}x{sent[1]}).
 A tower owner worries about these 8 things:
@@ -253,7 +254,7 @@ It was chosen as "{reg['name']}" because "{reg['why']}". Look closely for rust, 
 steel, cracked welds, broken antenna covers, damaged or loose cables, connectors without weatherproofing, bird nests,
 the aviation light (is it there; can you tell if it works), the fence, gate and shelter, vegetation, erosion and the
 access road. Set flag true only on a finding a person should go and check. {HONEST}""",
-                            [jpeg(photo.crop(tuple(int(v) for v in box)))], REGION_SCHEMA)
+                            [await asyncio.to_thread(jpeg, photo.crop(tuple(int(v) for v in box)))], REGION_SCHEMA)
         regions.append({"n": i + 1, "name": reg["name"], "why": reg["why"], "box": [round(v) for v in box], **answer})
     checks = []
     chosen = list(shown)[:MAX_CHECKS]
@@ -404,7 +405,7 @@ antenna, radio unit (remote radio unit / RRU box) and microwave dish you can see
 each, at its middle, as [x, y] in this WHOLE picture's pixels (the picture is {sheet.width} x {sheet.height}). Count a part
 cut off by a close-up's edge only if most of it is in that close-up, and a part behind others only if you can tell what
 it is. Close-ups overlap, so the same part may appear in two of them: mark it in each. {HONEST}""",
-                            [jpeg(sheet, max_side=1600)], COUNT_SCHEMA)
+                            [await asyncio.to_thread(jpeg, sheet, 1600)], COUNT_SCHEMA)
         sent_w = min(1600, sheet.width) / sheet.width
         for p in answer["parts"]:
             n = p["closeup"] - 1
@@ -494,20 +495,23 @@ def _read_raster(cog_url: str, place: str) -> tuple[bytes, float, float, list[di
     from rasterio.windows import Window
 
     with rasterio.open(cog_url) as ds:
-        if ds.count < 3:
+        bands = photo_bands.of(ds)
+        if ds.count < 3 or not bands.picture:
             raise Unavailable("A close look is for colour (RGB) photos")
+        colours = [band - 1 for band in bands.rgb]
         metres_per_unit = 111_320.0 if ds.crs and ds.crs.is_geographic else 1.0
         res = abs(ds.transform.a) * metres_per_unit
         ov_w = SEND_PX
         ov_h = max(1, round(ds.height * ov_w / ds.width))
         ov = ds.read(out_shape=(ds.count, ov_h, ov_w), resampling=Resampling.average)
-        rgb = np.moveaxis(ov[:3], 0, -1).astype(np.uint8)
-        valid = (ov[3] > 0) if ds.count >= 4 else (rgb.sum(-1) > 0)
+        rgb = np.moveaxis(ov[colours], 0, -1).astype(np.uint8)
+        # the fourth band of an ordinary colour photo is its transparency; of a multispectral one it is light
+        valid = (ov[3] > 0) if ds.count >= 4 and bands.kind == photo_bands.COLOUR else (rgb.sum(-1) > 0)
         size = int(round(SQUARE_M / res))
         places, pictures = [], []
         for x, y in squares_in(ds.width, ds.height, size, valid, cog_url.split("?")[0] + place):
             a = ds.read(window=Window(x, y, size, size))
-            tile = Image.fromarray(np.moveaxis(a[:3], 0, -1).astype(np.uint8))
+            tile = Image.fromarray(np.moveaxis(a[colours], 0, -1).astype(np.uint8))
             bar = int(round(5 / res))
             draw = ImageDraw.Draw(tile)
             draw.rectangle([20, tile.height - 40, 20 + bar, tile.height - 30], fill=(255, 255, 255))
@@ -746,11 +750,11 @@ async def ensure_ground_photo(redis: Any, s3: Any, bucket: str, layer_id: str, s
         return await look_at_ground_photo(redis, await read_picture(), facts, await read_place())
 
     async def work() -> None:
-        await asyncio.wait_for(_ground_work.acquire(), GROUND_WAIT_S)
+        await within(_ground_work.acquire(), GROUND_WAIT_S)
         try:
             if await load_ground(s3, bucket, layer_id, sha256) is not None:
                 return  # kept while this one waited for its turn
-            result = await asyncio.wait_for(look(), GROUND_LOOK_S)
+            result = await within(look(), GROUND_LOOK_S)
         finally:
             _ground_work.release()
         await s3.put_object(Bucket=bucket, Key=ground_key(layer_id, sha256), Body=json.dumps(result).encode(),
@@ -830,7 +834,7 @@ async def keep_photo(redis: Any, s3: Any, bucket: str, project_id: str, layer_id
     picture = Image.fromarray(await read_picture())
     if not has_look:
         result = await look_at_photo(redis, picture, facts, shown, nouns)
-        await s3.put_object(Bucket=bucket, Key=thumb_key(project_id, layer_id, sha256), Body=jpeg(picture, THUMB_PX, 80),
+        await s3.put_object(Bucket=bucket, Key=thumb_key(project_id, layer_id, sha256), Body=await asyncio.to_thread(jpeg, picture, THUMB_PX, 80),
                             ContentType="image/jpeg")
         await s3.put_object(Bucket=bucket, Key=photo_key(project_id, layer_id, sha256),
                             Body=json.dumps(result).encode(), ContentType="application/json")

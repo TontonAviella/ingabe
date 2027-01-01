@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     # Spectral indices (already supported by cog_tile_router as expression modes)
     "ndvi":               {"expression": "ndvi", "colormap": "rdylgn",   "rescale": "-0.2,0.9"},
-    "ndwi":               {"expression": "ndwi", "colormap": "rdbu_r",   "rescale": "-0.5,0.8"},
+    "ndwi":               {"expression": "ndwi", "colormap": "rdbu",     "rescale": "-0.5,0.8"},
     "nbr":                {"expression": "nbr",  "colormap": "rdylgn",   "rescale": "-0.5,0.8"},
     "visual":             {"expression": "visual", "colormap": "",       "rescale": ""},
     # Single-band drone-export indices already packed into a band (NDVI/NDRE in
@@ -30,7 +30,7 @@ STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     # already healthy). Painted by reading the named band with band_index.
     "ndvi_band":          {"expression": "single_band", "colormap": "rdylgn",   "rescale": "-0.2,0.9"},
     "ndre_band":          {"expression": "single_band", "colormap": "rdylgn",   "rescale": "0,0.7"},
-    # Soil chemistry — back-transformed values in real units (g/kg, ppm, pH)
+    # Soil chemistry in real units (g/kg, ppm, pH): the tile route unpacks the stored numbers (stored_units)
     "soil_nitrogen":      {"expression": "single_band", "colormap": "ylgn",     "rescale": "0,5"},     # g/kg
     "soil_phosphorus":    {"expression": "single_band", "colormap": "ylorrd",   "rescale": "0,30"},    # ppm
     "soil_potassium":     {"expression": "single_band", "colormap": "ylgnbu",   "rescale": "0,300"},   # ppm
@@ -42,8 +42,8 @@ STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     "anomaly_zscore":     {"expression": "single_band", "colormap": "rdbu",     "rescale": "-3,3"},
     # Drought severity (VCI 0=worst → 1=normal, or DroughtCondCat 0..4)
     "drought_severity":   {"expression": "single_band", "colormap": "reds",     "rescale": "0,4"},
-    # Soil moisture (volumetric water content 0..0.5 m³/m³)
-    "soil_moisture":      {"expression": "single_band", "colormap": "blues",    "rescale": "0,0.5"},
+    # Soil moisture (FAO WaPOR: the share of the water the soil can hold, 0..1)
+    "soil_moisture":      {"expression": "single_band", "colormap": "blues",    "rescale": "0,1"},
     # Evapotranspiration (mm/day, 0..10)
     "evapotranspiration": {"expression": "single_band", "colormap": "viridis",  "rescale": "0,10"},
     # Temperature (degrees C, -10..40 covers Rwanda comfortably)

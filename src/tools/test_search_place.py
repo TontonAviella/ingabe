@@ -62,3 +62,26 @@ def test_no_answer_is_not_kept(monkeypatch):
     assert _ask("Nowhereville")["status"] == "error"
     _ask("Nowhereville")
     assert len(asked) == 2
+
+
+def _found(lat, lon, name):
+    return {"lat": str(lat), "lon": str(lon), "boundingbox": [str(lat - 0.1), str(lat + 0.1), str(lon - 0.1), str(lon + 0.1)], "display_name": name}
+
+
+def test_the_other_places_of_that_name_are_told(monkeypatch):
+    """'Murambi' was Rulindo's, without a word about the others."""
+    places = [_found(-1.72, 29.99, "Murambi, Rulindo, Rwanda"), _found(-1.725, 29.992, "Murambi, a school, Rwanda"),
+              _found(-2.07, 29.38, "Murambi, Karongi, Rwanda"), _found(-2.0, 29.0, "Murambi road, Rwanda")]
+
+    class _Several:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return places
+
+    monkeypatch.setattr(search_place.requests, "get", lambda url, params, headers, timeout: _Several())
+    told = _ask("Murambi")
+    assert told["name"] == "Murambi, Rulindo, Rwanda" and [other["name"] for other in told["others_of_this_name"]] == ["Murambi, Karongi, Rwanda"]
+    places[1:] = []
+    assert "note" not in _ask("Murambi, Rulindo")

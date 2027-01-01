@@ -42,6 +42,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from src.services import web_tls
+
 logger = logging.getLogger(__name__)
 
 # Rwanda bounding box (used for spatial subsetting)
@@ -337,7 +339,7 @@ class WeatherService:
 
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "mundi.ai/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30, context=web_tls.context()) as resp:
                 data = _json.loads(resp.read().decode())
         except Exception as e:
             logger.error("Open-Meteo request failed: %s", e)

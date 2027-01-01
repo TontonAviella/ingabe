@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, ReactNode, useContext, useEffect, useState } from 'react';
 import { INDUSTRY_KEY, useIndustry } from '@/components/IndustryGate';
 import { track, trackDuration, trackError } from '../lib/analytics';
+import { serverError } from '../lib/serverError';
 import { MapProject, ProjectList } from '../lib/types';
 
 interface ProjectsContextValue {
@@ -70,7 +71,7 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
     queryFn: async () => {
       const response = await apiFetch(`/api/projects/?page=${currentPage}&limit=12&deleted=${showDeleted}`);
       if (!response.ok) {
-        const error = new Error(`Failed to fetch projects: ${response.status} ${response.statusText}`);
+        const error = await serverError(response);
         trackError('project_list_fetch_failed', error, {
           http_status: response.status,
           page: currentPage,

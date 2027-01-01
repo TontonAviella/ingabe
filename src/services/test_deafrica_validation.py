@@ -345,3 +345,26 @@ class TestEnrichNdviWithCropland:
         result = _enrich_ndvi_with_cropland({"predicted_ndvi": 0.6}, SAMPLE_BBOX)
         assert "cropland_fraction" not in result
         assert result["predicted_ndvi"] == 0.6  # original preserved
+
+
+@pytest.mark.parametrize("readable", [0, 1, 2])
+def test_pictures_that_could_not_be_read_are_no_week_without_a_pass(monkeypatch, readable):
+    from src.services import deafrica_stac as dea
+
+    square = {"type": "Polygon", "coordinates": [[[30, -2], [30.1, -2], [30.1, -1.9], [30, -1.9], [30, -2]]]}
+    points = dea._points_inside(square)[0].size
+
+    def read(item, geometry, _points, indices):
+        if item >= readable:
+            return None
+        middle = dea._Middle()
+        middle.add(np.array([0.5]))
+        return dea.Reading({"ndvi": {"middle": 0.5, "std": 0.0, "valid_pixels": 1}}, {"ndvi": middle}, np.ones(points, bool), np.zeros(points, bool))
+
+    monkeypatch.setattr(dea, "_search_s2_items", lambda *args, **kwargs: [0, 1])
+    monkeypatch.setattr(dea, "read_scene", read)
+    told = dea.DEAfricaSTACService().get_agri_stats(square, "2026-08-01", "2026-08-08", indices=("ndvi",))
+    if readable:
+        assert told["interval_count"] == readable and told["scenes_lost"] == 2 - readable
+    else:
+        assert told["error"].startswith("None of the 2 satellite pictures")

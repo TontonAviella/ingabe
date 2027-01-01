@@ -11,6 +11,7 @@ Designed to run as a background task on app startup or via a periodic scheduler.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -22,7 +23,7 @@ from typing import Optional
 
 import asyncpg
 
-from src.services import industry
+from src.services import industry, web_tls
 from src.services.brain_embeddings import embed_stale_if_pages_changed
 from src.services.brain_service import BrainService, PageInput, TimelineInput, _validate_slug
 
@@ -196,7 +197,7 @@ async def _create_pages_from_s3_vector(
         for ext in [".fgb", ".geojson", ".gpkg"]:
             candidate = s3_key.rsplit(".", 1)[0] + ext
             try:
-                s3_client.head_object(Bucket=bucket, Key=candidate)
+                await asyncio.to_thread(s3_client.head_object, Bucket=bucket, Key=candidate)
                 s3_key = candidate
                 break
             except Exception:
@@ -210,7 +211,7 @@ async def _create_pages_from_s3_vector(
     suffix = "." + s3_key.rsplit(".", 1)[-1] if "." in s3_key else ".fgb"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
         try:
-            s3_client.download_file(bucket, s3_key, tmp.name)
+            await asyncio.to_thread(s3_client.download_file, bucket, s3_key, tmp.name)
         except Exception:
             logger.warning("Failed to download %s from S3, creating summary page only", s3_key)
             return await _create_layer_summary_page(conn, brain, layer_id, layer_name, user_id, geometry_type)
@@ -219,7 +220,8 @@ async def _create_pages_from_s3_vector(
         try:
             pages_created = 0
             for i, feature in enumerate(
-                read_vector_feature_records(
+                await asyncio.to_thread(
+                    read_vector_feature_records,
                     tmp.name,
                     max_features=MAX_FEATURES_PER_LAYER,
                 )
@@ -519,7 +521,7 @@ async def _process_partner_url_hook(
     # could rebind to a private IP after submit-time validation passed.
     _validate_url_safety(url)
 
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False, verify=web_tls.context()) as client:
         for _attempt in range(5):
             resp = await client.get(url)
             if resp.status_code in (301, 302, 303, 307, 308):

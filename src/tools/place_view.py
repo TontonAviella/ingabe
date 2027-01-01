@@ -60,7 +60,7 @@ async def the_place(args: ShowPlantsOfAPlaceArgs) -> dict[str, Any]:
         if len(numbers) != 1:
             return {"status": "error", "error": registered_parcels.NO_NUMBER}
         return {**await admin_boundaries.resolve_admin_geometry(parcel=numbers[0]), "code": admin_boundaries.unit_code("parcel", numbers[0], {})}
-    async with get_async_read_connection() as conn:
+    async with get_async_read_connection() as conn:  # no user: public maps of the country
         found = await admin_boundaries.resolve_admin_boundary(conn, {
             "admin_level": args.level, "name": args.name, "district": args.district, "sector": args.sector, "cell": args.cell})
         if found["status"] != "success":

@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from src.services import map_versions
 from src.services.h3_risk_classes import legend, maplibre_color_expression
 from src.database.models import LAYER_TYPE_VECTOR
 from src.postgis_tiles import MVT_LAYER_NAME
@@ -112,7 +113,7 @@ async def save_analysis_layer(
     )
     style_json = style_for(layer_id)
 
-    async with get_async_db_connection() as conn:
+    async with get_async_db_connection() as conn:  # no user: Sage's layer on the map the turn was let in to
         async with conn.transaction():
             await conn.execute(
                 """
@@ -152,21 +153,7 @@ async def save_analysis_layer(
                 layer_id,
                 style_id,
             )
-            map_row = await conn.fetchrow(
-                "SELECT layers FROM user_mundiai_maps WHERE id = $1 FOR UPDATE",
-                map_id,
-            )
-            current_layers = [kept for kept in (map_row["layers"] or []) if kept not in replaces] if map_row else []
-            if layer_id not in current_layers:
-                await conn.execute(
-                    """
-                    UPDATE user_mundiai_maps
-                    SET layers = $1, last_edited = CURRENT_TIMESTAMP
-                    WHERE id = $2
-                    """,
-                    current_layers + [layer_id],
-                    map_id,
-                )
+            await map_versions.add_layers(conn, map_id, [layer_id], instead_of=replaces)
 
     return SavedLayer(
         layer_id=layer_id,

@@ -246,33 +246,6 @@ async def hexagons_for_unit(conn: Any, level: str, unit_id: str) -> list[dict[st
              "unit_fraction": round(float(r["unit_fraction"]), 6)} for r in rows]
 
 
-async def roll_up(conn: Any, values: dict[str, float], level: str) -> list[dict[str, Any]]:
-    """Area-weighted mean of resolution-9 hexagon values for every unit of `level`.
-
-    `covered_fraction` is the share of the unit's area that had a value, so a
-    unit with values for only part of its area says so.
-    """
-    if level not in LEVELS:
-        raise ValueError(f"level must be one of {', '.join(LEVELS)}")
-    if not values:
-        return []
-    keys, vals = list(values), [float(values[k]) for k in values]
-    rows = await conn.fetch(
-        """
-        WITH v AS (SELECT * FROM unnest($2::text[], $3::float8[]) AS t(h3_index, value))
-        SELECT o.unit_id, o.unit_name,
-               sum(o.overlap_km2 * v.value) / sum(o.overlap_km2) AS mean,
-               sum(o.unit_fraction) AS covered
-        FROM h3_admin_overlap o JOIN v USING (h3_index)
-        WHERE o.admin_level = $1
-        GROUP BY o.unit_id, o.unit_name ORDER BY o.unit_name
-        """,
-        level, keys, vals,
-    )
-    return [{"id": r["unit_id"], "name": r["unit_name"], "mean": float(r["mean"]),
-             "covered_fraction": round(min(1.0, float(r["covered"])), 4)} for r in rows]
-
-
 async def build_from_env(resolution: int = RESOLUTION) -> dict[str, Any]:
     """`build()` on a connection from the POSTGRES_* environment variables."""
     import os

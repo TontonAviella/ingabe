@@ -3,7 +3,7 @@
 from ~/ingabe).
 
 Every other alarm runs on the Contabo server, so if the whole server dies they all stop with it. Cloudflare sees the
-tunnel (ingabe-server) disconnect and notifies by email (ntabukiraniroroger@gmail.com) and by push to the same ntfy
+tunnel (ingabe-server) disconnect and notifies by email (the first of PLATFORM_ADMIN_EMAILS in .env) and by push to the same ntfy
 channel as the other alarms (NTFY_TOPIC in .env, through a Cloudflare webhook; ntfy fills in Cloudflare's text).
 DOWN is an urgent push (priority 5); back to HEALTHY is a quiet one (priority 3). DEGRADED (some of the tunnel's
 connections reconnecting) is left out: cloudflared does that routinely, and it must not wake Roger at night.
@@ -21,7 +21,6 @@ import urllib.parse
 import urllib.request
 
 TUNNEL_ID = "fa7446d2-7ddb-44fd-b9c9-e4f72e3da305"  # ingabe-server (/etc/cloudflared/config.yml)
-EMAIL = "ntabukiraniroroger@gmail.com"
 # (policy name, tunnel status, webhook name, ntfy title, priority, tag, message)
 RULES = [
     ("Ingabe server unreachable (tunnel health)", "TUNNEL_STATUS_TYPE_DOWN", "Ingabe phone alarms (ntfy)",
@@ -82,7 +81,7 @@ def main() -> None:
             print(f"{hook_name}: updated")
         policy = {"name": policy_name, "alert_type": "tunnel_health_event", "enabled": True,
                   "description": f"Tunnel ingabe-server changed to {status.rsplit('_', 1)[1].lower()}; seen from outside.",
-                  "mechanisms": {"email": [{"id": EMAIL}], "webhooks": [{"id": hook_id}]},
+                  "mechanisms": {"email": [{"id": env("PLATFORM_ADMIN_EMAILS").split(",")[0].strip()}], "webhooks": [{"id": hook_id}]},
                   "filters": {"tunnel_id": [TUNNEL_ID], "new_status": [status]}}
         existing = next((p for p in policies if p.get("name") == policy_name), None)
         if existing is None:

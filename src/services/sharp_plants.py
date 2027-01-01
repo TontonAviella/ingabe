@@ -38,6 +38,7 @@ from src.services import photo_bands, plant_counts, stored_files
 
 PIXEL_M = (0.0025, 0.0036)  # taught and measured at 0.30 cm; other pixels are not measured
 PIECE_CM, EDGE_CM = 200, 30  # leaf colour is judged piece by piece, each read with an edge around it
+LINE_CM, SAME_THING_CM = 1, 3  # two pieces place a thing on their common line up to this apart; nearer than this it is one thing
 CROWN_SCALE = 0.04  # plant_counts.crowns was made for crowns four times this wide
 TILE_CM, TILE_PX, MARGIN_PX = 300, 640, 96  # the centre finder's tile, read with a margin around it
 HEAT_PX = 4  # one place of its answer is this many tile pixels
@@ -164,9 +165,11 @@ def greens(ds: Any, outline: Any, px_per_cm: float) -> tuple[list[tuple[float, f
     outline, those past the photo's edge, and the area read (in pixels)."""
     step, size, inside = PIECE_CM * px_per_cm, PIECE_CM + 2 * EDGE_CM, prep(outline)
     found: list[tuple[float, float]] = []
+    seen_in: list[int] = []  # the piece each was seen in
     pieces = unreadable = 0
     area = 0.0
     own = slice(EDGE_CM, EDGE_CM + PIECE_CM)
+    near = slice(own.start - LINE_CM, own.stop + LINE_CM)
     for row, wanted in _squares(outline, step).items():
         cols = wanted[-1] - wanted[0] + 1
         strip, there = _read(ds, round(wanted[0] * step - EDGE_CM * px_per_cm), round(row * step - EDGE_CM * px_per_cm),
@@ -185,9 +188,12 @@ def greens(ds: Any, outline: Any, px_per_cm: float) -> tuple[list[tuple[float, f
             area += share * outline.intersection(box(col * step, row * step, (col + 1) * step, (row + 1) * step)).area
             for v, u in plant_counts.crowns(piece, shown, CROWN_SCALE)[0]:
                 place = ((col * PIECE_CM + u - EDGE_CM + 0.5) * px_per_cm, (row * PIECE_CM + v - EDGE_CM + 0.5) * px_per_cm)
-                if own.start <= v < own.stop and own.start <= u < own.stop and inside.contains(Point(place)):
+                if near.start <= v < near.stop and near.start <= u < near.stop and inside.contains(Point(place)):
                     found.append(place)
-    return found, pieces, unreadable, area
+                    seen_in.append(pieces)
+    # A thing on the line between two pieces was counted in both, or in neither, until 2027-01-01 (4 of 3,876).
+    again = {b for a, b in cKDTree(found).query_pairs(SAME_THING_CM * px_per_cm) if seen_in[a] != seen_in[b]} if found else set()
+    return [place for n, place in enumerate(found) if n not in again], pieces, unreadable, area
 
 
 def find(ds: Any, outline: Any, metres_per_px: float, finder: Any) -> Seen:

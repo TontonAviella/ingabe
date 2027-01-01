@@ -31,7 +31,7 @@ import rasterio
 from rasterio.errors import RasterioIOError
 from rasterio.warp import transform_bounds
 
-from src.services import kept_files, raster_process
+from src.services import kept_files, raster_process, withdrawn_pictures
 from src.services import satellite_view as sv
 from src.services import sentinel_passes as passes
 
@@ -228,7 +228,8 @@ def over(outline_box: Sequence[float], since: date, until: date) -> tuple[list[p
     start, end = max(since, have.since), min(until, settled)
     rest = [(since, start - timedelta(days=1))] if since < start else []
     rest += [(end + timedelta(days=1), until)] if end < until else []
-    return [one for one in have.passes if start <= one.day <= end and _touches(one, outline_box)], rest
+    there = withdrawn_pictures.kept(have.passes, lambda one: one.name)
+    return [one for one in there if start <= one.day <= end and _touches(one, outline_box)], rest
 
 
 _boxes: dict[str, tuple[float, float, float, float]] = {}  # a tile's part of the country never moves

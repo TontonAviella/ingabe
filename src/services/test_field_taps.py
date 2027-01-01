@@ -10,6 +10,7 @@ are not in the repo); without them it is skipped and says so.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -868,3 +869,35 @@ def test_a_keep_does_not_wait_behind_a_background_batch_for_its_green_cover(monk
 
     row = asyncio.run(keep_while_busy())
     assert row["number"] == 1 and "green_cover" not in row  # kept at once; the background job measures it
+
+
+@pytest.mark.anyio
+async def test_a_wrong_model_file_is_refused_and_two_first_taps_fetch_it_once(monkeypatch, tmp_path):
+    asked, held = [], {"file": b"another file"}
+
+    class Body:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def read(self):
+            await asyncio.sleep(0)
+            return held["file"]
+
+    class Store:
+        async def get_object(self, Bucket, Key):
+            asked.append(Key)
+            return {"Body": Body()}
+
+    monkeypatch.setattr(field_taps, "_TAP_MODEL_PATH", str(tmp_path / "models" / "tap.onnx"))
+    monkeypatch.setattr(field_taps, "TAP_MODEL_SHA256", hashlib.sha256(b"the model").hexdigest())
+    monkeypatch.setattr(field_taps, "TapModel", lambda path: {"read from": path})
+    monkeypatch.setattr(field_taps, "_model", None)
+    monkeypatch.setattr(field_taps, "_model_fetch", asyncio.Lock())
+    with pytest.raises(RuntimeError, match="does not match"):
+        await field_taps._tap_model(Store(), "b")
+    held["file"] = b"the model"
+    one, two = await asyncio.gather(field_taps._tap_model(Store(), "b"), field_taps._tap_model(Store(), "b"))
+    assert one is two and len(asked) == 2 and [p.name for p in (tmp_path / "models").iterdir()] == ["tap.onnx"]

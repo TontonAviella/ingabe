@@ -112,7 +112,8 @@ async def get_worldcover_tile(
         png_bytes = await asyncio.to_thread(render_tile, x, y, z, mode=mode, clip_geometry=clip_geometry, year=year)
     except Exception:
         logger.exception("WorldCover tile render failed z=%d x=%d y=%d", z, x, y)
-        return Response(content=_transparent_tile(), media_type="image/png", headers=_TILE_HEADERS)
+        # a stand-in is kept by no one: it was kept for a day, and a place looked as if it had no land cover
+        return Response(content=_transparent_tile(), media_type="image/png", headers={**_TILE_HEADERS, "Cache-Control": "no-cache"})
 
     if png_bytes is None:
         # Tile outside WorldCover extent — cache the empty tile
