@@ -77,9 +77,9 @@ def server(monkeypatch, tmp_path):
     return down, phone, minute
 
 
-@pytest.mark.parametrize("stopped", [set(x) for n in range(1, 5) for x in itertools.combinations(PARTS, n)], ids="".join)
+@pytest.mark.parametrize("stopped", [x for n in range(1, 5) for x in itertools.combinations(PARTS, n)], ids="".join)
 def test_no_part_of_the_alarm_chain_stops_unheard(server, stopped):
-    down, phone, minute = server
+    (down, phone, minute), stopped = server, set(stopped)
     for _ in range(5):
         minute()
     assert phone == []
