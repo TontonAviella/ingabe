@@ -13,6 +13,8 @@ frontendts/opensrc/
 .pytest_cache
 docs/
 archives/
+# Benchmark submodule (about 245 MB). The app never reads it.
+external/
 *.md
 frontendts/dist/
 frontendts/design_suggestions/
