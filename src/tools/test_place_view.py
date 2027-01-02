@@ -81,7 +81,8 @@ def world(monkeypatch):
     monkeypatch.setattr(tool.admin_boundaries, "resolve_admin_geometry", geometry)
     monkeypatch.setattr(pl, "for_question", for_question)
     monkeypatch.setattr(pl, "picture", picture)
-    monkeypatch.setattr(pl, "start_reading_more", lambda seen, today: state["rest"].append(seen.place.name) or True)
+    monkeypatch.setattr(pl, "start_reading_others", lambda seen, today: state["rest"].append(f"the other maps of {seen.place.name}") or True)
+    monkeypatch.setattr(pl, "start_reading_months", lambda place, today: state["rest"].append(f"the months of {place.name}") or True)
     monkeypatch.setattr(land_maps, "put", put)
     monkeypatch.setattr(tool, "kue_ephemeral_action", action)
     return state
@@ -103,25 +104,34 @@ async def test_a_cell_is_read_on_its_newest_clear_day_and_put_on_the_map(world):
     assert world["names"] == {"district": "Karongi", "sector": "Ruganda", "cell": "Kivumu"}
     assert world["put"]["photo_layer_id"] == "cell:Karongi:Ruganda:Kivumu" and world["put"]["photo_name"] == "Kivumu cell in Ruganda, Karongi"
     assert world["told"] == [("Showing Kivumu cell", "Lnew", {"photo": "cell:Karongi:Ruganda:Kivumu", "kind": "satellite_plants"})]
-    assert world["rest"] == ["Kivumu cell"]  # its earlier days are read behind the answer
+    assert world["rest"] == ["the other maps of Kivumu cell", "the months of Kivumu cell"]  # behind the answer
     said = reply(result)
     assert said.startswith("**Kivumu cell in Ruganda, Karongi reads 0.62 in greenness (NDVI) at a typical place on 22 December")
-    assert "Sources: Sentinel-2, 10 m squares" in said and "Leaf water and soil moisture are one tap away." in said
+    assert "Sources: Sentinel-2, 10 m squares" in said and "Growth, leaf water, soil moisture and slope are one tap away." in said
 
 
 @pytest.mark.anyio
 async def test_the_map_the_question_asks_for_is_the_one_that_shows(world):
-    """One map at a time: the other two are one tap away, and are read behind the answer."""
+    """One map at a time: the others are one tap away, and are read behind the answer."""
     world["read"] = {day: value / 2 for day, value in READ.items()}
     result = await _ask(show="leaf_water")
-    assert world["put_keys"] == ["leaf_water"] and world["rest"] == ["Kivumu cell"]
+    assert world["put_keys"] == ["leaf_water"] and len(world["rest"]) == 2
     assert (result["showing"], result["one_tap_away"], result["sources"]) == (
-        "Leaf water", ["Plants", "Soil moisture"], ["Leaf water: Sentinel-2, 20 m squares."])
+        "Leaf water", ["Plants", "Growth", "Soil moisture", "Slope"], ["Leaf water: Sentinel-2, 20 m squares."])
     said = reply(result)
     assert said.startswith("**The leaf water index (NDMI) of Kivumu cell in Ruganda, Karongi reads 0.31 at a typical place on 22 December: much water")
-    assert "Plants and soil moisture are one tap away." in said
+    assert "Plants, growth, soil moisture and slope are one tap away." in said
     then = await _ask(show="leaf_water", months_back=[1])
     assert then["compared"][0]["key"] == "leaf_water" and "read 0.26 on 29 Nov and reads 0.31 on 22 Dec" in then["compared"][0]["sentences"][0]
+
+
+@pytest.mark.anyio
+async def test_a_map_the_place_cannot_have_is_not_offered(world, monkeypatch):
+    """Under a narrow parcel Sage said that its leaf water was one tap away, and the tap answered that there can be none (2027-01-02)."""
+    of_unit = pl.of_unit
+    monkeypatch.setattr(pl, "of_unit", lambda unit: replace(of_unit(unit), cannot={"leaf_water": pl.NO_LEAF_WATER}))
+    result = await _ask()
+    assert result["one_tap_away"] == ["Growth", "Soil moisture", "Slope"] and "Growth, soil moisture and slope are one tap away." in reply(result)
 
 
 @pytest.mark.anyio
@@ -147,7 +157,7 @@ async def test_an_earlier_time_is_told_beside_the_newest_with_both_dates(world):
     assert world["asked"] == [[TODAY - relativedelta(months=1), TODAY - relativedelta(months=12)], [date(2026, 11, 22), date(2025, 12, 22)]]
     sentences = result["compared"][0]["sentences"]
     assert sentences == ["Kivumu cell in Ruganda, Karongi read 0.52 on 29 Nov and reads 0.62 on 22 Dec: greener.",
-                         "Kivumu cell in Ruganda, Karongi read 0.55 on 24 Dec 2025 and reads 0.62 on 22 Dec: greener."]
+                         "Kivumu cell in Ruganda, Karongi read 0.55 on 24 Dec 2025 and reads 0.62 on 22 Dec: perhaps greener."]
     assert world["told"][0][2] == {"photo": "cell:Karongi:Ruganda:Kivumu", "kind": "satellite_plants", "day": "2026-11-29"}
     said = reply(result)
     assert said.startswith("**Kivumu cell in Ruganda, Karongi read 0.52 on 29 Nov") and "All its land is counted, forest and towns too." in said

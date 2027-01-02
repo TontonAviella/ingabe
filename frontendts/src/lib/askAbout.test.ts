@@ -38,4 +38,15 @@ describe('what a question is about', () => {
     expect(asSent('how green is it?', chat)).toBe('Parcel 9/01/01/01/12: how green is it?');
     expect(asSent('how green is 9/01/01/01/13?', chat)).toBe('how green is 9/01/01/01/13?'); // another one
   });
+
+  it('is the place whose map shows, but not for a question about something on the farm under it', () => {
+    const cell = { name: 'Kivumu cell', about: 'Kivumu cell, Ruganda sector, Karongi district:', tapped: true, place: true };
+    const shown: Asked = { ...map, land: cell, inChat: true };
+    expect(boxSays(shown)).toBe('Ask about Kivumu cell…');
+    expect(asSent('how green is it?', shown)).toBe('Kivumu cell, Ruganda sector, Karongi district: how green is it?');
+    for (const onTheFarm of ['which plots are thin?', 'how many plants on this photo?', 'how green is 9/01/01/01/13?'])
+      expect(asSent(onTheFarm, shown)).toBe(onTheFarm);
+    const parcel: Asked = { ...map, land: { name: 'Parcel 12', about: 'Parcel 9/01/01/01/12:', tapped: true } };
+    expect(asSent('which crop is on this field?', parcel)).toBe('Parcel 9/01/01/01/12: which crop is on this field?'); // the parcel is that field
+  });
 });

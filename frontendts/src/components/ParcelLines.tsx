@@ -1,5 +1,5 @@
 import type { CameraOptions, ExpressionSpecification, GeoJSONSource, MapMouseEvent, Map as MLMap } from 'maplibre-gl';
-import { useEffect, useMemo, useRef } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef } from 'react';
 import { TappedCard } from '@/components/FeaturePanel';
 import { drawerPadding, OURS, sideways, standsAt, stripCovers } from '@/components/MapDrawer';
 import { ParcelFactsList, parcelName } from '@/components/ParcelCard';
@@ -139,6 +139,12 @@ function drawnOf(parcels: OpenParcel[]): Drawn {
 const outlineOf = (open: OpenParcel | null): GeoJSON.FeatureCollection =>
   open ? { type: 'FeatureCollection', features: [open.parcel] } : NOTHING;
 
+/** The registered parcel drawn at this point of the map, whatever lies over it. */
+export function parcelAt(map: MLMap, point: MapMouseEvent['point'], parcels: readonly OpenParcel[]): OpenParcel | null {
+  const upi = map.getLayer(HIT) && map.queryRenderedFeatures(point, { layers: [HIT] })[0]?.properties.upi;
+  return (upi && parcels.find(({ parcel }) => parcel.properties.upi === upi)) || null;
+}
+
 /** The registered parcels on the map while `on`, and the one that is open. */
 export function ParcelLines({
   map,
@@ -155,6 +161,7 @@ export function ParcelLines({
   more,
   onMore,
   onZoom,
+  maps,
 }: {
   map: MLMap | null;
   seen: ParcelsInView;
@@ -178,6 +185,8 @@ export function ParcelLines({
   more: boolean;
   onMore: (more: boolean) => void;
   onZoom: (land: GeoJSON.Geometry) => void;
+  /** The way from the open one to its own maps from the satellite (ParcelMaps). */
+  maps?: ReactNode;
 }) {
   const drawn = useMemo(() => drawnOf(parcels), [parcels]);
   const outline = useMemo(() => outlineOf(open), [open]);
@@ -279,10 +288,9 @@ export function ParcelLines({
     const onClick = (e: MapMouseEvent) => {
       const lands = [ANSWER_FILL, outlineFill(OWN_FIELDS)].filter((id) => map.getLayer(id));
       const taken = (lands.length && map.queryRenderedFeatures(e.point, { layers: lands }).length) || tappedThing(map, e.point, []);
-      const hit = taken || !map.getLayer(HIT) ? undefined : map.queryRenderedFeatures(e.point, { layers: [HIT] })[0]?.properties.upi;
-      const next = parcels.find(({ parcel }) => parcel.properties.upi === hit);
+      const next = taken ? null : parcelAt(map, e.point, parcels);
       if (next || taken)
-        onOpen(next ?? null); // one tap opens one card
+        onOpen(next); // one tap opens one card
       else closing.current();
     };
     map.on('click', onClick);
@@ -303,7 +311,9 @@ export function ParcelLines({
           {says}
         </p>
       )}
-      {open && !inFields && onPhone() && <ParcelStrip open={open} more={more} onMore={onMore} onZoom={goTo} onClose={closeIt} />}
+      {open && !inFields && onPhone() && (
+        <ParcelStrip open={open} more={more} onMore={onMore} onZoom={goTo} onClose={closeIt} maps={maps} />
+      )}
       {open && !inFields && !onPhone() && (
         <TappedCard
           label={parcelName(open)}
@@ -311,7 +321,7 @@ export function ParcelLines({
           onZoom={() => onZoom(open.parcel.geometry)}
           onClose={() => onOpen(null)}
         >
-          <ParcelFactsList open={open} />
+          <ParcelFactsList open={open} maps={maps} />
         </TappedCard>
       )}
     </>

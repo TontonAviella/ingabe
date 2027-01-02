@@ -13,7 +13,7 @@ import { Trouble } from '@/components/Trouble';
 import type { AskSage } from '@/lib/cardAnswer';
 import { dayAndTime } from '@/lib/dates';
 import { splitSources } from '@/lib/sageReplyText';
-import { AnswerCard, Conversation, EphemeralAction, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
+import { AnswerCard, Conversation, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
 import { formatShortRelativeTime } from '../lib/utils';
 
 /** One message, as words. The steps Sage took to its answer are never shown: names of tools say nothing to a
@@ -51,7 +51,7 @@ function MessageItem({
         <button
           type="button"
           onClick={() => onCard(card)}
-          className="inline-flex min-h-11 cursor-pointer items-center gap-1 text-[14px] font-semibold text-caramel hover:text-caramel-hi sm:min-h-9"
+          className="inline-flex min-h-11 cursor-pointer items-center gap-1 text-[14px] font-semibold text-caramel hover:text-caramel-hi pointer-fine:min-h-9"
         >
           See the whole answer
           <ChevronRight className="size-4" aria-hidden="true" />
@@ -68,7 +68,6 @@ interface VersionVisualizationProps {
   currentMapId: string | null;
   conversations: Conversation[];
   setConversationId: (conversationId: number | null) => void;
-  activeActions: EphemeralAction[];
   conversationsEnabled?: boolean;
   /** Hide the panel so the map has the whole width (wide screens; the map shows a "Chats" button to bring it back). */
   onClose?: () => void;
@@ -103,7 +102,7 @@ const SEARCH_FROM = 6;
 const chatName = (c: Conversation | undefined) => (c?.title && c.title !== PENDING_TITLE ? c.title : 'New chat');
 const PANEL = 'bg-panel text-fg';
 const ROW =
-  'flex w-full items-center gap-2.5 rounded-[9px] px-2.5 min-h-11 sm:min-h-9 py-1 text-left text-[14px] cursor-pointer hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-caramel';
+  'flex w-full items-center gap-2.5 rounded-[9px] px-2.5 min-h-11 pointer-fine:min-h-9 py-1 text-left text-[14px] cursor-pointer hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-caramel';
 
 export default function VersionVisualization({
   mapTree,
@@ -111,7 +110,6 @@ export default function VersionVisualization({
   currentMapId,
   conversations,
   setConversationId,
-  activeActions,
   conversationsEnabled = true,
   onClose,
   live,
@@ -334,7 +332,6 @@ export default function VersionVisualization({
   const current = conversations.find((c) => c.id === conversationId);
   const query = search.trim().toLowerCase();
   const recent = conversations.filter((c) => chatName(c).toLowerCase().includes(query));
-  const working = activeActions.length > 0;
 
   const recentChats = (
     <div className={inDrawer ? 'flex flex-col' : 'min-h-0 flex-1 overflow-y-auto px-2.5'} role="list" aria-label="Recent chats">
@@ -445,7 +442,7 @@ export default function VersionVisualization({
           {pending}
         </div>
       )}
-      {inDrawer ? live : working && <SageWorking className="px-2.5 py-1.5" />}
+      {inDrawer ? live : busy && <SageWorking className="px-2.5 py-1.5" />}
     </div>
   );
 
@@ -502,7 +499,7 @@ export default function VersionVisualization({
               <div className="flex shrink-0 items-center gap-1 border-b border-white/[0.07] pb-1.5">
                 <button
                   type="button"
-                  className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+                  className="flex size-11 shrink-0 items-center justify-center rounded-[8px] pointer-fine:size-8 text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
                   onClick={() => setConversationId(null)}
                   aria-label="All chats"
                   title="All chats"
@@ -512,7 +509,7 @@ export default function VersionVisualization({
                 <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{chatName(current)}</span>
                 <button
                   type="button"
-                  className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-caramel hover:bg-white/[0.06] cursor-pointer"
+                  className="flex size-11 shrink-0 items-center justify-center rounded-[8px] pointer-fine:size-8 text-caramel hover:bg-white/[0.06] cursor-pointer"
                   onClick={() => setConversationId(null)}
                   aria-label="New chat"
                   title="New chat"
@@ -551,7 +548,7 @@ export default function VersionVisualization({
           <div className="flex items-center gap-1 border-b border-white/[0.07] px-2 py-2">
             <button
               type="button"
-              className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+              className="flex size-11 shrink-0 items-center justify-center rounded-[8px] pointer-fine:size-8 text-fg-muted hover:bg-white/[0.06] hover:text-fg cursor-pointer"
               onClick={() => setConversationId(null)}
               aria-label="All chats"
               title="All chats"
@@ -561,7 +558,7 @@ export default function VersionVisualization({
             <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{chatName(current)}</span>
             <button
               type="button"
-              className="flex size-11 shrink-0 items-center justify-center rounded-[8px] sm:size-8 text-caramel hover:bg-white/[0.06] cursor-pointer"
+              className="flex size-11 shrink-0 items-center justify-center rounded-[8px] pointer-fine:size-8 text-caramel hover:bg-white/[0.06] cursor-pointer"
               onClick={() => setConversationId(null)}
               aria-label="New chat"
               title="New chat"

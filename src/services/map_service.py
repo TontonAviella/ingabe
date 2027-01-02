@@ -42,7 +42,7 @@ from src.postgis_tiles import MVT_LAYER_NAME
 from src.tile_cache import layer_version
 from src.database.models import LAYER_TYPE_RASTER, LAYER_TYPE_VECTOR, LAYER_TYPE_POINT_CLOUD, LAYER_TYPE_POSTGIS
 from src.services.raster_zoom import raster_source_maxzoom, raster_source_minzoom
-from src.services import admin_boundaries, background_jobs, map_versions, photo_inspections, raster_display
+from src.services import admin_boundaries, background_jobs, map_versions, photo_inspections, raster_display, satellite_layers
 from src.services.remote_cog_layer import build_remote_cog_maplibre_layer
 from src.time_limit import within
 from src.upload.pmtiles import postgis_layer_pmtiles_key
@@ -1141,9 +1141,11 @@ async def render_map_internal(
     bgcolor: str,
     style_json: dict,
     frame_on_drone: bool = False,
+    not_drawn: frozenset[str] = frozenset(),
 ) -> tuple[Response, list[str]]:
     """Render the map to a PNG: (it, the layers kept here that could not be read for it). With no `bbox` the picture
-    frames every drawn layer, or, with `frame_on_drone`, the map's drone images when it has any (project cards)."""
+    frames every drawn layer, or, with `frame_on_drone`, the map's drone images when it has any (project cards).
+    `not_drawn`: the map's layers that the style was given without, which do not set the frame either."""
     # The output PNG and the raster pictures the style points at live only for this render.
     with tempfile.TemporaryDirectory(prefix="render_") as workdir:
         output_path = os.path.join(workdir, "map.png")
@@ -1154,7 +1156,7 @@ async def render_map_internal(
         elif frame_on_drone and drone_bounds is not None:
             xmin, ymin, xmax, ymax = _with_margin(drone_bounds, DRONE_FRAME_MARGIN)
         else:
-            xmin, ymin, xmax, ymax = await pull_bounds_from_map(map_id, frozenset(left_out))
+            xmin, ymin, xmax, ymax = await pull_bounds_from_map(map_id, frozenset(left_out) | not_drawn)
 
         # Format the style JSON with required parameters
         input_data = {
@@ -1281,7 +1283,7 @@ async def render_map_internal(
 DRAWING_SECONDS = 60.0  # one takes a second or two; one that never ended would keep its place among the two below for good
 _PICTURES_AT_ONCE = asyncio.Semaphore(2)  # drawing many maps at once ran the server out of memory
 UNREAD_PICTURE_FOR = timedelta(hours=1)  # a picture without a layer that could not be read is drawn again after this
-_PICTURE_METHOD = "2"  # moves when the code below would draw the same map another way: every picture is then drawn again
+_PICTURE_METHOD = "3"  # moves when the code below would draw the same map another way: every picture is then drawn again
 
 
 async def map_picture(map_id: str, base_map: BaseMapProvider) -> Optional[bytes]:
@@ -1330,8 +1332,9 @@ async def _kept_picture(map_id: str, shows: str) -> Optional[bytes]:
 
 async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]:
     """What a map's picture is drawn from, as one stamp that moves when any of it does (its layers, where they lie, their
-    looks, the colours a person gave them here, the background), and the layers left out of it: the dots where single photos
-    were taken, when there is a photo of the whole land for them to lie on. None: there is nothing on the map."""
+    looks, the colours a person gave them here, the background), and the layers left out of it, for they do not show when the map
+    opens: the dots where single photos were taken, when there is a photo of the whole land for them to lie on, and all but one of
+    the maps of the land. None: there is nothing on the map."""
     async with async_conn("map_picture.shown") as conn:  # no user: get_map has let them in
         rows = await conn.fetch(
             """
@@ -1341,7 +1344,7 @@ async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]
             LEFT JOIN map_layer_styles mls ON mls.map_id = m.id AND mls.layer_id = ml.layer_id
             LEFT JOIN layer_paint_overrides lpo ON lpo.map_id = m.id AND lpo.layer_id = ml.layer_id
             WHERE m.id = $1 AND m.soft_deleted_at IS NULL
-            ORDER BY ml.layer_id
+            ORDER BY array_position(m.layers, ml.layer_id)
             """,
             map_id,
         )
@@ -1352,7 +1355,10 @@ async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]
     metadata = {row["layer_id"]: json.loads(row["metadata"] or "{}") for row in rows}
     land = any(row["type"] == LAYER_TYPE_RASTER and metadata[row["layer_id"]].get("cog_key") for row in rows)
     dots = frozenset(layer_id for layer_id, facts in metadata.items() if land and photo_inspections.stored_prefix(facts, layer_id))
-    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:32], dots
+    # as the page tells a drone photo from a file of one value a pixel (landMaps.ts `farmPhotos`)
+    photos = {row["layer_id"] for row in rows
+              if row["type"] == LAYER_TYPE_RASTER and row["bounds"] and not metadata[row["layer_id"]].get("raster_value_stats_b1")}
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:32], dots | satellite_layers.not_seen_first(list(metadata.items()), photos)
 
 
 async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozenset[str]) -> tuple[bytes, list[str]]:
@@ -1362,7 +1368,7 @@ async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozen
     style["sources"] = {name: source for name, source in style["sources"].items() if name not in left_out}
     style["layers"] = [layer for layer in style["layers"] if layer.get("source") not in left_out]
     drawn, unread = await render_map_internal(map_id=map_id, bbox=None, width=1200, height=630, renderer="mbgl",
-                                              bgcolor="#ffffff", style_json=style, frame_on_drone=True)
+                                              bgcolor="#ffffff", style_json=style, frame_on_drone=True, not_drawn=left_out)
 
     def smaller() -> bytes:
         webp = io.BytesIO()

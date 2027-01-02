@@ -164,7 +164,7 @@ describe('a map of the land on a day a person chooses', () => {
   });
 
   it('with two farms on the map, draws the day on the farm it was asked for, one farm at a time', async () => {
-    open(false, [...LAYERS, SECOND]);
+    open(false, [...LAYERS, { ...PHOTO, id: 'second', name: 'The second farm' }, SECOND]);
     click(await findButton('October'));
     await findText('L1 on 2026-10-23: 0.09');
     click(await findButton('Second in August'));

@@ -1584,7 +1584,7 @@ def nightly_satellite_views(
     years = satellite_ahead.make_ahead(photos, date.today(), refresh=land_maps.make_ahead)
     context.log.info("Satellite views ahead, each photo's year and slope: %s", years)
     of_farms = postgres.execute_query(satellite_ahead.DRAWN_SQL, (satellite_ahead.DRAWN_KINDS,))
-    of_places = postgres.execute_query(satellite_ahead.PLACES_SQL, ([land_maps.BY_KEY[key].kind for key in land_maps.PLACE_KEYS],))
+    of_places = postgres.execute_query(satellite_ahead.PLACES_SQL, (satellite_ahead.DRAWN_KINDS,))
 
     async def draw() -> tuple[dict[str, Any], dict[str, Any]]:  # in one loop: both save through the same connections
         return await satellite_ahead.draw_again(of_farms, date.today()), await satellite_ahead.draw_places_again(of_places, date.today())
@@ -1595,11 +1595,15 @@ def nightly_satellite_views(
         raise RuntimeError(f"No satellite pass over any farm since {quiet}: the archive has stopped, or the search for passes has")
     if places["failed"]:
         raise RuntimeError(f"{len(places['failed'])} places could not be looked at again: {', '.join(places['failed'])}")
+    if places["not_reached"]:  # the next night begins with others (draw_places_again)
+        context.log.warning("Satellite views ahead: no time for %d of %d places tonight", places["not_reached"], places["places"])
+    if places["not_reached"] * 3 > places["places"] * 2:  # a place has its turn less than every third night: satellites pass more often
+        raise RuntimeError(f"Only {places['places'] - places['not_reached']} of {places['places']} places could be looked at again in the night's time")
     if again["failed"]:
         raise RuntimeError(f"The satellite layers of {len(again['failed'])} maps could not be drawn again: {', '.join(again['failed'])}")
     if photos and len(years["failed"]) == len(photos):
         raise RuntimeError(f"No photo's year could be read from the satellite ({len(photos)} photos)")
-    return {"status": "ok", **night, "drawn_again": again["drawn"] + places["drawn"]}
+    return {"status": "ok", **night, "drawn_again": again["drawn"] + places["drawn"], "places_not_reached": places["not_reached"]}
 
 
 @asset(

@@ -27,8 +27,23 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 
-# NDVI moved by less than this: "about the same". Two satellites that look at one place lie about 0.05 apart.
+# A step of NDVI up to this is "about the same". Two satellites that look at one place lie about 0.05 apart.
 STEADY = 0.05
+# One clear day against another: only from here is a farm or a field said to have changed. Between clear days 2 to 5 days apart, when
+# the land had no time to change, 1 in 5 farms and 1 in 4 parcels differ by STEADY or more, and 1 in 20 by this (660 pairs at 71
+# random places, 2026; the day with more thin haze reads less green in 94% of them).
+CHANGED = 0.10
+MAY_BE_HAZE = "Thin haze alone can make a step of up to 0.10."
+HAZE_ALONE = "a step that thin haze alone can make"  # the same inside a sentence
+
+
+def step(change: float, alike: float = STEADY, sure: float = CHANGED) -> tuple[int, bool]:
+    """(1 for more, -1 for less, 0 for about the same; whether that is sure) of a step between two readings of the same land: about the
+    same up to `alike`, a change from `sure`, and in between perhaps one. The one rule for the key, the list, Sage's sentences and the
+    cards, by the step as it is written: one step had two words, a district's 0.07 "greener" in an answer and "about the same" in the key
+    (2027-01-02)."""
+    size = round(abs(change), 2)
+    return (0, True) if size <= alike else (1 if change > 0 else -1, size >= sure)
 
 
 @dataclass(frozen=True)
@@ -57,12 +72,13 @@ NDVI_SHADES: tuple[tuple[float, str], ...] = (
 
 
 def ndvi_class(value: Optional[float]) -> Optional[NdviClass]:
-    """The class for an NDVI value, or None when there is no value."""
+    """The class for an NDVI value, or None when there is no value. It goes by the value as it is written, with two digits: 0.598 is
+    written 0.60 and was "green plants" in the sentence beside a key that said "Thick plants" (2027-01-02)."""
     if value is None:
         return None
     found = NDVI_CLASSES[0]
     for cls in NDVI_CLASSES:
-        if value >= cls.min_ndvi:
+        if round(float(value), 2) >= cls.min_ndvi:
             found = cls
     return found
 

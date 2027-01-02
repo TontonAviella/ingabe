@@ -35,7 +35,7 @@ function FindParcel({ onFound }: { onFound: (parcel: OpenParcel) => void }) {
     <form className="mx-1 flex flex-col gap-1.5" onSubmit={find}>
       <div className="flex items-center rounded-full border border-line bg-raised focus-within:border-caramel/60">
         <input
-          className="h-11 min-w-0 flex-1 bg-transparent pl-4 text-[14px] text-fg tabular-nums outline-none placeholder:text-fg-muted sm:h-10"
+          className="h-11 min-w-0 flex-1 bg-transparent pl-4 text-[14px] text-fg tabular-nums outline-none placeholder:text-fg-muted pointer-fine:h-10"
           placeholder="Parcel number, like 3/01/11/04/1554"
           aria-label="Find a parcel by its number"
           autoComplete="off"
@@ -47,7 +47,7 @@ function FindParcel({ onFound }: { onFound: (parcel: OpenParcel) => void }) {
           aria-label="Find it"
           title="Find it"
           disabled={busy || !typed.trim()}
-          className="mr-1 flex size-9 cursor-pointer items-center justify-center rounded-full text-caramel hover:bg-white/5 disabled:cursor-default disabled:text-fg-muted"
+          className="flex size-11 cursor-pointer pointer-fine:mr-1 pointer-fine:size-9 items-center justify-center rounded-full text-caramel hover:bg-white/5 disabled:cursor-default disabled:text-fg-muted"
         >
           <Search className="size-4" aria-hidden="true" />
         </button>
@@ -65,7 +65,7 @@ const ITS_FIELDS =
 
 /** The land that the fields under it lie on: quieter than they are, and the way to its card. */
 function LandHeading({ land, onClick }: { land: LandWithFields; onClick: () => void }) {
-  const looks = 'flex min-h-9 w-full items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted tabular-nums sm:min-h-7';
+  const looks = 'flex min-h-11 w-full items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted tabular-nums pointer-fine:min-h-7';
   if (!land.upi) return <p className={`m-0 ${looks}`}>On no registered parcel</p>;
   return (
     <button
@@ -137,6 +137,7 @@ function OneParcel({
   setPlace,
   onBack,
   onZoom,
+  maps,
   children,
 }: {
   open: OpenParcel;
@@ -145,6 +146,7 @@ function OneParcel({
   setPlace: SetPlace;
   onBack: () => void;
   onZoom: () => void;
+  maps?: ReactNode;
   children?: ReactNode;
 }) {
   const heading = useCardFocus('land', open.parcel.properties.upi);
@@ -154,14 +156,14 @@ function OneParcel({
       <button
         type="button"
         onClick={onBack}
-        className="-mb-2 -ml-1 inline-flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-full pr-3 text-[14px] font-semibold text-caramel hover:bg-white/5 sm:min-h-9"
+        className="-mb-2 -ml-1 inline-flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-full pr-3 text-[14px] font-semibold text-caramel hover:bg-white/5 pointer-fine:min-h-9"
       >
         <ChevronLeft className="size-5" aria-hidden="true" /> All land
       </button>
       <h3 ref={heading} tabIndex={-1} className="m-0 text-[20px] leading-snug font-semibold text-fg outline-none">
         {parcelName(open)}
       </h3>
-      <ParcelFactsList open={open}>
+      <ParcelFactsList open={open} maps={maps}>
         <div className="border-t border-white/[0.07] pt-2">
           <p className="m-0 text-fg-muted">{fieldsOn(land, fieldsKnown)}</p>
           <ul ref={(element) => setPlace(open.parcel.properties.upi, element)} className="-mx-2 my-0 flex list-none flex-col p-0" />
@@ -193,6 +195,7 @@ export function LandByParcel({
   setPlace,
   onZoom,
   hidden,
+  maps,
 }: {
   map: MLMap | null;
   seen: ParcelsInView;
@@ -207,6 +210,8 @@ export function LandByParcel({
   onZoom: (land: GeoJSON.Geometry) => void;
   /** A field's own card, or its line being drawn, has the panel. */
   hidden: boolean;
+  /** The way from the open parcel to its own maps from the satellite. */
+  maps?: ReactNode;
 }) {
   const listed = useLandInView(map, seen);
   const [problem, setProblem] = useState<string | null>(null);
@@ -229,6 +234,7 @@ export function LandByParcel({
         setPlace={setPlace}
         onBack={() => onOpen(null)}
         onZoom={() => onZoom(open.parcel.geometry)}
+        maps={maps}
       />
     );
   }

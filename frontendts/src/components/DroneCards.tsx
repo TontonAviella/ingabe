@@ -287,7 +287,8 @@ function Documents({ layerId, documents }: { layerId: string; documents: NonNull
   const remove = useRemoveFarmRecord(layerId);
   const [asking, setAsking] = useState<string | null>(null); // the document "Remove for good?" is showing for
   const sending = useRef(false);
-  const small = 'inline-flex min-h-11 shrink-0 cursor-pointer items-center px-2 text-[13px] underline disabled:opacity-60 sm:min-h-9';
+  const small =
+    'inline-flex min-h-11 shrink-0 cursor-pointer items-center px-2 text-[13px] underline disabled:opacity-60 pointer-fine:min-h-9';
   return (
     <div className="flex flex-col gap-1.5">
       <p className="m-0 text-[12px] font-semibold uppercase tracking-wide text-fg-muted">Your documents</p>
@@ -440,7 +441,7 @@ function AnswerView({
       <button
         type="button"
         onClick={onBack}
-        className="self-start inline-flex items-center gap-1 min-h-11 sm:min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
+        className="self-start inline-flex items-center gap-1 min-h-11 pointer-fine:min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
       >
         <ChevronLeft className="size-5" /> All answers
       </button>
@@ -549,7 +550,7 @@ function CantTell({
                 data-answer={card.id}
                 data-ph-capture-attribute-button={card.id}
                 onClick={() => onOpen(card.id)}
-                className="min-h-11 cursor-pointer text-left text-[13px] leading-snug sm:min-h-9 text-fg-muted hover:text-fg"
+                className="min-h-11 cursor-pointer text-left text-[13px] leading-snug pointer-fine:min-h-9 text-fg-muted hover:text-fg"
               >
                 {card.question}
               </button>
@@ -938,10 +939,13 @@ export function DroneCards({
       ? `About ${open.called}, ${open.upi ? 'a registered parcel' : 'a plot Ingabe found'} on the drone photo "${deck.data.photo.name}" (${open.upi ? `land register number ${open.upi}` : 'not a field I outlined'}; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
       : null;
   const [openLon, openLat] = at ? [Number(at.lon), Number(at.lat)] : [0, 0];
+  const [openFacts, openNumber] = [open?.facts, open?.number];
   useEffect(() => {
-    onPlotPicked?.(openName && openAbout ? { name: openName, about: openAbout, at: [openLon, openLat] } : null);
+    const picked = openName && openAbout && layerId;
+    const close = () => setPlot((now) => (now.number === openNumber && !now.moving ? { number: null, moving: false } : now));
+    onPlotPicked?.(picked ? { name: openName, about: openAbout, at: [openLon, openLat], photo: layerId, facts: openFacts, close } : null);
     return () => onPlotPicked?.(null);
-  }, [openName, openAbout, openLon, openLat, onPlotPicked]);
+  }, [openName, openAbout, openLon, openLat, layerId, openFacts, openNumber, onPlotPicked]);
   const movingPlot = Boolean(open && plot.moving);
   useEffect(() => {
     onPlotMoving?.(movingPlot);

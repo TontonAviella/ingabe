@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from concurrent.futures.process import BrokenProcessPool
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -465,8 +466,12 @@ def test_the_plants_sentences_say_cover_days_classes_and_direction():
     steady = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.02, 70)), TODAY)
     assert steady["direction"] == "steady" and "stayed about the same (-0.02)" in steady["sentences"][-1]
     assert steady["parts"]["change"] == "The land seen on 23 Nov is about as green as on 8 Oct."
-    fell = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.07, 70)), TODAY)
-    assert fell["direction"] == "fell" and "it fell by 0.07" in fell["sentences"][-1]
+    # a step that thin haze can make alone has no direction: no harvest, pest or dry spell is told from it
+    unsure = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.07, 70)), TODAY)
+    assert unsure["direction"] is None and unsure["sentences"][-1].endswith("it fell by 0.07 since 8 Oct, a step that thin haze alone can make.")
+    assert unsure["parts"]["change"] == "The land seen on 23 Nov is perhaps less green than on 8 Oct."
+    fell = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.12, 70)), TODAY)
+    assert fell["direction"] == "fell" and "it fell by 0.12 since 8 Oct." in fell["sentences"][-1]
     assert fell["parts"]["change"] == "The land seen on 23 Nov is less green than on 8 Oct."
 
 
@@ -1028,6 +1033,29 @@ def test_a_photo_two_tiles_cover_keeps_its_own_and_a_pass_only_the_other_has_is_
     assert sv.passes_of([{"id": f"S2A_{tile}_x", "datetime": day, "assets": {name: {"href": "a"} for name in ("red", "nir", "blue", "scl")}}
                          for tile, day in (("35MQT", "2026-12-17"), ("35MQT", "2026-12-22"), ("35MRT", "2026-12-22"))],
                         frozenset(), "35MRT")[0][1] == "35MRT"
+
+
+@pytest.mark.parametrize("fault, told", [(BrokenProcessPool("terminated abruptly"), True), (TimeoutError(), True), (ValueError("a fault of ours"), False)])
+def test_a_reader_that_was_stopped_is_a_picture_that_could_not_be_read_and_a_fault_of_ours_stays_one(monkeypatch, fault, told):
+    """One reader that ran out of memory was an error 500 for whoever had asked (2027-01-02)."""
+    def run(*_):
+        raise fault
+
+    monkeypatch.setattr(sv.raster_process, "run", run)
+    with pytest.raises(sv.NoPicture if told else ValueError) as why:
+        sv.in_worker(len, "")
+    assert why.value.__cause__ is (fault if told else None)
+
+
+def test_a_new_photo_takes_the_tile_of_its_own_zone_unless_that_has_hardly_a_pass():
+    def chosen(*there: tuple[str, int]) -> str:
+        return sv.passes_of([{"id": f"S2A_{tile}_x", "datetime": f"2026-12-{day + 1:02d}", "assets": {name: {"href": "a"} for name in ("red", "nir", "blue", "scl")}}
+                             for tile, passes in there for day in range(passes)], frozenset(), None, sv.zone_of(29.9))[0][1]
+
+    assert (sv.zone_of(29.9), sv.zone_of(30.1)) == ("35", "36")
+    assert chosen(("35MQT", 4), ("36MTC", 6)) == "35MQT"  # the squares of the other were moved to lie on the zone's own
+    assert chosen(("35MQT", 4), ("35MRT", 4)) == "35MRT"  # as place_land takes them
+    assert chosen(("35MQT", 2), ("36MTC", 6)) == "36MTC"  # the edge of a tile, which most passes miss
 
 
 # --- One field of the photo, and the view a card or a field panel may read without a satellite -------------------

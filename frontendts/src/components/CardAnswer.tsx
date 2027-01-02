@@ -79,7 +79,7 @@ export function NoAnswer({ card, why, back, onBack }: { card: string; why: strin
         ref={start}
         type="button"
         onClick={onBack}
-        className="min-h-11 cursor-pointer self-start text-[14px] font-semibold text-caramel sm:min-h-9"
+        className="min-h-11 cursor-pointer self-start text-[14px] font-semibold text-caramel pointer-fine:min-h-9"
       >
         {back}
       </button>
@@ -308,7 +308,7 @@ export function AnswerDownloads({ downloads }: { downloads: AnswerDownload[] }) 
             key={d.href}
             href={d.href}
             download
-            className="inline-flex items-center gap-1.5 min-h-11 sm:min-h-9 px-3.5 rounded-full text-[13px] font-semibold bg-white/[0.06] text-fg border border-white/10 hover:bg-white/10 no-underline"
+            className="inline-flex items-center gap-1.5 min-h-11 pointer-fine:min-h-9 px-3.5 rounded-full text-[13px] font-semibold bg-white/[0.06] text-fg border border-white/10 hover:bg-white/10 no-underline"
           >
             <Download className="size-3.5 text-caramel" />
             {d.label}
@@ -338,7 +338,7 @@ export function AnswerTerms({ terms }: { terms: AnswerTerm[] }) {
             type="button"
             aria-expanded={openTerm === t.id}
             onClick={() => setOpenTerm(openTerm === t.id ? null : t.id)}
-            className={`min-h-11 sm:min-h-9 px-3.5 rounded-full text-[13px] font-semibold border cursor-pointer ${
+            className={`min-h-11 pointer-fine:min-h-9 px-3.5 rounded-full text-[13px] font-semibold border cursor-pointer ${
               openTerm === t.id ? 'bg-fg text-panel border-transparent' : 'bg-white/[0.06] text-fg border-white/10 hover:bg-white/10'
             }`}
           >
@@ -519,7 +519,7 @@ export function CardsPanel({
           type="button"
           aria-label={hideLabel}
           onClick={() => onCollapsedChange(true)}
-          className="flex size-11 items-center sm:size-8 justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg cursor-pointer"
+          className="flex size-11 items-center pointer-fine:size-8 justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg cursor-pointer"
         >
           <X className="size-4" aria-hidden="true" />
         </button>

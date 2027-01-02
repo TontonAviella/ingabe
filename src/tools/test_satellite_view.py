@@ -160,7 +160,7 @@ async def test_growth_is_told_in_its_own_words_with_no_view_read(world):
     assert world["asked"] == [] and world["put"][0] == ["growth"] and result["plants"] is None
     assert result["sources"] == ["Growth: Sentinel-2 satellite, 10 m squares, two clear days compared."]
     said = tool.reply(result)
-    assert said.startswith("**At a typical place NDVI went up by 0.35 from 23 October to 19 November.**\n\n- It went up by 0.10 or more on 100%")
+    assert said.startswith("**At a typical place greenness (NDVI) went up by 0.35 from 23 October to 19 November.**\n\n- It went up by 0.10 or more on 100%")
     assert "The map shows growth" in said and said.endswith("Sources: Sentinel-2 satellite, 10 m squares, two clear days compared")
 
 

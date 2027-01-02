@@ -13,7 +13,7 @@ import { ProjectsProvider } from './contexts/ProjectsContext';
 import { useOffline } from './hooks/useOffline';
 import { lazyPage } from './lib/lazyPage';
 import { useNewVersion } from './lib/newVersion';
-import { askAgain, askAgainIn } from './lib/serverAway';
+import { HOW_WE_ASK } from './lib/serverAway';
 import './App.css';
 import { AccountMenu, OptionalAuth, OrgSwitcher, Provider, RequireAuth, useIsSignedOut } from '@mundi/ee';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -153,22 +153,7 @@ function AppContent() {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      retry: askAgain, // a server that is away is asked until it answers
-      retryDelay: askAgainIn,
-      staleTime: 30_000, // 30s — data stays fresh for 30s before background refetch
-      gcTime: 5 * 60_000, // 5min — unused cache entries garbage-collected after 5min
-      networkMode: 'online', // pause queries when browser goes offline
-    },
-    mutations: {
-      retry: 1,
-      networkMode: 'online',
-    },
-  },
-});
+const queryClient = new QueryClient({ defaultOptions: HOW_WE_ASK });
 
 function App() {
   return (

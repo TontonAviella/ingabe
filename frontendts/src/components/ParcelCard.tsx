@@ -15,11 +15,18 @@ export function parcelPlace({ parcel }: OpenParcel): string[] {
   return [...[district, sector, cell, village].filter((name): name is string => !!name), `Parcel ${parcel.properties.number}`];
 }
 
-/** What stands before a question about it: its number is all Sage needs to find it. */
-export const parcelAbout = ({ parcel }: OpenParcel): string => `Parcel ${parcel.properties.upi}:`;
-
-/** `sized`: how large it is stands over the list already, and is a line of it here only where the square metres say more. */
-export function ParcelFactsList({ open, sized = false, children }: { open: OpenParcel; sized?: boolean; children?: ReactNode }) {
+/** `maps`: the way to its own maps from the satellite (ParcelMaps). `sized`: how large it is stands over the list already, and is a line of it here only where the square metres say more. */
+export function ParcelFactsList({
+  open,
+  sized = false,
+  maps,
+  children,
+}: {
+  open: OpenParcel;
+  sized?: boolean;
+  maps?: ReactNode;
+  children?: ReactNode;
+}) {
   const { upi, number, size, village, cell, sector, district, use, at } = open.parcel.properties;
   const [short, exact] = (size ?? '').split(' (');
   const rows = [
@@ -45,6 +52,7 @@ export function ParcelFactsList({ open, sized = false, children }: { open: OpenP
       <p className="m-0 text-[14px] leading-none">
         <ParcelNumber upi={upi} number={number} />
       </p>
+      {maps}
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
         {rows.map(([label, value]) => (
           <div key={label} className="contents">

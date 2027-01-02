@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -161,6 +161,26 @@ def test_a_place_on_a_map_moves_on_with_the_satellite_too(monkeypatch):
     assert asyncio.run(ahead.draw_places_again(rows[1:], TODAY, clock=lambda: next(late), budget_s=10))["not_reached"] == 1
     sql = " ".join(ahead.PLACES_SQL.split())
     assert "m.id = p.maps[array_upper(p.maps, 1)]" in sql and "m.soft_deleted_at IS NULL" in sql and "p.soft_deleted_at IS NULL" in sql
+
+
+def test_nights_that_have_no_time_for_every_place_reach_each_of_them_in_turn(monkeypatch):
+    """By the alphabet a night that ran out of time never came to a village: its map stayed on the day it was made (2027-01-02)."""
+    reached: list[str] = []
+
+    async def nowhere(**names):
+        reached.append(names["cell"])
+        return {"status": "not_found"}
+
+    monkeypatch.setattr(ahead.admin_boundaries, "resolve_admin_geometry", nowhere)
+    rows = [(f"cell:Karongi:Ruganda:C{n}", "M", "P", "U", ["satellite_plants"]) for n in range(12)]
+    nights = []
+    for day in range(14):
+        reached.clear()
+        clock = iter(range(100))
+        night = asyncio.run(ahead.draw_places_again(rows, TODAY + timedelta(days=day), clock=lambda: float(next(clock)), budget_s=4))
+        assert night["not_reached"] == 8
+        nights.append(list(reached))
+    assert {name for night in nights for name in night} == {f"C{n}" for n in range(12)} and len(set(map(tuple, nights))) == 14
 
 
 def test_an_archive_that_has_stopped_is_told_and_a_cloudy_fortnight_is_not(monkeypatch):

@@ -10,9 +10,9 @@ describe('the shared button', () => {
       mount(<Button size={size}>Go</Button>);
       const { classList } = await findButton('Go');
       expect(
-        [...classList].filter((name) => /^(sm:)?(min-)?(h|size)-/.test(name)),
+        [...classList].filter((name) => /^(pointer-fine:)?(min-)?(h|size)-/.test(name)),
         size,
-      ).toEqual(['min-h-11', 'sm:min-h-9']);
+      ).toEqual(['min-h-11', 'pointer-fine:min-h-9']);
       unmountAll();
     }
   });

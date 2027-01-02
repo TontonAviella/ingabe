@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FARM_PHOTO_STARTERS, FARM_STARTERS, sageStarters, TOWER_STARTERS } from '@/lib/sageStarters';
+import { FARM_PHOTO_STARTERS, FARM_STARTERS, landStarters, sageStarters, TOWER_STARTERS } from '@/lib/sageStarters';
 
 const said = (starters: { label: string }[]) => starters.map((one) => one.label);
 
@@ -15,5 +15,13 @@ describe('the questions Sage offers first', () => {
     expect(said(sageStarters(true, true))).toEqual(FARM_PHOTO_STARTERS);
     expect(said(sageStarters(true, false))).toEqual(FARM_STARTERS);
     expect(said(sageStarters(false, true))).toEqual(TOWER_STARTERS);
+  });
+
+  it('are about the parcel that stands over the question box: read with its name, asked with its whole number', () => {
+    expect(landStarters({ photo: 'parcel:9/01/01/01/12', name: 'Parcel 12' })).toEqual([
+      { label: 'How green was Parcel 12 a month ago?', prompt: 'Parcel 9/01/01/01/12: How green was it a month ago?' },
+      { label: 'How green was Parcel 12 a year ago?', prompt: 'Parcel 9/01/01/01/12: How green was it a year ago?' },
+      { label: 'How wet was the soil of Parcel 12 a month ago?', prompt: 'Parcel 9/01/01/01/12: How wet was the soil a month ago?' },
+    ]);
   });
 });

@@ -14,6 +14,7 @@ again when the satellite has seen the land since (draw_again), a village, cell, 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -97,7 +98,8 @@ async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock
     for code, *on_map in rows:
         maps_of.setdefault(code, []).append(on_map)
     reached = 0
-    for code, maps in maps_of.items():
+    # in another order each night: one that has no time for all of them leaves others behind than the night before
+    for code, maps in sorted(maps_of.items(), key=lambda one: hashlib.sha256(f"{today}:{one[0]}".encode()).digest()):
         if clock() - started > budget_s:
             break
         reached += 1
@@ -107,7 +109,7 @@ async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock
                 raise LookupError(f"no such place: {unit['status']}")
             place = await asyncio.to_thread(place_land.of_unit, unit)
             shown = {land_maps.BY_KIND[kind].key for *_, kinds in maps for kind in kinds}
-            seen, unread = await asyncio.to_thread(place_land.newest, place, today, [key for key in land_maps.PLACE_KEYS if key in shown])
+            seen, unread = await asyncio.to_thread(place_land.newest, place, today, [key for key in place_land.MEASURES if key in shown])
             land = land_maps.of_place(seen, today)
             for map_id, project_id, owner, kinds in maps:
                 layers = await land_maps.put([land_maps.BY_KIND[kind].key for kind in kinds], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None,

@@ -9,6 +9,7 @@ import {
   type Corner,
   type FieldPreparing,
   type KeptOutline,
+  type LandFacts,
   landChanged,
   measureMovedLine,
   outlinesFor,
@@ -63,8 +64,17 @@ const FOLDED_KEY = 'ingabe.fieldTapsFolded';
  * so what is missing shows; "line" has an outline of it on the land, alone. */
 export type FieldWork = 'tap' | 'line' | null;
 
-/** The land whose card is open: what the question box calls it, how Sage is told of it, and where it is. */
-export type PickedLand = { name: string; about: string; at: [number, number] };
+/** The land whose card is open: what the question box calls it, how Sage is told of it, where it is, and its own figures on the maps of
+ * the farm it is part of (landMaps.OwnLand). */
+export interface PickedLand {
+  name: string;
+  about: string;
+  at: [number, number];
+  photo: string;
+  facts?: LandFacts;
+  /** Closes its card, unless another one is open by then or its line is being moved. */
+  close: () => void;
+}
 
 /** One step of the work on a field: the taps so far and what the server drew for them. */
 interface Step {
@@ -413,10 +423,17 @@ export function FieldTaps({
     selected &&
     `About Field ${selected.number}, a field I outlined myself on the drone photo "${photo?.name ?? ''}" (not a plot Ingabe found; Field ${selected.number} of my outlined fields: ${ha(selected.area_ha)}${coverText(selected) ? `, ${coverText(selected)}` : ''}, centred at latitude ${selected.centre[1]}, longitude ${selected.centre[0]}):`;
   const [pickedLon, pickedLat] = selected?.centre ?? [0, 0];
+  const [pickedOn, pickedFacts, pickedId] = [photo?.id, selected?.facts, selected?.id];
+  const atWork = useRef(false);
+  atWork.current = doing !== null;
   useEffect(() => {
-    onPicked?.(pickedName && pickedAbout ? { name: pickedName, about: pickedAbout, at: [pickedLon, pickedLat] } : null);
+    const open = pickedName && pickedAbout && pickedOn;
+    const close = () => setSelectedId((now) => (now === pickedId && !atWork.current ? null : now));
+    onPicked?.(
+      open ? { name: pickedName, about: pickedAbout, at: [pickedLon, pickedLat], photo: pickedOn, facts: pickedFacts, close } : null,
+    );
     return () => onPicked?.(null);
-  }, [pickedName, pickedAbout, pickedLon, pickedLat, onPicked]);
+  }, [pickedName, pickedAbout, pickedLon, pickedLat, pickedOn, pickedFacts, pickedId, onPicked]);
 
   const listing = kept.length > 0 && mode === 'off' && (inDrawer ? !selected : listed && !doing);
   const places = useLandPlaces(
@@ -604,7 +621,7 @@ export function FieldTaps({
           {inDrawer ? null : kept.length ? (
             <button
               type="button"
-              className="inline-flex min-h-11 sm:min-h-9 cursor-pointer items-center text-[13px] text-fg-soft underline"
+              className="inline-flex min-h-11 pointer-fine:min-h-9 cursor-pointer items-center text-[13px] text-fg-soft underline"
               onClick={() => setListed(!listed)}
             >
               {kept.length} field{kept.length === 1 ? '' : 's'} outlined · {listed ? 'hide' : 'show'}
@@ -645,7 +662,7 @@ export function FieldTaps({
             {!inDrawer && (
               <button
                 type="button"
-                className="-mr-1 -mt-1 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-soft hover:bg-raised sm:min-h-9 sm:min-w-9"
+                className="-mr-1 -mt-1 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-fg-soft hover:bg-raised pointer-fine:min-h-9 pointer-fine:min-w-9"
                 aria-label={folded ? 'Show the whole panel' : 'Fold the panel'}
                 aria-expanded={!folded}
                 title={folded ? 'Show the whole panel' : 'Fold the panel, to see more of the photo'}

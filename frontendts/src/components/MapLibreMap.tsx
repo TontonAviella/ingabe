@@ -140,6 +140,7 @@ import { FeaturePanel } from '@/components/FeaturePanel';
 import { SOURCE as FIELDS_SOURCE, FieldTaps, type FieldWork, type PickedLand } from '@/components/FieldTaps';
 import { useFollowProjectIndustry } from '@/components/IndustryGate';
 import { LandByParcel } from '@/components/LandByParcel';
+import { LandInChat, landAsked } from '@/components/LandInChat';
 import LayerList from '@/components/LayerList';
 import {
   drawerPadding,
@@ -157,8 +158,9 @@ import {
 } from '@/components/MapDrawer';
 import { MapHeader } from '@/components/MapHeader';
 import { MapLegends } from '@/components/MapLegends';
-import { parcelAbout, parcelName, parcelPlace } from '@/components/ParcelCard';
-import { ParcelLines } from '@/components/ParcelLines';
+import { parcelName, parcelPlace } from '@/components/ParcelCard';
+import { ParcelLines, parcelAt } from '@/components/ParcelLines';
+import { ParcelMaps } from '@/components/ParcelMaps';
 import { WIDE_PX } from '@/components/Rail';
 import { TerrainOverlay } from '@/components/TerrainOverlay';
 import { TowerCards } from '@/components/towers/TowerCards';
@@ -170,21 +172,24 @@ import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { useKeptSwitch } from '@/hooks/useKeptSwitch';
 import { useLandByParcel } from '@/hooks/useLandByParcel';
 import { useLandDay } from '@/hooks/useLandDay';
+import { useNoMaps } from '@/hooks/useLandMaps';
 import { useOffline } from '@/hooks/useOffline';
+import { useOneLand } from '@/hooks/useOneLand';
 import { outlineFill, usePickedDot } from '@/hooks/useOutlines';
 import { type OpenParcel, useParcelFromSage, useParcelsInView } from '@/hooks/useParcels';
 import { useSpotFigures } from '@/hooks/useSpotFigures';
 import { type Asked, asSent, boxSays } from '@/lib/askAbout';
 import type { AskSage } from '@/lib/cardAnswer';
 import { inspectionPhoto, inspectionPhotoUrl } from '@/lib/inspectionPhoto';
-import { farmPhotos, landLayer, onlyPlaces } from '@/lib/landMaps';
+import { farmPhotos, landAbout, landBounds, landLayer, onlyPlaces, parcelLand, shortName } from '@/lib/landMaps';
 import { LandPlacesProvider } from '@/lib/landPlaces';
 import { MapButton, WHOLE } from '@/lib/mapButton';
 import { addScale } from '@/lib/mapScale';
 import { OPENING_MAX_ZOOM, openingBox, photoBoxes } from '@/lib/openingView';
+import { lastMessage, waitsForSage } from '@/lib/sageLine';
 import { type PendingQuestion, pendingText, questionsHeld } from '@/lib/sagePending';
-import { sageStarters } from '@/lib/sageStarters';
-import { MOST_ZOOM } from '@/lib/showOutline';
+import { landStarters, sageStarters } from '@/lib/sageStarters';
+import { bringIntoSight, MOST_ZOOM } from '@/lib/showOutline';
 import { light, photosUnder, tappedThing } from '@/lib/tappedFeature';
 import { useIsMobile } from '../hooks/use-mobile';
 import { createAnalyticsTurnId, track, trackDuration, trackError } from '../lib/analytics';
@@ -192,7 +197,7 @@ import { askAgainForCutTiles } from '../lib/cutTiles';
 import { followTheGround } from '../lib/followTheGround';
 import type { ErrorEntry, UploadingFile } from '../lib/frontend-types';
 import { keepZoomLimit } from '../lib/keepZoomLimit';
-import { hideInStyle, isHiddenSource } from '../lib/layerVisibility';
+import { type Hidden, hideInStyle, isHidden } from '../lib/layerVisibility';
 import { isServerTileFailure, reportMapHealth, stopWatchingGraphics, watchGraphics } from '../lib/mapHealth';
 import {
   isConnectionFailure,
@@ -215,7 +220,6 @@ import type {
   MapProject,
   MapTreeResponse,
   MessageSendRequest,
-  SanitizedMessage,
 } from '../lib/types';
 import type { MobileWorkspacePanel } from '../lib/workspacePanels';
 import { toggleMobileWorkspacePanel } from '../lib/workspacePanels';
@@ -253,10 +257,12 @@ interface MapLibreMapProps {
   /** The question card Sage answered from last, a new one each time; and how one is asked for here. */
   cardAsked: AnswerCard | null;
   askCard: (card: AnswerCard | null) => void;
+  /** The registered parcel that Sage opens now; null once it is asked for. */
+  parcelShown: { upi: string } | null;
+  showParcel: (shown: null) => void;
   mapRef: React.RefObject<MLMap | null>;
   replayEphemeralLayers?: () => void;
   activeActions: EphemeralAction[];
-  setActiveActions: React.Dispatch<React.SetStateAction<EphemeralAction[]>>;
   streamingText?: string;
   addError: (message: string, shouldOverrideMessages?: boolean, sourceId?: string) => void;
   dismissError: (errorId: string) => void;
@@ -328,10 +334,11 @@ export default function MapLibreMap({
   land,
   cardAsked,
   askCard,
+  parcelShown,
+  showParcel,
   mapRef,
   replayEphemeralLayers,
   activeActions,
-  setActiveActions,
   streamingText,
   addError,
   dismissError,
@@ -679,6 +686,7 @@ export default function MapLibreMap({
   const [selectedFeature, setSelectedFeature] = useState<MapGeoJSONFeature | null>(null);
   const [tappedAt, setTappedAt] = useState<[number, number] | null>(null); // where its thing was tapped
   const [tappedPhotos, setTappedPhotos] = useState<MapGeoJSONFeature[]>([]); // the photos under that tap, it among them
+  const [tappedOn, setTappedOn] = useState<OpenParcel | null>(null); // and the registered parcel it lies on
   const landAt = picked?.at ?? openParcel?.parcel.properties.at ?? null;
   const itsCard = selectedFeature ? `tapped at ${tappedAt}` : (openParcel?.parcel.properties.upi ?? null);
   const parcelMore = openParcel !== null && toldMoreOf === openParcel.parcel.properties.upi;
@@ -752,7 +760,17 @@ export default function MapLibreMap({
     [inFields, clearOfTheSheet],
   );
 
-  useParcelFromSage(activeActions, setOpenParcel);
+  const { waiting: nothingElse } = land;
+  useParcelFromSage(parcelShown, { waiting: nothingElse, onTaken: () => showParcel(null), onOpen: setOpenParcel });
+  const opened = openParcel?.parcel.properties.upi;
+  const pickedNow = useRef(picked);
+  pickedNow.current = picked;
+  const closeField = useCallback(() => pickedNow.current?.close(), []);
+  useOneLand({ parcel: opened ?? null, field: picked, closeParcel, closeField, land, layers: mapData?.layers ?? NO_LAYERS });
+  const pickedName = picked && `${picked.photo} ${picked.name}`;
+  useEffect(() => {
+    if (opened || pickedName) nothingElse(); // other land was opened: a map that was still being made for the one before is not turned to
+  }, [opened, pickedName, nothingElse]);
 
   const UPDATE_KUE_POINTER_MSEC = 40;
   const KUE_CURVE_DURATION_MS = 2000;
@@ -1285,6 +1303,7 @@ export default function MapLibreMap({
     }
   }, [addError, pointCloudLayers, createPointCloudLayer, mapRef]); // listen to point cloud layers
 
+  const parcelsNow = useRef<OpenParcel[]>([]); // those in view, which change as the map moves
   // biome-ignore lint/correctness/useExhaustiveDependencies: mapInstanceId is an intentional trigger-only dep
   useEffect(() => {
     const map = mapRef.current;
@@ -1296,6 +1315,7 @@ export default function MapLibreMap({
       selectFeature(thing);
       setTappedAt([e.lngLat.lng, e.lngLat.lat]);
       setTappedPhotos(photosUnder(map, e.point));
+      setTappedOn(parcelAt(map, e.point, parcelsNow.current));
       if (thing) clearOfTheSheet();
     };
 
@@ -1438,9 +1458,16 @@ export default function MapLibreMap({
     return availableBasemaps[0] || '';
   }, [styleData, availableBasemaps]);
 
-  // Under the zoom buttons, the way back from anywhere: the view the map opened with.
+  // Under the zoom buttons, the way back from anywhere: the view the map opened with, the farm's own figures in the key, and no parcel or
+  // field open.
   const layersNow = useRef(mapData?.layers);
   layersNow.current = mapData?.layers;
+  const homeNow = useRef(land.home);
+  homeNow.current = () => {
+    closeParcel();
+    closeField();
+    land.home();
+  };
   const ofAFarm = farmProject && !onlyPlaces(mapData?.layers ?? NO_LAYERS);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new map instance needs the button again
   useEffect(() => {
@@ -1448,6 +1475,7 @@ export default function MapLibreMap({
     if (!map) return;
     const [name, says] = ofAFarm ? ['Whole farm', 'Show the whole farm'] : ['Whole map', 'Show everything on the map'];
     const whole = new MapButton({ icon: WHOLE, name, says }, () => {
+      homeNow.current();
       const box = openingBox(layersNow.current ?? []);
       if (box)
         map.fitBounds(box, {
@@ -1476,7 +1504,11 @@ export default function MapLibreMap({
   // The map of the land that shows, on the day a person chose: drawn in place of its layer, which is then not.
   const landDay = useLandDay(mapRef.current, mapData?.layers ?? NO_LAYERS, hiddenLayerIDs, land);
   const landDayOver = landDay?.day ? landDay.layerId : null;
-  const notDrawn = useMemo(() => (landDayOver ? [...hiddenLayerIDs, landDayOver] : hiddenLayerIDs), [hiddenLayerIDs, landDayOver]);
+  const listed = !!mapData;
+  const notDrawn = useMemo<Hidden>(
+    () => (!listed ? null : landDayOver ? [...hiddenLayerIDs, landDayOver] : hiddenLayerIDs),
+    [listed, hiddenLayerIDs, landDayOver],
+  );
   const hiddenLayerIDsRef = useRef(notDrawn);
   hiddenLayerIDsRef.current = notDrawn;
 
@@ -1649,7 +1681,7 @@ export default function MapLibreMap({
       }
       for (const layer of layers ?? []) {
         if (!('source' in layer) || !layer.source) continue;
-        const visibility = isHiddenSource(layer.source, notDrawn) ? 'none' : 'visible';
+        const visibility = isHidden(layer, notDrawn) ? 'none' : 'visible';
         if ((layer.layout?.visibility ?? 'visible') === visibility) continue;
         try {
           map.setLayoutProperty(layer.id, 'visibility', visibility);
@@ -1717,44 +1749,12 @@ export default function MapLibreMap({
       content: trimmedText,
     };
 
-    // Create and add ephemeral action
-    const actionId = `send-message-${Date.now()}`;
-    const sendingAction: EphemeralAction = {
-      map_id: mapId,
-      ephemeral: true,
-      action_id: actionId,
-      action: 'Sending message to Sage...',
-      timestamp: new Date().toISOString(),
-      completed_at: null,
-      layer_id: null,
-      status: 'active',
-      updates: {
-        style_json: false,
-      },
-    };
-
     try {
       let conversationIdToUse: number | null = conversationId;
 
       // If no conversation, create one first
       if (conversationIdToUse === null) {
         const conversationStartedAt = Date.now();
-        // Creating conversation also an ephemeral action
-        const createConversationAction: EphemeralAction = {
-          map_id: mapId,
-          ephemeral: true,
-          action_id: `create-conversation-${Date.now()}`,
-          action: 'Creating new conversation...',
-          timestamp: new Date().toISOString(),
-          completed_at: null,
-          layer_id: null,
-          status: 'active',
-          updates: {
-            style_json: false,
-          },
-        };
-        setActiveActions((prev) => [...prev, createConversationAction]);
-
         const createResp = await apiFetch(`/api/conversations`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1779,10 +1779,7 @@ export default function MapLibreMap({
         while (Date.now() - start < maxWaitMs && readyStateRef.current !== ReadyState.OPEN) {
           await new Promise((r) => setTimeout(r, 100));
         }
-        setActiveActions((prev) => prev.filter((a) => a.action_id !== createConversationAction.action_id));
       }
-
-      setActiveActions((prev) => [...prev, sendingAction]);
 
       const sendBody: MessageSendRequest = {
         message: userMessage,
@@ -1856,10 +1853,6 @@ export default function MapLibreMap({
       } else {
         addError(msg, true);
       }
-    } finally {
-      // Remove the ephemeral action when done
-      // and the "Creating new conversation..." line, which stayed (Sage "working...") when making it failed
-      setActiveActions((prev) => prev.filter((a) => a.action_id !== actionId && !a.action_id.startsWith('create-conversation-')));
     }
   };
 
@@ -1911,14 +1904,7 @@ export default function MapLibreMap({
   }, [showAttributeTable, selectedLayer]);
 
   // Find the last message in the conversation history
-  const lastMsg: SanitizedMessage | undefined = mapTree?.tree
-    .find((node) => node.map_id === mapId)
-    ?.messages.sort((a, b) => {
-      if (a.created_at && b.created_at) {
-        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      }
-      return 0;
-    })[0];
+  const lastMsg = lastMessage(mapTree);
 
   // Determine the last assistant message to display. Only show if it's the very
   // last message in the conversation and has text content.
@@ -1934,34 +1920,61 @@ export default function MapLibreMap({
   const offline = useOffline() || serverIsAway(styleTrouble);
   const troubles = offline ? criticalErrors.filter((e) => e.message !== NO_CONNECTION) : criticalErrors;
 
+  // The question just sent waits before the conversation holds it, and the answer being written is shown until it does: once.
+  const waiting = pendingText(pendingQuestion, held) !== null || waitsForSage(mapTree);
+  const written = waiting ? streamingText : '';
   // The chat as the photo screen sees it: it asks Sage here and shows the answer next to the photo.
   const sageLink: SageLink = {
     mapId,
     reply: lastAssistantMsg,
     replyMessageId: lastMsg && lastMsg.role === 'assistant' ? lastMsg.id : undefined,
-    waiting: !!lastMsg && (lastMsg.role === 'user' || lastMsg.role === 'tool' || (lastMsg.role === 'assistant' && !lastMsg.content)),
-    streamingText,
+    waiting,
+    streamingText: written,
     actions: activeActions,
     errors: criticalErrors,
     send: sendMessage,
   };
 
-  const sageBusy = sageWorking(sageLink.waiting, streamingText, activeActions, criticalErrors);
+  const sageBusy = sageWorking(waiting, written, activeActions, criticalErrors);
   const photoOnMap = (mapData?.layers ?? []).some((l) => l.type === 'raster');
   const photosAt = useMemo(() => photoBoxes(mapData?.layers ?? []), [mapData?.layers]);
   const farmPhotoIds = farmPhotos(mapData?.layers ?? []).map((photo) => photo.id);
   const parcels = useParcelsInView(mapRef.current, farmProject, parcelSwitch[0]);
+  parcelsNow.current = parcels.parcels;
   const landByParcel = useLandByParcel(farmPhotoIds, parcels.there, inFields, openParcel);
   // A camera point of a photo inspection shows its photo in the feature panel.
   const selectedPhotoUrl = selectedFeature ? inspectionPhotoUrl(selectedFeature.source, selectedFeature.properties) : null;
   const selectedPhoto = selectedFeature ? inspectionPhoto(selectedFeature.source, selectedFeature.properties) : null;
   const photoAt = tappedPhotos.findIndex((f) => inspectionPhotoUrl(f.source, f.properties) === selectedPhotoUrl);
-  const parcelAsked = openParcel && { name: parcelName(openParcel), about: parcelAbout(openParcel), tapped: true };
+  // the parcel or place a question goes out under the name of: it stands over the question box in Sage's panel, with its maps
+  const landOfQuestion = selectedFeature || picked ? null : landAsked(openParcel, land, mapData?.layers ?? NO_LAYERS);
+  const noMaps = useNoMaps({ map_id: mapId ?? '', layers: mapData?.layers ?? NO_LAYERS }, landOfQuestion?.photo);
   const asked: Asked = {
     tapped: selectedFeature && (selectedPhotoUrl ? 'photo' : 'thing'),
-    land: picked ?? parcelAsked,
+    land:
+      picked ??
+      (landOfQuestion && {
+        name: landOfQuestion.name,
+        about: landAbout(landOfQuestion.photo),
+        tapped: true,
+        place: !landOfQuestion.photo.startsWith(parcelLand('')),
+      }),
     farm: farmProject,
   };
+  const seeLand = ({ photo }: { photo: string }) => {
+    const box = openParcel ? bbox(openParcel.parcel) : landBounds(mapData?.layers ?? NO_LAYERS, photo);
+    if (box && mapRef.current) bringIntoSight(mapRef.current, box as [number, number, number, number]);
+  };
+  const leaveLand = ({ photo }: { photo: string }) => {
+    closeParcel();
+    land.leave(photo);
+  };
+  const own = picked && { ...picked.facts, name: picked.name, photo: picked.photo };
+  const lands = mapData ? { map: mapData, land, onAdded: invalidateMapData } : null;
+  // not twice: beside the card Sage's panel has them
+  const parcelMaps = openParcel && lands && drawer.active !== 'sage' && (
+    <ParcelMaps key={openParcel.parcel.properties.upi} open={openParcel} {...lands} />
+  );
   const underChat: Asked = { ...asked, inChat: conversationId !== null };
 
   return (
@@ -1995,9 +2008,9 @@ export default function MapLibreMap({
               key={mapInstanceId}
               map={mapRef.current}
               over={oneDrawer ? (drawer.active ?? itsCard) : null}
-              land={picked !== null}
+              own={own}
               dates={landDay}
-              lands={mapData ? { map: mapData, land, onAdded: invalidateMapData } : null}
+              lands={lands}
             />
             <ToolSlot tool="questions">
               <DroneCards
@@ -2104,6 +2117,7 @@ export default function MapLibreMap({
               numbered={inFields || farmPhotoIds.length === 0 || (openParcel !== null && drawer.active !== 'questions')}
               more={parcelMore}
               onMore={(more) => setToldMoreOf(more ? (openParcel?.parcel.properties.upi ?? null) : null)}
+              maps={parcelMaps}
               onZoom={zoomToLand}
             />
           </div>
@@ -2120,6 +2134,7 @@ export default function MapLibreMap({
                 setPlace={landByParcel.setPlace}
                 onZoom={zoomToLand}
                 hidden={picked !== null || fieldInUse}
+                maps={parcelMaps}
               />
             </ToolSlot>
           )}
@@ -2222,7 +2237,7 @@ export default function MapLibreMap({
           {selectedFeature && (
             <div className={`contents ${oneDrawer && drawer.active ? 'max-lg:hidden' : ''}`}>
               <FeaturePanel
-                layerName={mapData?.layers?.find((l) => l.id === selectedFeature.source)?.name}
+                layerName={shortName(mapData?.layers?.find((l) => l.id === selectedFeature.source))}
                 properties={selectedFeature.properties}
                 photoUrl={selectedPhotoUrl}
                 photo={selectedPhoto}
@@ -2235,6 +2250,7 @@ export default function MapLibreMap({
                       }
                     : undefined
                 }
+                on={tappedOn && { name: parcelName(tappedOn), open: () => onOpenParcel(tappedOn) }}
                 onZoom={() => zoomToLand(selectedFeature.geometry)}
                 onClose={() => selectFeature(null)}
               />
@@ -2250,7 +2266,7 @@ export default function MapLibreMap({
                 replyMessageId={sageLink.replyMessageId}
                 mapId={mapId}
                 waiting={sageLink.waiting}
-                streamingText={streamingText}
+                streamingText={written}
                 actions={activeActions}
                 errors={troubles}
                 errorsElsewhere={errorsOnMap}
@@ -2304,18 +2320,25 @@ export default function MapLibreMap({
                 setPendingQuestion(null); // the reader went to another chat: the question belongs to the one left
                 setConversationId(id);
               }}
-              activeActions={activeActions}
               // the drawer has its own close button: a second one here would do the same thing
               onClose={oneDrawer ? undefined : () => setChatsHidden(true)}
               busy={sageBusy}
               pendingQuestion={pendingText(pendingQuestion, held)}
-              starters={sageStarters(farmProject, photoOnMap, photoAsks)}
+              starters={
+                landOfQuestion
+                  ? landOfQuestion.none || noMaps
+                    ? []
+                    : landStarters(landOfQuestion)
+                  : listed // whether a drone map is there decides which questions are offered
+                    ? sageStarters(farmProject, photoOnMap, photoAsks)
+                    : []
+              }
               onAsk={(question) => void sendMessage(question)}
               onCard={openAskedCard}
               live={
                 <SageLive
                   waiting={sageLink.waiting}
-                  streamingText={streamingText}
+                  streamingText={written}
                   actions={activeActions}
                   errors={troubles}
                   errorsElsewhere={errorsOnMap}
@@ -2330,49 +2353,61 @@ export default function MapLibreMap({
           button sends, and while Sage works the same button stops it. (order-last: were the chat drawn anew, it would come after.) */}
         {oneDrawer && (
           <ToolSlot tool="sage">
-            <form
-              className="order-last flex min-h-12 w-full shrink-0 items-center rounded-[18px] border border-white/10 bg-panel pr-1.5 focus-within:border-caramel/60"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat), inputValue);
-              }}
-            >
-              {conversationId !== null && readyState !== ReadyState.OPEN && (
-                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
-                  <SignalLow className="size-4" aria-hidden="true" />
-                  Reconnecting…
-                </span>
+            <div className="order-last flex w-full shrink-0 flex-col rounded-[18px] border border-white/10 bg-panel has-[input:focus]:border-caramel/60">
+              {landOfQuestion && lands && (
+                <LandInChat
+                  key={landOfQuestion.photo}
+                  of={landOfQuestion}
+                  dates={landDay}
+                  onSee={() => seeLand(landOfQuestion)}
+                  onLeave={() => leaveLand(landOfQuestion)}
+                  {...lands}
+                />
               )}
-              <Input
-                className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
-                placeholder={boxSays(underChat)}
-                aria-label="Ask Sage"
-                value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
-              />
-              {sageBusy ? (
-                <button
-                  type="button"
-                  aria-label={isCancelling ? 'Stopping Sage' : 'Stop Sage'}
-                  title={isCancelling ? 'Stopping…' : 'Stop'}
-                  disabled={isCancelling}
-                  onClick={() => setIsCancelling(true)}
-                  className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer disabled:cursor-default"
-                >
-                  <Square className="size-3.5 fill-current" aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  aria-label="Send to Sage"
-                  title="Send"
-                  disabled={!inputValue.trim()}
-                  className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
-                >
-                  <ArrowUp className="size-4" aria-hidden="true" />
-                </button>
-              )}
-            </form>
+              <form
+                className="flex min-h-12 items-center pr-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (inputValue.trim()) void sendMessage(asSent(inputValue, underChat), inputValue);
+                }}
+              >
+                {conversationId !== null && readyState !== ReadyState.OPEN && (
+                  <span role="status" className="inline-flex shrink-0 items-center gap-1.5 pl-4 text-[13px] text-warn">
+                    <SignalLow className="size-4" aria-hidden="true" />
+                    Reconnecting…
+                  </span>
+                )}
+                <Input
+                  className="flex-1 h-12 border-none shadow-none !bg-transparent px-4 text-[15px] text-ellipsis text-fg placeholder:text-fg-subtle focus:!ring-0 focus:!ring-offset-0 focus-visible:!ring-0 focus-visible:!ring-offset-0 focus-visible:!outline-none"
+                  placeholder={boxSays(underChat)}
+                  aria-label="Ask Sage"
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                />
+                {sageBusy ? (
+                  <button
+                    type="button"
+                    aria-label={isCancelling ? 'Stopping Sage' : 'Stop Sage'}
+                    title={isCancelling ? 'Stopping…' : 'Stop'}
+                    disabled={isCancelling}
+                    onClick={() => setIsCancelling(true)}
+                    className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer disabled:cursor-default"
+                  >
+                    <Square className="size-3.5 fill-current" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    aria-label="Send to Sage"
+                    title="Send"
+                    disabled={!inputValue.trim()}
+                    className="relative after:absolute after:-inset-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-caramel text-panel hover:bg-caramel-hi disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                  >
+                    <ArrowUp className="size-4" aria-hidden="true" />
+                  </button>
+                )}
+              </form>
+            </div>
           </ToolSlot>
         )}
       </LandPlacesProvider>

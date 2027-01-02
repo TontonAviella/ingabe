@@ -526,7 +526,7 @@ export function PhotoCanvas({
             aria-label={tool === 'draw' ? 'Move the photo instead of drawing' : 'Draw boxes'}
             aria-pressed={tool === 'move'}
             onClick={() => onToolChange(tool === 'draw' ? 'move' : 'draw')}
-            className="flex size-10 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer"
+            className="flex size-11 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer pointer-fine:size-10"
           >
             {tool === 'draw' ? <Hand className="size-4" /> : <PenLine className="size-4" />}
           </button>
@@ -535,7 +535,7 @@ export function PhotoCanvas({
           type="button"
           aria-label="Zoom in"
           onClick={() => zoomBy(1.5)}
-          className="flex size-10 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer"
+          className="flex size-11 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer pointer-fine:size-10"
         >
           <Plus className="size-5" />
         </button>
@@ -543,7 +543,7 @@ export function PhotoCanvas({
           type="button"
           aria-label="Zoom out"
           onClick={() => zoomBy(1 / 1.5)}
-          className="flex size-10 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer"
+          className="flex size-11 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer pointer-fine:size-10"
         >
           <Minus className="size-5" />
         </button>
@@ -551,7 +551,7 @@ export function PhotoCanvas({
           type="button"
           aria-label="Show the whole photo"
           onClick={fitPhoto}
-          className="flex size-10 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer"
+          className="flex size-11 items-center justify-center rounded-full bg-panel/90 border border-white/10 text-fg hover:bg-raised cursor-pointer pointer-fine:size-10"
         >
           <Maximize className="size-4" />
         </button>

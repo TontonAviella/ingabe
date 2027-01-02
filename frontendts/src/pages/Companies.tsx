@@ -78,7 +78,7 @@ interface IndustryOption {
 }
 
 const SELECT =
-  'h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel sm:h-9';
+  'h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel pointer-fine:h-9';
 
 function CompanyIndustry({ company, options, onDone }: { company: Company; options: IndustryOption[]; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
@@ -364,7 +364,7 @@ function InviteAdmin({ company, onDone }: { company: Company; onDone: () => void
         value={email}
         onChange={(e) => setEmail(e.target.value)}
         placeholder="another admin's email"
-        className="h-11 min-w-48 flex-1 sm:h-9"
+        className="h-11 min-w-48 flex-1 pointer-fine:h-9"
         aria-label={`Invite another admin to ${company.name}`}
       />
       <Button type="submit" size="sm" variant="outline" disabled={busy || !email.trim()}>

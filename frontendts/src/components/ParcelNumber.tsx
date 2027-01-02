@@ -13,7 +13,7 @@ export function ParcelNumber({ upi, number }: Pick<Parcel, 'upi' | 'number'>) {
       </span>
       <button
         type="button"
-        className="-my-3 inline-flex size-11 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:text-fg sm:-my-2 sm:size-8"
+        className="relative -my-3 inline-flex size-11 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:text-fg sm:-my-2 pointer-fine:size-8"
         aria-label={`Copy parcel number ${upi}`}
         title="Copy the number"
         onClick={() => copyText(upi, 'Parcel number')}

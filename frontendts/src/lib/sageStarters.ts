@@ -1,4 +1,5 @@
 import type { AskSage } from '@/lib/cardAnswer';
+import { landAbout } from '@/lib/landMaps';
 
 // Questions offered on Sage's start screen, so a first-time reader sees what can be asked and can ask it with one
 // tap. Each one is a case of the routing test, word for word (evals/sage_routing/cases/starters.jsonl; held by
@@ -26,6 +27,17 @@ export const TOWER_STARTERS = [
   'What equipment is on this tower?',
   'Is strong wind or a storm expected here in the next days?',
 ];
+
+/** About the parcel or the place that stands over the question box with what it reads now: how it was before. Sage answers these at once,
+ * from what the satellite saw and without an AI model (held by test_sage_starters.py too). */
+export const LAND_STARTERS = ['How green was it a month ago?', 'How green was it a year ago?', 'How wet was the soil a month ago?'];
+
+/** `photo`: what the maps of the land are known by (lib/landMaps.ts). The question names the land in full, its button as people do. */
+export const landStarters = ({ photo, name }: { photo: string; name: string }): AskSage[] =>
+  LAND_STARTERS.map((question) => ({
+    label: question.replace(/\b(was) it\b/, `$1 ${name}`).replace('the soil', `the soil of ${name}`),
+    prompt: `${landAbout(photo)} ${question}`,
+  }));
 
 /** The questions to start from, each as it is read and as it is asked: by the project's industry and, on a farm, whether
  * a photo is on the map. `ofPhoto`: the server's questions for that photo; null while there are none. */

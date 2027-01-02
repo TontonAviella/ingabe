@@ -94,7 +94,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
   });
 
   const cross =
-    'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-white disabled:opacity-50 sm:size-9';
+    'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-white disabled:opacity-50 pointer-fine:size-9';
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -127,7 +127,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                 placeholder="name@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="min-h-11 min-w-0 flex-1 rounded border border-gray-600 bg-transparent px-2 text-sm sm:min-h-9"
+                className="min-h-11 min-w-0 flex-1 rounded border border-gray-600 bg-transparent px-2 text-sm pointer-fine:min-h-9"
               />
               <datalist id="share-colleagues">
                 {data.colleagues.map((c) => (
@@ -174,7 +174,7 @@ function ShareDialog({ projectId, onClose }: { projectId: string; onClose: () =>
                   title="One more map for them, as this one is now. The one they have stays."
                   disabled={change.isPending}
                   onClick={() => change.mutate({ kind: 'share', email: g.email, again: true })}
-                  className="min-h-11 shrink-0 cursor-pointer rounded border border-gray-600 px-2 text-xs hover:border-gray-400 disabled:opacity-50 sm:min-h-9"
+                  className="min-h-11 shrink-0 cursor-pointer rounded border border-gray-600 px-2 text-xs hover:border-gray-400 disabled:opacity-50 pointer-fine:min-h-9"
                 >
                   Give again
                 </button>

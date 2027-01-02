@@ -52,7 +52,7 @@ function AnswerView({
       <button
         type="button"
         onClick={onBack}
-        className="self-start inline-flex items-center gap-1 min-h-11 sm:min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
+        className="self-start inline-flex items-center gap-1 min-h-11 pointer-fine:min-h-9 pr-3 pl-1 rounded-full text-[14px] font-semibold text-caramel hover:bg-white/5 cursor-pointer"
       >
         <ChevronLeft className="size-5" /> Checks
       </button>
@@ -202,7 +202,7 @@ export function TowerCards({
                   type="button"
                   aria-pressed={audience === a.id}
                   onClick={() => setAudience(a.id)}
-                  className={`min-h-11 rounded-[9px] sm:min-h-8 text-[12px] cursor-pointer ${
+                  className={`min-h-11 rounded-[9px] pointer-fine:min-h-8 text-[12px] cursor-pointer ${
                     audience === a.id ? 'bg-raised text-fg font-bold' : 'text-fg-muted font-semibold hover:text-fg'
                   }`}
                 >

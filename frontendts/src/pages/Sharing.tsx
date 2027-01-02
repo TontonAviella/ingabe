@@ -79,7 +79,7 @@ function opens(open: string[], industries: Industry[]): string {
 }
 
 const PICK =
-  'h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel sm:h-9';
+  'h-11 rounded-md border border-gray-700 bg-gray-900 px-2 text-sm text-gray-100 focus-visible:outline-2 focus-visible:outline-caramel pointer-fine:h-9';
 
 function WhatEachMayUse() {
   const queryClient = useQueryClient();

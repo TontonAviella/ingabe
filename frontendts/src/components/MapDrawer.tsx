@@ -409,7 +409,7 @@ export function MapDrawer({ drawer }: { drawer: Drawer }) {
           <h2 className="m-0 text-[17px] font-semibold">{shown?.label}</h2>
           <button
             type="button"
-            className="flex size-9 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg max-lg:-my-1 max-lg:-mr-2 max-lg:size-11"
+            className="-my-1 -mr-2 flex size-11 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg pointer-fine:my-0 pointer-fine:mr-0 pointer-fine:size-9"
             aria-label="Close the drawer"
             title="Close, to see the whole map"
             onClick={() => {

@@ -15,6 +15,10 @@ export class ServerError extends Error {
   }
 }
 
+/** What stands on the screen of a request that failed: the server's own words. What a program says of itself is no reason to anybody
+ * ("Missing queryFn", 2027-01-02). */
+export const inWords = (error: Error): string => (error instanceof ServerError ? error.message : 'That did not work. Try again.');
+
 /** FastAPI's `detail` as words: a sentence as it is; a list of validation errors as their messages. */
 function detailText(detail: unknown): string | null {
   if (typeof detail === 'string' && detail.trim()) return detail;

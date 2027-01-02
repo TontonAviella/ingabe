@@ -63,7 +63,7 @@ def sky(monkeypatch):
         return out
 
     monkeypatch.setattr(ss, "STACService", Search)
-    monkeypatch.setattr(sv, "passes_of", lambda items, skip, keep: [(day, state["tile"], {}) for day in sorted(items, reverse=True)])
+    monkeypatch.setattr(sv, "passes_of", lambda items, skip, keep, zone=None: [(day, state["tile"], {}) for day in sorted(items, reverse=True)])
     monkeypatch.setattr(sv, "clear_passes", clear)
     monkeypatch.setattr(sv, "newest_day", lambda items, tile: max(items, default=None) if tile in (None, state["tile"]) else None)
     monkeypatch.setattr(sv, "look_from_bands", lambda day, red, nir, blue, usable: type("Look", (), {"sharp": usable, "ndvi": nir / red}))

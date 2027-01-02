@@ -62,7 +62,7 @@ export function CropPicker({
               aria-pressed={on}
               disabled={saving || disabled || (full && !on && !option.alone)}
               onClick={() => tap(option.id)}
-              className={`min-h-11 cursor-pointer rounded-full border px-3 text-[13px] font-semibold disabled:cursor-default disabled:opacity-60 sm:min-h-9 ${
+              className={`min-h-11 cursor-pointer rounded-full border px-3 text-[13px] font-semibold disabled:cursor-default disabled:opacity-60 pointer-fine:min-h-9 ${
                 on ? 'border-caramel bg-caramel text-panel' : 'border-white/10 bg-white/[0.06] text-fg hover:bg-white/10'
               }`}
             >
@@ -75,7 +75,7 @@ export function CropPicker({
           <button
             type="button"
             onClick={() => setMore(true)}
-            className="min-h-11 cursor-pointer rounded-full px-3 text-[13px] font-semibold text-caramel hover:bg-white/5 sm:min-h-9"
+            className="min-h-11 cursor-pointer rounded-full px-3 text-[13px] font-semibold text-caramel hover:bg-white/5 pointer-fine:min-h-9"
           >
             Other crops
           </button>
@@ -87,7 +87,7 @@ export function CropPicker({
             type="button"
             disabled={saving || disabled || same}
             onClick={() => onSave(crops)}
-            className="min-h-11 cursor-pointer rounded-[12px] bg-caramel px-4 text-[13px] font-semibold text-panel disabled:cursor-default disabled:opacity-60 sm:min-h-9"
+            className="min-h-11 cursor-pointer rounded-[12px] bg-caramel px-4 text-[13px] font-semibold text-panel disabled:cursor-default disabled:opacity-60 pointer-fine:min-h-9"
           >
             Save
           </button>
@@ -95,7 +95,7 @@ export function CropPicker({
             <button
               type="button"
               onClick={onCancel}
-              className="min-h-11 cursor-pointer rounded-[12px] px-3 text-[13px] text-fg-soft hover:bg-white/5 sm:min-h-9"
+              className="min-h-11 cursor-pointer rounded-[12px] px-3 text-[13px] text-fg-soft hover:bg-white/5 pointer-fine:min-h-9"
             >
               Cancel
             </button>

@@ -9,7 +9,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from src.services import kept_files, land_slope as ls
+from src.services import kept_files, land_slope as ls, satellite_view
 
 STEP = 1 / 3600
 BOX = (29.5, -2.03, 29.504, -2.026)
@@ -18,7 +18,7 @@ BOX = (29.5, -2.03, 29.504, -2.026)
 @pytest.fixture(autouse=True)
 def own_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(kept_files, "ROOT", tmp_path / "kept")
-    monkeypatch.setattr(ls.raster_process, "run", lambda work, *args: work(*args))
+    monkeypatch.setattr(satellite_view.raster_process, "run", lambda work, *args: work(*args))
 
 
 def test_the_files_of_the_world_are_named_by_their_south_west_corner():

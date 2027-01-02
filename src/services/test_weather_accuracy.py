@@ -157,15 +157,16 @@ class TestWeatherOfCertainDays:
                                    [(_DISTRICT, day, 1.5) for day in held])
             first, last = held[40], held[20]
             told = await self._ask(conn, district=_DISTRICT.upper(), date_from=str(first), date_to=str(last))
-            assert [r["date"] for r in told["weather_stats"]] == [str(day) for day in held[20:41]]
-            assert {r["precipitation_mm_day"] for r in told["weather_stats"]} == {1.5} and recent == []  # nobody outside is asked for old days
+            days = told["each_day"]
+            assert days["columns"][0] == "date" and [row[0] for row in days["rows"]] == [str(day) for day in held[20:41]]
+            assert told["in_all"][_DISTRICT]["rain_mm"] == 31.5 and recent == []  # nobody outside is asked for old days
             one_day = await self._ask(conn, district=_DISTRICT, date_from=f"{last}T00:00:00Z", date_to=str(last))
             assert one_day["count"] == 1
         finally:
             await _cleanup(conn, _DISTRICT)
             await conn.close()
 
-    async def test_the_record_goes_before_the_service_outside_day_by_day(self, recent, monkeypatch):
+    async def test_the_newest_days_bring_the_others_from_the_service_outside(self, recent, monkeypatch):
         conn = await _get_conn()
         try:
             await _cleanup(conn, _DISTRICT)
@@ -174,11 +175,12 @@ class TestWeatherOfCertainDays:
             held = date.today() - timedelta(days=5)
             await conn.execute("INSERT INTO weather_daily_cache (district, observation_date, precipitation) VALUES ($1, $2, 1.5)", _DISTRICT, held)
             told = await self._ask(conn, district=_DISTRICT, date_from=str(held - timedelta(days=1)))
-            rain = {r["date"]: r["precipitation_mm_day"] for r in told["weather_stats"]}
-            assert rain == {str(held + timedelta(days=n)): 1.5 if n == 0 else 99.0 for n in range(-1, 6)}
+            assert told["sources"] == [weather_service.THE_SERVICE] and told["in_all"][_DISTRICT]["rain_mm"] == 99.0 * told["count"]  # not a day of the record among them
+            both = await self._ask(conn, district=_DISTRICT, date_from=str(held - timedelta(days=weather_service.SERVICE_REACH)))
+            assert both["sources"] == [weather_service.OUR_RECORD, weather_service.THE_SERVICE] and both["two_sources"]
             monkeypatch.setattr(legacy_tool_shim, "_WEATHER_ROWS", 3)
             short = await self._ask(conn, district=_DISTRICT, date_from=str(held - timedelta(days=1)))
-            assert short["count"] == 3 and "Only the newest 3 rows" in short["cut"] and "cut" not in told
+            assert len(short["each_day"]["rows"]) == 3 and short["count"] == told["count"] and "Only the newest 3 rows" in short["cut"] and "cut" not in told
             before = await self._ask(conn, district=_DISTRICT, date_from="2001-01-01", date_to="2001-01-31")
             assert (before["status"], before["message"]) == ("no_data", "The weather of these days is not in our record. It is not known: say so.")
             unknown = await self._ask(conn, district="Nowhere", date_from=str(held))

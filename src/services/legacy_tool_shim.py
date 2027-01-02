@@ -26,7 +26,7 @@ from src.services.insurance_engine import season_rainfall_sentence, status_shown
 from src.services.numbers import round_or_none
 from src.services import admin_boundaries, farm_emissions, forecast_accuracy, industry, land_surface_temperature, map_versions, ndvi_classes
 from src.services.forecast_openmeteo import without_farm_advice
-from src.services import place_indices, satellite_live, uploaded_fields
+from src.services import place_indices, satellite_live, uploaded_fields, weather_service
 from src import worldcover
 from src.utils import generate_id
 
@@ -2123,13 +2123,7 @@ _WEATHER_ROWS = 300  # of one answer: a district's ten months, or ten days of al
 
 
 async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
-    """AgERA5 (PostgreSQL cache) + Open-Meteo recent-gap fill, merged by date.
-
-    AgERA5 is the source of truth for historical (~5-8 day latency); Open-Meteo
-    NWP reanalysis fills the recent days. Returns up to 300 records sorted by
-    date desc, district. Auto-provisions Rwanda PostGIS connection.
-
-    """
+    """The weather of past days by district: `weather_service.past_weather` chooses the source, adds the days up and compares; this only hands it to Sage."""
     args = ctx.arguments
     try:
         from src.routes.message_routes import _ensure_rwanda_postgis_connection
@@ -2138,130 +2132,47 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
             since, until = (date.fromisoformat(str(args[k])[:10]) if args.get(k) else None for k in ("date_from", "date_to"))
         except ValueError as e:
             return {"status": "error", "error": f"A day is given as 2026-12-31: {e}"}
-        if since is None and until is None:
-            since = date.today() - timedelta(days=30)
-
-        district = str(args.get("district") or "").strip() or None
-
-        # ── 1. Query AgERA5 cache (PostgreSQL) ──
-        _agera5_rows: list = await ctx.conn.fetch(
-            "SELECT district, observation_date, temperature_mean, temperature_max, temperature_min, precipitation, solar_radiation "
-            "FROM weather_daily_cache WHERE ($1::text IS NULL OR lower(district) = lower($1)) AND ($2::date IS NULL OR observation_date >= $2) "
-            "AND ($3::date IS NULL OR observation_date <= $3) ORDER BY observation_date DESC, district LIMIT $4",
-            district, since, until, _WEATHER_ROWS + 1)
-
-        # Build result list from AgERA5
-        _on_record = {(r["district"], str(r["observation_date"])) for r in _agera5_rows}
-        _weather_stats: list[Dict[str, Any]] = []
-        for r in _agera5_rows:
-            _weather_stats.append({
-                "district": r["district"],
-                "date": str(r["observation_date"]),
-                "temperature_mean_c": r["temperature_mean"],
-                "temperature_max_c": r["temperature_max"],
-                "temperature_min_c": r["temperature_min"],
-                "precipitation_mm_day": r["precipitation"],
-                "solar_radiation_mj_m2_day": r["solar_radiation"],
-                "source": "agera5",
-            })
-
-        # ── 2. Fill recent gap with Open-Meteo ──
-        _openmeteo_stats: list[Dict[str, Any]] = []
-        _centroids: list = []
-        _lately = until is None or until >= date.today() - timedelta(days=10)  # the service outside is asked for the last ten days only
         try:
-            from src.services.weather_service import get_weather_service as _get_ws
-
-            async with ctx.conn.transaction():
-                _cent_rows = await ctx.conn.fetch(
-                    "SELECT district, "
-                    "round(ST_Y(ST_Centroid(geom))::numeric, 4) as lat, "
-                    "round(ST_X(ST_Centroid(geom))::numeric, 4) as lon "
-                    "FROM rwanda_district_boundaries ORDER BY district"
-                )
-                _centroids = [
-                    {"district": r["district"], "lat": float(r["lat"]), "lon": float(r["lon"])}
-                    for r in _cent_rows
-                ]
-
-            if _centroids and _lately:
-                _ws = _get_ws()
-                if _ws:
-                    _om_data = await asyncio.to_thread(_ws.fetch_openmeteo_districts, _centroids, past_days=10)
-                    for om in _om_data:
-                        if (om["district"], om["date"]) in _on_record:
-                            continue  # AgERA5 is more accurate, skip
-                        if district and om["district"].lower() != district.lower():
-                            continue
-                        if (since and om["date"] < since.isoformat()) or (until and om["date"] > until.isoformat()):
-                            continue
-                        _openmeteo_stats.append({
-                            "district": om["district"],
-                            "date": om["date"],
-                            "temperature_mean_c": om["temperature_mean"],
-                            "temperature_max_c": om["temperature_max"],
-                            "temperature_min_c": om["temperature_min"],
-                            "precipitation_mm_day": om["precipitation"],
-                            "solar_radiation_mj_m2_day": om["solar_radiation"],
-                            "source": "nwp-reanalysis",
-                        })
-        except Exception as _om_err:
-            logger.warning("Open-Meteo supplement failed: %s", _om_err)
-
-        # ── 3. Merge and sort ──
-        _all_stats = _weather_stats + _openmeteo_stats
-        _all_stats.sort(key=lambda s: (s.get("date") or "", s.get("district") or ""), reverse=True)
-        _cut = len(_all_stats) > _WEATHER_ROWS
-        _all_stats = _all_stats[:_WEATHER_ROWS]
-
-        if _all_stats:
-            _sources = set(s.get("source", "agera5") for s in _all_stats)
-            _source_str = " + ".join(sorted(_sources))
-            tool_result: Dict[str, Any] = {
-                "status": "success",
-                "source": _source_str,
-                "spatial_resolution": "district-level (~10km grid, one value per district)",
-                "count": len(_all_stats),
-                "agera5_records": len(_weather_stats),
-                "openmeteo_records": len(_openmeteo_stats),
-                "note": (
-                    "This data is aggregated at DISTRICT level from a ~10km grid. "
-                    "Actual weather varies within a district due to elevation and terrain. "
-                    "If the user asks about a specific sector or location, note that these are "
-                    "district-level averages and suggest using get_forecast with exact lat/lon "
-                    "for more precise local conditions. "
-                    "AgERA5 (Copernicus reanalysis) covers older dates. "
-                    "NWP reanalysis (ECMWF/GFS/ICON) covers recent days."
-                ),
-                "weather_stats": _all_stats,
-                **({"cut": f"Only the newest {_WEATHER_ROWS} rows are here. For all of these days ask for one district, or for fewer days."}
-                   if _cut else {}),
-            }
-            _pgc_id = await _ensure_rwanda_postgis_connection(
-                ctx.conn, ctx.project_id, ctx.user_id,
-            )
-            if _pgc_id:
-                tool_result["postgis_connection_id"] = _pgc_id
-                tool_result["kue_instructions"] = (
-                    "To visualise weather data on the map, call new_layer_from_postgis with "
-                    f"postgis_connection_id='{_pgc_id}'. IMPORTANT: query MUST return 'id' and 'geom' columns. "
-                    "Available tables: rwanda_district_boundaries (district, geom). "
-                    "Example: SELECT ROW_NUMBER() OVER() AS id, district AS district_name, geom FROM rwanda_district_boundaries "
-                    "Then add_layer_to_map and set_layer_style to colour by temperature or precipitation. "
-                    "DO NOT reuse an existing layer — always create a NEW layer from PostGIS."
-                )
-            return tool_result
-        if district and _centroids and district.lower() not in {c["district"].lower() for c in _centroids}:
-            return {"status": "error", "error": f"No district is called {district}. Ask which district is meant."}
+            told = await weather_service.past_weather(ctx.conn, str(args.get("district") or "").strip() or None, since, until)
+        except LookupError as e:
+            return {"status": "error", "error": str(e)}
+        rows, silent, today = told.pop("rows"), told.pop("service_silent"), told.pop("today", None)
+        if not rows and not today:
+            return {"status": "no_data", "message": "The weather of these days is not in our record"
+                    + (", and the weather service did not give it just now" if silent else "") + ". It is not known: say so."}
         return {
-            "status": "no_data",
-            "weather_stats": [],
-            "message": ("The weather of these days is not in our record" + (", and the weather service did not give it just now" if _lately else "")
-                        + ". It is not known: say so."),
+            "status": "success",
+            "count": len(rows),
+            **told,
+            **({"today": today, "today_is": "a forecast for the whole day, not measured: it is in no sum here"} if today else {}),
+            "each_day": _table(rows[:_WEATHER_ROWS]),
+            **({"cut": f"Only the newest {_WEATHER_ROWS} rows are here; the sums hold all of them. For every day ask for one district, or for fewer days."}
+               if len(rows) > _WEATHER_ROWS else {}),
+            **_districts_to_draw(await _ensure_rwanda_postgis_connection(ctx.conn, ctx.project_id, ctx.user_id)),
         }
     except Exception as e:
         logger.exception("get_weather_stats tool failed")
         return {"status": "error", "error": str(e)}
+
+
+def _table(rows: list[Dict[str, Any]]) -> Dict[str, Any]:
+    """Rows with the name of each column, and what is the same in all of them, said once: a quarter of the length, which Sage reads before she answers."""
+    same = {k: rows[0][k] for k in ("district", "source") if rows and all(row[k] == rows[0][k] for row in rows)}
+    columns = [k for k in rows[0] if k not in same] if rows else []
+    return {**same, "columns": columns, "rows": [[row[k] for k in columns] for row in rows]}
+
+
+def _districts_to_draw(connection: Optional[str]) -> Dict[str, Any]:
+    """How Sage puts the districts on the map, to colour them by a figure of hers."""
+    if not connection:
+        return {}
+    return {"postgis_connection_id": connection, "kue_instructions": (
+        "To visualise weather data on the map, call new_layer_from_postgis with "
+        f"postgis_connection_id='{connection}'. IMPORTANT: query MUST return 'id' and 'geom' columns. "
+        "Available tables: rwanda_district_boundaries (district, geom). "
+        "Example: SELECT ROW_NUMBER() OVER() AS id, district AS district_name, geom FROM rwanda_district_boundaries "
+        "Then add_layer_to_map and set_layer_style to colour by temperature or precipitation. "
+        "DO NOT reuse an existing layer — always create a NEW layer from PostGIS.")}
 
 
 async def _handle_get_forecast_accuracy(ctx: LegacyToolContext) -> Dict[str, Any]:

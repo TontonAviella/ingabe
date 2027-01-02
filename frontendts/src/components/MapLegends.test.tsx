@@ -79,6 +79,9 @@ const RISK: LayerLegend = {
   ],
 };
 
+/** A field whose card is open, with no figure of its own. */
+const FIELD = { name: 'Field 7', photo: 'photo' };
+
 const percent = (el: Element | null, side: 'left' | 'width') => Number.parseFloat((el as HTMLElement).style[side]);
 
 // Roger, 2026-11-23: the key was a white box with two lists of thirteen swatches; it must be professional and
@@ -166,24 +169,20 @@ describe("the map's key", () => {
       expect(text()).toContain('greener since 29 Nov');
       expect(text()).not.toContain('How much greener');
       unmountAll();
-      const host = mount(<MapLegends map={mapWith([GROWTH])} over="fields" land />);
+      const host = mount(<MapLegends map={mapWith([GROWTH])} over="fields" own={FIELD} />);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(host.textContent).toBe('');
-    });
-
-    it('says on a computer that the figure is the whole farm’s while one field is open', async () => {
-      mount(<MapLegends map={mapWith([GROWTH])} land />);
-      await findText('greener since 29 Nov, whole farm');
     });
   });
 
   // Roger, 2026-12-24: "what if someone can choose to change the dates and the numbers changes"
   describe('of a map of the land', () => {
-    const FIGURE: LayerLegend = { ...PLANTS, value: '0.63', value_note: 'thick plants', use: 'How much of the ground green plants cover.' };
+    const FIGURE: LayerLegend = { ...PLANTS, value: '0.63', value_note: 'thick plants', use: 'How green and thick the plants are.' };
     const choose = vi.fn();
     const DATES: LandDay = {
       layerId: 'Lplants',
       photo: 'photo',
+      kind: 'satellite_plants',
       days: {
         newest: '22 Dec',
         quick: [{ says: 'A month ago', day: '2026-11-29', when: '29 Nov' }],
@@ -251,7 +250,7 @@ describe("the map's key", () => {
 
     it('never shows a phone the figures of an earlier day without the day', async () => {
       window.innerWidth = 390;
-      mount(<MapLegends map={onMap('land-on-a-day')} land dates={{ ...DATES, day: '2026-08-31' }} />);
+      mount(<MapLegends map={onMap('land-on-a-day')} own={FIELD} dates={{ ...DATES, day: '2026-08-31' }} />);
       await findText('19 Nov 2026');
       unmountAll();
       mount(<MapLegends map={onMap('Lplants')} dates={DATES} />);
@@ -291,7 +290,7 @@ describe("the map's key", () => {
       level: 3,
       word: 'Thick plants',
       value: '0.63',
-      use: 'How much of the ground green plants cover.',
+      use: 'How green and thick the plants are.',
       scale: { ...PLANTS.scale!, mark: { at: 0.63, says: 'A typical square of this photo reads 0.63.' } },
     };
     const text = () => document.body.textContent ?? '';
@@ -301,7 +300,7 @@ describe("the map's key", () => {
       mount(<MapLegends map={mapWith([DRAWN])} />);
       await findText('Thick plants');
       expect(document.querySelector('[data-testid="scene-plants"]')).not.toBeNull();
-      for (const said of ['0.63', '19 Nov 2026', 'How much of the ground green plants cover.']) expect(text()).toContain(said);
+      for (const said of ['0.63', '19 Nov 2026', 'How green and thick the plants are.']) expect(text()).toContain(said);
       // the level the land is at stands out among the others, and takes its own part of the strip
       const levels = ['Bare', 'Thin', 'Green', 'Thick'].map((name) => byText(name) as HTMLElement);
       expect(levels.map((level) => level.className.includes('font-semibold'))).toEqual([false, false, false, true]);
@@ -312,7 +311,7 @@ describe("the map's key", () => {
       window.innerWidth = 390;
       mount(<MapLegends map={mapWith([DRAWN])} />);
       await findButton(
-        'Legend: Plants from the satellite (NDVI), seen 19 Nov 2026. Thick plants, 0.63. How much of the ground green plants cover.',
+        'Legend: Plants from the satellite (NDVI), seen 19 Nov 2026. Thick plants, 0.63. How green and thick the plants are.',
       );
     });
 
@@ -321,7 +320,7 @@ describe("the map's key", () => {
       mount(<MapLegends map={mapWith([DRAWN])} over="layers" />);
       await findText('Thick plants');
       expect(document.querySelector('[data-testid="scene-plants"]')).toBeNull();
-      expect(text()).not.toContain('How much of the ground');
+      expect(text()).not.toContain('How green and thick');
     });
 
     // Roger, 2026-12-28: the whole key and a parcel's card hid the parcel between them
@@ -403,7 +402,7 @@ describe("the map's key", () => {
       await findText('Thick plants');
       window.innerHeight = tall;
       expect(document.querySelector('[data-testid="scene-plants"]')).toBeNull();
-      expect(text()).toContain('Plants, 19 Nov 2026');
+      for (const said of ['Plants', '19 Nov 2026']) expect(text()).toContain(said);
     });
 
     it('draws a land without a figure too, and lights no level', async () => {

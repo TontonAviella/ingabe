@@ -15,37 +15,7 @@ vi.mock('@mundi/ee', () => {
   const fetch = vi.fn();
   return { apiFetch: fetch, fetchMaybeAuth: fetch, useIsReady: () => true, useIsSignedOut: () => false, useNoAnswer: () => false };
 });
-vi.mock('maplibre-gl', () => {
-  class MadeUpMap {
-    style: { sources: object; layers: object[] };
-    constructor(options: { style: { sources: object; layers: object[] }; container: HTMLElement }) {
-      this.style = options.style;
-      const heard: Record<string, ((e: object) => void)[]> = {};
-      const own: Record<string, unknown> = {
-        on: (kind: string, heardBy: (e: object) => void) => (heard[kind] ??= []).push(heardBy),
-        getStyle: () => structuredClone(this.style),
-        getCanvas: () => document.createElement('canvas'),
-        getContainer: () => options.container,
-        getCanvasContainer: () => options.container,
-        getProjection: () => ({ type: 'mercator' }),
-        getCenter: () => ({ lng: 30, lat: -2 }),
-        getBounds: () => ({ getWest: () => 29, getSouth: () => -3, getEast: () => 31, getNorth: () => -1 }),
-        getZoom: () => 12,
-        isStyleLoaded: () => true,
-        getSource: () => ({ setData: () => undefined }),
-        style: {},
-      };
-      setTimeout(() => {
-        for (const heardBy of heard.load ?? []) heardBy({ type: 'load', target: map });
-      });
-      const map = new Proxy(own, { get: (_, name) => (name in own ? own[name as string] : name === 'then' ? undefined : () => undefined) });
-      return map as unknown as MadeUpMap;
-    }
-  }
-  class Control {}
-  const maplibre = { Map: MadeUpMap, NavigationControl: Control, ScaleControl: Control, AJAXError: class extends Error {} };
-  return { ...maplibre, default: maplibre };
-});
+vi.mock('maplibre-gl', async () => (await import('@/test/outside')).madeUpMapLibre());
 
 const answers: Record<string, () => Response> = {};
 beforeEach(() => {
@@ -83,13 +53,14 @@ afterEach(() => {
 
 type Props = ComponentProps<typeof MapLibreMap>;
 const addError = vi.fn();
-function Screen({ working = false }: { working?: boolean }) {
+function Screen({ working = false, ...given }: { working?: boolean } & Partial<Pick<Props, 'mapTree' | 'streamingText'>>) {
   const mapRef = useRef(null);
-  const [activeActions, setActiveActions] = useState<Props['activeActions']>(
+  const [activeActions] = useState<Props['activeActions']>(
     working
       ? [
           {
             map_id: 'M1',
+            conversation_id: 5,
             ephemeral: true,
             action_id: 'a1',
             action: 'Looking',
@@ -134,8 +105,8 @@ function Screen({ working = false }: { working?: boolean }) {
     ...Object.fromEntries(does.map((name) => [name, () => undefined])),
     mapRef,
     activeActions,
-    setActiveActions,
     addError,
+    ...given,
   };
   return (
     <MemoryRouter>
@@ -181,4 +152,30 @@ it('a background the server refuses is said', async () => {
   const streets = allByText('Streets')[0];
   click((streets.closest('button,[role=radio]') ?? streets) as HTMLElement);
   await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't change the background. Try again."));
+});
+
+it('the answer being written is shown until the conversation holds it, and then once', async () => {
+  const said = (id: number, role: string, content: string) => ({
+    id,
+    role,
+    content,
+    has_tool_calls: false,
+    map_id: 'M1',
+    created_at: `2027-01-02T08:00:0${id}Z`,
+  });
+  const chat = (...messages: ReturnType<typeof said>[]) => ({
+    project_id: 'P1',
+    tree: [{ map_id: 'M1', messages, fork_reason: null, created_on: '2027-01-02T08:00:00Z', diff_from_previous: null }],
+  });
+  const text = 'The plants are green.';
+  mount(<Screen mapTree={chat(said(1, 'user', 'How green is it?'))} streamingText={text} />);
+  click(await findButton(/Ask Sage/));
+  await vi.waitFor(() => expect(allByText(text)).toHaveLength(1));
+  await findButton('Stop Sage');
+  unmountAll();
+  // it came with the conversation before the line said that it is saved
+  mount(<Screen mapTree={chat(said(1, 'user', 'How green is it?'), said(2, 'assistant', text))} streamingText={text} />);
+  click(await findButton(/Ask Sage/));
+  await findButton('Send to Sage');
+  await vi.waitFor(() => expect(allByText(text)).toHaveLength(1));
 });

@@ -17,9 +17,8 @@ import numpy as np
 import rasterio
 from rasterio.windows import Window
 from shapely.geometry import shape
-from shapely.validation import make_valid
 
-from src.services import kept_files, raster_process, satellite_view
+from src.services import kept_files, satellite_view
 from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 
 logger = logging.getLogger(__name__)
@@ -80,10 +79,17 @@ def _heights(names: Sequence[str], bbox: Sequence[float], env: dict[str, Any]) -
         return "error", f"{type(why).__name__}: {why}"
 
 
+def _asked(box: Sequence[float]) -> tuple[str, Any]:
+    try:
+        return satellite_view.in_worker(_heights, tiles(box), box, _ENV)
+    except satellite_view.NoPicture as why:
+        return "error", why.__cause__
+
+
 def height(lat: float, lon: float) -> Optional[float]:
     """Metres above the sea at a place, or None when the heights cannot be read just now."""
     here = (lon, lat, lon + 1e-9, lat + 1e-9)
-    how, got = raster_process.run(_heights, tiles(here), here, _ENV)
+    how, got = _asked(here)
     if how == "error":
         logger.warning("land slope: the height of a place could not be read: %s", got)
         return None
@@ -117,7 +123,7 @@ def read(bbox: Sequence[float]) -> Optional[Slope]:
     west, south, east, north = bbox
     edge = 3 / 3600  # three squares more on each side: a square's slope is read from its neighbours
     wider = (west - edge, south - edge, east + edge, north + edge)
-    how, got = raster_process.run(_heights, tiles(wider), wider, _ENV)
+    how, got = _asked(wider)
     if how == "error":
         logger.warning("land slope: the heights could not be read: %s", got)
         return None
@@ -128,7 +134,5 @@ def read(bbox: Sequence[float]) -> Optional[Slope]:
 
 
 def of_outline(slope: Slope, outline: dict[str, Any]) -> Optional[float]:
-    """A field's slope in percent: every square it touches, counted by the part of the field in it."""
-    part = satellite_view.field_shares(make_valid(shape(outline)), slope.grid)  # a line that crosses itself still has land
-    known = np.isfinite(slope.percent) & (part > 0)
-    return float((slope.percent[known] * part[known]).sum() / part[known].sum()) if known.any() else None
+    """A field's or a registered parcel's slope in percent (satellite_view.by_ground)."""
+    return satellite_view.by_ground(slope.percent, slope.grid, shape(outline))

@@ -1,9 +1,12 @@
 import { Loader2 } from 'lucide-react';
+import type { Map as MLMap } from 'maplibre-gl';
+import { useRef } from 'react';
+import { LandPicker } from '@/components/LandPicker';
 import { isLandKey, LandGlyph } from '@/components/LandScene';
 import { Trouble } from '@/components/Trouble';
+import { useKeysGoOn } from '@/hooks/useCardFocus';
 import { type LandMapRow, type Lands, useLandMaps } from '@/hooks/useLandMaps';
-import { farmPhotos } from '@/lib/landMaps';
-import type { MapLayer } from '@/lib/types';
+import { isPlace, landCalled, landsOn } from '@/lib/landMaps';
 
 /** "Thick plants, 0.63, 22 Dec 2026", or what the map would show where it has no reading of its own yet. */
 const saidOf = (row: LandMapRow) => (row.word && row.figure ? [row.word, row.figure, row.when].filter(Boolean).join(', ') : row.says);
@@ -29,25 +32,54 @@ function Swatch({ row, can, on }: { row: LandMapRow; can: boolean; on: boolean }
   );
 }
 
-/** What the satellites say of the land on a drone photo, as maps that take one another's place: a tap shows one, a tap on
- * the one that shows puts it away. */
-export function LandMaps(props: Lands) {
-  const photos = farmPhotos(props.map.layers);
-  return photos.map((photo) => <PhotoLand key={photo.id} {...props} photo={photo} named={photos.length > 1} />);
+interface Listed extends Lands {
+  /** The map itself, which goes to other land when that is chosen. */
+  view: MLMap | null;
+  /** Takes the maps of a parcel or a place off this map; undefined for who may only look. */
+  onTakeOff?: (photo: string, name: string) => void;
 }
 
-function PhotoLand({ photo, named, ...lands }: Lands & { photo: MapLayer; named: boolean }) {
-  const maps = useLandMaps(lands, photo.id, photo.id);
-  if (maps.rows.length === 0) return null;
-  const title = named ? `The land on ${photo.name}` : 'The land, from the satellite';
+/** What the satellites say of one piece of land, as maps that take one another's place: a tap shows one, a tap on the one that
+ * shows puts it away. It is the land the key on the map speaks of, and the name over the list leads to the others. */
+export function LandMaps(props: Listed) {
+  const photo = props.land.focus;
+  return photo && <MapsOf {...props} photo={photo} />;
+}
+
+function TakeOff({ name, onPress }: { name: string; onPress: () => void }) {
+  const list = useRef<Element | null>(null);
+  const keysGoOn = useKeysGoOn(() => list.current?.querySelector<HTMLElement>('button:enabled'));
   return (
-    <section aria-label={title} className="flex flex-col border-t border-line pt-3">
-      <h3 className="m-0 px-2 pb-1 text-[12px] font-semibold text-fg-muted">{title}</h3>
+    <button
+      type="button"
+      onClick={(e) => {
+        list.current = e.currentTarget.closest('section');
+        keysGoOn(e);
+        onPress();
+      }}
+      className="min-h-11 cursor-pointer self-start rounded-[10px] px-2 text-[13px] text-fg-soft hover:text-fg hover:underline pointer-fine:min-h-9"
+    >
+      Take {name} off this map
+    </button>
+  );
+}
+
+function MapsOf({ photo, view, onTakeOff, ...lands }: Listed & { photo: string }) {
+  const layers = lands.map.layers;
+  const maps = useLandMaps(lands, photo);
+  const name = landCalled(photo, layers);
+  if (maps.rows.length === 0 && landsOn(layers).length < 2) return null; // no farm's photo, and nothing else to choose
+  return (
+    <section aria-label={`${name}, from the satellite`} className="flex flex-col border-t border-line pt-3">
+      <h3 className="m-0 flex min-w-0 items-baseline gap-1.5 px-2 pb-1.5 text-[14px]">
+        <LandPicker photo={photo} layers={layers} land={lands.land} map={view} />
+        <span className="shrink-0 text-[12px] font-normal text-fg-muted">from the satellite</span>
+      </h3>
       {maps.rows.map((row) => {
         const on = maps.shown === row.kind;
         const can = maps.can(row);
         // its sentence is of the newest day: not said beside a map of another one
-        const says = on && lands.land.drawn(photo.id) ? 'An earlier date is on the map' : saidOf(row);
+        const says = on && lands.land.drawn(photo) ? 'An earlier date is on the map' : saidOf(row);
         return (
           <button
             key={row.key}
@@ -73,6 +105,7 @@ function PhotoLand({ photo, named, ...lands }: Lands & { photo: MapLayer; named:
         );
       })}
       {maps.problem && <Trouble>{maps.problem}</Trouble>}
+      {onTakeOff && isPlace(photo) && <TakeOff key={photo} name={name} onPress={() => onTakeOff(photo, name)} />}
     </section>
   );
 }

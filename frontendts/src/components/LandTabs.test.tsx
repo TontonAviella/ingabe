@@ -70,6 +70,7 @@ function Screen({ land, layers, past }: { land: string; layers: MapLayer[]; past
   const dates: LandDay = {
     layerId: on,
     photo: land,
+    kind: on,
     days: undefined,
     day: past ? '2026-11-29' : null,
     choose: vi.fn(),
@@ -152,7 +153,7 @@ describe('the other maps of the land, in the key of the one that shows', () => {
     mount(<Screen land={place} layers={[layer('Lplace', 'satellite_plants', place)]} />);
     await findButton('Plants: Thick plants, 0.63');
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/layer/Lplace/land-maps');
-    expect((byButton('Leaf water') as HTMLButtonElement).disabled).toBe(true); // still being read
+    expect((byButton('Leaf water') as HTMLButtonElement).disabled).toBe(false); // still being read: who taps it waits seconds, not minutes
     expect(byButton(/Soil moisture/)).toBeNull();
   });
 });

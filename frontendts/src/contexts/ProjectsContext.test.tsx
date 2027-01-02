@@ -388,7 +388,7 @@ describe('the home lists the maps of the industry the user works in now', () => 
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.parse(MADE) - 5000) });
     try {
       renderHome();
-      await findText('Edited now');
+      await findText('Updated now');
     } finally {
       vi.useRealTimers();
     }

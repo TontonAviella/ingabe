@@ -1,18 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { hideInStyle, isHiddenSource } from './layerVisibility';
+import { hideInStyle, isHidden } from './layerVisibility';
 
-describe('isHiddenSource', () => {
+const hidden = (source: unknown, ids: string[] | null, type = 'fill') => isHidden({ source, type }, ids);
+
+describe('isHidden', () => {
   it('matches the layer id alone or after a prefix', () => {
-    expect(isHiddenSource('Labc123', ['Labc123'])).toBe(true);
-    expect(isHiddenSource('raster-source-Labc123', ['Labc123'])).toBe(true);
-    expect(isHiddenSource('cog-source-Labc123', ['Lother', 'Labc123'])).toBe(true);
+    expect(hidden('Labc123', ['Labc123'])).toBe(true);
+    expect(hidden('raster-source-Labc123', ['Labc123'])).toBe(true);
+    expect(hidden('cog-source-Labc123', ['Lother', 'Labc123'])).toBe(true);
   });
 
   it('does not match another layer, a basemap or a layer without a source', () => {
-    expect(isHiddenSource('Labc1234', ['Labc123'])).toBe(false);
-    expect(isHiddenSource('satellite', ['Labc123'])).toBe(false);
-    expect(isHiddenSource(undefined, ['Labc123'])).toBe(false);
-    expect(isHiddenSource('Labc123', [])).toBe(false);
+    expect(hidden('Labc1234', ['Labc123'])).toBe(false);
+    expect(hidden('satellite', ['Labc123'])).toBe(false);
+    expect(hidden(undefined, ['Labc123'])).toBe(false);
+    expect(hidden('Labc123', [])).toBe(false);
+  });
+
+  it('draws the drone map and the background alone until the list of layers is here', () => {
+    expect(hidden('LroYSGyQTfpN', null)).toBe(true); // one of a parcel's five maps: which of them shows is not known yet
+    expect(hidden('LroYSGyQTfpN', null, 'symbol')).toBe(true);
+    expect(hidden('LMURAMBI0001', null, 'raster')).toBe(false);
+    expect(hidden('raster-source-LMURAMBI0001', null, 'raster')).toBe(false);
+    expect(hidden('registered-parcels', null, 'line')).toBe(false);
+    expect(hidden(undefined, null, 'background')).toBe(false);
   });
 });
 

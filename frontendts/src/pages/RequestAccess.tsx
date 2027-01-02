@@ -211,7 +211,7 @@ export default function RequestAccess() {
         </Button>
         <a
           href={withLang(signInUrl('/', { confirmed: true }), lang)}
-          className="mt-4 block text-center text-sm text-fg-muted hover:text-fg"
+          className="mt-1 flex min-h-11 items-center justify-center text-center text-sm text-fg-muted hover:text-fg pointer-fine:min-h-9"
         >
           {t.signIn}
         </a>

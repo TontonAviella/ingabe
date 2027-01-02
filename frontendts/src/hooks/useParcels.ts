@@ -3,9 +3,7 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOutlines } from '@/hooks/useOutlines';
 import { getJson, sendJson } from '@/lib/apiJson';
-import { askAgain } from '@/lib/serverAway';
-import { ServerError } from '@/lib/serverError';
-import type { EphemeralAction } from '@/lib/types';
+import { askUnlessRefused, eachMinuteUntilThere } from '@/lib/serverAway';
 
 // The registered parcels of the land register (src/services/registered_parcels.py): the smallest level of places, below the
 // village. A parcel is a piece of land with a number, not a field. They come a square of the map at a time, wherever in the country
@@ -49,10 +47,12 @@ type ParcelMap = GeoJSON.FeatureCollection<Land, ParcelFacts> & {
   source: string;
   /** How far its lines and a drone photo may lie apart. */
   lines_m: number;
+  /** A smaller parcel has no map from the satellites, and what is said of that. */
+  too_small?: { under_m2: number; says: string };
 };
 
 /** One parcel, with the day its square was read and whose map it is from. */
-export interface OpenParcel extends Pick<ParcelMap, 'read_on' | 'source' | 'lines_m'> {
+export interface OpenParcel extends Pick<ParcelMap, 'read_on' | 'source' | 'lines_m' | 'too_small'> {
   parcel: ParcelFeature;
 }
 
@@ -91,15 +91,8 @@ export interface LandWithFields {
 }
 
 const A_DAY = 24 * 60 * 60_000; // the register changes slowly, and the server reads it again by itself
-const ASK_AGAIN_MS = 60_000; // the server leaves a land register that failed alone for as long
 // A refusal (404: no parcels here) is final. A land register that is away is asked again until it answers, by itself.
-const refused = (error: Error | null) => error instanceof ServerError && error.status >= 400 && error.status < 500;
-const once = {
-  staleTime: A_DAY,
-  retry: (failed: number, error: Error) => !refused(error) && askAgain(failed, error),
-  refetchInterval: ({ state }: { state: { status: string; error: Error | null } }) =>
-    state.status === 'error' && !refused(state.error) && ASK_AGAIN_MS,
-} as const;
+const once = { staleTime: A_DAY, retry: askUnlessRefused, refetchInterval: eachMinuteUntilThere } as const;
 
 /** What the server says of its registered parcels; undefined where it has none, and on a map that is not a farm's. */
 function useAboutParcels(farm: boolean): { squares_a_degree: number } | undefined {
@@ -164,8 +157,8 @@ export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean):
   });
   const parcels = useMemo(() => {
     const once = new Map<string, OpenParcel>(); // one that lies across the side of a square is in both
-    for (const { features, read_on, source, lines_m } of maps)
-      for (const parcel of features) once.set(parcel.properties.upi, { parcel, read_on, source, lines_m });
+    for (const { type: _, features, ...known } of maps)
+      for (const parcel of features) once.set(parcel.properties.upi, { parcel, ...known });
     return [...once.values()];
   }, [maps]);
   return { there: !!about, close: view.close, parcels, reading, away, cut: on && view.cut };
@@ -173,20 +166,27 @@ export function useParcelsInView(map: MLMap | null, farm: boolean, on: boolean):
 
 /** The one parcel with this number, wherever it lies; rejects with the server's plain line. */
 export async function parcelByNumber(upi: string): Promise<OpenParcel> {
-  const { features, read_on, source, lines_m } = await getJson<ParcelMap>(`/api/rwanda/parcels/by-number?upi=${encodeURIComponent(upi)}`);
-  return { parcel: features[0], read_on, source, lines_m };
+  const { type: _, features, ...known } = await getJson<ParcelMap>(`/api/rwanda/parcels/by-number?upi=${encodeURIComponent(upi)}`);
+  return { parcel: features[0], ...known };
 }
 
-/** Opens the parcel that Sage shows (src/tools/registered_parcel.py), once for each time she does. */
-export function useParcelFromSage(actions: EphemeralAction[], onOpen: (parcel: OpenParcel) => void) {
-  const shown = actions.find(({ status, updates }) => status === 'active' && updates?.show_parcel);
-  const [id, upi] = [shown?.action_id, shown?.updates.show_parcel];
-  const open = useRef(onOpen);
-  open.current = onOpen;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: asked for the same parcel again, she opens it again
+/** Opens the parcel that Sage shows (src/tools/registered_parcel.py), once for each time she does: `shown` is a new one each time, and
+ * `onTaken` puts it back to null. Who went on to other land while it was read is not taken back (`waiting`: LandChoice). */
+export function useParcelFromSage(
+  shown: { upi: string } | null,
+  does: { waiting: () => () => boolean; onTaken: () => void; onOpen: (parcel: OpenParcel) => void },
+) {
+  const now = useRef(does);
+  now.current = does;
   useEffect(() => {
-    if (upi) parcelByNumber(upi).then(open.current, () => undefined); // her answer says why, when it cannot be read
-  }, [id, upi]);
+    if (!shown) return;
+    const stillWanted = now.current.waiting();
+    now.current.onTaken();
+    parcelByNumber(shown.upi).then(
+      (parcel) => stillWanted() && now.current.onOpen(parcel),
+      () => undefined, // her answer says why, when it cannot be read
+    );
+  }, [shown]);
 }
 
 const FIELDS_OF = 'parcel-fields';

@@ -199,7 +199,7 @@ export default function MapsList() {
                 )}
                 <div className="relative flex h-full flex-col justify-between p-4 text-fg">
                   <h2 className="line-clamp-2 pr-8 text-lg font-semibold">{project.title}</h2>
-                  <p className="text-xs text-fg-soft">Edited {ago(project.most_recent_version?.last_edited || project.created_on)}</p>
+                  <p className="text-xs text-fg-soft">Updated {ago(project.most_recent_version?.last_edited || project.created_on)}</p>
                 </div>
               </Link>
             );

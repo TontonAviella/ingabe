@@ -4,6 +4,7 @@ import { PANEL_FONT } from '@/components/CardAnswer';
 import { GroundLook } from '@/components/GroundLook';
 import { featureFieldRows, featureReading } from '@/lib/featureFields';
 import { photoRows } from '@/lib/inspectionPhoto';
+import { PLAIN } from '@/lib/landButtons';
 
 // What was tapped on the map, in one quiet card. A hexagon of the satellite view leads with its reading (the
 // figure, what it means, the day it is for) and keeps the rest small under it; anything else is a short list of
@@ -48,7 +49,7 @@ export function TappedCard({
 }) {
   useEscape(onClose);
   const button =
-    'flex size-7 max-lg:size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
+    'flex size-11 pointer-fine:size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg';
   // on a phone: no higher than the room the map keeps for what was tapped (MapDrawer.roomOnPhone), and never under the map's name
   const height = tall ? 'max-lg:max-h-[min(60vh,calc(100dvh-13.5rem))]' : 'max-lg:max-h-[calc(50dvh-2.5rem)]';
   return (
@@ -61,12 +62,12 @@ export function TappedCard({
         <span className="min-w-0 truncate text-[12px] font-semibold text-fg-muted" title={title}>
           {heading}
         </span>
-        <span className="-my-1 -mr-1 max-lg:-my-2.5 max-lg:-mr-2.5 flex">
+        <span className="-my-2.5 -mr-2.5 flex pointer-fine:-my-1 pointer-fine:-mr-1">
           <button type="button" className={button} aria-label="Zoom to it" title="Zoom to it" onClick={onZoom}>
-            <ZoomIn className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
+            <ZoomIn className="size-4.5 pointer-fine:size-3.5" aria-hidden="true" />
           </button>
           <button type="button" className={button} aria-label="Close" title="Close" onClick={onClose}>
-            <X className="size-3.5 max-lg:size-4.5" aria-hidden="true" />
+            <X className="size-4.5 pointer-fine:size-3.5" aria-hidden="true" />
           </button>
         </span>
       </div>
@@ -81,6 +82,7 @@ export function FeaturePanel({
   photoUrl,
   photo,
   among,
+  on,
   onZoom,
   onClose,
 }: {
@@ -93,6 +95,8 @@ export function FeaturePanel({
   photo?: { layerId: string; sha256: string } | null;
   /** Several photos lay under the tap: which one this is, and the way to the one before or after it. */
   among?: { at: number; count: number; step: (by: 1 | -1) => void };
+  /** The registered parcel under the tap: a square of a satellite's map says on whose number it lies, and leads to that parcel's card. */
+  on?: { name: string; open: () => void } | null;
   onZoom: () => void;
   onClose: () => void;
 }) {
@@ -103,7 +107,7 @@ export function FeaturePanel({
       ? photoRows(properties)
       : featureFieldRows(properties).filter((row) => !reading?.said.includes(row.key));
   const beside =
-    'absolute top-1/2 flex size-9 max-lg:size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80';
+    'absolute top-1/2 flex size-11 pointer-fine:size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80';
   return (
     <TappedCard
       label="What you tapped"
@@ -139,6 +143,17 @@ export function FeaturePanel({
           </div>
           {reading.when && <p className="m-0 mt-1.5 leading-snug">{reading.when}</p>}
         </div>
+      )}
+      {reading && on && (
+        <button
+          type="button"
+          className={`${PLAIN} flex shrink-0 items-center justify-between gap-2`}
+          title="See this parcel"
+          onClick={on.open}
+        >
+          On {on.name}
+          <ChevronRight className="size-4 text-fg-muted" aria-hidden="true" />
+        </button>
       )}
       {rows.length > 0 && (
         <dl className={`m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 ${reading ? 'border-t border-white/[0.07] pt-2' : ''}`}>
