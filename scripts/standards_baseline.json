@@ -55,7 +55,6 @@
     "lazy-import|src/services/legacy_tool_shim.py|_handle_get_ndvi_stats->src.routes.message_routes": 1,
     "lazy-import|src/services/legacy_tool_shim.py|_handle_get_soil_properties->src.services.isdasoil_service": 1,
     "lazy-import|src/services/legacy_tool_shim.py|_handle_get_weather_stats->src.routes.message_routes": 1,
-    "lazy-import|src/services/legacy_tool_shim.py|_handle_get_weather_stats->src.services.weather_service": 1,
     "lazy-import|src/services/legacy_tool_shim.py|_handle_get_yield_risk->src.routes.message_routes": 1,
     "lazy-import|src/services/legacy_tool_shim.py|_handle_new_layer_from_postgis->src.dependencies.postgres_connection": 1,
     "lazy-import|src/services/legacy_tool_shim.py|_handle_new_layer_from_postgis->src.routes.message_routes": 1,

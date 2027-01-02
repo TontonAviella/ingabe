@@ -31,18 +31,21 @@ Requires:
   - OR ~/.cdsapirc configuration file
 """
 
+import asyncio
 import logging
 import os
 import re
 import tempfile
 import zipfile
-from datetime import date, datetime
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from src.services import web_tls
+from src.services import data_coverage, web_tls
 
 logger = logging.getLogger(__name__)
 
@@ -393,3 +396,144 @@ def get_weather_service() -> Optional[WeatherService]:
     if _weather_service is None:
         _weather_service = WeatherService()
     return _weather_service
+
+
+# --- The weather of past days, as Sage tells it ----------------------------------------------------------------------
+# Our record (AgERA5, to about nine days ago) and the weather service read the same day differently: on half of the days by more than 1 °C and 2 mm. Until 2027-01-02 the
+# days on record came from the one and the newest from the other, and the warmer of two weeks was told as the colder one in 29 of 100 cases (270 days of 2026, 30
+# districts). So the days of one answer come from one source, are added up here, and are called warmer or colder only from where another record of the same days agrees:
+# it says the opposite in 2 of 100 cases for a day, 16 with "perhaps" and 5 for a week. Rain gets no such word: the satellites' rain says the opposite in 29 of 100
+# cases, however large the difference (docs/rules/PAST_WEATHER_RULES.md).
+
+SERVICE_REACH = 92  # days back the weather service gives
+LONGEST = 1100  # days of one answer: three years
+WARMER_DAY, PERHAPS_WARMER_DAY, WARMER_WEEK = 3.0, 1.0, 1.0  # °C between the highest temperatures of two days, or of two weeks on average
+OUR_RECORD, THE_SERVICE = "AgERA5", "weather models"
+_TOLD_AS = {"temperature_mean_c": "temperature_mean", "temperature_max_c": "temperature_max", "temperature_min_c": "temperature_min",
+            "precipitation_mm_day": "precipitation", "solar_radiation_mj_m2_day": "solar_radiation"}
+
+
+def _as_told(row: Mapping[str, Any], day: date, source: str) -> Dict[str, Any]:
+    return {"district": row["district"], "date": day.isoformat(), **{told: row[key] for told, key in _TOLD_AS.items()}, "source": source}
+
+
+def _covers(sources: Sequence[str], district: Optional[str]) -> Dict[str, Any]:
+    """What one figure stands for, for Sage to say: ours is the mean of a district, the service's the square at its middle."""
+    notes = {OUR_RECORD: data_coverage.describe("agera5", "district")["note"],
+             THE_SERVICE: data_coverage.point_sample_note("weather_models", district or "each district", "district")}
+    return {"note": " ".join(notes[source] for source in sources)}
+
+
+def in_all(rows: Sequence[Mapping[str, Any]], days: int) -> Dict[str, Any]:
+    """`days` days of one district added up, for Sage to add up nothing herself. A day without a figure is not known, which is not 0 mm."""
+    def of(key: str) -> List[float]:
+        return [row[key] for row in rows if row.get(key) is not None]
+
+    rain, highest, lowest = of("precipitation_mm_day"), of("temperature_max_c"), of("temperature_min_c")
+    told: Dict[str, Any] = {"days": days, "rain_mm": round(sum(rain), 1) if rain else None}
+    if len(rain) < days:
+        told["rain_not_known_on_days"] = days - len(rain)  # so at least that much rain fell
+    return {**told, "highest_temperature_c_on_average": round(sum(highest) / len(highest), 1) if highest else None,
+            "lowest_temperature_c_on_average": round(sum(lowest) / len(lowest), 1) if lowest else None}
+
+
+def _compared(now: float, before: float, sure: float, perhaps: float) -> str:
+    change = round(now - before, 1)
+    word = "warmer than" if change > 0 else "colder than"
+    return word if abs(change) >= sure else f"perhaps {word}" if abs(change) >= perhaps else "about as warm as"
+
+
+def lately(rows: Sequence[Mapping[str, Any]], yesterday: date) -> Optional[Dict[str, Any]]:
+    """The last seven days of one district against the seven before, and yesterday against the day before, in words. `rows` are all of one source; None where a day is
+    missing."""
+    by_day = {row["date"]: row for row in rows if row["temperature_max_c"] is not None and row["precipitation_mm_day"] is not None}
+    days = [by_day.get((yesterday - timedelta(days=back)).isoformat()) for back in range(14)]
+    full = [day for day in days if day is not None]
+    if len(full) < len(days):
+        return None
+    week, before = in_all(full[:7], 7), in_all(full[7:], 7)
+    warm, was_warm = (span["highest_temperature_c_on_average"] for span in (week, before))
+    rain, rained = (span["rain_mm"] for span in (week, before))
+    reached, had_reached = full[0]["temperature_max_c"], full[1]["temperature_max_c"]
+    return {
+        "last_seven_days": week, "seven_days_before": before,
+        "said": [f"The seven days to {yesterday} were {_compared(warm, was_warm, WARMER_WEEK, WARMER_WEEK)} the seven before: a highest temperature of {warm} °C on average, "
+                 f"after {was_warm} °C.",
+                 f"{yesterday} was {_compared(reached, had_reached, WARMER_DAY, PERHAPS_WARMER_DAY)} the day before: up to {reached} °C, after {had_reached} °C.",
+                 f"{rain} mm of rain in the seven days to {yesterday} and {rained} mm in the seven before. Which of the two had more rain is not sure: satellites and weather "
+                 "models disagree on that in 3 of 10 cases."],
+    }
+
+
+def _spans(days: Sequence[date]) -> List[str]:
+    """Days in a row as one span: "2026-10-01 to 2026-10-04"."""
+    spans: List[List[date]] = []
+    for day in days:
+        if spans and day - spans[-1][1] == timedelta(days=1):
+            spans[-1][1] = day
+        else:
+            spans.append([day, day])
+    return [str(first) if first == last else f"{first} to {last}" for first, last in spans]
+
+
+async def past_weather(conn: Any, district: Optional[str], since: Optional[date], until: Optional[date], today: Optional[date] = None) -> Dict[str, Any]:
+    """The weather of the days from `since` to `until` (30 days to yesterday when not given) in a district, or in all of them.
+
+    All days from our record when it holds them; else all from the weather service when it reaches back that far; else the older ones from the record and the newer
+    ones from the service, and then the answer says from which day on. Today is a forecast and stands by itself. Raises LookupError for a district nobody knows."""
+    today = today or datetime.now(ZoneInfo("Africa/Kigali")).date()  # the days of the record and of the service are Rwanda's; the server runs on UTC
+    yesterday = today - timedelta(days=1)
+    last = min(until or yesterday, yesterday)
+    first = max(since or last - timedelta(days=29), last - timedelta(days=LONGEST))
+    asked = [first + timedelta(days=i) for i in range((last - first).days + 1)]
+    places = [dict(row) for row in await conn.fetch(
+        "SELECT district, round(ST_Y(ST_Centroid(geom))::numeric, 4)::float8 AS lat, round(ST_X(ST_Centroid(geom))::numeric, 4)::float8 AS lon "
+        "FROM rwanda_district_boundaries WHERE $1::text IS NULL OR lower(district) = lower($1) ORDER BY district", district)]
+    record = await conn.fetch(
+        "SELECT district, observation_date, temperature_mean, temperature_max, temperature_min, precipitation, solar_radiation FROM weather_daily_cache "
+        "WHERE ($1::text IS NULL OR lower(district) = lower($1)) AND observation_date BETWEEN $2 AND $3", district, first, last)
+    names = {place["district"] for place in places} | {row["district"] for row in record}
+    if district and not names:
+        raise LookupError(f"No district is called {district}. Ask which district is meant.")
+    held = {(row["district"], row["observation_date"]): _as_told(row, row["observation_date"], OUR_RECORD) for row in record}
+    lacking = [day for day in asked if any((name, day) not in held for name in names)]
+    wants_today = until is None or until >= today
+
+    served: Dict[tuple[str, date], Dict[str, Any]] = {}
+    ask = bool(places) and (wants_today or any(day >= today - timedelta(days=SERVICE_REACH) for day in lacking))
+    if ask and (service := get_weather_service()):
+        back = min(max((today - first).days, 14), SERVICE_REACH)  # two weeks at least, to hold the last one against the one before
+        for row in await asyncio.to_thread(service.fetch_openmeteo_districts, places, past_days=back):
+            day = date.fromisoformat(row["date"])
+            served[row["district"], day] = _as_told(row, day, THE_SERVICE)
+
+    if lacking and all((name, day) in served for name in names for day in asked):
+        told = {(name, day): served[name, day] for name in names for day in asked}
+    else:
+        told = {**{key: row for key, row in served.items() if lacking and first <= key[1] <= last}, **held}
+    rows = sorted(told.values(), key=lambda row: (row["date"], row["district"]), reverse=True)
+    sources = sorted({row["source"] for row in rows})  # our record first
+    months = sorted({f"{day:%Y-%m}" for day in asked})
+    answer: Dict[str, Any] = {
+        "from": str(first), "to": str(last), "sources": sources, "rows": rows, "service_silent": ask and not served,
+        "in_all": {name: in_all([row for row in rows if row["district"] == name], len(asked)) for name in sorted(names)} if rows else {},
+        "data_coverage": _covers(sources, places[0]["district"] if len(places) == 1 else None),
+    }
+    if len(names) == 1 and len(months) > 1:
+        answer["by_month"] = {month: in_all([row for row in rows if row["date"].startswith(month)], sum(f"{day:%Y-%m}" == month for day in asked)) for month in months}
+        answer["rain_of_two_months"] = "Which of two months had more rain is not sure either: satellites and weather models disagree on it in 2 of 10 cases, even when 100 mm lie between."
+    if len(sources) > 1:
+        theirs = _spans(sorted({day for (_, day), row in told.items() if row["source"] == THE_SERVICE}))
+        answer["two_sources"] = (f"The {THE_SERVICE} give these days: {', '.join(theirs)}; {OUR_RECORD} gives the others. The two read the same day differently, on half of the days "
+                                 "by more than 1 °C and 2 mm: do not compare days or weeks of the one with those of the other. To compare with older days, ask for days up to "
+                                 f"{max(day for (_, day) in held)} only.")
+    if since and since < first:
+        answer["cut_to"] = f"The newest {LONGEST} days of these: ask for older ones by themselves."
+    if unknown := _spans([day for day in asked if not any((name, day) in told for name in names)]):
+        answer["not_known"] = unknown
+    if len(places) == 1:
+        if compared := lately([row for (_, day), row in served.items() if day <= yesterday], yesterday):
+            answer["lately"] = compared
+        if wants_today and (now := served.get((places[0]["district"], today))):
+            answer["today"] = now
+    return answer

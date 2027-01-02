@@ -470,7 +470,7 @@
     "type": "function",
     "function": {
       "name": "get_weather_stats",
-      "description": "Read daily weather statistics from the PostgreSQL cache. Data comes from Copernicus AgERA5 agrometeorological indicators at 0.1\u00b0 (~10km) grid resolution, aggregated to district level. Returns daily temperature (mean/max/min \u00b0C), precipitation (mm/day), and solar radiation (MJ/m\u00b2/day). NOTE: Results are district-level averages. Actual conditions vary within a district due to elevation, terrain, and microclimates. For location-specific weather, use get_forecast with exact lat/lon instead. Use this tool for HISTORICAL weather only.",
+      "description": "Read the HISTORICAL weather of a district, or of all districts, day by day up to yesterday: temperature (mean/max/min \u00b0C), rain (precipitation, mm/day) and solar radiation (MJ/m\u00b2/day). The sums are made already: `in_all` for all the days asked for, `by_month`, and `lately`, the last seven days against the seven before, with the words to use in `said`. Add up nothing yourself. To compare two times ask ONCE for all of their days: two answers can come from two sources, which differ by 1 \u00b0C and 2 mm a day. Never call one time wetter or drier than another, for the sources disagree on that: give the figures. One figure stands for a whole district; hills and valleys in it differ. For today, the days ahead or an exact place use get_forecast with its lat/lon.",
       "strict": false,
       "parameters": {
         "type": "object",
@@ -485,7 +485,7 @@
           },
           "date_to": {
             "type": "string",
-            "description": "End date in YYYY-MM-DD format (default: today)"
+            "description": "End date in YYYY-MM-DD format (default: yesterday, with today's forecast beside it)"
           }
         },
         "required": []

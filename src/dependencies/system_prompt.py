@@ -15,6 +15,7 @@
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 
 class SystemPromptProvider(ABC):
@@ -483,7 +484,7 @@ If you do not know the update frequency for a data source, say "I don't have tha
 
 Ingabe is built by Ingabe Ltd. Open source Ingabe is AGPLv3 and available at https://github.com/Ingabe/mundi.ai.
 """
-        p += f"Today's date is {datetime.now().strftime('%Y-%m-%d')}.\n"
+        p += f"Today's date is {datetime.now(ZoneInfo('Africa/Kigali')):%Y-%m-%d}.\n"  # the server runs on UTC: until two in the morning it is still on the day before
 
         # Per the request's project industry: non-agriculture projects get no farm instructions (the chat
         # loop builds its prompt here).

@@ -53,6 +53,7 @@ SOURCES: dict[str, DataSource] = {
     "agera5": DataSource("AgERA5 weather data (Copernicus)", "about 11 km squares", 120.0),
     "forecast": DataSource("weather forecast models (ECMWF, GFS, ICON, GraphCast)",
                            "squares of 9 to 28 km", 80.0),
+    "weather_models": DataSource("weather models (ECMWF, GFS, ICON)", "9 to 28 km squares", 80.0),  # what they say of days that are past
     "sentinel2": DataSource("Sentinel-2 satellite imagery", "10 m pixels", 0.0001),
 }
 
