@@ -1480,18 +1480,21 @@ async def _fetch_area_signals(
         try:
             return await _fetch_season_chirps(lat, lon, planting_date, today)
         except Exception:
+            logger.warning("The satellite rain did not come for the insurance report", exc_info=True)
             return {}, set()
 
     async def _wapor_et():
         try:
             return await asyncio.to_thread(wapor_service.query_et, lat, lon, planting_date, today)
         except Exception:
+            logger.warning("WaPOR's water use did not come for the insurance report", exc_info=True)
             return None
 
     async def _wapor_soil():
         try:
             return await asyncio.to_thread(wapor_service.query_soil_moisture, lat, lon, planting_date, today)
         except Exception:
+            logger.warning("WaPOR's soil moisture did not come for the insurance report", exc_info=True)
             return None
 
     async def _weather():
@@ -1499,6 +1502,7 @@ async def _fetch_area_signals(
             from src.services.forecast_fusion import _fetch_observed
             return await asyncio.to_thread(_fetch_observed, lat, lon, 10)
         except Exception:
+            logger.warning("The weather seen lately did not come for the insurance report", exc_info=True)
             return None
 
     async with _COMPARE_SEMAPHORE:

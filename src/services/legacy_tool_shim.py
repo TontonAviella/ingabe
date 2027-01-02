@@ -1333,9 +1333,7 @@ async def _handle_get_ndvi_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                     "ORDER BY week_start DESC, district LIMIT 200"
                 )
         except Exception:
-            logger.debug(
-                "PostgreSQL NDVI cache not available, will try real-time DE Africa"
-            )
+            logger.warning("The stored weeks of greenness could not be read; the satellite is asked instead", exc_info=True)
 
         ndvi_stats: list = []
         for r in cached_rows:
@@ -2121,6 +2119,9 @@ async def _handle_get_soil_properties(ctx: LegacyToolContext) -> Dict[str, Any]:
         return {"status": "error", "error": str(e)}
 
 
+_WEATHER_ROWS = 300  # of one answer: a district's ten months, or ten days of all thirty
+
+
 async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
     """AgERA5 (PostgreSQL cache) + Open-Meteo recent-gap fill, merged by date.
 
@@ -2133,48 +2134,29 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
     try:
         from src.routes.message_routes import _ensure_rwanda_postgis_connection
 
+        try:  # text for a day is refused by the database: until 2027-01-02 that was hidden, and our own record was never read for certain days
+            since, until = (date.fromisoformat(str(args[k])[:10]) if args.get(k) else None for k in ("date_from", "date_to"))
+        except ValueError as e:
+            return {"status": "error", "error": f"A day is given as 2026-12-31: {e}"}
+        if since is None and until is None:
+            since = date.today() - timedelta(days=30)
+
+        district = str(args.get("district") or "").strip() or None
+
         # ── 1. Query AgERA5 cache (PostgreSQL) ──
-        _agera5_rows: list = []
-        try:
-            _where: list[str] = []
-            _params: list[Any] = []
-            _pidx = 1
-            if args.get("district"):
-                _where.append(f"district = ${_pidx}")
-                _params.append(args["district"])
-                _pidx += 1
-            if args.get("date_from"):
-                _where.append(f"observation_date >= ${_pidx}")
-                _params.append(args["date_from"])
-                _pidx += 1
-            if args.get("date_to"):
-                _where.append(f"observation_date <= ${_pidx}")
-                _params.append(args["date_to"])
-                _pidx += 1
-            if not args.get("date_from") and not args.get("date_to"):
-                _where.append("observation_date >= CURRENT_DATE - INTERVAL '30 days'")
-            _where_sql = f"WHERE {' AND '.join(_where)}" if _where else ""
-            _agera5_rows = await ctx.conn.fetch(
-                f"SELECT district, observation_date, temperature_mean, "
-                f"temperature_max, temperature_min, precipitation, "
-                f"solar_radiation "
-                f"FROM weather_daily_cache {_where_sql} "
-                f"ORDER BY observation_date DESC, district LIMIT 500",
-                *_params,
-            )
-        except Exception:
-            logger.debug("PostgreSQL cache not available, will use Open-Meteo only")
+        _agera5_rows: list = await ctx.conn.fetch(
+            "SELECT district, observation_date, temperature_mean, temperature_max, temperature_min, precipitation, solar_radiation "
+            "FROM weather_daily_cache WHERE ($1::text IS NULL OR lower(district) = lower($1)) AND ($2::date IS NULL OR observation_date >= $2) "
+            "AND ($3::date IS NULL OR observation_date <= $3) ORDER BY observation_date DESC, district LIMIT $4",
+            district, since, until, _WEATHER_ROWS + 1)
 
         # Build result list from AgERA5
-        _agera5_dates: set[str] = set()
+        _on_record = {(r["district"], str(r["observation_date"])) for r in _agera5_rows}
         _weather_stats: list[Dict[str, Any]] = []
         for r in _agera5_rows:
-            _dt = str(r["observation_date"]) if r["observation_date"] else None
-            if _dt:
-                _agera5_dates.add(_dt)
             _weather_stats.append({
                 "district": r["district"],
-                "date": _dt,
+                "date": str(r["observation_date"]),
                 "temperature_mean_c": r["temperature_mean"],
                 "temperature_max_c": r["temperature_max"],
                 "temperature_min_c": r["temperature_min"],
@@ -2185,10 +2167,11 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
 
         # ── 2. Fill recent gap with Open-Meteo ──
         _openmeteo_stats: list[Dict[str, Any]] = []
+        _centroids: list = []
+        _lately = until is None or until >= date.today() - timedelta(days=10)  # the service outside is asked for the last ten days only
         try:
             from src.services.weather_service import get_weather_service as _get_ws
 
-            _centroids: list = []
             async with ctx.conn.transaction():
                 _cent_rows = await ctx.conn.fetch(
                     "SELECT district, "
@@ -2201,21 +2184,16 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                     for r in _cent_rows
                 ]
 
-            if _centroids:
+            if _centroids and _lately:
                 _ws = _get_ws()
                 if _ws:
                     _om_data = await asyncio.to_thread(_ws.fetch_openmeteo_districts, _centroids, past_days=10)
-                    _filter_district = args.get("district")
-                    _filter_from = args.get("date_from")
-                    _filter_to = args.get("date_to")
                     for om in _om_data:
-                        if om["date"] in _agera5_dates:
+                        if (om["district"], om["date"]) in _on_record:
                             continue  # AgERA5 is more accurate, skip
-                        if _filter_district and om["district"] != _filter_district:
+                        if district and om["district"].lower() != district.lower():
                             continue
-                        if _filter_from and om["date"] < _filter_from:
-                            continue
-                        if _filter_to and om["date"] > _filter_to:
+                        if (since and om["date"] < since.isoformat()) or (until and om["date"] > until.isoformat()):
                             continue
                         _openmeteo_stats.append({
                             "district": om["district"],
@@ -2233,7 +2211,8 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
         # ── 3. Merge and sort ──
         _all_stats = _weather_stats + _openmeteo_stats
         _all_stats.sort(key=lambda s: (s.get("date") or "", s.get("district") or ""), reverse=True)
-        _all_stats = _all_stats[:300]
+        _cut = len(_all_stats) > _WEATHER_ROWS
+        _all_stats = _all_stats[:_WEATHER_ROWS]
 
         if _all_stats:
             _sources = set(s.get("source", "agera5") for s in _all_stats)
@@ -2255,6 +2234,8 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                     "NWP reanalysis (ECMWF/GFS/ICON) covers recent days."
                 ),
                 "weather_stats": _all_stats,
+                **({"cut": f"Only the newest {_WEATHER_ROWS} rows are here. For all of these days ask for one district, or for fewer days."}
+                   if _cut else {}),
             }
             _pgc_id = await _ensure_rwanda_postgis_connection(
                 ctx.conn, ctx.project_id, ctx.user_id,
@@ -2270,10 +2251,13 @@ async def _handle_get_weather_stats(ctx: LegacyToolContext) -> Dict[str, Any]:
                     "DO NOT reuse an existing layer — always create a NEW layer from PostGIS."
                 )
             return tool_result
+        if district and _centroids and district.lower() not in {c["district"].lower() for c in _centroids}:
+            return {"status": "error", "error": f"No district is called {district}. Ask which district is meant."}
         return {
             "status": "no_data",
             "weather_stats": [],
-            "message": "The weather of these days is not in our record, and the weather service did not answer just now. It is not known: say so.",
+            "message": ("The weather of these days is not in our record" + (", and the weather service did not give it just now" if _lately else "")
+                        + ". It is not known: say so."),
         }
     except Exception as e:
         logger.exception("get_weather_stats tool failed")

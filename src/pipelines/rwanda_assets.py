@@ -72,8 +72,8 @@ def rwanda_admin_boundaries(
         if existing and existing[0][0] >= 30:
             context.log.info("rwanda_district_boundaries already has %d rows", existing[0][0])
             return {"status": "exists", "districts": existing[0][0]}
-    except Exception:
-        pass  # Table doesn't exist yet
+    except Exception:  # quiet: the table is not there yet, and is made now
+        pass
 
     # ── Extract ───────────────────────────────────────────────────────────
     context.log.info("Fetching Rwanda ADM2 from geoBoundaries API...")
@@ -164,8 +164,8 @@ def rwanda_sector_boundaries(
         if existing and existing[0][0] >= 400:
             context.log.info("rwanda_sector_boundaries already has %d rows", existing[0][0])
             return {"status": "exists", "sectors": existing[0][0]}
-    except Exception:
-        pass  # Table doesn't exist yet
+    except Exception:  # quiet: the table is not there yet, and is made now
+        pass
 
     # ── Extract ───────────────────────────────────────────────────────────
     context.log.info("Fetching Rwanda ADM3 from geoBoundaries API...")
@@ -290,8 +290,8 @@ def rwanda_cell_boundaries(
         if existing and existing[0][0] >= 2000:
             context.log.info("rwanda_cell_boundaries already has %d rows", existing[0][0])
             return {"status": "exists", "cells": existing[0][0]}
-    except Exception:
-        pass  # Table doesn't exist yet
+    except Exception:  # quiet: the table is not there yet, and is made now
+        pass
 
     # ── Extract ───────────────────────────────────────────────────────────
     context.log.info("Fetching Rwanda ADM4 from geoBoundaries API...")
@@ -489,14 +489,11 @@ def nightly_field_ndvi(
     dea = get_deafrica_service()
 
     # Get all districts from rwanda_district_boundaries
-    try:
-        district_rows = postgres.execute_query("""
-            SELECT district, ST_AsGeoJSON(geom)
-            FROM rwanda_district_boundaries
-            ORDER BY district
-        """)
-    except Exception:
-        district_rows = []
+    district_rows = postgres.execute_query("""
+        SELECT district, ST_AsGeoJSON(geom)
+        FROM rwanda_district_boundaries
+        ORDER BY district
+    """)
 
     if not district_rows:
         context.log.warning("No district boundaries available — run rwanda_admin_boundaries first")
@@ -608,8 +605,7 @@ def nightly_cache_cleanup(
                         tables_purged[table] = deleted
                         context.log.info("Purged %d rows from %s", deleted, table)
                 except Exception as e:
-                    # Table may not exist yet — that's fine
-                    context.log.debug("Skipping %s: %s", table, e)
+                    context.log.warning("Nothing cleared in %s: %s", table, e)
         pg_conn.commit()
 
     context.log.info("Cache cleanup done: %s", tables_purged)

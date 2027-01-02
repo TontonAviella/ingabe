@@ -312,6 +312,41 @@ def test_a_database_opened_in_nobodys_name_says_why(repo):
     ]
 
 
+def test_a_refusal_of_the_database_that_nobody_hears_of_is_flagged(repo):
+    repo("src/services/s.py", """
+        async def read(conn, redis, day):
+            try:
+                rows = await conn.fetch("SELECT 1", day)
+            except Exception:
+                logger.debug("no record")
+            try:
+                await conn.fetchval("SELECT 1")
+            except:
+                pass
+            try:
+                await conn.fetchrow("SELECT 1")
+            except Exception:
+                logger.warning("no record", exc_info=True)
+            try:
+                await conn.fetchrow("SELECT 1")
+            except Exception as e:
+                return {"error": str(e)}
+            try:
+                await conn.fetchrow("SELECT 1")
+            except Exception:  # quiet: the table is not there yet
+                pass
+            try:
+                await conn.fetchrow("SELECT 1")
+            except KeyError:
+                pass
+            try:
+                await redis.get("x")
+            except Exception:
+                pass
+    """)
+    assert [(v.rule, v.line) for v in cs.check_hidden_refusals()] == [("hidden-refusal", 5), ("hidden-refusal", 9)]
+
+
 def test_number_tested_for_truth_before_rounding_is_flagged(repo):
     repo("src/routes/r.py", """
         def row(r, x):
