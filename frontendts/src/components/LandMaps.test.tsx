@@ -50,6 +50,7 @@ function Screen({ start, mayEdit = true }: { start: MapLayer[]; mayEdit?: boolea
         map={{ map_id: 'M1', project_id: 'P1', layers, changelog: [] } as MapData}
         land={shown.land}
         onAdded={() => setLayers([...layers, land('satellite_growth')])}
+        view={null}
       />
     </MayEdit.Provider>
   );

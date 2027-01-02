@@ -14,7 +14,7 @@ import shapely
 import shapely.geometry
 import shapely.ops
 
-from src.services import land_days as ld, land_maps as lm, satellite_layers, satellite_season as ss, satellite_view as sv
+from src.services import land_days as ld, land_maps as lm, place_land, satellite_layers, satellite_season as ss, satellite_view as sv
 from src.services.test_land_maps import BOX, FIELD, GRID, TODAY, _land, _slope
 from src.services.test_satellite_layers import _view
 
@@ -145,8 +145,9 @@ def test_the_soil_is_compared_with_the_same_ten_days_of_the_month_and_year_befor
     read = {"2026-11-D2": 90.0, "2025-12-D2": 73.0, "2025-12-D3": 88.0}
     monkeypatch.setattr(sv, "soil_on", lambda bbox, period, today: _soil(period, read[period]))
     told = ld.compared(land, "soil_moisture", [ld.months_before(land, "soil_moisture", months) for months in (1, 12)])
-    assert told["sentences"] == ["The whole farm read 90% for 11-20 Nov and reads 87% for 11-20 Dec: drier.",
-                                 "The whole farm read 73% for 11-20 Dec 2025 and reads 87% for 11-20 Dec: wetter."]
+    assert told["sentences"] == ["The whole farm read 90% for 11-20 Nov and reads 87% for 11-20 Dec: perhaps drier.",
+                                 "The whole farm read 73% for 11-20 Dec 2025 and reads 87% for 11-20 Dec: perhaps wetter."]
+    assert told["care"] == ["The newest ten days are the FAO's first figure, which it often puts right later by up to 15 points."]
     # a day by its date is in the ten days that hold it
     assert ld.compared(land, "soil_moisture", [date(2025, 12, 24)])["then"][0]["when"] == "21-31 Dec 2025"
     assert ld.compared(land, "soil_moisture", [date(2025, 12, 24)])["sentences"][0].endswith("about as wet.")
@@ -265,7 +266,7 @@ def test_a_district_is_told_and_compared_by_the_month(land, monkeypatch):
     assert (shown["legend"]["value"], shown["legend"]["when"], shown["fields"]) == ("0.49", "Oct 2026", {})
     assert shown["legend"]["use"] == "The newest reads 0.58, November 2026."
     name = there.place.place.name  # the key leads with the place: nothing else on the map says whose figure it is
-    assert (shown["legend"]["name"], shown["legend"]["title"]) == (name, f"Plants in {name}, Oct 2026")
+    assert (shown["legend"]["land"], shown["legend"]["name"], shown["legend"]["title"]) == (name, "Plants · NDVI", f"Plants in {name}, Oct 2026")
     with pytest.raises(ld.NotThatDay):
         ld.on(there, "plants", date(2026, 9, 1))
 
@@ -330,3 +331,28 @@ def test_older_pictures_are_not_denied_before_they_were_looked_for(land, monkeyp
     assert part["care"][0] == "The clear day nearest to 1 Jun is 25 Jun."
     whole = ld.compared(there, "plants", [date(2026, 6, 1)], "Kabuye")
     assert whole["care"][0] == "The satellite's readings kept for this land go back to 25 Jun." and whole["sentences"] == ["Kabuye reads 0.60 on 22 Dec."]
+
+
+def test_the_growth_of_a_place_is_told_with_both_of_its_spans_and_its_slope_is_of_no_day(land, monkeypatch):
+    """A parcel had plants, leaf water and soil moisture alone until 2027-01-02."""
+    figures = {date(2026, 12, 22): 0.62, date(2026, 11, 29): 0.5, date(2026, 11, 20): 0.45, date(2026, 10, 30): 0.4}
+    there, state = _place(False, figures)
+    place = there.place.place
+
+    def picture(day: date) -> place_land.Picture:
+        return place_land.Picture((day,), False, np.full(GRID.shape, figures[day], dtype=np.float32), 1.0)
+
+    monkeypatch.setattr(place_land, "picture", lambda place, days, day, *_: picture(day))
+    monkeypatch.setattr(place_land, "days_of", lambda place, wanted, today, *_: there.place.days)
+    monkeypatch.setattr(place_land, "offered", lambda place, days: list(figures))
+    _, grown = place_land.growth(place, there.place.days, picture(date(2026, 12, 22)), TODAY)
+    there = replace(there, place=there.place.showing("growth", grown))
+    assert grown.before == (date(2026, 11, 29),)
+    assert ld.earlier(there, "growth") == [date(2026, 11, 29), date(2026, 11, 20)]  # before 30 October nothing is known to measure from
+    said = ld.compared(there, "growth", [date(2026, 11, 29)], "Parcel 12")
+    assert said is not None and said["sentences"] == ["Parcel 12 changed by +0.10 from 30 Oct to 29 Nov, and by +0.12 from 29 Nov to 22 Dec."]
+    shown = ld.shown(there, "growth", date(2026, 11, 20), {})
+    assert (shown["legend"]["value"], shown["legend"]["when"], shown["legend"]["land"]) == ("+0.05", "30 Oct to 20 Nov", place.name)
+    hill = replace(there, place=there.place.showing("slope", place_land.Picture((), False, np.full(GRID.shape, 12.0, dtype=np.float32), 1.0)))
+    assert (ld.newest(hill, "slope"), ld.earlier(hill, "slope"), ld.compared(hill, "slope", [date(2026, 11, 1)])) == (None, [], None)
+    assert ld.listed(hill, "slope")["note"] == "" and "reading" not in ld.listed(hill, "slope")

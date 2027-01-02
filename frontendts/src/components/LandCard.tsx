@@ -161,7 +161,7 @@ export function LandCard({
         <button
           type="button"
           onClick={onBack}
-          className="-mb-2 -ml-1 inline-flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-full pr-3 text-[14px] font-semibold text-caramel hover:bg-white/5 sm:min-h-9"
+          className="-mb-2 -ml-1 inline-flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-full pr-3 text-[14px] font-semibold text-caramel hover:bg-white/5 pointer-fine:min-h-9"
         >
           <ChevronLeft className="size-5" aria-hidden="true" /> {back}
         </button>
@@ -269,7 +269,7 @@ export function LandCard({
         >
           <input
             data-step="name"
-            className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
+            className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg pointer-fine:min-h-9"
             placeholder="Your own name for it, e.g. Block A"
             aria-label={`Your own name for ${called}`}
             maxLength={40}
@@ -313,7 +313,7 @@ export function LandCard({
           }}
         >
           <input
-            className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
+            className="min-h-11 flex-1 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg pointer-fine:min-h-9"
             placeholder={`Ask Sage about ${called}…`}
             aria-label={`Ask Sage about ${called}`}
             value={question}

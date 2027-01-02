@@ -41,7 +41,8 @@ export function DateButton({
       aria-expanded={open}
       aria-label={`${when}${fresh ? ', new since your last visit' : ''}. Choose another date`}
       onClick={onPress}
-      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md text-[11.5px] tabular-nums hover:text-fg ${dates.day ? 'font-semibold text-caramel' : 'font-medium text-fg-soft'} ${className}`}
+      // a finger's width around it, in the room the line has
+      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md after:absolute after:-inset-y-1.5 after:inset-x-0 text-[11.5px] tabular-nums hover:text-fg ${dates.day ? 'font-semibold text-caramel' : 'font-medium text-fg-soft'} ${className}`}
     >
       {dates.reading ? (
         <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -54,7 +55,8 @@ export function DateButton({
   );
 }
 
-const CHIP = 'cursor-pointer rounded-md border px-1.5 text-[11.5px] leading-none tabular-nums min-h-8 lg:min-h-6';
+const CHIP =
+  'cursor-pointer rounded-md border px-1.5 text-[11.5px] leading-none tabular-nums min-h-11 min-w-11 pointer-fine:min-h-6 pointer-fine:min-w-0';
 const chip = (on: boolean) =>
   `${CHIP} ${on ? 'border-caramel/70 bg-caramel/15 font-semibold text-caramel' : 'border-white/10 text-fg-soft hover:border-white/25 hover:text-fg'}`;
 

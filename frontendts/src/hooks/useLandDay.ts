@@ -3,7 +3,7 @@ import type { AddLayerObject, GeoJSONSource, Map as MLMap } from 'maplibre-gl';
 import { useEffect, useState } from 'react';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { getJson } from '@/lib/apiJson';
-import { landDaysUrl, landLayer } from '@/lib/landMaps';
+import { landDaysUrl, landLayer, shareAlong } from '@/lib/landMaps';
 import { newSinceLastVisit } from '@/lib/lastSeen';
 import { askWhileAway } from '@/lib/serverAway';
 import type { ServerError } from '@/lib/serverError';
@@ -36,25 +36,32 @@ interface DayPicture {
   day: string;
   geojson: GeoJSON.FeatureCollection;
   layers: AddLayerObject[];
-  /** A field's figure on that day, by what its outline is known by (FieldFacts.outline). */
+  /** What the map's key says of that day, as MapLegends draws it. */
+  legend?: { word?: string; value?: string; when?: string; scale?: { low: number; high: number; mark?: { at: number } } };
+  /** A field's figure on that day, by what its outline is known by (FieldFacts.outline), and how far along the strip that lies. */
   fields: Record<string, string>;
+  fields_at?: Record<string, number>;
 }
 
 export interface LandDay {
   /** The layer whose map of the land shows, and its photo: the figures are of this photo's fields alone. */
   layerId: string;
   photo: string;
+  kind: string;
   /** What there is to choose from; undefined until it is known. */
   days: LandDays | undefined;
   /** The day drawn now; null: the map's own, the newest. */
   day: string | null;
+  /** What the land reads on that day. */
+  said?: { word?: string; figure?: string; when?: string; at: number | null } | null;
   choose: (day: string | null) => void;
   /** Its newest picture is newer than the one this person saw when they were last here. */
   isNew: boolean;
   reading: boolean;
   problem: string | null;
-  /** The figures of the fields on that day; null: their newest ones hold. */
+  /** The figures of the fields on that day; null: their newest ones hold. `fieldsAt`: where each lies along the strip. */
   fields: Record<string, string> | null;
+  fieldsAt?: Record<string, number>;
 }
 
 function draw(map: MLMap, picture: DayPicture | null, over: string) {
@@ -72,11 +79,18 @@ function draw(map: MLMap, picture: DayPicture | null, over: string) {
   for (const layer of picture.layers) map.addLayer(layer, place);
 }
 
+const saidOn = ({ word, value, when, scale }: NonNullable<DayPicture['legend']>) => ({
+  word,
+  figure: value,
+  when,
+  at: scale?.mark ? shareAlong(scale.mark.at, scale.low, scale.high) : null,
+});
+
 /** The day of the map of the land that shows, and its drawing. null when none shows. */
 export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidden: readonly string[], land: LandChoice): LandDay | null {
-  // with two farms on one map: the one on an earlier day
+  // with two farms on one map: the one that is spoken of
   const showing = layers.filter((one) => landLayer(one) && !hidden.includes(one.id));
-  const layer = showing.find((one) => land.day(landLayer(one)?.photo ?? '')) ?? showing[0];
+  const layer = showing.find((one) => landLayer(one)?.photo === land.focus) ?? showing[0];
   const of = layer ? landLayer(layer) : null;
   const layerId = layer?.id ?? null;
   const chosen = of ? land.day(of.photo) : null;
@@ -144,12 +158,15 @@ export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidde
   return {
     layerId,
     photo: of.photo,
+    kind: of.kind,
     days: days.data,
     day: drawnDay,
+    said: drawn?.legend ? saidOn(drawn.legend) : null,
     choose: (day) => land.choose(of.photo, day),
     isNew,
     reading: !!chosen && (picture.isFetching || (!!wanted && drawn !== wanted)),
     problem: chosen && picture.isError ? picture.error.message : null,
     fields: drawn?.fields ?? null,
+    fieldsAt: drawn?.fields_at,
   };
 }

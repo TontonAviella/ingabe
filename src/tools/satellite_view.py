@@ -245,7 +245,7 @@ def reply(result: dict[str, Any]) -> str:
     parts = [f"**{head}**", *(["\n".join(points)] if points else [])]
     if result.get("showing"):
         others = [name.lower() for name in result["one_tap_away"]]
-        parts.append(f"The map shows {result['showing'].lower()}: tap a hexagon to read it." + (
+        parts.append(f"The map shows {result['showing'].lower()}{'' if result.get('one_figure') else ': tap a hexagon to read it'}." + (
             f" {', '.join(others[:-1]).capitalize()} and {others[-1]} are one tap away." if others else ""))
     if result.get("not_drawn"):
         parts.append(f"I could not draw {' or '.join(result['not_drawn'])} just now; the numbers above still hold.")

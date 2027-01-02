@@ -3,12 +3,14 @@ import type { Map as MLMap } from 'maplibre-gl';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { DateButton, DateChoice } from '@/components/LandDates';
+import { LandPicker } from '@/components/LandPicker';
 import { isLandKey, LandGlyph, type LandKey, LandScene } from '@/components/LandScene';
 import { LandTabs } from '@/components/LandTabs';
 import { shortPhone } from '@/components/MapDrawer';
 import { Trouble, TroubleBox } from '@/components/Trouble';
 import { LAND_ON_A_DAY, type LandDay } from '@/hooks/useLandDay';
 import type { Lands } from '@/hooks/useLandMaps';
+import { isPlace, landCalled, type OwnLand, ownReading, shareAlong } from '@/lib/landMaps';
 
 // The map's key: one quiet card, a block for each layer on the map that declares one (layer metadata
 // "mundi:legend"). A block says more than which colour is which. A layer on a scale shows the scale as one strip
@@ -24,6 +26,9 @@ import type { Lands } from '@/hooks/useLandMaps';
 //
 // Roger, 2026-12-24, on the maps of the land: "it capture the whole story ... you can teach even child. we wanna see it everywhere".
 // Such a map (`scene`) leads with a drawing of what it measures, its own reading in the light, then two words, then the figure.
+//
+// Roger, 2027-01-02, after the farm's leaf water stood beside an answer about one parcel: "there's no messy for Users to confuse Cards
+// on different parcels". A map of the land begins with whose land it is, and its word, figure and drawing are of that land.
 
 export interface LayerLegend {
   /** The whole key in words: what a screen reader reads, and the heading of a plain list. */
@@ -32,6 +37,8 @@ export interface LayerLegend {
   /** A short name and the day or days the picture is for, when the layer gives them. */
   name?: string;
   when?: string;
+  /** The place it is of, where it is no farm's. */
+  land?: string;
   /** The items' colours as one strip from `low` to `high`, with words at its ends, numbers where its classes
    * change, and a mark where this picture's own value falls. */
   scale?: {
@@ -47,14 +54,14 @@ export interface LayerLegend {
   /** A map of the land: which drawing its strip grows into (LandScene). */
   scene?: string;
   /** The levels along its strip, each with where it ends (a share of the strip), and which of them this land is at. */
-  levels?: Array<{ name: string; to: number }>;
+  levels?: Array<{ name: string; word?: string; to: number }>;
   level?: number;
   /** What its reading is called in two words: "Thick plants". */
   word?: string;
   /** One reading, with a few words beside it. */
   value?: string;
   value_note?: string;
-  /** What the map measures, in a sentence: "How much of the ground green plants cover." On an earlier day, what the newest reads. */
+  /** What the map measures, in a sentence: "How green and thick the plants are." On an earlier day, what the newest reads. */
   use?: string;
   /** Where the readings (`from` to `to`) sit in a range (`low` to `high`). */
   gauge?: { low: number; high: number; from: number; to: number; low_label: string; high_label: string; caption: string; says: string };
@@ -84,8 +91,8 @@ function visibleLegends(map: MLMap): Shown[] {
   return legends;
 }
 
-/** How far along a range a value lies, in percent, kept inside the range. */
-const along = (value: number, low: number, high: number) => (high > low ? Math.min(1, Math.max(0, (value - low) / (high - low))) * 100 : 0);
+/** How far along a range a value lies, in percent. */
+const along = (value: number, low: number, high: number) => shareAlong(value, low, high) * 100;
 
 /** The colours in their order, each saying its range to a pointer held over it. */
 function Strip({ legend, colors }: { legend: LayerLegend; colors: string[] }) {
@@ -106,7 +113,7 @@ const pictured = (legend: LayerLegend): Pictured | null =>
   isLandKey(legend.scene) && legend.scale ? { ...legend, scene: legend.scene, scale: legend.scale, levels: legend.levels ?? [] } : null;
 
 /** How far along its strip this land's own reading lies, 0 to 1. */
-const readingAt = ({ scale }: Pictured) => (scale.mark ? along(scale.mark.at, scale.low, scale.high) / 100 : null);
+const readingAt = ({ scale }: Pictured) => (scale.mark ? shareAlong(scale.mark.at, scale.low, scale.high) : null);
 
 /** What the map measures, drawn, with its levels by name and this land's own in the light. `numbers`: with the figures where the
  * colours change, for who opened the key to read them. */
@@ -141,24 +148,44 @@ function Picture({ legend, numbers = false }: { legend: Pictured; numbers?: bool
   );
 }
 
+/** What the map measures: "Leaf water · NDMI". A place's map that was drawn before 2027-01-02 has the place's name there. */
+const measured = (legend: LayerLegend, photo?: string) =>
+  photo && isPlace(photo) && !legend.land ? legend.title.split(' in ')[0] : (legend.name ?? legend.title);
+
+/** The key as one field or parcel of the farm reads on it: its own level, word and figure in place of the farm's. `newest`: what it
+ * reads now, while an earlier day is on the map. */
+function asRead(legend: LayerLegend, { figure, at }: { figure: string; at: number }, newest: string | null): LayerLegend {
+  const { scale, levels = [] } = legend;
+  const level = levels.findIndex(({ to }) => at < to);
+  const its = levels.at(level);
+  return {
+    ...legend,
+    level: level < 0 ? levels.length - 1 : level,
+    word: its?.word ?? its?.name,
+    value: figure,
+    value_note: undefined,
+    gauge: undefined, // the farm's own year
+    use: newest ? `The newest reads ${newest}.` : legend.use,
+    scale: scale && { ...scale, mark: { at: scale.low + at * (scale.high - scale.low), says: `It reads ${figure}.` } },
+  };
+}
+
 /** The level this land is at, the largest words of the card, and its figure. */
-function Word({ legend, land = false }: { legend: LayerLegend; land?: boolean }) {
+function Word({ legend }: { legend: LayerLegend }) {
   return (
     <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="text-[23px] font-bold leading-tight tracking-[-0.01em] text-fg">{legend.word}</span>
-      <span className="text-[16px] font-medium text-fg-soft tabular-nums">{land ? `${legend.value}, whole farm` : legend.value}</span>
+      <span className="text-[16px] font-medium text-fg-soft tabular-nums">{legend.value}</span>
     </span>
   );
 }
 
-/** The farm's figure in large with what it means beside it: what a person reads first. */
-function Figure({ legend, land = false }: { legend: LayerLegend; land?: boolean }) {
+/** The land's figure in large with what it means beside it: what a person reads first. */
+function Figure({ legend }: { legend: LayerLegend }) {
   return (
     <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="text-[22px] font-semibold leading-none text-fg tabular-nums">{legend.value}</span>
-      {legend.value_note && (
-        <span className="text-[12.5px] leading-snug text-fg-soft">{land ? `${legend.value_note}, whole farm` : legend.value_note}</span>
-      )}
+      {legend.value_note && <span className="text-[12.5px] leading-snug text-fg-soft">{legend.value_note}</span>}
     </span>
   );
 }
@@ -227,11 +254,14 @@ function Gauge({ gauge, color }: { gauge: NonNullable<LayerLegend['gauge']>; col
   );
 }
 
+const MEASURED = 'm-0 text-[11.5px] leading-snug text-fg-muted';
+
 /** One layer's block. Each leaves the same room at the end of its first line, where the card's hide button sits
  * beside the first block: the days then line up under one another. */
 function Block({
   legend,
-  land,
+  name,
+  whose,
   dates,
   choosing,
   onChoosing,
@@ -239,7 +269,9 @@ function Block({
   tabs,
 }: {
   legend: LayerLegend;
-  land: boolean;
+  name: string;
+  /** Whose land a map of the land is of. */
+  whose: ReactNode;
   /** For the map of the land: the days it can show. */
   dates: LandDay | null;
   choosing: boolean;
@@ -255,8 +287,8 @@ function Block({
       aria-label={legend.title}
       className="border-white/[0.07] not-first-of-type:mt-2.5 not-first-of-type:border-t not-first-of-type:pt-2.5"
     >
-      <div className="flex items-baseline justify-between gap-2 pr-6">
-        <span className="text-[12px] font-semibold text-fg">{legend.name ?? legend.title}</span>
+      <div className="flex items-baseline justify-between gap-2 pr-8 pointer-fine:pr-6">
+        {whose ?? <span className="text-[12px] font-semibold text-fg">{name}</span>}
         {legend.when &&
           (dates ? (
             <DateButton
@@ -264,12 +296,13 @@ function Block({
               dates={dates}
               open={choosing}
               onPress={() => onChoosing(!choosing)}
-              className="min-h-8 lg:min-h-5"
+              className="relative min-h-8 pointer-fine:min-h-5"
             />
           ) : (
             <span className="shrink-0 text-fg-muted tabular-nums">{legend.when}</span>
           ))}
       </div>
+      {whose && <p className={MEASURED}>{name}</p>}
       {dates?.problem && (
         <div className="mt-1.5">
           <Trouble className="text-[12px]">{dates.problem}</Trouble>
@@ -279,13 +312,13 @@ function Block({
         <>
           <Picture legend={picture} numbers />
           <div className="mt-1">
-            <Word legend={legend} land={land} />
+            <Word legend={legend} />
           </div>
         </>
       )}
       {!picture && legend.value && (
         <div className="mt-1.5">
-          <Figure legend={legend} land={land} />
+          <Figure legend={legend} />
         </div>
       )}
       {!picture && legend.scale && <Scale legend={{ ...legend, scale: legend.scale }} />}
@@ -298,7 +331,7 @@ function Block({
       {dates?.day && !choosing && (
         <button
           type="button"
-          className="mt-1 min-h-8 cursor-pointer text-[12px] font-semibold text-caramel hover:underline lg:min-h-6"
+          className="mt-1 min-h-11 cursor-pointer text-[12px] font-semibold text-caramel hover:underline pointer-fine:min-h-6"
           onClick={() => dates.choose(null)}
         >
           Back to the newest
@@ -333,7 +366,20 @@ function Block({
 
 /** The key put away, for a map with a figure: the figure, its colours and what to do with it stay on the map; a tap opens the rest.
  * `brief`: a phone with a sheet or a card over the lower half, where the farm needs the room: one line. */
-function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: boolean; land: boolean; dates: LandDay | null }) {
+function Headline({
+  legend,
+  name,
+  whose,
+  brief,
+  dates,
+}: {
+  legend: LayerLegend;
+  name: string;
+  /** Whose land it is, said on the one line; over the whole headline it stands apart, as a way to other land. */
+  whose: string | null;
+  brief: boolean;
+  dates: LandDay | null;
+}) {
   const strip = legend.scale && <Strip legend={legend} colors={legend.scale.colors} />;
   const picture = pictured(legend);
   if (brief && picture)
@@ -342,13 +388,21 @@ function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: 
         <LandGlyph of={picture.scene} colours={picture.scale.colors} at={readingAt(picture)} className="size-9" />
         <span className="min-w-0">
           {/* "Leaf water · NDMI": the first word is enough on one line */}
-          <span className="block truncate text-[11.5px] leading-tight text-fg-muted">
-            {(legend.name ?? legend.title).split(' · ')[0]}
-            {legend.when && <span className={`tabular-nums ${dates?.day ? 'font-semibold text-caramel' : ''}`}>, {legend.when}</span>}
+          <span className="flex text-[11.5px] leading-tight text-fg-muted">
+            {whose && <span className="truncate font-semibold text-fg">{whose}</span>}
+            <span className="shrink-0 whitespace-pre">
+              {whose && ', '}
+              {whose ? name.split(' · ')[0].toLowerCase() : name.split(' · ')[0]}
+            </span>
           </span>
-          <span className="flex items-baseline gap-2">
-            <span className="min-w-0 truncate text-[15px] font-semibold leading-tight text-fg">{legend.word}</span>
-            <span className="text-[13px] text-fg-soft tabular-nums">{legend.value}</span>
+          <span className="flex flex-wrap items-baseline gap-x-2">
+            <span className="text-[15px] font-semibold leading-tight text-fg">{legend.word}</span>
+            <span className="text-[13px] leading-tight text-fg-soft tabular-nums">{legend.value}</span>
+            {legend.when && (
+              <span className={`text-[11.5px] leading-tight tabular-nums ${dates?.day ? 'font-semibold text-caramel' : 'text-fg-muted'}`}>
+                {legend.when}
+              </span>
+            )}
           </span>
         </span>
       </span>
@@ -358,7 +412,7 @@ function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: 
       <>
         <span className="flex items-baseline gap-2">
           {/* "Growth · NDVI": the first word is enough on one line */}
-          <span className="shrink-0 text-[12px] font-semibold text-fg">{(legend.name ?? legend.title).split(' · ')[0]}</span>
+          <span className="shrink-0 text-[12px] font-semibold text-fg">{name.split(' · ')[0]}</span>
           <span className="text-[17px] font-semibold leading-none text-fg tabular-nums">{legend.value}</span>
           {dates?.day ? (
             <span className="min-w-0 truncate text-[12px] font-semibold text-caramel">{legend.when}</span>
@@ -371,19 +425,23 @@ function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: 
     );
   return (
     <>
-      <span className="flex items-baseline justify-between gap-3">
-        <span className="text-[12px] font-semibold text-fg">{legend.name ?? legend.title}</span>
-        {/* where there are days to choose from, the date is a button of its own over this one */}
-        {legend.when && !dates && <span className="text-[11.5px] text-fg-muted tabular-nums">{legend.when}</span>}
-      </span>
+      {whose ? (
+        <span className={MEASURED}>{name}</span>
+      ) : (
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="text-[12px] font-semibold text-fg">{name}</span>
+          {/* where there are days to choose from, the date is a button of its own over this one */}
+          {legend.when && !dates && <span className="text-[11.5px] text-fg-muted tabular-nums">{legend.when}</span>}
+        </span>
+      )}
       {picture ? (
         <>
           <Picture legend={picture} />
-          <Word legend={legend} land={land} />
+          <Word legend={legend} />
         </>
       ) : (
         <>
-          <Figure legend={legend} land={land} />
+          <Figure legend={legend} />
           {strip}
         </>
       )}
@@ -394,19 +452,19 @@ function Headline({ legend, brief, land, dates }: { legend: LayerLegend; brief: 
 
 const SIDEWAYS_PX = 500; // a phone held sideways is lower than this, one held upright is not
 
-/** `over`: what covers the lower half of a phone's screen, by name: a tool's sheet, or the card of one thing on the map. `land`: one
- * field is open, and its own figures are on its card: the farm's then say that they are the farm's, and on a phone they leave the
- * field the room. */
+/** `over`: what covers the lower half of a phone's screen, by name: a tool's sheet, or the card of one thing on the map. `own`: one
+ * field or parcel of a farm is open. The map of that farm then reads it, by its name, where it has a figure of its own; where it has
+ * none the figure is the farm's, by the farm's name. On a phone the key leaves it the room. */
 export function MapLegends({
   map,
   over = null,
-  land = false,
+  own = null,
   dates = null,
   lands = null,
 }: {
   map: MLMap | null;
   over?: string | null;
-  land?: boolean;
+  own?: OwnLand | null;
   /** The map of the land that shows, and the days it can show. */
   dates?: LandDay | null;
   /** What it takes to show another map of the same land from here. */
@@ -415,7 +473,13 @@ export function MapLegends({
   const [onMap, setLegends] = useState<Shown[]>([]);
   // a chosen day speaks in place of the layer it covers
   const covered = onMap.some((legend) => legend.from === LAND_ON_A_DAY);
-  const legends = covered ? onMap.filter((legend) => legend.from !== dates?.layerId) : onMap;
+  const ofTheLand = (legend: Shown) => dates !== null && (legend.from === dates.layerId || legend.from === LAND_ON_A_DAY);
+  const thatDayOnFields = dates?.fields ? { fields: dates.fields, at: dates.fieldsAt ?? {} } : null;
+  const its = dates && ownReading(own, dates.photo, dates.kind, thatDayOnFields);
+  const legends = (covered ? onMap.filter((legend) => legend.from !== dates?.layerId) : onMap).map((legend) =>
+    its && ofTheLand(legend) ? { ...legend, ...asRead(legend, its, (dates?.day && own?.on_map?.[dates.kind]) || null) } : legend,
+  );
+  const land = own !== null;
   const [choosing, setChoosing] = useState(false);
   // on a phone the map is small: the key waits behind its button until it is asked for
   const [open, setOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1024);
@@ -471,29 +535,48 @@ export function MapLegends({
   // line with it: 32 px higher, the last button lay over the card's corner and its hide button.
 
   // under the map's name on a phone, where the column of buttons leaves no room beside it
-  const place = 'top-[5.25rem] left-3 max-w-[calc(100%-5.25rem)] lg:top-56 lg:right-2.5 lg:left-auto';
+  // on a phone held sideways a sheet leaves no room under the map's name: an earlier day's line goes beside it (MapHeader gives way)
+  const place =
+    narrow && noRoom && !land
+      ? 'top-3 right-[4.5rem]'
+      : 'top-[5.25rem] left-3 max-w-[calc(100%-5.25rem)] lg:top-56 lg:right-2.5 lg:left-auto';
   const first = legends.find((legend) => legend.value);
   const brief = underSheet || shortPhone();
-  const ofTheLand = (legend: Shown) => dates !== null && (legend.from === dates.layerId || legend.from === LAND_ON_A_DAY);
   // a slope has no days, and is one of the land's maps all the same
   const datesOf = (legend: Shown) => (dates && (dates.days?.days.length || dates.day) && ofTheLand(legend) ? dates : null);
 
   const earlier = legends.find((legend) => legend.from === LAND_ON_A_DAY);
   const drawn = earlier && pictured(earlier);
   const thatDay = drawn ? { word: drawn.word, figure: drawn.value, at: readingAt(drawn) } : null;
-  // the other maps of the land that shows, under its own; while one field is open its card has the room
-  const tabs = lands && dates && !underSheet && !land && legends.some((legend) => legend.scene) && (
-    <LandTabs {...lands} photo={dates.photo} layerId={dates.layerId} thatDay={thatDay} />
+  // the other maps of the land that shows, under its own
+  const tabs = lands && dates && !underSheet && legends.some((legend) => legend.scene) && (
+    <LandTabs {...lands} photo={dates.photo} layerId={dates.layerId} thatDay={thatDay} own={own} />
   );
+  // whose land it is: the open field or parcel the figures are of, else the farm or the place, with the way to the others
+  const whoseName = lands && dates && (its && own ? own.name : landCalled(dates.photo, lands.map.layers));
+  const whose =
+    lands && dates && whoseName ? (
+      its ? (
+        <span className="truncate text-[13px] font-semibold text-fg">{whoseName}</span>
+      ) : (
+        <LandPicker photo={dates.photo} layers={lands.map.layers} land={lands.land} map={map} drawn className="text-[13px]" />
+      )
+    ) : null;
+  const nameOf = (legend: Shown) => measured(legend, ofTheLand(legend) ? dates?.photo : undefined);
 
   if (!whole && first) {
     const itsDates = datesOf(first);
+    const named = ofTheLand(first) ? whoseName : null;
+    const openDates = () => {
+      setChoosing(true);
+      toggle(true);
+    };
     const card = (
       <button
         type="button"
         aria-expanded={false}
         aria-label={[
-          `Legend: ${first.title}.`,
+          `Legend: ${named ? `${named}. ` : ''}${first.title}.`,
           `${[first.word, first.value].filter(Boolean).join(', ')}${first.value_note ? ` ${first.value_note}` : ''}.`,
           first.use,
         ]
@@ -504,10 +587,11 @@ export function MapLegends({
           if (underSheet) setChoosing(false); // a calendar left open before is not what this asks for
           toggle(true);
         }}
-        className="flex w-full cursor-pointer flex-col gap-1.5 text-left"
+        // the whole card opens it, its edge too: in one line its words are lower than a finger
+        className="relative flex w-full cursor-pointer flex-col gap-1.5 text-left after:absolute after:-inset-x-3 after:-top-2.5 after:-bottom-1"
         style={{ fontFamily: PANEL_FONT }}
       >
-        <Headline legend={first} brief={brief} land={land} dates={itsDates} />
+        <Headline legend={first} name={nameOf(first)} whose={named} brief={brief} dates={itsDates} />
       </button>
     );
     return (
@@ -515,18 +599,31 @@ export function MapLegends({
         <div
           className={`${brief || !first.scene ? 'w-64' : 'w-72'} max-w-full rounded-[14px] border border-white/10 bg-panel/95 px-3 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md`}
         >
+          {named && !brief && (
+            <div className="relative z-[1] flex items-baseline justify-between gap-2 pb-0.5">
+              {whose}
+              {itsDates && first.when ? (
+                <DateButton
+                  when={first.when}
+                  dates={itsDates}
+                  open={false}
+                  onPress={openDates}
+                  className="relative min-h-8 pointer-fine:min-h-5"
+                />
+              ) : (
+                <span className="shrink-0 text-[11.5px] text-fg-muted tabular-nums">{first.when}</span>
+              )}
+            </div>
+          )}
           {card}
           {tabs}
         </div>
-        {itsDates && first.when && !brief && (
+        {itsDates && first.when && !brief && !named && (
           <DateButton
             when={first.when}
             dates={itsDates}
             open={false}
-            onPress={() => {
-              setChoosing(true);
-              toggle(true);
-            }}
+            onPress={openDates}
             className="absolute top-0 right-0 min-h-10 px-3"
           />
         )}
@@ -546,7 +643,7 @@ export function MapLegends({
         aria-expanded={false}
         ref={takeFocus}
         onClick={() => toggle(true)}
-        className="absolute top-56 right-2.5 z-[1] flex h-11 cursor-pointer sm:h-8 items-center gap-1.5 rounded-full border border-white/10 bg-panel/90 px-3 text-[12px] font-semibold text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md hover:text-fg"
+        className="absolute top-56 right-2.5 z-[1] flex h-11 cursor-pointer pointer-fine:h-8 items-center gap-1.5 rounded-full border border-white/10 bg-panel/90 px-3 text-[12px] font-semibold text-fg-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md hover:text-fg"
         style={{ fontFamily: PANEL_FONT }}
       >
         <Layers3 className="size-3.5" aria-hidden="true" />
@@ -569,7 +666,7 @@ export function MapLegends({
         aria-expanded={true}
         ref={takeFocus}
         onClick={() => toggle(false)}
-        className="absolute top-2 right-2 flex size-6 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg"
+        className="absolute top-0 right-0 flex size-11 cursor-pointer items-center justify-center rounded-full text-fg-muted hover:bg-white/[0.08] hover:text-fg pointer-fine:top-2 pointer-fine:right-2 pointer-fine:size-6"
       >
         <ChevronUp className="size-3.5" aria-hidden="true" />
       </button>
@@ -578,7 +675,8 @@ export function MapLegends({
         <Block
           key={ofTheLand(legend) ? 'land' : JSON.stringify(legend)}
           legend={legend}
-          land={land}
+          name={nameOf(legend)}
+          whose={ofTheLand(legend) ? whose : null}
           dates={datesOf(legend)}
           choosing={choosing}
           onChosen={() => {

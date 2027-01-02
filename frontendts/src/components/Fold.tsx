@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 export function Fold({ label, children }: { label: string; children: ReactNode }) {
   return (
     <details className="group text-[13px] leading-snug text-fg-soft">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 font-semibold text-caramel hover:text-caramel-hi sm:min-h-9 [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 font-semibold text-caramel hover:text-caramel-hi pointer-fine:min-h-9 [&::-webkit-details-marker]:hidden">
         {label}
         <ChevronRight className="size-4 transition-transform group-open:rotate-90" aria-hidden="true" />
       </summary>

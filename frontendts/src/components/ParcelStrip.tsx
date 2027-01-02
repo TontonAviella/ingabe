@@ -1,4 +1,5 @@
 import { ChevronUp, X, ZoomIn } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { PANEL_FONT } from '@/components/CardAnswer';
 import { useEscape } from '@/components/FeaturePanel';
 import { ParcelFactsList, parcelName } from '@/components/ParcelCard';
@@ -12,6 +13,7 @@ export function ParcelStrip({
   open,
   more,
   onMore,
+  maps,
   onZoom,
   onClose,
 }: {
@@ -19,6 +21,8 @@ export function ParcelStrip({
   /** All that is known of it is shown, not only the one line. */
   more: boolean;
   onMore: (more: boolean) => void;
+  /** The way to its own maps from the satellite. */
+  maps?: ReactNode;
   onZoom: () => void;
   onClose: () => void;
 }) {
@@ -58,7 +62,7 @@ export function ParcelStrip({
       </div>
       {more && (
         <div className="flex flex-col gap-2 overflow-auto border-t border-white/[0.07] px-4 pt-3 pb-3.5">
-          <ParcelFactsList open={open} sized />
+          <ParcelFactsList open={open} sized maps={maps} />
         </div>
       )}
     </section>

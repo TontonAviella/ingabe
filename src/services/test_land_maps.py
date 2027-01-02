@@ -59,12 +59,12 @@ def test_the_list_says_what_each_map_shows_here_or_would_show():
 def test_the_words_give_the_measured_figures_and_what_they_do_not_say():
     land = _land(season=_season(), slope=_slope())
     growth, water, slope = (" ".join(lm.BY_KEY[key].told(land).facts) for key in ("growth", "leaf_water", "slope"))
-    assert "NDVI went up by 0.25 from 29 November to 22 December" in growth and "on 100% of the land and down by 0.10 or more on 0%" in growth
+    assert "greenness (NDVI) went up by 0.25 from 29 November to 22 December" in growth and "on 100% of the land and down by 0.10 or more on 0%" in growth
     assert "harvested or cut go down" in growth
     assert "reads 0.25 at a typical place on 22 December, from 0.13" in water and "not been checked against leaves" in water
-    assert "18 m in every 100 m" in slope and "100% of it is steeper than 16%" in slope and "not one terrace's" in slope
-    assert "NDVI went down by 0.20" in lm.BY_KEY["growth"].told(_land(season=_season(-0.2))).facts[0]
-    assert "NDVI stayed the same" in lm.BY_KEY["growth"].told(_land(season=_season(0.0))).facts[0]
+    assert "18 m in every 100 m at a typical place: steep slope" in slope and "100% of it is steeper than 16%" in slope and "not one terrace's" in slope
+    assert "(NDVI) went down by 0.20" in lm.BY_KEY["growth"].told(_land(season=_season(-0.2))).facts[0]
+    assert "(NDVI) stayed the same" in lm.BY_KEY["growth"].told(_land(season=_season(0.0))).facts[0]
 
 
 def test_the_figures_are_of_the_ground_the_photo_shows_not_of_the_box_around_it():
@@ -230,6 +230,9 @@ def test_a_change_is_written_with_its_sign(change, said):
 
 def test_a_change_too_small_to_trust_is_said_to_be_none():
     assert lm._through([("2026-11-29", 0.50), ("2026-12-22", 0.52)], TODAY) == [
-        "Its greenness (NDVI) stayed the same from 29 November (0.50) to 22 December (0.52)."]
+        "Its greenness (NDVI) stayed about the same (+0.02) from 29 November (0.50) to 22 December (0.52)."]
+    # thin haze alone makes a step this large between two clear days in one case of ten
+    assert "stayed about the same (−0.08)" in lm._through([("2026-11-29", 0.60), ("2026-12-22", 0.52)], TODAY)[0]
+    assert "went down by 0.10" in lm._through([("2026-11-29", 0.60), ("2026-12-22", 0.50)], TODAY)[0]
     assert lm._through([("2026-05-21", 0.50), ("2026-12-22", 0.72)], TODAY) == [
         "At its greenest before that it read 0.50, on 21 May. It is greener now."]

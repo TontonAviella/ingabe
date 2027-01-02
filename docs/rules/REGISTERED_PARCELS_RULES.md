@@ -57,9 +57,12 @@ The registered parcel is the smallest level of places: province, district, secto
    nothing but errors after ten large counting questions sent together by a test of ours. Never count or read a whole layer from it.
 8. Shares are said to the nearest 5% ("about 20% of the field"): 2 m moves them by up to 20 points on a field of 200 m².
 9. The register's lines are never moved to fit a photo, nor a photo to fit them.
-10. A satellite figure of a parcel is made only of the 10 m squares that lie wholly inside it, at least four of them on
-    land (`FIELD_SQUARES` in `satellite_view.py`). A smaller parcel has none, and one on the water has none, and Sage says why: squares
-    on its edge would tell of its neighbours.
+10. A satellite figure of a parcel is made of the 10 m squares that lie wholly inside it, on land, where there are at least four
+    (`FIELD_SQUARES` in `satellite_view.py`). A smaller parcel is counted as a small field is (`satellite_view.counts`, since 2 January
+    2027): by every square it touches, each for the part of the parcel in it, and its card says "mixed with its neighbours" and Sage how
+    much of the figure is theirs. It has none, and both say why, where more than 60% of that would be other land, where less than
+    100 m² of it is land, and its leaf water where that is so of the 20 m squares the satellite sees it in. What was measured:
+    `SATELLITE_VIEW_RULES.md`, "Which fields get an NDVI of their own".
 11. A parcel's number names its district by itself (`_DISTRICTS`, the statistics office's numbering). Checked on 28 December 2026 with
     one parcel read from each of the 30 districts: all 30 agree.
 

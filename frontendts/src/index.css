@@ -4,6 +4,8 @@
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant dark (&:where(.dark, .dark *));
+/* a phone on its side: the sheet has half of a low screen, so what stands in it lies in rows, not on top of each other */
+@custom-variant sideways (@media (max-height: 500px) and (width < 64rem));
 
 
 

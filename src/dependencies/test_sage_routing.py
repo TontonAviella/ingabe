@@ -1644,6 +1644,95 @@ def test_a_question_that_names_a_place_is_about_it_while_a_parcel_is_open(parcel
     assert fast and (fast.tool_name, fast.arguments["name"]) == (tool, name)
 
 
+_OPENED = {
+    "Parcel 3/01/11/04/1554:": {"name": "3/01/11/04/1554", "level": "parcel", "cell": None, "sector": None, "district": None},
+    "Kivumu cell, Ruganda sector, Karongi district:": {"name": "Kivumu", "level": "cell", "cell": None, "sector": "Ruganda", "district": "Karongi"},
+    "Mont Kigali II village, Kimisagara cell, Nyarugenge sector, Nyarugenge district:": {
+        "name": "Mont Kigali II", "level": "village", "cell": "Kimisagara", "sector": "Nyarugenge", "district": "Nyarugenge"},
+    "Karongi district:": {"name": "Karongi", "level": "district", "cell": None, "sector": None, "district": None}}
+
+
+@pytest.mark.parametrize("asked, show, months, day", [
+    ("How green is it?", "plants", None, None), ("how green is this land now", "plants", None, None), ("How green was it a month ago?", "plants", [1], None),
+    ("Is it greener than a year ago?", "plants", [12], None), ("How did the greenness change since last month?", "plants", [1], None),
+    ("How green was it in October?", "plants", None, "2026-10-15"),
+    ("How much did it grow?", "growth", None, None), ("Has it grown in the last month?", "growth", None, None), ("Is it getting greener?", "growth", None, None),
+    ("How much has it grown since October?", "plants", None, "2026-10-15"),  # longer than the growth map looks back: the two ends
+    ("How much water is in its leaves?", "leaf_water", None, None), ("Is there more water in its leaves than a month ago?", "leaf_water", [1], None),
+    ("How wet is the soil?", "soil_moisture", None, None), ("Is the soil drier than a year ago?", "soil_moisture", [12], None),
+    ("How steep is it?", "slope", None, None), ("What is its slope?", "slope", None, None), ("Is this land flat?", "slope", None, None)])
+@pytest.mark.parametrize("opened", _OPENED)
+def test_the_five_maps_of_the_land_over_the_question_box_are_asked_for_without_a_model(parcels_on, opened, asked, show, months, day):
+    """Roger, 2027-01-02, on the buttons in Sage's panel: "continue talking with Sage in that regard". Growth and slope went to the model."""
+    fast = build_project_fast_tool_call(f"{opened} {asked}", "agriculture", date(2027, 1, 2))
+    assert fast is not None and fast.tool_name == PLACE_PLANTS_TOOL
+    assert fast.arguments == {**_OPENED[opened], "show": show, "months_back": months, "day": day}
+
+
+@pytest.mark.parametrize("name", ["Kivumu", "Mont Kigali II", "Kabuga ii", "Kagwa  A", "Rango b", "C. Rushaki", "Congo-nil", "Estate 2020", "Marche -commun",
+                                  "Nyamata y' umujyi", "Site Mukura ya 1", "Village Dagaza"])
+def test_every_way_a_village_is_written_is_known_before_a_question(parcels_on, name):
+    """Of the 7,160 names of villages, cells, sectors and districts 27 have a part in small letters, and ten another sign than a letter (2027-01-02)."""
+    fast = build_project_fast_tool_call(f"{name} village, Gihara cell, Runda sector, Kamonyi district: How steep is it?", "agriculture", date(2027, 1, 2))
+    assert fast and fast.arguments["name"] == name and (fast.arguments["level"], fast.arguments["cell"]) == ("village", "Gihara")
+
+
+@pytest.mark.parametrize("asked", ["Tell me about Kivumu cell: how green is it?", "Show Kivumu cell: how green is it?", "In Kivumu cell: how steep is it?",
+                                   "about my land in Kivumu cell: how green is it?", "What a nice day in the district: how green is it?"])
+def test_the_start_of_a_sentence_is_no_name_of_a_place(parcels_on, asked):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2027, 1, 2))
+    assert fast is None or fast.arguments.get("name") in (None, "Kivumu")
+
+
+@pytest.mark.parametrize("asked", [
+    "What do you see?", "What is growing there and how steep is it?", "How steep was it a year ago?", "Is the soil wetter?", "Is it greener than its neighbours?",
+    "Why is it less green?", "How has it changed since last month?", "Who owns it?", "Is the soil wet enough for beans?", "How green and how steep is it?",
+    "What has grown there?", "How is the growth stage of the maize?", "How green is the next one?", "Has it rained enough?", "Show me the houses"])
+@pytest.mark.parametrize("opened", ["Parcel 3/01/11/04/1554:", "Kivumu cell, Ruganda sector, Karongi district:"])
+def test_what_the_five_maps_do_not_settle_goes_to_the_model(parcels_on, opened, asked):
+    assert build_project_fast_tool_call(f"{opened} {asked}", "agriculture", date(2027, 1, 2)) is None
+
+
+@pytest.mark.parametrize("asked", ["Where is it?", "Show me where it is", "zoom to this cell"])
+def test_where_the_open_place_is_shows_its_border(parcels_on, asked):
+    """It looked for places called "it" and "where it is" (2027-01-02)."""
+    fast = build_project_fast_tool_call(f"Kivumu cell, Ruganda sector, Karongi district: {asked}", "agriculture", date(2027, 1, 2))
+    assert fast and (fast.tool_name, fast.arguments) == (
+        "show_admin_boundary", {"admin_level": "cell", "name": "Kivumu", "sector": "Ruganda", "district": "Karongi"})
+
+
+@pytest.mark.parametrize("asked", ["How many plants are there?", "Which crop is growing here?"])
+def test_the_drone_photo_answers_for_the_parcel_on_it_but_not_for_the_cell_it_lies_in(parcels_on, asked):
+    fast = build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2027, 1, 2))
+    assert fast and fast.tool_name == "drone_cards" and fast.arguments["land"] == "Parcel 3/01/11/04/1554"
+    assert build_project_fast_tool_call(f"Kivumu cell, Ruganda sector, Karongi district: {asked}", "agriculture", date(2027, 1, 2)) is None
+
+
+@pytest.mark.parametrize("asked, show, name", [
+    ("How steep is Kivumu cell in Karongi?", "slope", "Kivumu"), ("slope of parcel 3/01/11/04/1554", "slope", "3/01/11/04/1554"),
+    ("How much did the plants of Kivumu cell in Karongi grow?", "growth", "Kivumu"), ("growth of Ruganda sector", "growth", "Ruganda")])
+def test_growth_and_slope_of_a_named_place_need_no_model_either(parcels_on, asked, show, name):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2027, 1, 2))
+    assert fast and (fast.tool_name, fast.arguments["show"], fast.arguments["name"]) == (PLACE_PLANTS_TOOL, show, name)
+
+
+@pytest.mark.parametrize("asked, show, months", [
+    ("How green is my farm?", "plants", None), ("Is my farm greener than a month ago?", "plants", [1]), ("How much did my crops grow?", "growth", None),
+    ("How steep is this farm?", "slope", None), ("How wet is the soil on my farm?", "soil_moisture", None),
+    ("How much water is in the leaves on this photo?", "leaf_water", None), ("How green was this farm a year ago?", "plants", [12])])
+def test_the_five_maps_of_the_farm_are_asked_for_without_a_model(asked, show, months):
+    fast = build_project_fast_tool_call(asked, "agriculture", date(2027, 1, 2))
+    assert fast and (fast.tool_name, fast.arguments) == (SATELLITE_VIEW_TOOL, {"show": show, "months_back": months, "day": None})
+    away = build_project_fast_tool_call(asked, "telecom", date(2027, 1, 2))
+    assert away is None or away.tool_name != SATELLITE_VIEW_TOOL
+
+
+@pytest.mark.parametrize("asked", ["How green is my field?", "Which part of my farm is the greenest?", "How steep is my farm and has it rained?", "Is my farm doing well?",
+                                   "How green is the maize on my farm?", "how green is this drone image? use GRVI", "Was my farm greener last season?"])
+def test_a_question_that_asks_more_of_the_farm_goes_to_the_model(asked):
+    assert build_project_fast_tool_call(asked, "agriculture", date(2027, 1, 2)) is None
+
+
 @pytest.mark.parametrize("asked", ["Where is it?", "How large is it?"])
 def test_a_question_about_the_open_parcel_is_answered_from_the_register(parcels_on, asked):
     fast = build_project_fast_tool_call(f"Parcel 3/01/11/04/1554: {asked}", "agriculture", date(2026, 12, 28))

@@ -1,8 +1,14 @@
 """The questions Sage's start screen offers are the routing test's own cases, word for word: a question is offered
-to a reader only while Sage is measured to take it to the right tool."""
+to a reader only while Sage is measured to take it to the right tool. Those about the land that stands over the question box are
+answered without a model, so here is all there is to measure."""
 import json
 import re
+from datetime import date
 from pathlib import Path
+
+import pytest
+
+from src.dependencies.sage_routing import PLACE_PLANTS_TOOL, build_project_fast_tool_call
 
 ROOT = Path(__file__).resolve().parents[2]
 SCREEN = ROOT / "frontendts" / "src" / "lib" / "sageStarters.ts"
@@ -20,7 +26,11 @@ def _questions(body: str) -> list[str]:
 
 
 def _offered() -> dict[str, list[str]]:
-    """Each list of the screen's file: its name and its questions."""
+    """Each list of the screen's file that a model reads: its name and its questions."""
+    return {name: questions for name, questions in _lists().items() if name != "LAND_STARTERS"}
+
+
+def _lists() -> dict[str, list[str]]:
     lists = re.findall(r"export const (\w+_STARTERS) = \[(.*?)\];", SCREEN.read_text(), re.S)
     return {name: _questions(body) for name, body in lists}
 
@@ -61,3 +71,12 @@ def test_each_case_runs_as_the_project_its_question_is_offered_in():
     for question in offered["FARM_STARTERS"]:
         case = by_text[question]
         assert "industry" not in case and case["map_state"]["layers"] == [], question
+
+
+@pytest.mark.parametrize("land", ["Parcel 3/01/11/04/1554:", "Kivumu cell, Ruganda sector, Karongi district:"])
+def test_the_questions_about_the_land_over_the_question_box_need_no_model(monkeypatch, land):
+    monkeypatch.setenv("REGISTERED_PARCELS", "1")
+    questions = _lists()["LAND_STARTERS"]
+    asked = [build_project_fast_tool_call(f"{land} {question}", "agriculture", date(2027, 1, 2)) for question in questions]
+    assert [(one.tool_name, one.arguments["show"], one.arguments["months_back"]) for one in asked if one] == [
+        (PLACE_PLANTS_TOOL, "plants", [1]), (PLACE_PLANTS_TOOL, "plants", [12]), (PLACE_PLANTS_TOOL, "soil_moisture", [1])]

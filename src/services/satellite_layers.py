@@ -39,7 +39,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import h3
 
@@ -54,8 +54,26 @@ PLANTS_KIND = "satellite_plants"
 SOIL_KIND = "satellite_soil_moisture"
 GROWTH_KIND, WATER_KIND, SLOPE_KIND = "satellite_growth", "satellite_leaf_water", "land_slope"
 KINDS = (PLANTS_KIND, GROWTH_KIND, WATER_KIND, SOIL_KIND, SLOPE_KIND)  # the maps of a photo's land: one shows at a time
+
+
+def not_seen_first(on_the_map: Sequence[tuple[str, Mapping[str, Any]]]) -> set[str]:
+    """Of a map's layers, in its own order as (layer id, metadata): the maps of the land a person does not see when the map opens. One
+    shows at a time, as in the page (landMaps.ts `landShown`): of a farm the first in KINDS; a place's only where no farm has one, and
+    of several places the one that came last. Home's picture of a map showed all five on top of one another until 2027-01-02: Murambi
+    was blue there and green when it opened."""
+    lands: dict[str, dict[str, str]] = {}
+    for layer_id, facts in on_the_map:
+        kind, land = facts.get("analysis_kind"), facts.get("source_layer_id")
+        if kind in KINDS and land:
+            lands.setdefault(land, {})[kind] = layer_id
+    farms = [land for land in lands if ":" not in land]  # a place is known by its name: "cell:Karongi:Ruganda:Kivumu"
+    opened = farms or list(lands)[-1:]
+    first = {lands[land][next(kind for kind in KINDS if kind in lands[land])] for land in opened}
+    return {layer_id for kinds in lands.values() for layer_id in kinds.values()} - first
+
+
 # Part of each layer's stamp: a layer drawn another way, or whose key or hexagons say something else, is made again, not reused
-DRAWING = "hexagons-6"
+DRAWING = "hexagons-7"
 # Tiles are cut to this zoom and stretched beyond it. A tile's grid is 4,096 steps wide: 0.3 m at zoom 15, against
 # a smallest plants hexagon 9 m on a side; 1.2 m at zoom 13, against a smallest soil hexagon 66 m on a side.
 PLANTS_MAXZOOM = 15
@@ -269,21 +287,27 @@ Levels = tuple[tuple[float, str, str], ...]
 @dataclass(frozen=True)
 class Measure:
     """What one map of the land shows. `scene`: which drawing the page makes of it (land_maps.LandMap.key; LandScene.tsx). `about`: what
-    it measures, the line under its figure and in the list of maps."""
+    it measures, the line under its figure and in the list of maps. `digits`: how many its figure is written with."""
 
     scene: str
     about: str
     shades: Shades
     levels: Levels
+    digits: int = 0
+
+    def as_written(self, value: float) -> float:
+        """The reading as its figure says it. Word, level and colour go by this: with the exact value a growth of 0.096 was written +0.10
+        beside "About the same", while the key's own "Greener" begins at 0.1."""
+        return round(float(value), self.digits)
 
 
 MEASURES = {
-    PLANTS_KIND: Measure("plants", "How much of the ground green plants cover", PLANTS_SHADES, tuple(
-        (cls.min_ndvi, label, label.split()[0]) for cls in ndvi_classes.NDVI_CLASSES for label in [ndvi_classes.ground_label(cls)])),
+    PLANTS_KIND: Measure("plants", "How green and thick the plants are", PLANTS_SHADES, tuple(  # not a share of the ground: 0.70 is no 70%
+        (cls.min_ndvi, label, label.split()[0]) for cls in ndvi_classes.NDVI_CLASSES for label in [ndvi_classes.ground_label(cls)]), 2),
     GROWTH_KIND: Measure("growth", "How much greener the plants became", GROWTH_SHADES, (
-        (-math.inf, "Less green", "Less"), (-0.1, "About the same", "Same"), (0.1, "Greener", "Greener"), (0.3, "Much greener", "Much greener"))),
+        (-math.inf, "Less green", "Less"), (-0.1, "About the same", "Same"), (0.1, "Greener", "Greener"), (0.3, "Much greener", "Much greener")), 2),
     WATER_KIND: Measure("leaf_water", "How much water the leaves hold", WATER_SHADES, (
-        (-math.inf, "Little water", "Little"), (0.1, "Some water", "Some"), (0.3, "Much water", "Much"))),
+        (-math.inf, "Little water", "Little"), (0.1, "Some water", "Some"), (0.3, "Much water", "Much")), 2),
     SOIL_KIND: Measure("soil_moisture", "How wet the soil is around the roots", SOIL_SHADES, (
         (-math.inf, "Very dry soil", "Very dry"), (20, "Dry soil", "Dry"), (40, "Moist soil", "Moist"), (80, "Wet soil", "Wet"))),
     SLOPE_KIND: Measure("slope", "How steep the ground is", SLOPE_SHADES, (
@@ -293,13 +317,13 @@ MEASURES = {
 
 def share_along(kind: str, value: float) -> float:
     """How far along its map's strip a reading lies, 0 to 1: where the page's small drawing of it stands."""
-    shades = MEASURES[kind].shades
-    return round(min(1.0, max(0.0, _along(shades, value) / len(shades.colours))), 3)
+    one = MEASURES[kind]
+    return round(min(1.0, max(0.0, _along(one.shades, one.as_written(value)) / len(one.shades.colours))), 3)
 
 
 def _level(kind: str, value: float) -> int:
-    levels = MEASURES[kind].levels
-    return next((i for i in reversed(range(len(levels))) if value >= levels[i][0]), 0)
+    levels, written = MEASURES[kind].levels, MEASURES[kind].as_written(value)
+    return next((i for i in reversed(range(len(levels))) if written >= levels[i][0]), 0)
 
 
 def word_for(kind: str, value: float) -> str:
@@ -309,9 +333,10 @@ def word_for(kind: str, value: float) -> str:
 
 def _read(kind: str, value: Optional[float], figure: str) -> dict[str, Any]:
     """How a key says its land's own reading: the drawing it stands in, the levels along it ("to": where each ends, as a share of the
-    strip) and which is this land's, the word, the figure, and what is measured. Without a reading, what is measured alone."""
+    strip; "word": what a reading in it is called, for one field whose card is open) and which is this land's, the word, the figure,
+    and what is measured. Without a reading, what is measured alone."""
     one = MEASURES[kind]
-    levels = [{"name": name, "to": end} for (_, _, name), end in zip(one.levels, [*(share_along(kind, low) for low, *_ in one.levels[1:]), 1.0])]
+    levels = [{"name": name, "word": word, "to": end} for (_, word, name), end in zip(one.levels, [*(share_along(kind, low) for low, *_ in one.levels[1:]), 1.0])]
     return {"scene": one.scene, "levels": levels, "use": f"{one.about}.",
             **({"level": _level(kind, value), "word": word_for(kind, value), "value": figure} if value is not None else {})}
 
@@ -332,7 +357,8 @@ def shades_legend(kind: str, name: str, when: Optional[str], notes: Sequence[str
                   index: str = "") -> dict[str, Any]:
     """The key of one measure: its figure for this land (`middle`, written as `figure`) with the word for it, and the colours with the
     numbers where they change. `index`: the measure's own name, for who knows it (NDVI)."""
-    shades = MEASURES[kind].shades
+    one = MEASURES[kind]
+    shades = one.shades
     cuts, unit = shades.cuts, shades.unit
     said = [f"Below {cuts[0]:g}{unit}", *(f"{low:g} to {high:g}{unit}" for low, high in zip(cuts, cuts[1:])), f"{cuts[-1]:g}{unit} and above"]
     return {"title": f"{name}, {when}" if when else name, "name": f"{name} · {index}" if index else name, **({"when": when} if when else {}),
@@ -340,7 +366,7 @@ def shades_legend(kind: str, name: str, when: Optional[str], notes: Sequence[str
             "scale": {"colors": list(shades.colours), "low": 0, "high": len(shades.colours), "low_word": shades.low_word,
                       "high_word": shades.high_word, # the outer two would touch the words at the ends
                       "ticks": [{"at": i + 1, "label": f"{cut:g}{unit}"} for i, cut in enumerate(cuts) if 0 < i < len(cuts) - 1],
-                      **({"mark": {"at": round(_along(shades, middle), 2), "says": f"A typical place here reads {figure}."}}
+                      **({"mark": {"at": round(_along(shades, one.as_written(middle)), 2), "says": f"A typical place here reads {figure}."}}
                          if middle is not None else {})},
             **_read(kind, middle, figure),
             **({"notes": [{"label": note} for note in notes]} if notes else {})}

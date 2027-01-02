@@ -29,6 +29,11 @@ from typing import Any, Optional
 
 # NDVI moved by less than this: "about the same". Two satellites that look at one place lie about 0.05 apart.
 STEADY = 0.05
+# One clear day against another: only from here is a farm or a field said to have changed. Between clear days 2 to 5 days apart, when
+# the land had no time to change, 1 in 5 farms and 1 in 4 parcels differ by STEADY or more, and 1 in 20 by this (660 pairs at 71
+# random places, 2026; the day with more thin haze reads less green in 94% of them).
+CHANGED = 0.10
+MAY_BE_HAZE = "Two clear days of the same land can read up to 0.10 apart when one has a thin haze."
 
 
 @dataclass(frozen=True)

@@ -465,8 +465,12 @@ def test_the_plants_sentences_say_cover_days_classes_and_direction():
     steady = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.02, 70)), TODAY)
     assert steady["direction"] == "steady" and "stayed about the same (-0.02)" in steady["sentences"][-1]
     assert steady["parts"]["change"] == "The land seen on 23 Nov is about as green as on 8 Oct."
-    fell = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.07, 70)), TODAY)
-    assert fell["direction"] == "fell" and "it fell by 0.07" in fell["sentences"][-1]
+    # a step that thin haze can make alone has no direction: no harvest, pest or dry spell is told from it
+    unsure = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.07, 70)), TODAY)
+    assert unsure["direction"] is None and unsure["sentences"][-1].endswith("it fell by 0.07 since 8 Oct, a step that thin haze alone can make.")
+    assert unsure["parts"]["change"] == "The land seen on 23 Nov is perhaps less green than on 8 Oct."
+    fell = sv.plants_facts(_plants(ndvi, days, sv.Change(TODAY, date(2026, 10, 8), -0.12, 70)), TODAY)
+    assert fell["direction"] == "fell" and "it fell by 0.12 since 8 Oct." in fell["sentences"][-1]
     assert fell["parts"]["change"] == "The land seen on 23 Nov is less green than on 8 Oct."
 
 

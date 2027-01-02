@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawerPadding, OURS } from '@/components/MapDrawer';
-import { ParcelLines } from '@/components/ParcelLines';
+import { ParcelLines, parcelAt } from '@/components/ParcelLines';
 import type { OpenParcel, ParcelsInView } from '@/hooks/useParcels';
 import { byButton, byText, click, mount, unmountAll } from '@/test/dom';
 import { parcel } from '@/test/parcels';
@@ -220,6 +220,19 @@ it('opens a card for the parcel that is tapped: its size first, its number to co
   click(document.querySelector('[aria-label="Close"]') as HTMLButtonElement);
   await vi.waitFor(() => expect(document.querySelector('section')).toBeNull());
   await vi.waitFor(() => expect(m.drawn('parcel-open')).toHaveLength(0));
+});
+
+it('knows the parcel under a tap that is about something else, as a square of the satellite’s map', () => {
+  const { map, layers, tap } = fakeMap();
+  const parcels = [parcel('1'), parcel('2')];
+  const point = { x: 1, y: 1 } as Parameters<typeof parcelAt>[1];
+  tap(here);
+  expect(parcelAt(map, point, parcels)).toBeNull(); // the parcels are not drawn
+  layers.push('parcels-hit');
+  expect(parcelAt(map, point, parcels)).toBe(parcels[0]);
+  expect(parcelAt(map, point, [parcels[1]])).toBeNull(); // no longer in view
+  tap({});
+  expect(parcelAt(map, point, parcels)).toBeNull(); // a road
 });
 
 it('leaves the card to Fields while that is open, and a tap on a field to the field’s own card', async () => {

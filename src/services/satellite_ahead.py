@@ -107,7 +107,7 @@ async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock
                 raise LookupError(f"no such place: {unit['status']}")
             place = await asyncio.to_thread(place_land.of_unit, unit)
             shown = {land_maps.BY_KIND[kind].key for *_, kinds in maps for kind in kinds}
-            seen, unread = await asyncio.to_thread(place_land.newest, place, today, [key for key in land_maps.PLACE_KEYS if key in shown])
+            seen, unread = await asyncio.to_thread(place_land.newest, place, today, [key for key in place_land.MEASURES if key in shown])
             land = land_maps.of_place(seen, today)
             for map_id, project_id, owner, kinds in maps:
                 layers = await land_maps.put([land_maps.BY_KIND[kind].key for kind in kinds], land, photo_layer_id=code, photo_name=place.full_name, photo_key=None,

@@ -77,7 +77,7 @@ from rasterio.windows import Window, from_bounds
 from rasterio.windows import bounds as window_bounds
 from rasterio.windows import transform as window_transform
 from scipy.ndimage import correlate1d
-from shapely.geometry import Polygon, box, shape
+from shapely.geometry import Polygon, box, mapping, shape
 from shapely.ops import transform as shapely_transform
 from shapely.validation import make_valid
 
@@ -1216,6 +1216,22 @@ def value_hexagons(values: np.ndarray, grid: Grid, bbox: Sequence[float], ground
     return drawn
 
 
+def in_one_piece(ground: Any, area_m2: float, figure: dict[str, Any], square_m: float) -> dict[str, Any]:
+    """A measure over land too small to be divided, shaped as value_hexagons gives it: the whole of it in one colour, with its own figure
+    (`figure`: what `said` gives) where it is widest. In hexagons a parcel of 300 m2 read 20% on the map and 21% in its key."""
+    sizes = [size for size in range(16) if h3.average_hexagon_area(size, unit="m^2") <= area_m2]
+    size = sizes[0] if sizes else 15  # written from the zoom at which a hexagon of its own size would be
+    lon, lat = shapely.get_coordinates(shapely.maximum_inscribed_circle(ground))[0]
+    return {"geojson": {"type": "FeatureCollection", "features": _with_figure(
+        {**figure, "h3_resolution": size}, mapping(shapely.transform(ground, lambda points: np.round(points, 7))), (round(float(lon), 7), round(float(lat), 7)))},
+            "sizes": [size], "square_m": square_m, "latitude": float(lat)}
+
+
+def hexagons_in(area_m2: float, square_m: float) -> float:
+    """How many of the smallest hexagons drawn for squares this wide the land would hold."""
+    return area_m2 / h3.average_hexagon_area(hexagon_sizes(0, square_m)[0], unit="m^2")
+
+
 def _with_figure(properties: dict[str, Any], outline: dict[str, Any], at: Optional[Sequence[float]]) -> list[dict[str, Any]]:
     """A hexagon and, with `at`, the point where the map writes its `figure` once there is room for it. A point of its own: a
     hexagon cut by a tile's edge would be written on twice."""
@@ -1424,6 +1440,40 @@ def whole_squares(outline: Any, grid: Grid) -> np.ndarray:
     return inside
 
 
+@dataclass(frozen=True)
+class Counts:
+    """How much each square of a grid counts in the figure of a small piece of land: a field of a photo, a registered parcel."""
+
+    by: np.ndarray  # on the grid: 1 on the squares wholly inside it; or, with too few of those, the part of each square that lies in it
+    neighbours: Optional[float] = None  # the share of other land in the figure; None when it is the land's own
+
+    def figure(self, values: np.ndarray) -> float:
+        """The land's figure from a value for each square, nan where there is none: the middle of its own squares, or the average by the
+        ground that lies in it."""
+        there = np.isfinite(values) & (self.by > 0)
+        return float(np.median(values[there]) if self.neighbours is None else (values[there] * self.by[there]).sum() / self.by[there].sum())
+
+    def part(self, there: np.ndarray) -> float:
+        """How much of what counts lies in these squares, 0 to 1."""
+        return float(self.by[there].sum() / self.by.sum())
+
+
+def counts(outline: Any, grid: Grid, of: Optional[np.ndarray] = None) -> Optional[Counts]:
+    """What the figure of a small piece of land is made of, its outline given in the grid's own coordinates: the squares that lie wholly
+    inside it, or with fewer than FIELD_SQUARES of those every square it touches. None when it is too small for either, or so narrow that
+    most of what the satellite sees there is other land. `of`: no other squares than these (open water is no land)."""
+    shares = field_shares(outline, grid)
+    if of is not None:
+        shares = np.where(of, shares, 0)
+    whole = shares == 1
+    if whole.sum() >= FIELD_SQUARES:
+        return Counts(whole.astype(np.float32))
+    part = shares[shares > 0]
+    if part.sum() * abs(grid.transform[0] * grid.transform[4]) < MIXED_FROM_M2 or (other := _other_land(part)) > MIXED_MOST_NEIGHBOURS:
+        return None
+    return Counts(shares, other)
+
+
 def _enough_seen(squares: Any, whole: int) -> Any:
     """Whether a day that saw `squares` of a field's `whole` squares sharply gives the field a figure of its own."""
     return (squares >= FIELD_SQUARES) & (squares >= FIELD_MOST * whole)
@@ -1454,24 +1504,20 @@ def _mixed(outline: Any, plants: Plants) -> Optional[tuple[int, float, float]]:
 def field_through(outline: dict[str, Any], grid: Grid, stack: np.ndarray, to_grid: Callable[..., Any]) -> np.ndarray:
     """One field's NDVI on each of many days, by the rules of its own figure (field_seen): stack is [day, row, column],
     nan where that day saw nothing sharply; nan for a day that gives the field no figure."""
-    none = np.full(stack.shape[0], np.nan)
     on_grid = shapely_transform(to_grid, make_valid(shape(outline)))
-    whole = whole_squares(on_grid, grid)
+    by = counts(on_grid, grid)
+    if by is None:
+        return np.full(stack.shape[0], np.nan)
+    used = by.by > 0
+    values, part = stack[:, used], by.by[used]
+    there = np.isfinite(values)
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # a day that saw none of it
-        if whole.sum() >= FIELD_SQUARES:
-            inside = stack[:, whole]
-            return np.where(_enough_seen(np.isfinite(inside).sum(axis=1), inside.shape[1]), np.nanmedian(inside, axis=1), np.nan)
-        shares = field_shares(on_grid, grid)
-        touched = shares > 0
-        part = shares[touched]
-        if on_grid.area < MIXED_FROM_M2 or not part.size or _other_land(part) > MIXED_MOST_NEIGHBOURS:
-            return none
-        there = np.isfinite(stack[:, touched])
+        if by.neighbours is None:
+            return np.where(_enough_seen(there.sum(axis=1), part.size), np.nanmedian(values, axis=1), np.nan)
         held = (there * part).sum(axis=1)
         square_m2 = abs(grid.transform[0] * grid.transform[4])
-        return np.where(held * square_m2 >= MIXED_COVERS * on_grid.area,
-                        np.nansum(stack[:, touched] * part, axis=1) / held, np.nan)
+        return np.where(held * square_m2 >= MIXED_COVERS * on_grid.area, np.nansum(values * part, axis=1) / held, np.nan)
 
 
 def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[..., Any]] = None,
@@ -1748,13 +1794,16 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     direction = None
     if plants.change is not None:
         moved = plants.change.median
-        direction = "steady" if abs(moved) < ndvi_classes.STEADY else ("rose" if moved > 0 else "fell")
+        size = round(abs(moved), 2)
+        went = "steady" if size < ndvi_classes.STEADY else ("rose" if moved > 0 else "fell")
+        # in between, thin haze can have made the step by itself: nothing is told of pests or harvests from it
+        direction = went if went == "steady" or size >= ndvi_classes.CHANGED else None
         now, before = day_words(plants.change.now, today), day_words(plants.change.before, today)
-        than = {"steady": "about as green as", "rose": "greener than", "fell": "less green than"}[direction]
-        parts["change"] = f"The land seen on {now} is {than} on {before}."
+        than = {"steady": "about as green as", "rose": "greener than", "fell": "less green than"}[went]
+        parts["change"] = f"The land seen on {now} is {'' if direction else 'perhaps '}{than} on {before}."
         how = {"steady": f"stayed about the same ({moved:+.2f})", "rose": f"rose by {moved:.2f}",
-               "fell": f"fell by {abs(moved):.2f}"}[direction]
-        number += f"; it {how} since {before}"
+               "fell": f"fell by {abs(moved):.2f}"}[went]
+        number += f"; it {how} since {before}{'' if direction else ', a step that thin haze alone can make'}"
     parts["number"] = number + "."
     care = [parts[name] for name in ("older", "newer", "haze") if name in parts]
     if land == LAND_SEEN:

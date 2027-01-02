@@ -1,9 +1,10 @@
 import { apiFetch } from '@mundi/ee';
 import { createRef } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { type ExternalToast, toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import LayerList from '@/components/LayerList';
+import type { LandChoice } from '@/hooks/useHiddenLayers';
 import { MayEdit } from '@/lib/mayEdit';
 import type { MapData, MapLayer, MapProject } from '@/lib/types';
 import { byButton, byText, click, findButton, findRole, findText, mount, unmountAll } from '@/test/dom';
@@ -24,12 +25,29 @@ const photo: MapLayer = { id: 'photo', name: 'Murambi', type: 'raster', bounds: 
 const heights: MapLayer = { id: 'heights', name: 'Heights', type: 'raster', metadata: { raster_value_stats_b1: { min: 1700, max: 1760 } } };
 const places: MapLayer = { id: 'places', name: '172 photos', type: 'vector', feature_count: 172 };
 
-function show(layers: MapLayer[], mayEdit = true, parcels?: [boolean, (on: boolean) => void]) {
+let turned: unknown[] = [];
+
+function show(layers: MapLayer[], mayEdit = true, parcels?: [boolean, (on: boolean) => void], focus: string | null = null) {
+  let at = '';
+  const Where = () => {
+    at = useLocation().pathname;
+    return null;
+  };
+  const land = {
+    focus,
+    shown: () => (focus ? 'satellite_plants' : null),
+    drawn: () => null,
+    show: (...now: unknown[]) => turned.push(now),
+    go: vi.fn(),
+    leave: (photo: string) => turned.push(['left', photo]),
+  } as unknown as LandChoice;
   const nothing = vi.fn();
   mount(
     <MayEdit.Provider value={mayEdit}>
       <MemoryRouter>
+        <Where />
         <LayerList
+          land={focus ? land : undefined}
           project={{ id: 'P1', maps: ['M1'], created_on: '2026-12-16' } as MapProject}
           currentMapData={{ map_id: 'M1', project_id: 'P1', layers, changelog: [] } as MapData}
           mapRef={createRef()}
@@ -55,6 +73,7 @@ function show(layers: MapLayer[], mayEdit = true, parcels?: [boolean, (on: boole
       </MemoryRouter>
     </MayEdit.Provider>,
   );
+  return () => at;
 }
 
 describe('the layers of a map', () => {
@@ -153,6 +172,40 @@ describe('the layers of a map', () => {
     await go();
     await vi.waitFor(() => expect(toast.info).toHaveBeenCalledWith('Ingabe does not know where this layer lies.'));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes all the maps of a parcel off at once, and offers to put the parcel back', async () => {
+    const sent: string[] = [];
+    fetchMock.mockImplementation(async (input, init) => {
+      if (init?.method) sent.push(`${init.method} ${String(input)}`);
+      return new Response(
+        JSON.stringify(init?.method === 'DELETE' ? { dag_child_map_id: `M${sent.length + 1}`, layer_name: '' } : { maps: [] }),
+      );
+    });
+    const its = (kind: string): MapLayer => ({
+      id: kind,
+      name: kind,
+      type: 'vector',
+      metadata: { analysis_kind: kind, source_layer_id: 'parcel:9/01/01/01/5854' },
+    });
+    const PARCEL = 'parcel:9/01/01/01/5854';
+    turned = [];
+    const went = show([photo, its('satellite_plants'), its('land_slope')], true, undefined, PARCEL);
+    click(await findButton('Take Parcel 5854 off this map'));
+    expect(turned).toEqual([['left', PARCEL]]); // at once: the farm's map, which had given way to it, is back
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Parcel 5854 is off this map', expect.anything()));
+    expect(went()).toBe('/project/P1/M3'); // the map the last one left
+    const back = (vi.mocked(toast).mock.calls[0][1] as ExternalToast).action as { label: string; onClick: () => void };
+    back.onClick();
+    await vi.waitFor(() =>
+      expect(sent).toEqual([
+        'DELETE /api/maps/M1/layer/satellite_plants',
+        'DELETE /api/maps/M2/layer/land_slope',
+        'PUT /api/maps/M3/layer/satellite_plants',
+        'PUT /api/maps/M3/layer/land_slope',
+      ]),
+    );
+    await vi.waitFor(() => expect(turned.at(-1)).toEqual([PARCEL, 'satellite_plants']));
   });
 
   it('opens the camera and the place for a document from "Add a photo or file", and closes them again', async () => {

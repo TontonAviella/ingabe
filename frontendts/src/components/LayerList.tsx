@@ -17,8 +17,8 @@ import UploadDocument from '@/components/UploadDocument';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
-import { getJson, sendJson } from '@/lib/apiJson';
-import { ordinaryLayers } from '@/lib/landMaps';
+import { getJson, requestJson, sendJson } from '@/lib/apiJson';
+import { landLayer, ordinaryLayers } from '@/lib/landMaps';
 import { useMayEdit } from '@/lib/mayEdit';
 import { ServerError, serverError } from '@/lib/serverError';
 import { MOST_ZOOM } from '@/lib/showOutline';
@@ -163,6 +163,33 @@ const LayerList: React.FC<LayerListProps> = ({
       console.error('Error putting a layer back:', err);
       toast.error("Couldn't put the layer back. Try again.", { action: { label: 'Try again', onClick: () => putBack(mapId, layerId) } });
     }
+  };
+
+  /** Takes every map of a parcel or a place off this map: one layer after the other, each from the map the one before left. */
+  const takeLandOff = async (photo: string, name: string) => {
+    const shown = land?.shown(photo);
+    land?.leave(photo); // the farm's map, which had given way to it, is back at once
+    const gone = (currentMapData.layers ?? []).filter((layer) => landLayer(layer)?.photo === photo).map((layer) => layer.id);
+    let mapId = currentMapData.map_id;
+    try {
+      for (const layerId of gone)
+        mapId = (await requestJson<{ dag_child_map_id: string }>(`/api/maps/${mapId}/layer/${layerId}`, { method: 'DELETE' }))
+          .dag_child_map_id;
+      toast(`${name} is off this map`, {
+        duration: 12_000,
+        action: {
+          label: 'Put it back',
+          onClick: async () => {
+            for (const layerId of gone) await putBack(mapId, layerId);
+            if (shown) land?.show(photo, shown);
+          },
+        },
+      });
+    } catch (err) {
+      console.error('Error taking a place off the map:', err);
+      toast.error(`Couldn't take ${name} off. Try again.`);
+    }
+    if (mapId !== currentMapData.map_id) navigate(`/project/${project.id}/${mapId}`); // also when it stopped half way: what is gone is gone
   };
 
   const renameMutation = useMutation({
@@ -456,7 +483,15 @@ const LayerList: React.FC<LayerListProps> = ({
         <TakePhoto isOpen={takingPhoto} onClose={() => setTakingPhoto(false)} onAdd={addTakenPhotos} />
         <UploadDocument isOpen={showUploadDocDialog} onClose={() => setShowUploadDocDialog(false)} projectId={project?.id} />
 
-        {land && <LandMaps map={currentMapData} land={land} onAdded={updateMapData} />}
+        {land && (
+          <LandMaps
+            map={currentMapData}
+            land={land}
+            onAdded={updateMapData}
+            view={mapRef.current}
+            onTakeOff={mayEdit ? takeLandOff : undefined}
+          />
+        )}
 
         <div className="flex flex-col border-t border-line pt-2">
           <LayerListItem

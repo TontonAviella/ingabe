@@ -63,7 +63,7 @@ export function PhotoDay({ layerId, name }: { layerId: string; name: string }) {
             Flown on
             <input
               type="date"
-              className="min-h-11 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg sm:min-h-9"
+              className="min-h-11 rounded-[12px] border border-white/10 bg-raised px-3 text-[13px] text-fg pointer-fine:min-h-9"
               max={today}
               value={typed}
               onChange={(e) => setTyped(e.target.value)}

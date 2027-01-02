@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FeaturePanel } from '@/components/FeaturePanel';
-import { byButton, byText, click, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
+import { byButton, byText, click, findButton, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
 
 afterEach(unmountAll);
 
@@ -29,6 +29,19 @@ describe('what was tapped on the map', () => {
     expect(byText('NDVI (greenness, -1 to 1)')).toBeNull();
     expect(byText('Attribute')).toBeNull();
     expect(byText('Plants (NDVI) - Cyampirita')).not.toBeNull();
+  });
+
+  it('says on which parcel a square of the satellite’s map lies, and leads to it; anything else has its own card', async () => {
+    const open = vi.fn();
+    const square = { plants: 'Thick plants', ndvi: 0.78, seen_on: '1 Jan 2027', h3_resolution: 12 };
+    const on = { name: 'Parcel 1566', open };
+    mount(<FeaturePanel layerName="Plants (NDVI)" properties={square} on={on} onZoom={nothing} onClose={nothing} />);
+    click(await findButton('On Parcel 1566'));
+    expect(open).toHaveBeenCalledTimes(1);
+    unmountAll();
+    mount(<FeaturePanel layerName="Trees" properties={{ name: 'Avocado' }} on={on} onZoom={nothing} onClose={nothing} />);
+    await findText('Avocado');
+    expect(byButton('On Parcel 1566')).toBeNull();
   });
 
   it('reads soil moisture as a whole figure for its ten days', async () => {
