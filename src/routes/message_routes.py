@@ -2331,11 +2331,12 @@ STALE_TURN_SECONDS = 180
 
 
 def _waits_for_sage(message_json: Any) -> bool:
-    """A conversation whose last message is this still waits for Sage: a question, a tool result, or an empty
-    Sage message (tool calls only). The screen then shows "Sage working…" until a Sage message with text."""
+    """A conversation whose last message is this still waits for Sage: a question, a tool result, or a Sage message
+    that calls a tool ("Let me check…") or is empty. The screen then shows "Sage is working…" until her answer
+    (waitsForSage in frontendts/src/lib/sageLine.ts is the same rule)."""
     message = json.loads(message_json) if isinstance(message_json, str) else (message_json or {})
     role = message.get("role")
-    return role in ("user", "tool") or (role == "assistant" and not (message.get("content") or "").strip())
+    return role in ("user", "tool") or (role == "assistant" and (bool(message.get("tool_calls")) or not (message.get("content") or "").strip()))
 
 
 async def close_unfinished_turn(conversation_id: int, map_id: str, user_id: str, reply: str = UNFINISHED_TURN_REPLY,

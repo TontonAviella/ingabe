@@ -17,7 +17,7 @@ export function MapHeader({ projectId, title, place }: { projectId: string; titl
               title={title}
               placeholder="Name this map"
               // taller than its line, so that a finger finds it
-              className="!text-[15px] field-sizing-content -my-2.5 max-w-full py-2.5 text-ellipsis"
+              className="!text-[15px] field-sizing-content -my-3.5 max-w-full py-3.5 text-ellipsis pointer-fine:-my-2.5 pointer-fine:py-2.5"
             />
           </h1>
         ) : (

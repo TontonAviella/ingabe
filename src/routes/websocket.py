@@ -12,6 +12,7 @@ from typing import Any, Dict, Tuple
 import asyncpg
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from anyio import EndOfStream
+from cachetools import TTLCache
 from pydantic import BaseModel, ConfigDict
 
 from src.dependencies.session import UserContext, verify_websocket
@@ -69,6 +70,7 @@ class StreamingTokenPayload(ConversationRelatedPayload):
     token: str
     done: bool = False
     turn_id: str | None = None
+    piece: int = 0  # its place in the answer: the page shows no answer with a piece missing (a line can break)
 
 
 # Create router
@@ -84,6 +86,8 @@ subscribers_lock = asyncio.Lock()
 recently_disconnected_users: Dict[Tuple[str, int], Dict[str, Any]] = {}
 DISCONNECT_TTL = 30.0  # Keep disconnected user data for 30 seconds
 MAX_MISSED_MESSAGES = 100  # Limit buffer size per user per conversation
+# How many pieces of an answer were sent: (conversation, turn) -> count, until it is done (or an hour later, when its end never came).
+_pieces_sent: TTLCache = TTLCache(maxsize=10_000, ttl=3600)
 
 CHAT_CH = "chat_completion_messages_notify"
 # Redis Pub/Sub channel for cross-worker ephemeral messages. Conversation ids are small serial numbers, so every
@@ -649,10 +653,17 @@ async def kue_stream_token(
     conversation_id: int, token: str, done: bool = False, turn_id: str | None = None
 ):
     """Push a single streaming token (or done signal) to the frontend."""
+    answer = (conversation_id, turn_id)
+    piece = 0 if done else _pieces_sent.get(answer, 0)
     payload = StreamingTokenPayload(
         conversation_id=conversation_id,
         token=token,
         done=done,
         turn_id=turn_id,
+        piece=piece,
     )
+    if done:
+        _pieces_sent.pop(answer, None)
+    else:
+        _pieces_sent[answer] = piece + 1
     await _publish_and_distribute(payload)

@@ -81,7 +81,7 @@ def _bands(hrefs: Sequence[str], grid: tuple[Any, Any, Any], env: dict[str, str]
 
 def _read_all(jobs: Sequence[tuple[Sequence[str], sv.Grid]]) -> list[tuple[str, Any]]:
     with ThreadPoolExecutor(max_workers=raster_process.WORKERS) as pool:
-        return list(pool.map(lambda job: raster_process.run(_bands, list(job[0]), (job[1].crs, job[1].transform, job[1].shape),
+        return list(pool.map(lambda job: sv.in_worker(_bands, list(job[0]), (job[1].crs, job[1].transform, job[1].shape),
                                                             sv.READ_ENV), jobs))
 
 
@@ -137,7 +137,7 @@ def read(bbox: Sequence[float], today: date, old: Optional[Season] = None) -> Se
     skip: frozenset[str] = frozenset()
     unread: list[date] = []
     for _ in range(3):  # a tile whose scenes stop short of the box is left out and the rest read again
-        passes = sv.passes_of(items, skip, tile)
+        passes = sv.passes_of(items, skip, tile, sv.zone_of((bbox[0] + bbox[2]) / 2))
         if not passes or (old and passes[0][1] != tile):  # a pass of another tile adds nothing to these squares
             break
         left_out, clear, unread = sv.clear_passes(passes, bbox)
@@ -270,12 +270,18 @@ def growth(season: Season) -> Optional[Growth]:
     return Growth(season.days[before], season.days[now], season.ndvi[now] - season.ndvi[before])
 
 
+def between(before: float, now: float) -> float:
+    """How much greener a field or a registered parcel became, from its figures on the two days: the difference of the two as they are
+    written, so that whoever takes the one from the other finds this. On its farm's card, and on its own map."""
+    return round(round(now, 2) - round(before, 2), 2)
+
+
 def growth_of(line: Sequence[tuple[str, float]], grown: Optional[Growth]) -> Optional[float]:
     """How much greener a field became between the two days of the growth map, from its own year (of_fields), so the card's
     two readings give this figure; None when either day gave it none."""
     figures = dict(line)
     before, now = (figures.get(day.isoformat()) for day in (grown.before, grown.now)) if grown else (None, None)
-    return round(now - before, 2) if before is not None and now is not None else None
+    return between(before, now) if before is not None and now is not None else None
 
 
 def of_fields(bbox: Sequence[float], outlines: dict[str, dict[str, Any]]) -> dict[str, list[tuple[str, float]]]:

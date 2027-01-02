@@ -37,9 +37,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import weakref
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 import h3
 
@@ -56,18 +57,19 @@ GROWTH_KIND, WATER_KIND, SLOPE_KIND = "satellite_growth", "satellite_leaf_water"
 KINDS = (PLANTS_KIND, GROWTH_KIND, WATER_KIND, SOIL_KIND, SLOPE_KIND)  # the maps of a photo's land: one shows at a time
 
 
-def not_seen_first(on_the_map: Sequence[tuple[str, Mapping[str, Any]]]) -> set[str]:
+def not_seen_first(on_the_map: Sequence[tuple[str, Mapping[str, Any]]], photos: Collection[str] = ()) -> set[str]:
     """Of a map's layers, in its own order as (layer id, metadata): the maps of the land a person does not see when the map opens. One
-    shows at a time, as in the page (landMaps.ts `landShown`): of a farm the first in KINDS; a place's only where no farm has one, and
-    of several places the one that came last. Home's picture of a map showed all five on top of one another until 2027-01-02: Murambi
-    was blue there and green when it opened."""
+    shows at a time, as in the page (landMaps.ts `landShown`): of a farm whose drone photo is on the map (`photos`) the first in KINDS;
+    with no drone photo, of several places that of the layer that came last; and with no place either, a farm's whose photo was taken off.
+    Home's picture of a map showed all five on top of one another until 2027-01-02: Murambi was blue there and green when it opened."""
     lands: dict[str, dict[str, str]] = {}
+    last: list[str] = []
     for layer_id, facts in on_the_map:
         kind, land = facts.get("analysis_kind"), facts.get("source_layer_id")
         if kind in KINDS and land:
             lands.setdefault(land, {})[kind] = layer_id
-    farms = [land for land in lands if ":" not in land]  # a place is known by its name: "cell:Karongi:Ruganda:Kivumu"
-    opened = farms or list(lands)[-1:]
+            last = [land] if ":" in land else last  # a place is known by its name: "cell:Karongi:Ruganda:Kivumu"
+    opened = [land for land in lands if land in photos] if photos else last or list(lands)
     first = {lands[land][next(kind for kind in KINDS if kind in lands[land])] for land in opened}
     return {layer_id for kinds in lands.values() for layer_id in kinds.values()} - first
 
@@ -274,7 +276,10 @@ class Shades:
 
 PLANTS_SHADES = Shades(tuple(low for low, _ in ndvi_classes.NDVI_SHADES[1:]), tuple(shade for _, shade in ndvi_classes.NDVI_SHADES), "bare", "dense")
 SOIL_SHADES = Shades(tuple(low for low, _ in satellite_view.SOIL_BANDS[1:]), tuple(shade for _, shade in satellite_view.SOIL_BANDS), "dry", "wet", "%")
-GROWTH_SHADES = Shades((-0.1, 0.1, 0.2, 0.3, 0.4), ("#b98a5e", "#e8dfc8", "#c5c78c", "#8ca86a", "#5a8952", "#2c6540"), "less", "more")
+# Growth is worded by ndvi_classes.step, so its limits lie between two figures: a cut belongs to what begins at it, and a step of -0.10
+# is less green as one of +0.10 is greener.
+_LESS, _ALIKE = -(ndvi_classes.CHANGED - 0.005), ndvi_classes.STEADY + 0.005
+GROWTH_SHADES = Shades((_LESS, 0.1, 0.2, 0.3, 0.4), ("#b98a5e", "#e8dfc8", "#c5c78c", "#8ca86a", "#5a8952", "#2c6540"), "less", "more")
 WATER_SHADES = Shades((0.1, 0.2, 0.3, 0.4), ("#e0d8c2", "#b7c9cf", "#86aebf", "#4f8aa6", "#265f80"), "less", "more")
 SLOPE_SHADES = Shades((8, 16, 24, 32), ("#e4dccb", "#cdb99a", "#b18f68", "#8a6443", "#5f3f29"), "flat", "steep", "%")
 
@@ -287,13 +292,19 @@ Levels = tuple[tuple[float, str, str], ...]
 @dataclass(frozen=True)
 class Measure:
     """What one map of the land shows. `scene`: which drawing the page makes of it (land_maps.LandMap.key; LandScene.tsx). `about`: what
-    it measures, the line under its figure and in the list of maps. `digits`: how many its figure is written with."""
+    it measures, the line under its figure and in the list of maps. `digits`: how many its figure is written with. `called`: what a
+    reading is called, where that is said finer than by the level it lies in: (from, word)."""
 
     scene: str
     about: str
     shades: Shades
     levels: Levels
     digits: int = 0
+    called: tuple[tuple[float, str], ...] = ()
+
+    @property
+    def words(self) -> tuple[tuple[float, str], ...]:
+        return self.called or tuple((low, word) for low, word, _ in self.levels)
 
     def as_written(self, value: float) -> float:
         """The reading as its figure says it. Word, level and colour go by this: with the exact value a growth of 0.096 was written +0.10
@@ -305,7 +316,9 @@ MEASURES = {
     PLANTS_KIND: Measure("plants", "How green and thick the plants are", PLANTS_SHADES, tuple(  # not a share of the ground: 0.70 is no 70%
         (cls.min_ndvi, label, label.split()[0]) for cls in ndvi_classes.NDVI_CLASSES for label in [ndvi_classes.ground_label(cls)]), 2),
     GROWTH_KIND: Measure("growth", "How much greener the plants became", GROWTH_SHADES, (
-        (-math.inf, "Less green", "Less"), (-0.1, "About the same", "Same"), (0.1, "Greener", "Greener"), (0.3, "Much greener", "Much greener")), 2),
+        (-math.inf, "Less green", "Less"), (_LESS, "About the same", "Same"), (0.1, "Greener", "Greener"), (0.3, "Much greener", "Much greener")), 2,
+        called=((-math.inf, "Less green"), (_LESS, "Perhaps less green"), (-_ALIKE, "About the same"), (_ALIKE, "Perhaps greener"),
+                (0.1, "Greener"), (0.3, "Much greener"))),
     WATER_KIND: Measure("leaf_water", "How much water the leaves hold", WATER_SHADES, (
         (-math.inf, "Little water", "Little"), (0.1, "Some water", "Some"), (0.3, "Much water", "Much")), 2),
     SOIL_KIND: Measure("soil_moisture", "How wet the soil is around the roots", SOIL_SHADES, (
@@ -317,27 +330,40 @@ MEASURES = {
 
 def share_along(kind: str, value: float) -> float:
     """How far along its map's strip a reading lies, 0 to 1: where the page's small drawing of it stands."""
-    one = MEASURES[kind]
-    return round(min(1.0, max(0.0, _along(one.shades, one.as_written(value)) / len(one.shades.colours))), 3)
+    return _share_at(MEASURES[kind].shades, MEASURES[kind].as_written(value))
+
+
+def _share_at(shades: Shades, value: float) -> float:
+    return round(min(1.0, max(0.0, _along(shades, value) / len(shades.colours))), 3)
+
+
+def _last_from(begins: Sequence[float], written: float) -> int:
+    """Which of these, each from its own value up, a reading lies in."""
+    return next((i for i in reversed(range(len(begins))) if written >= begins[i]), 0)
 
 
 def _level(kind: str, value: float) -> int:
-    levels, written = MEASURES[kind].levels, MEASURES[kind].as_written(value)
-    return next((i for i in reversed(range(len(levels))) if written >= levels[i][0]), 0)
+    return _last_from([low for low, *_ in MEASURES[kind].levels], MEASURES[kind].as_written(value))
 
 
 def word_for(kind: str, value: float) -> str:
     """What this reading is called: "Thick plants"."""
-    return MEASURES[kind].levels[_level(kind, value)][1]
+    words = MEASURES[kind].words
+    return words[_last_from([low for low, _ in words], MEASURES[kind].as_written(value))][1]
 
 
 def _read(kind: str, value: Optional[float], figure: str) -> dict[str, Any]:
     """How a key says its land's own reading: the drawing it stands in, the levels along it ("to": where each ends, as a share of the
-    strip; "word": what a reading in it is called, for one field whose card is open) and which is this land's, the word, the figure,
-    and what is measured. Without a reading, what is measured alone."""
+    strip; "word": what a reading in it is called, for one field whose card is open; "words" where that is said finer) and which is this
+    land's, the word, the figure, and what is measured. Without a reading, what is measured alone."""
     one = MEASURES[kind]
-    levels = [{"name": name, "word": word, "to": end} for (_, word, name), end in zip(one.levels, [*(share_along(kind, low) for low, *_ in one.levels[1:]), 1.0])]
-    return {"scene": one.scene, "levels": levels, "use": f"{one.about}.",
+
+    def ends(begins: Sequence[float]) -> list[float]:
+        return [*(_share_at(one.shades, low) for low in begins[1:]), 1.0]
+
+    levels = [{"name": name, "word": word, "to": end} for (_, word, name), end in zip(one.levels, ends([low for low, *_ in one.levels]))]
+    words = [{"word": word, "to": end} for (_, word), end in zip(one.called, ends([low for low, _ in one.called]))]
+    return {"scene": one.scene, "levels": levels, **({"words": words} if words else {}), "use": f"{one.about}.",
             **({"level": _level(kind, value), "word": word_for(kind, value), "value": figure} if value is not None else {})}
 
 
@@ -360,7 +386,8 @@ def shades_legend(kind: str, name: str, when: Optional[str], notes: Sequence[str
     one = MEASURES[kind]
     shades = one.shades
     cuts, unit = shades.cuts, shades.unit
-    said = [f"Below {cuts[0]:g}{unit}", *(f"{low:g} to {high:g}{unit}" for low, high in zip(cuts, cuts[1:])), f"{cuts[-1]:g}{unit} and above"]
+    at = [f"{round(cut, 2):g}" for cut in cuts]
+    said = [f"Below {at[0]}{unit}", *(f"{low} to {high}{unit}" for low, high in zip(at, at[1:])), f"{at[-1]}{unit} and above"]
     return {"title": f"{name}, {when}" if when else name, "name": f"{name} · {index}" if index else name, **({"when": when} if when else {}),
             "items": [{"label": label, "color": colour} for label, colour in zip(said, shades.colours)],
             "scale": {"colors": list(shades.colours), "low": 0, "high": len(shades.colours), "low_word": shades.low_word,
@@ -441,34 +468,39 @@ async def _already_on_map(map_id: str, photo_layer_id: str) -> dict[str, tuple[s
             for row in rows}
 
 
+# One at a time for one kind of map of one land: of two who pressed at once (its card and the chat both have the button) each found
+# none there, and the map had it twice (2027-01-02).
+_turns: weakref.WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = weakref.WeakValueDictionary()
+
+
 async def put_on_map(plans: Sequence[Plan], *, photo_layer_id: str, user_uuid: str, map_id: str, project_id: str,
                      only_there: bool = False) -> list[OnMap]:
     """These layers on the map: one that is there with the same data stays, one with older data gives its place. A layer that
     cannot be saved is logged and left out: the facts are still told. only_there: draw again what the map has, and add
     nothing it does not have (the night's run: a layer a person took off stays off)."""
-    there = await _already_on_map(map_id, photo_layer_id)
     made: list[OnMap] = []
     for plan in plans:
-        old = there.get(plan.kind)
-        if old is None and only_there:
-            continue
-        if old and old[2] == plan.stamp:
-            made.append(OnMap(old[0], old[1], plan.kind, True, old[3]))
-            continue
-        try:
-            drawn, bands, legend = await asyncio.to_thread(_pictured, plan)
-            saved = await save_analysis_layer(
-                feature_collection=drawn["geojson"], user_uuid=user_uuid, map_id=map_id, project_id=project_id,
-                layer_name=plan.name, maxzoom=plan.maxzoom, drawn_at=bands, replaces=(old[0],) if old else (),
-                style_for=lambda layer_id, plan=plan, legend=legend, bands=bands: plan.style(layer_id, legend, bands),  # type: ignore[misc]
-                metadata={"source": "satellite_view", "analysis_kind": plan.kind, "source_layer_id": photo_layer_id,
-                          "data_stamp": plan.stamp, "h3_resolutions": drawn["sizes"], "zoom_resolution_map": bands,
-                          "square_m": drawn["square_m"], **plan.more},
-            )
-        except Exception:  # noqa: BLE001 - the facts are still told; the reader is told the layer is missing
-            if only_there:
-                raise  # nobody is waiting for facts: the night says which map it was
-            logger.exception("satellite layers: %s for photo %s could not be saved", plan.kind, photo_layer_id)
-            continue
-        made.append(OnMap(saved.layer_id, plan.name, plan.kind, False, saved.bounds))
+        async with _turns.setdefault((map_id, photo_layer_id, plan.kind), asyncio.Lock()):
+            old = (await _already_on_map(map_id, photo_layer_id)).get(plan.kind)
+            if old is None and only_there:
+                continue
+            if old and old[2] == plan.stamp:
+                made.append(OnMap(old[0], old[1], plan.kind, True, old[3]))
+                continue
+            try:
+                drawn, bands, legend = await asyncio.to_thread(_pictured, plan)
+                saved = await save_analysis_layer(
+                    feature_collection=drawn["geojson"], user_uuid=user_uuid, map_id=map_id, project_id=project_id,
+                    layer_name=plan.name, maxzoom=plan.maxzoom, drawn_at=bands, replaces=(old[0],) if old else (),
+                    style_for=lambda layer_id, plan=plan, legend=legend, bands=bands: plan.style(layer_id, legend, bands),  # type: ignore[misc]
+                    metadata={"source": "satellite_view", "analysis_kind": plan.kind, "source_layer_id": photo_layer_id,
+                              "data_stamp": plan.stamp, "h3_resolutions": drawn["sizes"], "zoom_resolution_map": bands,
+                              "square_m": drawn["square_m"], **plan.more},
+                )
+            except Exception:  # noqa: BLE001 - the facts are still told; the reader is told the layer is missing
+                if only_there:
+                    raise  # nobody is waiting for facts: the night says which map it was
+                logger.exception("satellite layers: %s for photo %s could not be saved", plan.kind, photo_layer_id)
+                continue
+            made.append(OnMap(saved.layer_id, plan.name, plan.kind, False, saved.bounds))
     return made

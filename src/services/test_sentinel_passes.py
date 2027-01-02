@@ -57,6 +57,23 @@ def test_one_archive_that_does_not_answer_is_said_and_neither_is_an_error(monkey
         sp.search(*days)
 
 
+def test_an_archive_without_one_pass_in_a_fortnight_has_not_looked(monkeypatch):
+    """Satellites pass every two to three days. An empty answer was kept as the truth: a place had no clear day for the 45 days that is
+    kept (2027-01-02)."""
+    box, until = [29.0, -2.0, 29.1, -1.9], date(2026, 12, 24)
+    long, short = date(2026, 12, 24 - sp.NO_PASS_DAYS), date(2026, 12, 25 - sp.NO_PASS_DAYS)
+    monkeypatch.setattr(sp, "_silent", {})
+    monkeypatch.setattr(satellite_season, "search", lambda *_: [])
+    monkeypatch.setattr(sp, "_near_items", lambda *_: [_near("S2B", "35MRT", "2026-12-21", "20261221T114004")])
+    found, whole = sp.search(box, long, until)
+    assert (len(found), whole) == (1, False)  # half an answer: asked for again, and nothing is settled by it
+    assert sp.search(box, short, until)[1]  # a few days may well have none
+    monkeypatch.setattr(sp, "_near_items", lambda *_: [])
+    assert sp.search(box, short, until) == ([], True)
+    with pytest.raises(sv.NoPicture):
+        sp.search(box, long, until)
+
+
 @pytest.fixture
 def both(tmp_path):
     """One band as each archive holds it: the far one's numbers with its own averages, the near one's 1,000 higher without."""

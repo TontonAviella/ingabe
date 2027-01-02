@@ -23,4 +23,5 @@ export const parcel = (number: string, more: Partial<OpenParcel['parcel']['prope
   read_on: '2026-12-28',
   source: 'The parcel map',
   lines_m: 2,
+  too_small: { under_m2: 100, says: 'Too small for the satellite, which sees squares of 10 by 10 m.' },
 });

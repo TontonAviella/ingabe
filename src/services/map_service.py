@@ -1141,9 +1141,11 @@ async def render_map_internal(
     bgcolor: str,
     style_json: dict,
     frame_on_drone: bool = False,
+    not_drawn: frozenset[str] = frozenset(),
 ) -> tuple[Response, list[str]]:
     """Render the map to a PNG: (it, the layers kept here that could not be read for it). With no `bbox` the picture
-    frames every drawn layer, or, with `frame_on_drone`, the map's drone images when it has any (project cards)."""
+    frames every drawn layer, or, with `frame_on_drone`, the map's drone images when it has any (project cards).
+    `not_drawn`: the map's layers that the style was given without, which do not set the frame either."""
     # The output PNG and the raster pictures the style points at live only for this render.
     with tempfile.TemporaryDirectory(prefix="render_") as workdir:
         output_path = os.path.join(workdir, "map.png")
@@ -1154,7 +1156,7 @@ async def render_map_internal(
         elif frame_on_drone and drone_bounds is not None:
             xmin, ymin, xmax, ymax = _with_margin(drone_bounds, DRONE_FRAME_MARGIN)
         else:
-            xmin, ymin, xmax, ymax = await pull_bounds_from_map(map_id, frozenset(left_out))
+            xmin, ymin, xmax, ymax = await pull_bounds_from_map(map_id, frozenset(left_out) | not_drawn)
 
         # Format the style JSON with required parameters
         input_data = {
@@ -1353,7 +1355,10 @@ async def _shown_in_picture(map_id: str) -> Optional[tuple[str, frozenset[str]]]
     metadata = {row["layer_id"]: json.loads(row["metadata"] or "{}") for row in rows}
     land = any(row["type"] == LAYER_TYPE_RASTER and metadata[row["layer_id"]].get("cog_key") for row in rows)
     dots = frozenset(layer_id for layer_id, facts in metadata.items() if land and photo_inspections.stored_prefix(facts, layer_id))
-    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:32], dots | satellite_layers.not_seen_first(list(metadata.items()))
+    # as the page tells a drone photo from a file of one value a pixel (landMaps.ts `farmPhotos`)
+    photos = {row["layer_id"] for row in rows
+              if row["type"] == LAYER_TYPE_RASTER and row["bounds"] and not metadata[row["layer_id"]].get("raster_value_stats_b1")}
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:32], dots | satellite_layers.not_seen_first(list(metadata.items()), photos)
 
 
 async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozenset[str]) -> tuple[bytes, list[str]]:
@@ -1363,7 +1368,7 @@ async def _draw_picture(map_id: str, base_map: BaseMapProvider, left_out: frozen
     style["sources"] = {name: source for name, source in style["sources"].items() if name not in left_out}
     style["layers"] = [layer for layer in style["layers"] if layer.get("source") not in left_out]
     drawn, unread = await render_map_internal(map_id=map_id, bbox=None, width=1200, height=630, renderer="mbgl",
-                                              bgcolor="#ffffff", style_json=style, frame_on_drone=True)
+                                              bgcolor="#ffffff", style_json=style, frame_on_drone=True, not_drawn=left_out)
 
     def smaller() -> bytes:
         webp = io.BytesIO()

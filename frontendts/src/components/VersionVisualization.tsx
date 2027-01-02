@@ -13,7 +13,7 @@ import { Trouble } from '@/components/Trouble';
 import type { AskSage } from '@/lib/cardAnswer';
 import { dayAndTime } from '@/lib/dates';
 import { splitSources } from '@/lib/sageReplyText';
-import { AnswerCard, Conversation, EphemeralAction, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
+import { AnswerCard, Conversation, MapNode, MapTreeResponse, SanitizedMessage } from '@/lib/types';
 import { formatShortRelativeTime } from '../lib/utils';
 
 /** One message, as words. The steps Sage took to its answer are never shown: names of tools say nothing to a
@@ -68,7 +68,6 @@ interface VersionVisualizationProps {
   currentMapId: string | null;
   conversations: Conversation[];
   setConversationId: (conversationId: number | null) => void;
-  activeActions: EphemeralAction[];
   conversationsEnabled?: boolean;
   /** Hide the panel so the map has the whole width (wide screens; the map shows a "Chats" button to bring it back). */
   onClose?: () => void;
@@ -111,7 +110,6 @@ export default function VersionVisualization({
   currentMapId,
   conversations,
   setConversationId,
-  activeActions,
   conversationsEnabled = true,
   onClose,
   live,
@@ -334,7 +332,6 @@ export default function VersionVisualization({
   const current = conversations.find((c) => c.id === conversationId);
   const query = search.trim().toLowerCase();
   const recent = conversations.filter((c) => chatName(c).toLowerCase().includes(query));
-  const working = activeActions.length > 0;
 
   const recentChats = (
     <div className={inDrawer ? 'flex flex-col' : 'min-h-0 flex-1 overflow-y-auto px-2.5'} role="list" aria-label="Recent chats">
@@ -445,7 +442,7 @@ export default function VersionVisualization({
           {pending}
         </div>
       )}
-      {inDrawer ? live : working && <SageWorking className="px-2.5 py-1.5" />}
+      {inDrawer ? live : busy && <SageWorking className="px-2.5 py-1.5" />}
     </div>
   );
 

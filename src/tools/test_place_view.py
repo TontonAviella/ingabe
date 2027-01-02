@@ -126,6 +126,15 @@ async def test_the_map_the_question_asks_for_is_the_one_that_shows(world):
 
 
 @pytest.mark.anyio
+async def test_a_map_the_place_cannot_have_is_not_offered(world, monkeypatch):
+    """Under a narrow parcel Sage said that its leaf water was one tap away, and the tap answered that there can be none (2027-01-02)."""
+    of_unit = pl.of_unit
+    monkeypatch.setattr(pl, "of_unit", lambda unit: replace(of_unit(unit), cannot={"leaf_water": pl.NO_LEAF_WATER}))
+    result = await _ask()
+    assert result["one_tap_away"] == ["Growth", "Soil moisture", "Slope"] and "Growth, soil moisture and slope are one tap away." in reply(result)
+
+
+@pytest.mark.anyio
 async def test_the_soil_of_a_place_is_told_with_its_ten_days_and_what_its_scale_means(world, monkeypatch):
     def soil(place, today, day=None):
         return pl.Picture((date(2026, 11, 11) if day else date(2026, 12, 11),), False, np.where(place.land, 70.0 if day else 88.0, np.nan).astype(np.float32), 1.0, day is None)

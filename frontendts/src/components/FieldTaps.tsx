@@ -66,7 +66,15 @@ export type FieldWork = 'tap' | 'line' | null;
 
 /** The land whose card is open: what the question box calls it, how Sage is told of it, where it is, and its own figures on the maps of
  * the farm it is part of (landMaps.OwnLand). */
-export type PickedLand = { name: string; about: string; at: [number, number]; photo: string; facts?: LandFacts };
+export interface PickedLand {
+  name: string;
+  about: string;
+  at: [number, number];
+  photo: string;
+  facts?: LandFacts;
+  /** Closes its card, unless another one is open by then or its line is being moved. */
+  close: () => void;
+}
 
 /** One step of the work on a field: the taps so far and what the server drew for them. */
 interface Step {
@@ -415,12 +423,17 @@ export function FieldTaps({
     selected &&
     `About Field ${selected.number}, a field I outlined myself on the drone photo "${photo?.name ?? ''}" (not a plot Ingabe found; Field ${selected.number} of my outlined fields: ${ha(selected.area_ha)}${coverText(selected) ? `, ${coverText(selected)}` : ''}, centred at latitude ${selected.centre[1]}, longitude ${selected.centre[0]}):`;
   const [pickedLon, pickedLat] = selected?.centre ?? [0, 0];
-  const [pickedOn, pickedFacts] = [photo?.id, selected?.facts];
+  const [pickedOn, pickedFacts, pickedId] = [photo?.id, selected?.facts, selected?.id];
+  const atWork = useRef(false);
+  atWork.current = doing !== null;
   useEffect(() => {
     const open = pickedName && pickedAbout && pickedOn;
-    onPicked?.(open ? { name: pickedName, about: pickedAbout, at: [pickedLon, pickedLat], photo: pickedOn, facts: pickedFacts } : null);
+    const close = () => setSelectedId((now) => (now === pickedId && !atWork.current ? null : now));
+    onPicked?.(
+      open ? { name: pickedName, about: pickedAbout, at: [pickedLon, pickedLat], photo: pickedOn, facts: pickedFacts, close } : null,
+    );
     return () => onPicked?.(null);
-  }, [pickedName, pickedAbout, pickedLon, pickedLat, pickedOn, pickedFacts, onPicked]);
+  }, [pickedName, pickedAbout, pickedLon, pickedLat, pickedOn, pickedFacts, pickedId, onPicked]);
 
   const listing = kept.length > 0 && mode === 'off' && (inDrawer ? !selected : listed && !doing);
   const places = useLandPlaces(

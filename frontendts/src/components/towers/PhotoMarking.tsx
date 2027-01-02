@@ -74,7 +74,7 @@ import {
 // count and every word about the inspection; this screen never adds anything up.
 
 const BUTTON =
-  'inline-flex items-center justify-center gap-1.5 min-h-10 px-3.5 rounded-full text-[14px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-default';
+  'inline-flex items-center justify-center gap-1.5 min-h-11 pointer-fine:min-h-10 px-3.5 rounded-full text-[14px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-default';
 const PRIMARY = `${BUTTON} bg-caramel text-panel hover:bg-caramel-hi`;
 const SECONDARY = `${BUTTON} bg-white/[0.07] text-fg border border-white/10 hover:bg-white/[0.12]`;
 const SMALL =
@@ -1602,7 +1602,7 @@ export function PhotoMarking({
               type="button"
               aria-label="Close the photo screen"
               onClick={close}
-              className="flex size-10 items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg cursor-pointer"
+              className="flex size-11 items-center justify-center rounded-full text-fg-muted hover:bg-white/10 hover:text-fg cursor-pointer pointer-fine:size-10"
             >
               <X className="size-5" />
             </button>
@@ -1619,7 +1619,7 @@ export function PhotoMarking({
                 aria-label="Previous photo"
                 disabled={index === 0}
                 onClick={() => go(index - 1)}
-                className="flex size-10 items-center justify-center rounded-full bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                className="flex size-11 items-center justify-center rounded-full bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer disabled:cursor-default pointer-fine:size-10"
               >
                 <ChevronLeft className="size-5" />
               </button>
@@ -1628,7 +1628,7 @@ export function PhotoMarking({
                 aria-label="Next photo"
                 disabled={index >= photos.length - 1}
                 onClick={() => go(index + 1)}
-                className="flex size-10 items-center justify-center rounded-full bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                className="flex size-11 items-center justify-center rounded-full bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer disabled:cursor-default pointer-fine:size-10"
               >
                 <ChevronRight className="size-5" />
               </button>

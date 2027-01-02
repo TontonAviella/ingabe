@@ -306,7 +306,7 @@ def _moved(land: Land, there: Land, key: str, was: str, now: str) -> tuple[Optio
     if moved is None:
         return None, "Clouds hid different parts of it, so the two figures are not of the same ground."
     before, after = (f"{value:.2f}".replace("-", "−") for value in (moved.before, moved.now))
-    return moved.now - moved.before, (f"On the ground seen both times ({moved.share:.0%} of it) it went from {before} to {after}."
+    return satellite_season.between(moved.before, moved.now), (f"On the ground seen both times ({moved.share:.0%} of it) it went from {before} to {after}."
                                       if (before, after) != (was, now) else None)
 
 
@@ -381,11 +381,9 @@ def compared(land: Land, key: str, asked: Sequence[date], whose: str = "The whol
         else:
             apart, ground = _moved(land, there, key, was, now) if land.place and key != place_land.SOIL else (_number(now) - _number(was), None)
             more, less, alike = _NOW_IT_IS[key]
-            near, sure = _APART[key]
-            size = 0.0 if apart is None else round(abs(apart), 2)
-            word = None if apart is None else alike if size <= near else more if apart > 0 else less
-            # a month of a district is the middle of many squares over several days: its error is the smaller one
-            if word and near < size < sure and not by_month:
+            way, sure = ndvi_classes.step(apart, *_APART[key]) if apart is not None else (0, True)
+            word = None if apart is None else (alike, more, less)[way]
+            if not sure:
                 word = f"perhaps {word}"
                 care.append(_MAY_BE[key])
             sentences.append(f"{whose} read {was} {during} {when} and reads {now} {during} {now_when}" + (f": {word}." if word else "."))

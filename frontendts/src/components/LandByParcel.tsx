@@ -65,7 +65,7 @@ const ITS_FIELDS =
 
 /** The land that the fields under it lie on: quieter than they are, and the way to its card. */
 function LandHeading({ land, onClick }: { land: LandWithFields; onClick: () => void }) {
-  const looks = 'flex min-h-9 w-full items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted tabular-nums pointer-fine:min-h-7';
+  const looks = 'flex min-h-11 w-full items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted tabular-nums pointer-fine:min-h-7';
   if (!land.upi) return <p className={`m-0 ${looks}`}>On no registered parcel</p>;
   return (
     <button

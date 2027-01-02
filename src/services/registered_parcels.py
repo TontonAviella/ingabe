@@ -33,7 +33,7 @@ from shapely.errors import ShapelyError
 from shapely.geometry import shape
 from shapely.ops import polylabel
 
-from src.services import background_jobs, field_facts, ground_area, web_tls
+from src.services import background_jobs, field_facts, ground_area, satellite_view, web_tls
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -393,17 +393,19 @@ def _alone(upi: str) -> str:
 
 
 def _look_up(district: str, upi: str, today: date) -> Optional[Parcels]:
-    said = _ask(district, where=f"upi='{upi}'")
-    if not said:
+    one = next((parcel for parcel in _ask(district, where=f"upi='{upi}'") if parcel["properties"]["upi"] == upi), None)
+    if one is None:
         return None
-    _keep(_alone(upi), now := Parcels(today, said[:1]))
+    _keep(_alone(upi), now := Parcels(today, [one]))
     return now
 
 
 async def find(upi: str, today: date) -> Optional[Parcels]:
     """The one parcel with this number (numbers_in), from what is kept or else asked for; None when the map has none. NotRead when
     it is not kept and the map is away."""
-    district = district_of(upi)
+    # it goes into the register's own question: anything but a number could change that question, and one the register refuses
+    # leaves its map alone for a minute, for everybody
+    district = district_of(upi) if numbers_in(upi) == [upi] else None
     if district is None:
         return None
     before = await asyncio.to_thread(_kept_one, upi, today)
@@ -422,6 +424,8 @@ async def unit(upi: str, today: date) -> dict[str, Any]:
     `parcel`, what the register says of it, and `read_on`; or why there is none, in words for the reader (`away`: only for now)."""
     if not enabled():
         return {"status": "error", "error": "There are no registered parcels here."}
+    if numbers_in(upi) != [upi]:
+        return {"status": "error", "error": NO_NUMBER}
     try:
         found = await find(upi, today)
     except NotRead as why:
@@ -437,8 +441,10 @@ async def unit(upi: str, today: date) -> dict[str, Any]:
 
 
 def told(parcels: Parcels) -> dict[str, Any]:
-    """The parcels as the app sends them, with the day they were read and how far their lines may be off."""
-    return {"type": "FeatureCollection", "features": parcels.features, "read_on": parcels.read_on.isoformat(), "source": SOURCE, "lines_m": LINES_M}
+    """The parcels as the app sends them, with the day they were read and how far their lines may be off. `too_small`: under how many
+    square metres the satellite has nothing of a parcel, and how that is said; the page keeps no such limit of its own."""
+    return {"type": "FeatureCollection", "features": parcels.features, "read_on": parcels.read_on.isoformat(), "source": SOURCE, "lines_m": LINES_M,
+            "too_small": {"under_m2": satellite_view.MIXED_FROM_M2, "says": satellite_view.UNDER_A_SQUARE.format(satellite_view.SQUARE_M).capitalize()}}
 
 
 @dataclass(frozen=True)

@@ -1,9 +1,6 @@
-"""A drone photo's own edge, and small results kept on disk."""
+"""A drone photo's own edge."""
 
 from __future__ import annotations
-
-import os
-import time
 
 import numpy as np
 import pytest
@@ -43,18 +40,3 @@ def test_the_ground_of_a_photo_is_where_it_has_a_picture_and_is_read_once(tmp_pa
 
 def test_an_edge_that_cannot_be_read_is_none_so_the_photos_box_is_used_and_it_is_tried_again(tmp_path):
     assert photo_shape.of_photo("gone.tif", "/nowhere.tif") is None and photo_shape.kept("gone.tif") is None
-
-
-def test_a_kept_file_is_whole_or_not_there_and_old_ones_go(tmp_path, monkeypatch):
-    assert kept_files.read("season", "a") is None and kept_files.written("season", "a") is None
-    assert kept_files.keep("season", "a", {"day": "2026-12-22"}, 14, ndvi=np.arange(3))
-    facts, arrays = kept_files.read("season", "a")
-    assert facts == {"day": "2026-12-22"} and arrays["ndvi"].tolist() == [0, 1, 2]
-    old = kept_files._path("season", "a")
-    os.utime(old, (time.time() - 15 * 86400,) * 2)
-    assert kept_files.keep("season", "b", {}, 14) and not old.exists()  # nobody wrote it for two weeks: its photo is gone
-    kept_files._path("season", "b").write_bytes(b"half a file")
-    assert kept_files.read("season", "b") is None
-    monkeypatch.setattr(kept_files, "ROOT", tmp_path / "a file")
-    (tmp_path / "a file").write_text("no folder")
-    assert kept_files.keep("season", "c", {}, 14) is False

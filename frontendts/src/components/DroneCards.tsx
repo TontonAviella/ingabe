@@ -939,12 +939,13 @@ export function DroneCards({
       ? `About ${open.called}, ${open.upi ? 'a registered parcel' : 'a plot Ingabe found'} on the drone photo "${deck.data.photo.name}" (${open.upi ? `land register number ${open.upi}` : 'not a field I outlined'}; ${open.value}, centred at latitude ${at.lat}, longitude ${at.lon}):`
       : null;
   const [openLon, openLat] = at ? [Number(at.lon), Number(at.lat)] : [0, 0];
-  const openFacts = open?.facts;
+  const [openFacts, openNumber] = [open?.facts, open?.number];
   useEffect(() => {
     const picked = openName && openAbout && layerId;
-    onPlotPicked?.(picked ? { name: openName, about: openAbout, at: [openLon, openLat], photo: layerId, facts: openFacts } : null);
+    const close = () => setPlot((now) => (now.number === openNumber && !now.moving ? { number: null, moving: false } : now));
+    onPlotPicked?.(picked ? { name: openName, about: openAbout, at: [openLon, openLat], photo: layerId, facts: openFacts, close } : null);
     return () => onPlotPicked?.(null);
-  }, [openName, openAbout, openLon, openLat, layerId, openFacts, onPlotPicked]);
+  }, [openName, openAbout, openLon, openLat, layerId, openFacts, openNumber, onPlotPicked]);
   const movingPlot = Boolean(open && plot.moving);
   useEffect(() => {
     onPlotMoving?.(movingPlot);

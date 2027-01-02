@@ -30,7 +30,9 @@ The registered parcel is the smallest level of places: province, district, secto
   that is not all there begins with "At least". The page asks a map that is away again by itself, every minute.
 - **Sage** opens a parcel by its number and says how green it is, how much water its leaves hold and how wet its soil is, as for a
   cell. A question that asks no more than that is answered without a model. While a parcel is open, a question is about it; one that
-  names a place itself ("where is Gahondo cell?") is about that place. With a photo's facts she is told which parcels its fields
+  names a place itself ("where is Gahondo cell?") is about that place, and one that names another level or compares with other land
+  ("how green is the village?", "than parcel 2?") goes to the model: it was answered with the open parcel's figure until 2027-01-02.
+  With a photo's facts she is told which parcels its fields
   lie on, from what is kept only.
 
 ## Rules
@@ -45,7 +47,8 @@ The registered parcel is the smallest level of places: province, district, secto
    "Too close to its line to be sure".
 3. The source is the National Land Authority's public map (geodata.rw), one layer a district and one for Kigali, whose layer does not
    say what land is for. Only a square of the map (a hundredth of a degree, about 1.1 km) or a parcel's number is sent there: never a
-   field's outline, a name or who asks.
+   field's outline, a name or who asks. What is not a number as the register writes it (`numbers_in`) is not sent at all: it would
+   stand in the register's own question.
 4. The public map does not say who owns, rents or insures the land, and Ingabe does not guess it. Sage says so when asked.
 5. A map that could not be read whole is said to be away. It is never "no parcels here", and nothing is kept of it.
 6. A square is read when somebody first looks there, once for everyone, and kept for 30 days on the cache volume, then read again;
@@ -62,7 +65,9 @@ The registered parcel is the smallest level of places: province, district, secto
     2027): by every square it touches, each for the part of the parcel in it, and its card says "mixed with its neighbours" and Sage how
     much of the figure is theirs. It has none, and both say why, where more than 60% of that would be other land, where less than
     100 m² of it is land, and its leaf water where that is so of the 20 m squares the satellite sees it in. What was measured:
-    `SATELLITE_VIEW_RULES.md`, "Which fields get an NDVI of their own".
+    `SATELLITE_VIEW_RULES.md`, "Which fields get an NDVI of their own". The server alone knows that limit: it is sent with the parcels
+    (`told`, `too_small`), and the page has none of its own. A parcel has the same figure on a farm's card, on its own maps and in Sage's
+    answer ("One parcel, one figure" there).
 11. A parcel's number names its district by itself (`_DISTRICTS`, the statistics office's numbering). Checked on 28 December 2026 with
     one parcel read from each of the 30 districts: all 30 agree.
 

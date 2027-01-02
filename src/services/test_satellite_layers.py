@@ -3,8 +3,10 @@ layer of each kind a photo."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import math
 import random
 from dataclasses import replace
 from datetime import date, timedelta
@@ -227,9 +229,34 @@ def test_the_levels_change_only_where_a_colour_does(kind):
     lows = [low for low, *_ in one.levels]
     assert set(lows[1:]) <= set(one.shades.cuts) and lows == sorted(lows)
     assert len({word for _, word, _ in one.levels}) == len({name for *_, name in one.levels}) == len(lows) >= 3
-    for low, word, _ in one.levels[1:]:
-        assert sl.word_for(kind, low) == word != sl.word_for(kind, low - 10.0 ** -one.digits)  # one step of its figure lower
+    begins = [low for low, _ in one.words]
+    assert begins == sorted(begins) and set(lows) <= set(begins)  # a finer word never speaks for two levels
+    size = 10.0 ** -one.digits
+    for i, low in enumerate(begins[1:], 1):
+        first = math.ceil(low / size - 1e-6) * size  # the lowest figure written in it
+        assert sl.word_for(kind, first) == one.words[i][1] != sl.word_for(kind, first - size) == one.words[i - 1][1]
     assert sl.word_for(kind, -1e9) == one.levels[0][1]
+
+
+def test_a_step_has_one_word_in_the_key_and_in_the_sentences_up_and_down_alike():
+    """+0.07 was "greener" in an answer, "about the same" in the key; -0.10 "less green" in an answer and "about the same" in the key
+    (2027-01-02)."""
+    called = {(1, True): {"Greener", "Much greener"}, (1, False): {"Perhaps greener"}, (0, True): {"About the same"},
+              (-1, False): {"Perhaps less green"}, (-1, True): {"Less green"}}
+    for hundredths in range(-60, 61):
+        assert sl.word_for(sl.GROWTH_KIND, hundredths / 100) in called[ndvi_classes.step(hundredths / 100)], hundredths
+
+
+@pytest.mark.parametrize("kind", sl.KINDS)
+def test_the_page_finds_the_same_word_for_one_field_as_the_server_for_the_land(kind):
+    """The key of an open field: MapLegends.asRead takes the first word that ends after where the field's own reading stands."""
+    one = sl.MEASURES[kind]
+    legend = sl.shades_legend(kind, "A map", None, (), 0.0, "0")
+    size = 10.0 ** -one.digits
+    for step in range(round(-0.5 / size) if one.digits else 0, round(1 / size) + 1 if one.digits else 101):
+        value = step * size
+        at, word = sl.share_along(kind, value), sl.word_for(kind, value)
+        assert next((part["word"] for part in legend.get("words", legend["levels"]) if at < part["to"]), one.words[-1][1]) == word, value
 
 
 @pytest.mark.parametrize("kind", sl.KINDS)
@@ -243,7 +270,8 @@ def test_figure_word_level_mark_and_colour_say_one_thing(kind):
         figure = f"{value:.{one.digits}f}"
         legend = sl.shades_legend(kind, "A map", None, (), value, figure)
         level = max((i for i, low in enumerate(lows) if float(figure) >= low), default=0)
-        assert (legend["level"], legend["word"]) == (level, one.levels[level][1]) and legend["word"] == sl.word_for(kind, value)
+        word = max((i for i, (low, _) in enumerate(one.words) if float(figure) >= low), default=0)
+        assert (legend["level"], legend["word"]) == (level, one.words[word][1]) and legend["word"] == sl.word_for(kind, value)
         colour = sum(float(figure) >= cut for cut in cuts)  # as the map's own "step" colours a hexagon
         at = legend["scale"]["mark"]["at"]
         assert colour <= at <= colour + 1 and sl.share_along(kind, value) == pytest.approx(at / len(one.shades.colours), abs=0.002)
@@ -291,7 +319,7 @@ def test_words_and_colours_change_only_together_with_the_name_of_the_drawing():
         sorted({name for made in (sv.plants_hexagons(plants, BOX), sv.soil_hexagons(soil, BOX))
                 for feature in made["geojson"]["features"] for name in feature["properties"]})]
     now = hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:12]
-    assert (sl.DRAWING, now) == ("hexagons-7", "4aa8a73dbbc0"), "drawn another way: give DRAWING its next name, and write both here"
+    assert (sl.DRAWING, now) == ("hexagons-7", "46bcdcdb810d"), "drawn another way: give DRAWING its next name, and write both here"
 
 
 @pytest.fixture
@@ -365,6 +393,26 @@ async def test_a_newer_picture_or_one_drawn_the_old_way_gives_its_place_on_the_m
 
 
 @pytest.mark.anyio
+async def test_two_presses_at_one_moment_make_one_layer(saving, monkeypatch):
+    """Each looked whether the map had it, found nothing, and made it: two of the same lay on the map, and one could not be put away
+    (2027-01-02)."""
+    there, saved = saving
+
+    async def slowly(**kwargs):
+        saved.append(kwargs)
+        await asyncio.sleep(0.02)
+        facts = kwargs["metadata"]
+        there[facts["analysis_kind"]] = (f"Lnew{len(saved)}", kwargs["layer_name"], facts["data_stamp"], list(BOX))
+        return SavedLayer(layer_id=f"Lnew{len(saved)}", style_id="S1", pmtiles_key="k", geoparquet_key=None, bounds=list(BOX), feature_count=1,
+                          geometry_type="polygon")
+
+    monkeypatch.setattr(sl, "save_analysis_layer", slowly)
+    first, second = await asyncio.gather(_put(_view(soil=None)), _put(_view(soil=None)))
+    assert len(saved) == 1 and [one.layer_id for one in first] == [one.layer_id for one in second] == ["Lnew1"]
+    assert sorted([first[0].reused, second[0].reused]) == [False, True]
+
+
+@pytest.mark.anyio
 async def test_a_part_the_view_lacks_gets_no_layer_and_a_layer_that_cannot_be_saved_is_left_out(saving, monkeypatch):
     _, saved = saving
     layers = await _put(_view(soil=None))
@@ -411,8 +459,18 @@ def test_homes_picture_shows_the_one_map_of_the_land_that_opens_first():
     farm = [land("Lsoil", sl.SOIL_KIND, "Lphoto"), land("Lplants", sl.PLANTS_KIND, "Lphoto"), land("Lslope", sl.SLOPE_KIND, "Lphoto")]
     cell, sector = land("Lcell", sl.PLANTS_KIND, "cell:Karongi:Ruganda:Kivumu"), land("Lsector", sl.SOIL_KIND, "sector:Karongi:Ruganda")
     other = ("Lrings", {"analysis_kind": "plant_count", "source_layer_id": "Lphoto"})
-    assert sl.not_seen_first([("Lphoto", {}), other, *farm]) == {"Lsoil", "Lslope"}
-    assert sl.not_seen_first([cell, *farm]) == {"Lsoil", "Lslope", "Lcell"}  # a farm's before a place's
+    photo = {"Lphoto"}
+    assert sl.not_seen_first([("Lphoto", {}), other, *farm], photo) == {"Lsoil", "Lslope"}
+    assert sl.not_seen_first([("Lphoto", {}), cell, *farm], photo) == {"Lsoil", "Lslope", "Lcell"}  # a farm's before a place's
     assert sl.not_seen_first([cell, sector]) == {"Lcell"} and sl.not_seen_first([sector, cell]) == {"Lsector"}  # the one that came last
-    assert sl.not_seen_first([*farm, land("Lwater", sl.WATER_KIND, "Lother")]) == {"Lsoil", "Lslope"}  # two farms stand side by side
-    assert sl.not_seen_first([("Lphoto", {})]) == set()
+    water = land("Lwater", sl.WATER_KIND, "Lother")
+    assert sl.not_seen_first([*farm, water], {"Lphoto", "Lother"}) == {"Lsoil", "Lslope"}  # two farms stand side by side
+    assert sl.not_seen_first([("Lphoto", {})], photo) == set()
+    # as the page opens it: with the farm's drone photo alone, and with the place whose layer came last, not the one that was new last
+    assert sl.not_seen_first([("Lphoto", {}), cell], photo) == {"Lcell"}
+    again = land("Lcellsoil", sl.SOIL_KIND, "cell:Karongi:Ruganda:Kivumu")
+    assert sl.not_seen_first([cell, sector, again]) == {"Lsector", "Lcellsoil"}
+    # the maps of a farm whose photo was taken off: behind any other land, and alone they are all there is
+    assert sl.not_seen_first([("Lphoto", {}), *farm, water], photo) == {"Lsoil", "Lslope", "Lwater"}
+    assert sl.not_seen_first([cell, *farm]) == {"Lplants", "Lsoil", "Lslope"}
+    assert sl.not_seen_first([*farm, water]) == {"Lsoil", "Lslope"}

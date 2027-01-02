@@ -29,6 +29,7 @@ more latency than the problem we're trying to solve.
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import os
@@ -671,6 +672,9 @@ _ADMIN_PLACEHOLDER_NAMES = {
     "this",
     "us",
     "your",
+    # Of the map, not of the country: "show me the plants" looked for a place called "plants", "where is the sector?" for one called "sector".
+    *"village villages cell cells sector sectors district districts province provinces boundary border map maps plant plants plot plots parcel parcels".split(),
+    *"field fields farm land place area growth slope level colours where is are it".split(),
 }
 
 
@@ -1503,6 +1507,9 @@ def build_fast_tool_call(text: str) -> FastToolCall | None:
 # The answers read from a drone photo, or shown on it.
 PHOTO_TOOLS = frozenset({RASTER_FACT_TOOL, RASTER_OBJECT_CANDIDATES_TOOL, RASTER_H3_CONTEXT_TOOL, SATELLITE_VIEW_TOOL, PHOTO_CARD})
 _PHOTO_QUOTED = re.compile(r'(?<=\bdrone photo )"[^"]*"')  # as the page writes it before a question (drone_cards, DroneCards.tsx)
+# Characters. What is longer says more than one plain thing, and the model reads it. Some of the patterns here look at every two words
+# together: 120,000 characters pasted into the box held the whole app for 15 seconds (2027-01-02); this many take a few milliseconds.
+LONGEST_PLAIN = 1000
 # The weather, what to put on the land, and what makes a crop sick: no photo and no satellite map answers that. "How much rain
 # fell here, and are the beans short of water?" drew cells on the photo, and "which fertilizer?" showed how green the plants are.
 _NOT_FROM_A_PICTURE = re.compile(
@@ -1532,6 +1539,8 @@ def build_project_fast_tool_call(text: str, project_industry: str | None, today:
     What a photo is called says nothing of what is asked. "Murambi field map" holds a field and a map, and with it every
     question about beans was taken for "mark the crops on this photo", the fertilizer question of the soil card too
     (2026-12-28). So an answer about a photo is chosen by the words around its name."""
+    if len(text) > LONGEST_PLAIN:
+        return None
     text = _PHOTO_QUOTED.sub('""', text)
     fast = _fast_tool_call(text, project_industry, today)
     if fast is None or fast.tool_name not in PHOTO_TOOLS or (unnamed := _without_photo_names(text, photos)) == text:
@@ -1581,12 +1590,12 @@ def _fast_tool_call(text: str, project_industry: str | None, today: date | None 
         asks = "soil_moisture" if _SOIL_WATER.search(text) else "growth" if _GREW.search(text) else None
         shown = asks if asks and not _GREENNESS.search(text) else "plants"
         today = today or date.today()
-        months, rest = _months_back(text)
-        day, rest = _day_named(rest, today)
+        months, dated = _months_back(text)
+        day, rest = _day_named(dated, today)
         if (months and day) or _ANOTHER_TIME.search(rest):
             return None  # a time these words do not settle ("in October last year"): today's map would answer another question
         if shown == "growth":
-            shown, months, day = _growth_since(months, day, today)
+            shown, months, day = _growth_since(dated, months, day, today)
         return FastToolCall(SATELLITE_VIEW_TOOL, {"show": shown, "months_back": months or None, "day": day.isoformat() if day else None},
                             "fast:plants_and_soil_from_satellite")
     return fast
@@ -1625,13 +1634,26 @@ _ANOTHER_TIME = re.compile(
     re.IGNORECASE)
 _MONTHS_KEPT = 13  # how far back the satellite's year of a farm goes
 _GROWTH_REACHES = 62  # days: the growth map compares with a look two weeks to two months before (satellite_season.growth)
+_WHERE_MOST = re.compile(r"\b(where|which|most|best|least|fast\w*|slow\w*)\b", re.IGNORECASE)
 
 
-def _growth_since(months: list[int], day: date | None, today: date) -> tuple[str, list[int], date | None]:
-    """(the map, the months back and the day) that say how much greener land became since then. The growth map itself says how the last
-    weeks went; over longer, the two ends are compared."""
-    lately = months in ([], [1]) and (day is None or (today - day).days <= _GROWTH_REACHES)
-    return ("growth", [], None) if lately else ("plants", months, day)
+def _growth_since(text: str, months: list[int], day: date | None, today: date) -> tuple[str, list[int], date | None]:
+    """(the map, the months back and the day) that say how much greener land became in the time the question names (`text`, as _day_named
+    read it). The growth map tells of some weeks, the last ones or those up to a day: "in November" is up to its last day. Since a day, and
+    over longer, the two ends are compared."""
+    if day is None:
+        return ("growth", [], None) if months in ([], [1]) else ("plants", months, day)
+    named = next(_NAMED.finditer(text))
+    if named.group(0).lower().startswith(("since", "from")):
+        if _WHERE_MOST.search(text) and (today - day).days <= _GROWTH_REACHES:
+            return "growth", [], None  # "where did it grow most since November?" asks for the map of it, not for two figures
+        return "plants", months, day
+    if named.group("day") or named.group("alone"):
+        return "growth", [], day
+    return "growth", [], min(today, day.replace(day=calendar.monthrange(day.year, day.month)[1]))
+
+
+_A_TIME, _A_PARCEL = " · ", " # "  # no words: they stand where a question named its time, or a parcel by its number
 
 
 def _months_back(text: str) -> tuple[list[int], str]:
@@ -1646,7 +1668,7 @@ def _months_back(text: str) -> tuple[list[int], str]:
             return found.group(0) + " years"
         if back not in months:
             months.append(back)
-        return " "
+        return _A_TIME
 
     return months, _MONTHS.sub(take, text)
 
@@ -1677,7 +1699,7 @@ def _day_named(text: str, today: date) -> tuple[date | None, str]:
     month = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec").index(found.group("month")[:3].lower()) + 1
     number = found.group("day") or found.group("alone")
     if not number and month == today.month and not found.group("last") and int(found.group("year") or today.year) == today.year:
-        return min(today, today.replace(day=15)), text[:found.start()] + " " + text[found.end():]  # this month, which has only begun
+        return min(today, today.replace(day=15)), text[:found.start()] + _A_TIME + text[found.end():]  # this month, which has only begun
     try:
         day = date(int(found.group("year") or today.year), month, int(number or 15))
         # "last December", asked in December, is the one before
@@ -1687,7 +1709,7 @@ def _day_named(text: str, today: date) -> tuple[date | None, str]:
         return None, text + " years"
     if not 0 <= (today - day).days <= _MONTHS_KEPT * 31:
         return None, text + " years"
-    return day, text[:found.start()] + " " + text[found.end():]
+    return day, text[:found.start()] + _A_TIME + text[found.end():]
 
 
 _PLACE_NAMED = re.compile(r"\b(?P<name>[a-z][a-z'-]*)\s+(?P<level>village|cell|sector|district)\b", re.IGNORECASE)
@@ -1699,7 +1721,14 @@ _LEAF_WATER = re.compile(r"\b(ndmi|leaf\s+water|water\s+(?:is\s+)?in\s+(?:the\s+
 _HOW_WET = re.compile(r"\b(soil\s+(?:moisture|water|wetness)|moisture\s+(?:of|in)\s+(?:the\s+)?soil|(?:how\s+)?(?:wet|dry|moist)|wetter|drier|dryer|soils?)\b", re.IGNORECASE)
 _DRYING = re.compile(r"\bdid\b.*\b(?:dry|wet)\b", re.IGNORECASE)  # "did the soil dry": a change, and no time to compare with
 _SOIL_WORD, _WETNESS = re.compile(r"\bsoils?\b", re.IGNORECASE), re.compile(r"\b(moisture|water|wetness|wet|dry|moist|wetter|drier|dryer)\b", re.IGNORECASE)
+# The open land's five maps stand over the question box by name. "Plants" alone asks for the map of that name there; "what plants" for the crop.
+_THE_PLANTS, _WHAT_PLANTS = re.compile(r"\bplants\b", re.IGNORECASE), re.compile(r"\bwhat|\bwhich\b", re.IGNORECASE)
 _THAN_BEFORE = re.compile(r"\b(greener|wetter|drier|dryer)\b", re.IGNORECASE)  # asks for a change, whether or not it says since when
+_BECAME = re.compile(r"\b(?:getting|become|became)\s+green", re.IGNORECASE)
+# "greener than last month" compares land with itself; "than Ruganda sector", "compared to parcel 3/01/11/04/2" with other land, and
+# the answer told of one of the two alone (found in the review of 2027-01-02): the model reads it.
+_THAN_OTHER_LAND = re.compile(rf"\b(?:than|compared)\b(?!(?:\s+(?:to|with|it|was|were|is|in|on|the|that|at|from|of))*\s*(?:{_A_TIME.strip()}|now\b|today\b))",
+                              re.IGNORECASE)
 
 
 def _measure_asked(text: str) -> tuple[str, str] | None:
@@ -1710,13 +1739,19 @@ def _measure_asked(text: str) -> tuple[str, str] | None:
     return (asked[0][0], asked[0][1].sub(" ", text)) if len(asked) == 1 else None
 # All a question may hold beside the place, the time and the greenness. One more word can change what is asked ("the maize of",
 # "which part of", "compare it with", "and the rain"), and then the model reads it.
-_PLAIN_WORDS = frozenset("""show me us give tell put see can could you please may i we want to the a what whats what's is are was were how did do does
+_PLAIN_WORDS = frozenset("""show open me us give tell put see can could you please may i we want to the a what whats what's is are was were how did do does
     have has it its look looks like for of in on at over during from by with map maps right now today currently current latest newest satellite layer colours
     level index plants plant in much there hold holds""".split())
 # They ask for two times: plain only beside the time to compare with ("how has it changed" names none).
 _CHANGE_WORDS = frozenset(("change", "changed", "changing", "than", "more", "less", "compared"))
 # What the parcel or the place is called whose name the page puts before the question, where a question without one would be about the farm.
-_THIS_LAND = frozenset("this that here whole land ground parcel plot field place area village cell sector district".split())
+_THIS_LAND = frozenset("this that here whole land ground place area".split())
+
+
+def _called(opened: dict[str, object]) -> frozenset[str]:
+    """What people call the open land. The word of another level is another land: "how green is the village?", asked under a parcel, was
+    answered with the parcel's figure (found in the review of 2027-01-02)."""
+    return _THIS_LAND | (frozenset(("parcel", "plot", "field")) if opened["level"] == "parcel" else {str(opened["level"])})
 
 
 _NO_NAMES = frozenset("""this that these those my our your his her their each every any all whole entire same other another which one per by next
@@ -1736,6 +1771,8 @@ _OPEN_LAND = re.compile(rf"^(?:Parcel (?P<parcel>[1-5](?:/\d{{1,6}}){{4}})|(?P<p
 _WHERE_WORDS = frozenset("where find open zoom go located location lie lies show put".split())
 _PARCEL_ASKS = _WHERE_WORDS | frozenset("big large size tell about number upi".split())
 _PARCEL_WORDS = _PARCEL_ASKS | {"parcel", "land"}
+_A_MAPS_WORDS = frozenset("satellite layer colours level index plants plant".split())  # "show me the satellite map" asks for no border
+_ON_THE_MAP = re.compile(r"\bon\s+(?:(?:the|a|my|our|this)\s+)?map\b", re.IGNORECASE)
 
 
 def _open_land(text: str) -> tuple[dict[str, object] | None, str]:
@@ -1753,22 +1790,26 @@ def _with_its_parcel(text: str) -> tuple[str | None, str]:
     numbers = registered_parcels.numbers_in(text)
     if len(numbers) != 1:
         return None, text
-    return numbers[0], _PARCEL_NAMED.sub(" ", text)
+    return numbers[0], _PARCEL_NAMED.sub(_A_PARCEL, text)
 
 
 def _parcel_asked_for(text: str, opened: dict[str, object] | None = None) -> str | None:
     """The number of the parcel that a question asks to be shown, or where or how large it is, and nothing more: the one it names, or the open one."""
     number, rest = _with_its_parcel(text)
     words = re.findall(r"[a-z'-]+|\d+", rest.lower())
+    if not _A_MAPS_WORDS.isdisjoint(words):
+        return None
     if number is None and opened and opened["level"] == "parcel" and not _PARCEL_ASKS.isdisjoint(words):  # not "what do you see?"
-        return str(opened["name"]) if all(word in _PLAIN_WORDS | _PARCEL_WORDS | _THIS_LAND for word in words) else None
+        return str(opened["name"]) if all(word in _PLAIN_WORDS | _PARCEL_WORDS | _called(opened) for word in words) else None
     return number if number and all(word in _PLAIN_WORDS | _PARCEL_WORDS for word in words) else None
 
 
 def _where_it_is(text: str, opened: dict[str, object]) -> FastToolCall | None:
     """The border of the place a question was asked under, when it asks where that is and nothing more."""
-    words = re.findall(r"[a-z'-]+|\d+", text.lower())
-    if opened["level"] == "parcel" or _WHERE_WORDS.isdisjoint(words) or any(word not in _PLAIN_WORDS | _WHERE_WORDS | _THIS_LAND for word in words):
+    words = re.findall(r"[a-z'-]+|\d+", _ON_THE_MAP.sub(" ", text.lower()))
+    if opened["level"] == "parcel" or _WHERE_WORDS.isdisjoint(words) or not (_A_MAPS_WORDS | {"map", "maps"}).isdisjoint(words):
+        return None
+    if any(word not in _PLAIN_WORDS | _WHERE_WORDS | _called(opened) for word in words):
         return None
     within = {parent: opened[parent] for parent in _ADMIN_PARENT_LEVELS if opened[parent]}
     return FastToolCall(ADMIN_BOUNDARY_TOOL, {"admin_level": opened["level"], "name": opened["name"], **within}, "fast:admin_boundary")
@@ -1780,18 +1821,18 @@ def _measure_and_time(text: str, today: date) -> tuple[str, list[int], date | No
     asked = _measure_asked(text)
     if asked is None:
         return None
-    changed = bool(_THAN_BEFORE.search(text))
+    changed, became = bool(_THAN_BEFORE.search(text)), bool(_BECAME.search(text))
     show, text = asked
-    months, rest = _months_back(text)
-    day, rest = _day_named(rest, today)
-    if (months and day) or _ANOTHER_TIME.search(rest) or (show == "slope" and (months or day)):
+    months, dated = _months_back(text)
+    day, rest = _day_named(dated, today)
+    if (months and day) or _ANOTHER_TIME.search(rest) or _THAN_OTHER_LAND.search(rest) or (show == "slope" and (months or day)):
         return None
     if changed and not (months or day):
         if show != "plants":
             return None  # "is the soil wetter?" does not say than when
         show = "growth"  # how green it became in the last weeks
-    if show == "growth":
-        show, months, day = _growth_since(months, day, today)
+    if show == "growth" or (day and became):
+        show, months, day = _growth_since(dated, months, day, today)
     return show, months, day, rest
 
 
@@ -1817,6 +1858,8 @@ def _plants_of_a_place(text: str, today: date, opened: dict[str, object] | None 
     was asked under (`opened`), now or at a time that is plain, and nothing more: "NDVI of Kivumu cell in Karongi last month". None for any other."""
     parcel, text = _with_its_parcel(text)
     asked = _measure_and_time(text, today)
+    if asked is None and opened and _THE_PLANTS.search(text) and not _WHAT_PLANTS.search(text):
+        asked = _measure_and_time(_THE_PLANTS.sub(" ndvi ", text), today)
     if asked is None:
         return None
     show, months, day, rest = asked
@@ -1834,7 +1877,7 @@ def _plants_of_a_place(text: str, today: date, opened: dict[str, object] | None 
         named["district"] = districts[0].capitalize()
     plain = _PLAIN_WORDS | _CHANGE_WORDS if months or day else _PLAIN_WORDS
     if opened and not parcel and not named:
-        asks_no_more = all(word in plain | _THIS_LAND for word in words)
+        asks_no_more = all(word in plain | _called(opened) for word in words)
         return {**opened, "show": show, "months_back": months or None, "day": day.isoformat() if day else None} if asks_no_more else None
     if parcel and not named and not any(word not in plain | {"parcel"} for word in words):
         return {"name": parcel, "level": "parcel", **dict.fromkeys(_ADMIN_PARENT_LEVELS), "show": show, "months_back": months or None,

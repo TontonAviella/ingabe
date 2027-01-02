@@ -55,6 +55,13 @@ def status(key: str) -> Optional[Job]:
     return _jobs.get(key)
 
 
+def room_for(key: str, most: int) -> bool:
+    """Whether fewer than `most` pieces of work of this kind (the key up to its first colon) go on."""
+    kind = key.partition(":")[0] + ":"
+    jobs = sum(one.startswith(kind) and job.state == "running" for one, job in _jobs.items())
+    return jobs + sum(one.startswith(kind) and not task.done() for one, task in _shared.items()) < most
+
+
 def start(key: str, work: Callable[[Progress], Awaitable[None]]) -> Job:
     """Run `work` in the background once per key; a job already running is returned as it is."""
     current = _jobs.get(key)
@@ -88,14 +95,20 @@ class StillRunning(TimeoutError):
     """The shared work goes on; an error of the work itself, a TimeoutError too, comes as it is."""
 
 
-async def shared(key: str, work: Callable[[], Coroutine[Any, Any, T]], wait_s: Optional[float] = None) -> T:
+async def shared(key: str, work: Callable[[], Coroutine[Any, Any, T]], wait_s: Optional[float] = None, most: Optional[int] = None) -> T:
     """What `work` gives, or its error: run once for however many ask while it runs. It goes on when one who asked has left.
-    With `wait_s` nobody waits longer than that (StillRunning), and whoever asks next finds the same work further on."""
-    task = _shared.get(key)
-    if task is None or task.done():
-        task = _shared[key] = asyncio.get_running_loop().create_task(work())
-        task.add_done_callback(lambda done: _shared.pop(key, None) if _shared.get(key) is done else None)
-    done, _ = await asyncio.wait({task}, timeout=wait_s)
+    With `wait_s` nobody waits longer than that (StillRunning), and whoever asks next finds the same work further on. With `most` no
+    more of its kind (room_for) go on at once: the next waits for its turn in that time, and who has left never takes one."""
+    until = None if wait_s is None else time.monotonic() + wait_s
+    while (task := _shared.get(key)) is None or task.done():
+        if most is None or room_for(key, most):
+            task = _shared[key] = asyncio.get_running_loop().create_task(work())
+            task.add_done_callback(lambda done: _shared.pop(key, None) if _shared.get(key) is done else None)
+            break
+        if until is not None and time.monotonic() >= until:
+            raise StillRunning()
+        await asyncio.sleep(0.1)
+    done, _ = await asyncio.wait({task}, timeout=None if until is None else max(0.0, until - time.monotonic()))
     if not done:
         raise StillRunning()
     return task.result()

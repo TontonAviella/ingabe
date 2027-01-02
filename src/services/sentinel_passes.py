@@ -115,23 +115,29 @@ def paired(far: Sequence[dict[str, Any]], near: Sequence[dict[str, Any]]) -> lis
 _PATIENCE_S = 5.0  # a search that failed sooner costs nothing to ask again
 _SILENT_S = 120.0  # an archive that let a search wait for nothing is left out this long: a question asks for the last days three times
 _silent: dict[str, float] = {}  # until when
+# A satellite passes over any ground every two to three days: an archive that answers with nothing for so many days has not looked. Such
+# an answer was kept as the truth, and a place had no clear day for the 45 days it is kept (found in the review of 2027-01-02).
+NO_PASS_DAYS = 12
 
 
 class Silent(Exception):
     """The archive did not answer a search a short while ago."""
 
 
-def _asked(archive: str, other: str, look: Callable[..., list[dict[str, Any]]], *args: Any) -> list[dict[str, Any]]:
+def _asked(archive: str, other: str, look: Callable[..., list[dict[str, Any]]], bbox: Sequence[float], since: date, until: date) -> list[dict[str, Any]]:
     """What an archive's search gives. One that has just been silent is not waited for again, unless the other one is silent too."""
     begun = time.monotonic()
     if begun < _silent.get(archive, 0.0) and begun >= _silent.get(other, 0.0):
         raise Silent(f"the {archive} archive did not answer a short while ago")
     try:
-        return look(*args)
+        found = look(bbox, since, until)
     except Exception:
         if time.monotonic() - begun > _PATIENCE_S:
             _silent[archive] = time.monotonic() + _SILENT_S
         raise
+    if not found and (until - since).days >= NO_PASS_DAYS:
+        raise sv.NoPicture("The satellite's pictures could not be searched just now.")
+    return found
 
 
 def search(bbox: Sequence[float], since: date, until: date) -> tuple[list[Pass], bool]:

@@ -14,7 +14,7 @@ import shapely
 import shapely.geometry
 import shapely.ops
 
-from src.services import land_days as ld, land_maps as lm, place_land, satellite_layers, satellite_season as ss, satellite_view as sv
+from src.services import land_days as ld, land_maps as lm, ndvi_classes, place_land, satellite_layers, satellite_season as ss, satellite_view as sv
 from src.services.test_land_maps import BOX, FIELD, GRID, TODAY, _land, _slope
 from src.services.test_satellite_layers import _view
 
@@ -260,8 +260,8 @@ def test_a_district_is_told_and_compared_by_the_month(land, monkeypatch):
     assert listed["note"] == "Each month is the middle of its clear days. Months that saw less than 70% are left out."
     # any day of a month is that month, and the month that is not over yet is said
     said = ld.compared(there, "plants", [date(2026, 10, 23), date(2026, 12, 15)], "Kabuye")
-    assert said["sentences"] == ["Kabuye read 0.49 in October 2026 and reads 0.58 in November 2026: greener."]
-    assert said["care"] == ["In December 2026 the satellite has not seen enough of it clearly yet.", "All its land is counted, forest and towns too."]
+    assert said["sentences"] == ["Kabuye read 0.49 in October 2026 and reads 0.58 in November 2026: perhaps greener."]
+    assert said["care"] == [ndvi_classes.MAY_BE_HAZE, "In December 2026 the satellite has not seen enough of it clearly yet.", "All its land is counted, forest and towns too."]
     shown = ld.shown(there, "plants", date(2026, 10, 1), {})
     assert (shown["legend"]["value"], shown["legend"]["when"], shown["fields"]) == ("0.49", "Oct 2026", {})
     assert shown["legend"]["use"] == "The newest reads 0.58, November 2026."

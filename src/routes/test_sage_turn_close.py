@@ -38,6 +38,7 @@ def _patch(monkeypatch, conn):
     ({"role": "tool", "content": "{}"}, True),
     ({"role": "assistant", "content": None, "tool_calls": [{}]}, True),
     ({"role": "assistant", "content": "  "}, True),
+    ({"role": "assistant", "content": "Let me check…", "tool_calls": [{}]}, True),  # words on the way to a step are no answer
     ({"role": "assistant", "content": "Three antennas."}, False),
 ])
 def test_what_still_waits_for_sage(message, waits):

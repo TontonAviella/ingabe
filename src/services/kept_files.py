@@ -18,10 +18,31 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 ROOT = Path(os.environ.get("LAND_CACHE_DIR", "/tmp/ingabe_cache/land"))
+MOST_BYTES = 2 * 1024**3  # of one kind: a parcel's are some kilobytes, and any of the country's parcels can be asked about
+_swept: dict[Path, float] = {}  # a folder -> when this process last looked through it
 
 
 def _path(kind: str, name: str) -> Path:
     return ROOT / kind / (hashlib.sha256(name.encode()).hexdigest()[:24] + ".npz")
+
+
+def _sweep(folder: Path, keep_days: int) -> None:
+    """Once a day: what nobody has written for `keep_days`, and the oldest beyond MOST_BYTES. At every write it took 120 ms with 20,000
+    files there."""
+    if (last := _swept.get(folder)) is not None and time.monotonic() - last < 86400:
+        return
+    _swept[folder] = time.monotonic()
+    there = []
+    for path in (*folder.glob("*.npz"), *folder.glob("*.part")):  # a .part is a write that never finished
+        try:
+            there.append((path.stat(), path))
+        except OSError:  # the other process finished or cleared it meanwhile
+            continue
+    so_far = 0
+    for facts, path in sorted(there, key=lambda one: one[0].st_mtime, reverse=True):
+        so_far += facts.st_size
+        if so_far > MOST_BYTES or time.time() - facts.st_mtime > keep_days * 86400:
+            path.unlink(missing_ok=True)
 
 
 def keep(kind: str, name: str, facts: dict[str, Any], keep_days: int, **arrays: np.ndarray) -> bool:
@@ -29,12 +50,7 @@ def keep(kind: str, name: str, facts: dict[str, Any], keep_days: int, **arrays: 
     path = _path(kind, name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        for old in (*path.parent.glob("*.npz"), *path.parent.glob("*.part")):  # a .part is a write that never finished
-            try:
-                if time.time() - old.stat().st_mtime > keep_days * 86400:
-                    old.unlink(missing_ok=True)
-            except OSError:  # the other process finished or cleared it meanwhile
-                continue
+        _sweep(path.parent, keep_days)
         part = path.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
         with open(part, "wb") as out:
             np.savez_compressed(out, facts=np.array(json.dumps(facts)), **arrays)  # type: ignore[arg-type]

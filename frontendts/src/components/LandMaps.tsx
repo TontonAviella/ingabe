@@ -1,10 +1,12 @@
 import { Loader2 } from 'lucide-react';
 import type { Map as MLMap } from 'maplibre-gl';
+import { useRef } from 'react';
 import { LandPicker } from '@/components/LandPicker';
 import { isLandKey, LandGlyph } from '@/components/LandScene';
 import { Trouble } from '@/components/Trouble';
+import { useKeysGoOn } from '@/hooks/useCardFocus';
 import { type LandMapRow, type Lands, useLandMaps } from '@/hooks/useLandMaps';
-import { isPlace, landCalled, landLayer, landsOn } from '@/lib/landMaps';
+import { isPlace, landCalled, landsOn } from '@/lib/landMaps';
 
 /** "Thick plants, 0.63, 22 Dec 2026", or what the map would show where it has no reading of its own yet. */
 const saidOf = (row: LandMapRow) => (row.word && row.figure ? [row.word, row.figure, row.when].filter(Boolean).join(', ') : row.says);
@@ -41,13 +43,30 @@ interface Listed extends Lands {
  * shows puts it away. It is the land the key on the map speaks of, and the name over the list leads to the others. */
 export function LandMaps(props: Listed) {
   const photo = props.land.focus;
-  return photo && <MapsOf key={photo} {...props} photo={photo} />;
+  return photo && <MapsOf {...props} photo={photo} />;
+}
+
+function TakeOff({ name, onPress }: { name: string; onPress: () => void }) {
+  const list = useRef<Element | null>(null);
+  const keysGoOn = useKeysGoOn(() => list.current?.querySelector<HTMLElement>('button:enabled'));
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        list.current = e.currentTarget.closest('section');
+        keysGoOn(e);
+        onPress();
+      }}
+      className="min-h-11 cursor-pointer self-start rounded-[10px] px-2 text-[13px] text-fg-soft hover:text-fg hover:underline pointer-fine:min-h-9"
+    >
+      Take {name} off this map
+    </button>
+  );
 }
 
 function MapsOf({ photo, view, onTakeOff, ...lands }: Listed & { photo: string }) {
   const layers = lands.map.layers;
-  const layerId = isPlace(photo) ? (layers.find((layer) => landLayer(layer)?.photo === photo)?.id ?? photo) : photo;
-  const maps = useLandMaps(lands, photo, layerId);
+  const maps = useLandMaps(lands, photo);
   const name = landCalled(photo, layers);
   if (maps.rows.length === 0 && landsOn(layers).length < 2) return null; // no farm's photo, and nothing else to choose
   return (
@@ -86,15 +105,7 @@ function MapsOf({ photo, view, onTakeOff, ...lands }: Listed & { photo: string }
         );
       })}
       {maps.problem && <Trouble>{maps.problem}</Trouble>}
-      {onTakeOff && isPlace(photo) && (
-        <button
-          type="button"
-          onClick={() => onTakeOff(photo, name)}
-          className="min-h-11 cursor-pointer self-start rounded-[10px] px-2 text-[13px] text-fg-soft hover:text-fg hover:underline pointer-fine:min-h-9"
-        >
-          Take {name} off this map
-        </button>
-      )}
+      {onTakeOff && isPlace(photo) && <TakeOff key={photo} name={name} onPress={() => onTakeOff(photo, name)} />}
     </section>
   );
 }

@@ -232,7 +232,8 @@ def test_a_change_too_small_to_trust_is_said_to_be_none():
     assert lm._through([("2026-11-29", 0.50), ("2026-12-22", 0.52)], TODAY) == [
         "Its greenness (NDVI) stayed about the same (+0.02) from 29 November (0.50) to 22 December (0.52)."]
     # thin haze alone makes a step this large between two clear days in one case of ten
-    assert "stayed about the same (−0.08)" in lm._through([("2026-11-29", 0.60), ("2026-12-22", 0.52)], TODAY)[0]
+    assert lm._through([("2026-11-29", 0.60), ("2026-12-22", 0.52)], TODAY) == [
+        "Its greenness (NDVI) went down by 0.08 from 29 November (0.60) to 22 December (0.52), a step that thin haze alone can make."]
     assert "went down by 0.10" in lm._through([("2026-11-29", 0.60), ("2026-12-22", 0.50)], TODAY)[0]
     assert lm._through([("2026-05-21", 0.50), ("2026-12-22", 0.72)], TODAY) == [
         "At its greenest before that it read 0.50, on 21 May. It is greener now."]

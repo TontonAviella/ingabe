@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,7 +20,7 @@ from pyproj import Transformer
 from rasterio.enums import Resampling
 from shapely.ops import transform as shapely_transform
 
-from src.services import clear_days, kept_files, land_maps, land_slope, place_land as pl, raster_process, satellite_season, satellite_view as sv, sentinel_passes
+from src.services import background_jobs, clear_days, kept_files, land_maps, land_slope, place_land as pl, raster_process, satellite_season, satellite_view as sv, sentinel_passes
 
 ZONE, OTHER = "EPSG:32735", "EPSG:32736"
 WEST, NORTH = 780_000.0, 9_775_400.0
@@ -111,6 +118,7 @@ def archive(tmp_path, monkeypatch):
 
     monkeypatch.setattr(satellite_season, "search", search)
     monkeypatch.setattr(sentinel_passes, "_near_items", lambda *asked: [])  # the near archive has none of them
+    monkeypatch.setattr(sentinel_passes, "NO_PASS_DAYS", 10_000)  # the days of a test stand alone
     scene.asked = asked  # type: ignore[attr-defined]
     return scene
 
@@ -618,12 +626,34 @@ def test_the_soil_is_asked_for_again_each_day_and_what_is_kept_is_told_when_fao_
         pl.soil(pl.place("Elsewhere", _outline(500, 500)), TODAY)
 
 
+@pytest.mark.parametrize("fault", [RuntimeError("no such column"), ConnectionError("the archive does not answer")])
+def test_a_fault_of_ours_in_one_map_keeps_no_other_waiting_and_is_not_begun_again_at_every_look(archive, fao, monkeypatch, fault):
+    """Only a picture that could not be had was caught: any other fault in the first map ended the reading of all (2027-01-02)."""
+    def broken(place):
+        raise fault
+
+    archive("2026-11-22", 0.4, water=0.2)
+    archive("2026-12-22", 0.6, water=0.25)
+    place = _small()
+    monkeypatch.setattr(pl, "slope", broken)
+    seen = pl.for_question(place, TODAY)
+    pl._read_ground(place, TODAY)
+    pl._read_others(seen, TODAY)
+    there = pl.ready(place, TODAY, "plants", [date(2026, 12, 22)])
+    assert set(there.pictures) == {"plants", "growth", "leaf_water", "soil_moisture"} and pl.why_not(seen, "slope") == pl.NOT_MADE
+    at_night, unread = pl.newest(place, TODAY, ["slope", "plants", "soil_moisture"])
+    assert unread == ["slope"] and {"plants", "soil_moisture"} <= set(at_night.pictures)
+    with pytest.raises(sv.NoPicture, match="could not be made"):
+        pl.newest(place, TODAY, ["slope"])
+
+
 def test_one_measure_that_cannot_be_read_ahead_keeps_no_other_waiting(archive, fao, monkeypatch):
     archive("2026-12-22", 0.6)  # without the two bands of leaf water
     place = _small()
     seen = pl.for_question(place, TODAY)
-    with pytest.raises(sv.NoPicture):
-        pl._read_others(seen, TODAY)
+    pl._read_others(seen, TODAY)
+    assert pl.why_not(seen, "growth") == pl.NO_GROWTH and pl.why_not(seen, "soil_moisture") is None
+    assert pl.why_not(seen, "leaf_water") == "The satellite's pictures could not be read just now."
     there = pl.ready(place, TODAY, "plants", [date(2026, 12, 22)])
     assert set(there.pictures) == {"plants", "soil_moisture", "slope"} and not there.whole  # the soil came all the same
     pl.read_rest(place, TODAY)
@@ -660,19 +690,23 @@ def test_slope_and_soil_are_there_without_the_archive_of_the_plants(fao, monkeyp
     assert set(pl.without_plants(other, TODAY).pictures) == {"slope"}
 
 
-def test_a_reading_that_finds_nothing_to_show_is_a_failed_one_and_not_begun_again_at_once(archive, fao, monkeypatch):
+def test_a_reading_that_finds_nothing_to_show_says_why_and_is_not_begun_again_at_once(archive, fao, monkeypatch):
     """The open list asks every few seconds: with no clear day in thirteen months each time began the whole search again (2026-12-24)."""
     place = _small()
     seen = pl.for_question(place, TODAY, (), "soil_moisture")  # the soil's layer, and not one picture of its plants
     of_the_soil = pl.ready(place, TODAY, "soil_moisture", list(seen.pictures["soil_moisture"].days))
-    with pytest.raises(pl.NothingToShow, match="two clear days"):
-        pl._read_others(of_the_soil, TODAY)
-    with monkeypatch.context() as silent, pytest.raises(sv.NoPicture, match="no picture of its plants and growth and leaf_water"):
+    pl._read_others(of_the_soil, TODAY)
+    assert "two clear days" in (pl.why_not(of_the_soil, "growth") or "") and pl.why_not(of_the_soil, "soil_moisture") is None
+    pl._why_not.clear()
+    with monkeypatch.context() as silent:
         silent.setattr(pl, "with_measure", lambda seen, measure, today: seen)  # whatever a measure does instead of saying so
         pl._read_others(of_the_soil, TODAY)
+    assert [pl.why_not(of_the_soil, one) for one in ("plants", "growth", "leaf_water")] == [pl.NOT_SEEN] * 3
+    pl._why_not.clear()
     archive("2026-12-24", 0.6, water=0.28)
-    with pytest.raises(pl.NothingToShow, match="two clear days"):  # one picture shows no growth; the others are there
-        pl._read_others(of_the_soil, date(2026, 12, 25))
+    pl._read_others(of_the_soil, date(2026, 12, 25))
+    assert "two clear days" in (pl.why_not(of_the_soil, "growth") or "")  # one picture shows no growth; the others are there
+    assert all(pl.why_not(of_the_soil, one) is None for one in ("plants", "leaf_water", "slope"))
     assert set(pl.ready(place, date(2026, 12, 25), "plants", [TODAY]).pictures) == {"plants", "leaf_water", "soil_moisture", "slope"}
 
 
@@ -756,16 +790,15 @@ def test_growth_is_measured_from_the_nearest_picture_two_weeks_to_two_months_bef
 
 
 def test_growth_counts_only_the_ground_both_pictures_saw(archive):
-    halves = np.full((800, 800), 0.4)
-    halves[:, 250:] = 0.5  # the eastern half was greener to begin with
     hidden = np.zeros((400, 400), dtype=bool)
-    hidden[:, :104] = True  # clouds over the western 80 m
-    archive("2026-12-01", halves, cloud=hidden)
-    archive("2026-12-22", 0.6)
+    hidden[:, :104] = True  # clouds over the western 80 m, where the later picture is greenest
+    archive("2026-12-01", 0.4, cloud=hidden)
+    archive("2026-12-22", np.tile(np.clip(0.9 - 0.4 * (np.arange(800) - 200) / 100, 0.5, 0.9), (800, 1)))
     place = _small()
     grown = pl.for_question(place, TODAY, (), "growth").pictures["growth"]
     assert 0.9 <= grown.share < 1 and np.isnan(grown.values[:, :6]).all()
-    assert grown.middle == pytest.approx(0.2, abs=0.002) or grown.middle == pytest.approx(0.1, abs=0.002)
+    # the middle of its 100 columns but the first eight or so; the difference of the two pictures' own figures would be 0.302
+    assert grown.middle == pytest.approx(0.286, abs=0.002)
 
 
 def test_without_an_earlier_picture_growth_is_not_made_up_and_the_night_has_not_failed(archive):
@@ -778,14 +811,30 @@ def test_without_an_earlier_picture_growth_is_not_made_up_and_the_night_has_not_
 
 
 def test_the_growth_of_a_district_is_from_the_month_before(archive):
+    for day, ndvi in (("2026-10-10", 0.3), ("2026-11-15", 0.4), ("2026-12-02", 0.5), ("2026-12-22", 0.7)):
+        archive(day, ndvi)
+    grown = pl.for_question(_district(), TODAY, (), "growth").pictures["growth"]
+    assert (grown.before, grown.days, grown.month) == ((date(2026, 11, 15),), (date(2026, 12, 2), date(2026, 12, 22)), True)
+    assert grown.middle == pytest.approx(0.2, abs=0.002)  # of the middle of December's two looks
+
+
+def test_without_a_clear_day_in_the_month_before_the_growth_of_a_district_is_from_the_one_before_that(archive):
     for day, ndvi in (("2026-10-10", 0.3), ("2026-12-02", 0.5), ("2026-12-22", 0.7)):
         archive(day, ndvi)
-    place = _district()
-    grown = pl.for_question(place, TODAY, (), "growth").pictures["growth"]
-    assert (grown.before, grown.days, grown.month) == ((date(2026, 10, 10),), (date(2026, 12, 2), date(2026, 12, 22)), True)
-    assert grown.middle == pytest.approx(0.3, abs=0.002)  # of the middle of December's two looks
-    archive("2026-11-15", 0.4)
-    assert pl.for_question(place, date(2026, 12, 25), (), "growth").pictures["growth"].before in ((date(2026, 11, 15),), (date(2026, 10, 10),))
+    grown = pl.for_question(_district(), TODAY, (), "growth").pictures["growth"]
+    assert grown.before == (date(2026, 10, 10),) and grown.middle == pytest.approx(0.3, abs=0.002)
+
+
+def test_the_slope_is_kept_for_a_year_and_lies_apart_from_what_goes_sooner(hills, cover, tmp_path):
+    """Hills do not move. It was kept among the pictures of days and cleared with them after 45 days, then read again (2027-01-02)."""
+    pl.slope(_small())
+    [kept] = (kept_files.ROOT / pl.SLOPE_KIND).glob("*.npz")
+    a_while_ago = time.time() - 300 * 86400
+    os.utime(kept, (a_while_ago, a_while_ago))
+    kept_files._swept.clear()
+    kept_files.keep(pl.PICTURE_KIND, "another", {}, pl.sv.KEEP_DAYS, values=np.zeros(1))
+    pl.slope(pl.place("Elsewhere", shapely.affinity.translate(_small().outline, 0.01)))
+    assert kept.exists() and len({pl.DAYS_KIND, pl.PICTURE_KIND, pl.WATER_KIND, pl.SLOPE_KIND}) == 4
 
 
 def test_the_slope_of_a_place_is_read_once_at_the_middle_of_each_of_its_squares(hills, cover):
@@ -858,11 +907,77 @@ def test_a_smaller_parcel_is_mixed_with_its_neighbours_by_the_ground_it_has_in_e
     assert parcel.counts["plants"].neighbours == pytest.approx(others, abs=0.002) and others <= sv.MIXED_MOST_NEIGHBOURS
     assert seen.pictures["plants"].middle == pytest.approx(now, abs=0.002)
     grown = pl.with_measure(seen, "growth", TODAY).pictures["growth"]
-    assert grown.middle == pytest.approx(now - was, abs=0.003) and grown.share == 1.0
+    assert grown.middle == pytest.approx(now - was, abs=0.01) and grown.share == 1.0  # of the two figures as they are written
     # one body: Fields say the same of the same outline
     to_grid = Transformer.from_crs("EPSG:4326", ZONE, always_xy=True).transform
     of_a_field = sv.field_through(shapely.geometry.mapping(parcel.outline), parcel.grid, seen.pictures["plants"].values[None], to_grid)
     assert seen.pictures["plants"].middle == pytest.approx(float(of_a_field[0]), abs=1e-4)
+
+
+def _by_hand(values: np.ndarray, grid: sv.Grid, ground) -> float:
+    """The average of a map over some ground, by the ground that lies in each square: one square after the other."""
+    a, _, c, _, e, f = grid.transform
+    total = held = 0.0
+    for row in range(grid.shape[0]):
+        for col in range(grid.shape[1]):
+            part = shapely.box(c + col * a, f + (row + 1) * e, c + (col + 1) * a, f + row * e).intersection(ground).area
+            total, held = total + part * values[row, col], held + part
+    return total / held
+
+
+@pytest.mark.parametrize("box", [(46, 46, 205, 5), (20, 20, 5, 5), (24, 26, 12, 9), (90, 150, 2, 8), (260, 40, 3, 7)])
+def test_a_parcels_slope_soil_and_growth_are_the_figures_its_farms_card_gives(archive, monkeypatch, box):
+    """Of 28 parcels at Murambi the soil was another figure on the parcel's own map than on its farm's card for 23, the slope for 13, by up
+    to 3 points, and the growth for 7 (2027-01-02)."""
+    archive("2026-11-20", _patchwork(10, 1))
+    archive("2026-12-22", _patchwork(10, 2))
+    parcel = _parcel(box[0], box[1], east=box[2], south=box[3])
+    outline, (west, _, _, north) = shapely.geometry.mapping(parcel.outline), parcel.outline.bounds
+    some, step = np.random.default_rng(5), 1 / 3600
+    steep = land_slope.Slope(sv.Grid("EPSG:4326", (step, 0.0, west - 3.3 * step, 0.0, -step, north + 2.6 * step), (16, 16)), some.uniform(2, 40, (16, 16)))
+    soil = replace(_wet_soil(parcel.outline.bounds), west=west - 0.0023, north=north + 0.0017, percent=some.uniform(40, 95, (9, 9)).astype(np.float32))
+    monkeypatch.setattr(land_slope, "read", lambda bbox: steep)
+    monkeypatch.setattr(sv, "soil_of", lambda bbox, today, period=None: soil)
+
+    hills = pl.slope(parcel)
+    assert hills.middle == pytest.approx(_by_hand(steep.percent, steep.grid, parcel.outline), abs=1e-3)
+    assert hills.middle == pytest.approx(land_slope.of_outline(steep, outline), abs=1e-9) and pl.slope(parcel).middle == hills.middle
+    wet = pl.soil(parcel, TODAY)
+    on_the_card = sv.field_seen(sv.View(parcel.outline.bounds, TODAY, None, None, soil, None), outline)
+    assert on_the_card is not None and on_the_card.soil is not None and on_the_card.period == soil.period
+    assert wet.middle == pytest.approx(_by_hand(soil.percent, sv.soil_grid(soil), parcel.outline), abs=1e-3)
+    assert wet.middle == pytest.approx(on_the_card.soil, abs=1e-9) and pl.soil(parcel, TODAY).middle == wet.middle
+
+    seen = pl.for_question(parcel, TODAY, (), "growth")
+    was = pl.picture(parcel, seen.days, date(2026, 11, 20))
+    season = satellite_season.Season(parcel.grid, (was.when, TODAY), np.stack([was.values, seen.pictures["plants"].values]), None, None)
+    line = satellite_season.lines_of(season, {"it": outline})["it"]
+    assert seen.pictures["growth"].middle == satellite_season.growth_of(line, satellite_season.growth(season)) == round(line[1][1] - line[0][1], 2)
+
+
+@pytest.mark.parametrize("other", ["35MRT", "36MTC"])
+def test_where_two_tiles_overlap_a_parcel_is_read_from_the_one_its_farm_is(archive, monkeypatch, other):
+    """Two tiles on one grid are about 0.01 apart, and one of the zone next door has other squares altogether: a parcel was 0.55 on its
+    farm's card and 0.49 on its own map."""
+    ground = _patchwork(10, 6)
+    archive("2026-12-22", ground)
+    for day in ("2026-12-22", "2026-12-17"):  # and one pass more
+        if other == "35MRT":
+            archive(day, ground + 0.03, tile=other)
+        else:
+            x, y = Transformer.from_crs(ZONE, OTHER, always_xy=True).transform(WEST, NORTH)
+            archive(day, ground + 0.03, tile=other, zone=OTHER, west=round(x / 20) * 20 - 2000, north=round(y / 20) * 20 + 2000)
+    found = satellite_season.search([], date(2026, 1, 1), TODAY)
+    monkeypatch.setattr(sv, "STACService", lambda *args, **how: SimpleNamespace(search_imagery=lambda **asked: {"items": found}))
+    for size in ((46, 46, 5, 5), (24, 26, 12, 9), (60, 60, 3, 7)):
+        parcel = _parcel(size[0], size[1], east=size[2], south=size[3])
+        west, south, east, north = parcel.outline.bounds
+        farm = (west - 0.001, south - 0.001, east + 0.001, north + 0.001)
+        plants = sv.plants_view(farm, TODAY)
+        card = sv.field_seen(sv.View(farm, TODAY, plants, None, None, None), shapely.geometry.mapping(parcel.outline))
+        own = pl.for_question(parcel, TODAY).pictures["plants"]
+        assert plants.tile == ("35MRT" if other == "35MRT" else "35MQT")
+        assert card is not None and card.ndvi is not None and f"{card.ndvi:.2f}" == f"{own.middle:.2f}"
 
 
 def test_the_water_in_a_parcels_leaves_is_counted_by_the_wider_squares_it_is_seen_in(archive):
@@ -885,6 +1000,58 @@ def test_a_parcel_too_small_or_too_narrow_says_so_and_nothing_is_read(cover, mon
         _parcel(9, 9)
     with pytest.raises(pl.NothingToShow, match="is too narrow for the satellite: most of what its squares of 10 by 10 m see here is the neighbours' land."):
         _parcel(6, 100, east=7)  # three metres in each of two rows of squares
+
+
+def test_a_line_that_runs_out_of_a_parcel_and_back_is_no_land_of_it(archive):
+    """Of 6,593 registered parcels some carry one. What was left of it beside the land stopped the drawing of every map (2027-01-02)."""
+    archive("2026-12-22", 0.6)
+    to_lonlat = Transformer.from_crs(ZONE, "EPSG:4326", always_xy=True).transform
+    for size in (60, 25):
+        west, north = WEST + 3, NORTH - 3
+        east, south = west + size, north - size
+        corners = [(west, north), (east, north), (east, south), (east + 15, south), (east, south), (west, south)]
+        line = pl.place("Parcel 1/01/01/01/12", shapely_transform(to_lonlat, shapely.Polygon(corners)), parcel=True)
+        plain = _parcel(size, size, east=3, south=3)
+        assert line.outline.geom_type == "Polygon" and line.counts["plants"].by.sum() == pytest.approx(plain.counts["plants"].by.sum(), rel=1e-3)
+        land = land_maps.of_place(pl.for_question(line, TODAY), TODAY)
+        assert land_maps.BY_KEY["plants"].plan(land, "P").draw()["geojson"]["features"]
+
+
+@pytest.mark.anyio
+async def test_a_place_waits_for_its_turn_and_one_whose_reading_failed_is_left_for_a_while(monkeypatch):
+    """Every parcel tapped queued its other maps, and the one somebody looked at came after all of them (2027-01-02)."""
+    read, go = [], threading.Event()
+
+    def reads(name):
+        read.append(name)
+        go.wait(5)
+
+    def fails(name):
+        read.append(name)
+        raise RuntimeError("no")
+
+    async def settled(name):
+        for _ in range(300):
+            job = background_jobs.status(name)
+            if job is None or job.state != "running":
+                return
+            await asyncio.sleep(0.01)
+
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        assert pl._start("turns:a", threads, 1, reads, "a") and pl._start("turns:b", threads, 1, reads, "b")
+        assert background_jobs.status("turns:b") is None  # it goes on for whoever looks, and has not begun
+        go.set()
+        await settled("turns:a")
+        assert read == ["a"] and pl._start("turns:b", threads, 1, reads, "b")
+        await settled("turns:b")
+        assert read == ["a", "b"] and pl._start("turns:c", threads, 1, fails, "c")
+        await settled("turns:c")
+        assert not pl._start("turns:c", threads, 1, fails, "c") and read == ["a", "b", "c"]
+        background_jobs._jobs["turns:c"] = replace(background_jobs._jobs["turns:c"], started=time.time() - pl._RETRY_S - 1)
+        assert pl._start("turns:c", threads, 1, fails, "c")
+        await settled("turns:c")
+    background_jobs._jobs.pop("turns:c", None)
+    assert read == ["a", "b", "c", "c"]
 
 
 def test_of_a_parcel_on_the_shore_only_the_land_counts(cover):
@@ -984,5 +1151,5 @@ def test_what_is_said_of_a_parcel_names_its_neighbours_where_they_are_in_the_fig
     land = land_maps.of_place(pl.for_question(small, TODAY), TODAY)
     told = land_maps.BY_KEY["plants"].told(land)
     assert told is not None and land_maps.one_figure(small, "plants")
-    assert told.facts[0] == f"{small.name} reads 0.60 in greenness (NDVI) on 22 December: green plants."
+    assert told.facts[0] == f"{small.name} reads 0.60 in greenness (NDVI) on 22 December: thick plants."  # read 0.5999
     assert len(told.facts) == 2 and told.facts[1].startswith("The figure is mixed with its neighbours")

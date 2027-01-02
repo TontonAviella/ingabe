@@ -70,13 +70,14 @@ import rasterio
 import rasterio.features
 import shapely
 import shapely.geometry
+from cachetools import TTLCache
 from dateutil.relativedelta import relativedelta
 from pyproj import Transformer
 from shapely.ops import transform as shapely_transform
 
 from src import worldcover
 from src.services import (
-    background_jobs, clear_days, kept_files, land_slope, raster_process, registered_parcels, satellite_season, sentinel_passes, wapor_service,
+    background_jobs, clear_days, ground_area, kept_files, land_slope, raster_process, registered_parcels, satellite_season, sentinel_passes, wapor_service,
 )
 from src.services import satellite_view as sv
 from src.services.sentinel_passes import GridParts
@@ -102,7 +103,7 @@ AROUND_DAYS = 45  # each side of a day asked for: the nearest picture is looked 
 LATE_DAYS = 2  # the archive gets a pass hours to a day after it was flown: the last days are asked for again
 RECENT_DAYS = 14  # when the archive cannot be searched, days this new may be missing from what is kept: every picture says its day
 HEXAGONS = 10_000  # about how many of the smallest a place is drawn in: what a phone still draws at once
-DAYS_KIND, PICTURE_KIND, WATER_KIND = "place-passes", "place-picture", "place-water"
+DAYS_KIND, PICTURE_KIND, WATER_KIND, SLOPE_KIND = "place-passes", "place-picture", "place-water", "place-slope"  # each cleared after its own time
 COVER_M = 10  # the squares of the land map
 LEAF_M = 20  # the narrowest squares the satellite sees the water in leaves in: on narrower ones lie copies of them
 KEEP_WATER_DAYS = 400  # a new land map comes once a year
@@ -222,6 +223,7 @@ class Picture:
     first_estimate: bool = False  # of FAO, which it puts right later
     before: tuple[date, ...] = ()  # of growth: the days in the picture it is measured from
     counts: Optional[sv.Counts] = None  # of a parcel: how much each square counts in its figure; None: all of them alike
+    figure: Optional[float] = None  # of a parcel's slope, soil and growth: as its farm's card counts it (sv.by_ground, satellite_season.between)
 
     @property
     def when(self) -> date:
@@ -231,7 +233,7 @@ class Picture:
     @property
     def middle(self) -> float:
         """The place's own figure."""
-        return self.over(np.isfinite(self.values))
+        return self.over(np.isfinite(self.values)) if self.figure is None else self.figure
 
     def over(self, there: np.ndarray) -> float:
         """Its figure over these of its squares alone."""
@@ -290,7 +292,7 @@ def _of_a_parcel(name: str, ground: Any, grid: sv.Grid, land: np.ndarray, shares
     if by is None:
         side = f"{int(grid.transform[0])} by {int(grid.transform[0])} m"
         if ground.area < sv.MIXED_FROM_M2:
-            raise NothingToShow(f"{name} is too small for the satellite, which sees squares of {side}.")
+            raise NothingToShow(f"{name} is {sv.UNDER_A_SQUARE.format(int(grid.transform[0]))}")
         if shares[land].sum() * grid.transform[0] ** 2 < sv.MIXED_FROM_M2:
             raise NothingToShow(f"{name} lies on the water: too little of it is land for a figure.")
         raise NothingToShow(f"{name} is too narrow for the satellite: most of what its squares of {side} see here is the neighbours' land.")
@@ -303,6 +305,8 @@ def place(name: str, outline: Any, within: str = "", *, parcel: bool = False) ->
     `parcel`: land so small that the squares on its edge tell of its neighbours too, counted as a field is (satellite_view.counts).
     Raises satellite_view.NoPicture when it is too large or too small for a picture, or its water is not known."""
     outline = shapely.make_valid(outline)
+    if land := ground_area.pieces(outline):  # a border that runs out and back along itself leaves a line beside the land
+        outline = ground_area.together(land)
     middle = outline.representative_point()
     zone = f"EPSG:{(32600 if middle.y >= 0 else 32700) + int((middle.x + 180) // 6) + 1}"
     ground = shapely_transform(Transformer.from_crs("EPSG:4326", zone, always_xy=True).transform, outline)
@@ -321,11 +325,11 @@ def place(name: str, outline: Any, within: str = "", *, parcel: bool = False) ->
         inside = rasterio.features.geometry_mask([ground], shape, rasterio.Affine(*grid.transform), invert=True)
     if not inside.any():
         raise NothingToShow("This place is smaller than one square of the satellite.")
-    land = inside & ~open_water(outline, grid)
-    if not land.any():
+    dry = inside & ~open_water(outline, grid)
+    if not dry.any():
         raise NothingToShow("This place is open water: there are no plants to measure.")
-    counts, cannot = ({}, {}) if shares is None else _of_a_parcel(name, ground, grid, land, shares)
-    return Place(name, outline, grid, land, km2, 1 - float(land.sum() / inside.sum()), within, counts, cannot)
+    counts, cannot = ({}, {}) if shares is None else _of_a_parcel(name, ground, grid, dry, shares)
+    return Place(name, outline, grid, dry, km2, 1 - float(dry.sum() / inside.sum()), within, counts, cannot)
 
 
 def called(unit: dict[str, Any]) -> str:
@@ -347,7 +351,7 @@ def open_water(outline: Any, grid: sv.Grid) -> np.ndarray:
     kept = kept_files.read(WATER_KIND, name)
     if kept is not None:
         return np.unpackbits(kept[1]["water"], count=math.prod(grid.shape)).astype(bool).reshape(grid.shape)
-    how, got = raster_process.run(_water, worldcover.get_rwanda_tile_urls(year), (grid.crs, grid.transform, grid.shape), worldcover.WATER_CLASS,
+    how, got = sv.in_worker(_water, worldcover.get_rwanda_tile_urls(year), (grid.crs, grid.transform, grid.shape), worldcover.WATER_CLASS,
                                   sv.READ_ENV)
     if how == "error":
         logger.warning("place land: the land map could not be read: %s", got)
@@ -477,12 +481,12 @@ def _read_days(place: Place, stretches: Sequence[Stretch], workers: int = raster
 
     def saw(pile: Sequence[tuple[sentinel_passes.Pass, float]]) -> list[tuple[str, Any]]:
         jobs = [(scene if (path := clear_days.kept(scene)) else sentinel_passes.signed(scene), path, enough) for scene, enough in pile]
-        out = raster_process.run(_all_saw, jobs, _parts(place), place.land, sentinel_passes.READ_ENV)
+        out = sv.in_worker(_all_saw, jobs, _parts(place), place.land, sentinel_passes.READ_ENV)
         damaged = [i for i, (how, _) in enumerate(out) if how == "damaged"]
         for i in damaged:
             clear_days.drop(pile[i][0], str(jobs[i][1]))
         again = [(sentinel_passes.signed(pile[i][0]), None, pile[i][1]) for i in damaged]
-        for i, one in zip(damaged, raster_process.run(_all_saw, again, _parts(place), place.land, sentinel_passes.READ_ENV) if again else ()):
+        for i, one in zip(damaged, sv.in_worker(_all_saw, again, _parts(place), place.land, sentinel_passes.READ_ENV) if again else ()):
             out[i] = one
         return out
 
@@ -615,21 +619,23 @@ def _picture(place: Place, days: Days, when: date, measure: str,
     return _on_grid(place, measure, read, place.by_month, on_land)
 
 
-def _on_grid(place: Place, measure: str, days: tuple[date, ...], month: bool, on_land: np.ndarray, first_estimate: bool = False) -> Picture:
+def _on_grid(place: Place, measure: str, days: tuple[date, ...], month: bool, on_land: np.ndarray, first_estimate: bool = False,
+             figure: Optional[float] = None) -> Picture:
     values = np.full(place.grid.shape, np.nan, dtype=np.float32)
     values[place.land] = on_land
     by = place.counts.get(measure)
-    return Picture(days, month, values, by.part(np.isfinite(values)) if by else float(np.isfinite(on_land).mean()), first_estimate, counts=by)
+    return Picture(days, month, values, by.part(np.isfinite(values)) if by else float(np.isfinite(on_land).mean()), first_estimate, counts=by, figure=figure)
 
 
 def _read_picture(place: Place, days: Days, used: Sequence[date], measure: str = PLANTS) -> tuple[tuple[date, ...], np.ndarray]:
     zone = place.grid.crs[-2:]
-    # where two scenes of a day overlap the place's own zone comes first: its squares were not moved
-    rows = sorted((i for i, scene in enumerate(days.scenes) if scene.day in used),
-                  key=lambda i: (days.scenes[i].day, days.scenes[i].tile[:2] != zone, days.scenes[i].tile))
+    # where two scenes of a day overlap the place's own zone comes first, for its squares were not moved, and then the last by name, as on
+    # a farm (satellite_view.passes_of)
+    by_name = sorted((i for i, scene in enumerate(days.scenes) if scene.day in used), key=lambda i: days.scenes[i].tile, reverse=True)
+    rows = sorted(by_name, key=lambda i: (days.scenes[i].day, days.scenes[i].tile[:2] != zone))
     piles = [rows[i::raster_process.WORKERS] for i in range(min(raster_process.WORKERS, len(rows)))]
     with ThreadPoolExecutor(max_workers=max(1, len(piles))) as pool:
-        answers = list(pool.map(lambda pile: raster_process.run(_all_looks, [(sentinel_passes.signed(days.scenes[i]), days.seen[i]) for i in pile],
+        answers = list(pool.map(lambda pile: sv.in_worker(_all_looks, [(sentinel_passes.signed(days.scenes[i]), days.seen[i]) for i in pile],
                                                                 _BANDS[measure], _parts(place), place.land, sentinel_passes.READ_ENV), piles))
     got = {i: one for pile, results in zip(piles, answers) for i, one in zip(pile, results)}
     looks: dict[date, np.ndarray] = {}
@@ -678,7 +684,10 @@ def can_grow(place: Place, there: Sequence[date], when: date) -> bool:
 def _grown(place: Place, before: Picture, now: Picture) -> Optional[Picture]:
     both = now.values - before.values  # nan where either did not see the ground
     share = _share_of(place, now, np.isfinite(both))
-    return replace(now, values=both, share=share, before=before.days) if share >= BOTH_SAW else None
+    if share < BOTH_SAW:
+        return None
+    figure = satellite_season.between(before.middle, now.middle) if place.counts else None  # a parcel is seen whole on both days
+    return replace(now, values=both, share=share, before=before.days, figure=figure)
 
 
 def _share_of(place: Place, picture: Picture, there: np.ndarray) -> float:
@@ -725,8 +734,9 @@ def _middles(place: Place) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _kept_slope(place: Place) -> Optional[Picture]:
-    kept = kept_files.read(PICTURE_KIND, f"{place.key}:{SLOPE}")
-    return None if kept is None else _on_grid(place, SLOPE, (), False, np.where(kept[1]["tenths"] < 0, np.nan, kept[1]["tenths"] / _TENTHS).astype(np.float32))
+    kept = kept_files.read(SLOPE_KIND, place.key)
+    return None if kept is None else _on_grid(place, SLOPE, (), False, np.where(kept[1]["tenths"] < 0, np.nan, kept[1]["tenths"] / _TENTHS).astype(np.float32),
+                                              figure=kept[0]["figure"])
 
 
 def slope(place: Place) -> Picture:
@@ -741,7 +751,7 @@ def slope(place: Place) -> Picture:
     percent = got.percent[np.floor((lat - top) / step_y).astype(int), np.floor((lon - left) / step_x).astype(int)]
     if not _on_grid(place, SLOPE, (), False, percent).share:
         raise NothingToShow("There are no heights of this land.")
-    kept_files.keep(PICTURE_KIND, f"{place.key}:{SLOPE}", {}, land_slope.KEEP_DAYS,
+    kept_files.keep(SLOPE_KIND, place.key, {"figure": sv.by_ground(got.percent, got.grid, place.drawn) if place.counts else None}, land_slope.KEEP_DAYS,
                     tenths=np.where(np.isfinite(percent), np.round(percent * _TENTHS), -1).astype(np.int16))
     made = _kept_slope(place)  # as it is kept: one figure, always
     if made is None:
@@ -762,11 +772,12 @@ def _soil_name(place: Place, period: str) -> str:
 def _kept_soil(place: Place, period: str) -> Optional[tuple[Picture, date]]:
     """(the place's soil in these ten days as it is kept, the day it was read)."""
     kept = kept_files.read(PICTURE_KIND, _soil_name(place, period))
-    if kept is None:
+    if kept is None or "figure" not in kept[0]:  # from before 2027-01-03, when a parcel's was counted another way than on its card
         return None
     tenths = kept[1]["tenths"]
     on_land = np.where(tenths < 0, np.nan, tenths.astype(np.float32) / _TENTHS)
-    return (_on_grid(place, SOIL, (wapor_service.dekad_days(period)[0],), False, on_land, kept[0]["first"]), date.fromisoformat(kept[0]["asked"]))
+    return (_on_grid(place, SOIL, (wapor_service.dekad_days(period)[0],), False, on_land, kept[0]["first"], kept[0]["figure"]),
+            date.fromisoformat(kept[0]["asked"]))
 
 
 def _newest_kept(place: Place) -> tuple[Optional[str], Optional[date]]:
@@ -800,11 +811,12 @@ def soil(place: Place, today: date, day: Optional[date] = None) -> Picture:
         raise sv.NoPicture("FAO's soil moisture holds no value for this place.")
     tenths = np.where(np.isfinite(on_land), np.round(on_land * _TENTHS), -1).astype(np.int16)
     facts = {"asked": today.isoformat()}
-    kept_files.keep(PICTURE_KIND, _soil_name(place, got.period), {**facts, "first": got.first_estimate}, KEEP_DAYS, tenths=tenths)
+    figure = sv.by_ground(got.percent, sv.soil_grid(got), place.drawn) if place.counts else None
+    kept_files.keep(PICTURE_KIND, _soil_name(place, got.period), {**facts, "first": got.first_estimate, "figure": figure}, KEEP_DAYS, tenths=tenths)
     if day is None:
         kept_files.keep(PICTURE_KIND, _soil_name(place, "newest"), {**facts, "period": got.period}, KEEP_DAYS)
     return _on_grid(place, SOIL, (wapor_service.dekad_days(got.period)[0],), False,
-                    np.where(tenths < 0, np.nan, tenths.astype(np.float32) / _TENTHS), got.first_estimate)  # as it is kept: one figure, always
+                    np.where(tenths < 0, np.nan, tenths.astype(np.float32) / _TENTHS), got.first_estimate, figure)  # as it is kept: one figure, always
 
 
 @dataclass(frozen=True)
@@ -950,14 +962,34 @@ def with_measure(seen: Seen, measure: str, today: date) -> Seen:
     return seen.showing(measure, picture(seen.place, seen.days, other.when, measure, other.days))
 
 
-# On threads nobody waits for. The other maps of a place somebody looks at now have their own: behind the months of the place before
-# it, which take minutes, a parcel's four other maps would wait as long.
-_BESIDE = ThreadPoolExecutor(max_workers=2, thread_name_prefix="place-maps")
-_BEHIND = ThreadPoolExecutor(max_workers=1, thread_name_prefix="place-rest")
+# On threads nobody waits for, each kind on its own: behind the months of the place before it, which take minutes, a parcel's other maps
+# would wait as long. No more begin than there are threads (_start): a list that is open asks again and gets its turn, and a card
+# that was closed again never takes one.
+_BESIDE, _MAPS_AT_ONCE = ThreadPoolExecutor(max_workers=2, thread_name_prefix="place-maps"), 2
+_GROUNDS, _GROUNDS_AT_ONCE = ThreadPoolExecutor(max_workers=2, thread_name_prefix="place-ground"), 2
+_BEHIND, _MONTHS_AT_ONCE = ThreadPoolExecutor(max_workers=1, thread_name_prefix="place-rest"), 1
 _WORKERS_BEHIND = max(1, raster_process.WORKERS - 1)  # one is left for whoever asks something meanwhile
 
 
 _RETRY_S = 15 * 60  # a reading that failed is not started again sooner
+NOT_SEEN = "The satellite has not seen this land clearly enough yet."
+NOT_MADE = "This map could not be made just now."  # by a fault of ours, which the log tells
+
+# (a place, the layer it is shown by, a measure) -> why it has no such map just now, in words for the reader: an open list asks every
+# few seconds, and would have it read again each time
+_why_not: TTLCache = TTLCache(maxsize=4096, ttl=_RETRY_S)
+_why_not_lock = threading.Lock()
+
+
+def why_not(seen: Seen, measure: str) -> Optional[str]:
+    """Why this map of the place did not come when it was last read for; None when it was not tried in the last minutes."""
+    with _why_not_lock:
+        return _why_not.get((seen.place.key, seen.layer, measure))
+
+
+def _note(seen: Seen, measure: str, why: str) -> None:
+    with _why_not_lock:
+        _why_not.setdefault((seen.place.key, seen.layer, measure), why)
 
 
 def newest(place: Place, today: date, measures: Sequence[str]) -> tuple[Seen, list[str]]:
@@ -979,36 +1011,41 @@ def newest(place: Place, today: date, measures: Sequence[str]) -> tuple[Seen, li
             logger.warning("place land: %s of a place could not be read: %s", measure, why)
             last = why
             unread.append(measure)
+        except Exception:  # noqa: BLE001 - one map that cannot be made keeps none of the others from being drawn again
+            logger.exception("place land: %s of a place could not be made", measure)
+            unread.append(measure)
     if seen is None:
-        raise last or sv.NoPicture("Nothing of this place was asked for.")
+        raise last or sv.NoPicture(NOT_MADE if unread else "Nothing of this place was asked for.")
     return seen, unread
 
 
-def _start(name: str, threads: ThreadPoolExecutor, read: Callable[..., None], *args: Any) -> bool:
+def _start(name: str, threads: ThreadPoolExecutor, at_once: int, read: Callable[..., None], *args: Any) -> bool:
+    """Whether it goes on, or waits for its turn: then whoever still looks asks again."""
     async def work(_: Any) -> None:
         await asyncio.get_running_loop().run_in_executor(threads, functools.partial(read, *args))
 
     before = background_jobs.status(name)
     if before is not None and before.state == "failed" and time.time() - before.started < _RETRY_S:
         return False
-    background_jobs.start(name, work)
+    if background_jobs.room_for(name, at_once):
+        background_jobs.start(name, work)
     return True
 
 
 def start_reading_others(seen: Seen, today: date) -> bool:
     """Have the maps this place still lacks read, beside the request: they stand one tap away from the one that shows. Whether that is
     going on."""
-    return _start(f"place-maps:{seen.place.key}", _BESIDE, _read_others, seen, today)
+    return _start(f"place-maps:{seen.place.key}", _BESIDE, _MAPS_AT_ONCE, _read_others, seen, today)
 
 
 def start_reading_ground(place: Place, today: date) -> bool:
     """Have its slope and its soil read beside the search for its newest clear day."""
-    return _start(f"place-ground:{place.key}", _BESIDE, _read_ground, place, today)
+    return _start(f"place-ground:{place.key}", _GROUNDS, _GROUNDS_AT_ONCE, _read_ground, place, today)
 
 
 def start_reading_months(place: Place, today: date) -> bool:
     """Have every day of its last months looked at, for its date button: minutes the first time. Whether that is going on."""
-    return _start(f"place-months:{place.key}", _BEHIND, read_rest, place, today)
+    return _start(f"place-months:{place.key}", _BEHIND, _MONTHS_AT_ONCE, read_rest, place, today)
 
 
 def _of_the_layer(seen: Seen, today: date) -> Seen:
@@ -1046,27 +1083,30 @@ def _read_ground(place: Place, today: date) -> None:
             for_question(place, today, (), measure)
         except sv.NoPicture as why:  # read again with the others, which says so to whoever waits for it
             logger.warning("place land: %s of a place could not be read ahead: %s", measure, why)
+        except Exception:  # noqa: BLE001 - its slope does not keep its soil waiting, nor the other way round
+            logger.exception("place land: %s of a place could not be made ahead", measure)
 
 
 def _read_others(seen: Seen, today: date) -> None:
-    """Each by itself: one that cannot be read keeps none of the others waiting. Raises the first reason once all were tried, and also
-    when all was read and a map is still not there (no clear day in all these months): else the open list, which asks every few
-    seconds, would have it read again each time."""
-    failed: list[Exception] = []
-    layer = seen.layer
+    """Each by itself: one that cannot be read keeps none of the others waiting. Why one did not come is noted for the list (why_not):
+    nothing to show, as where the rains leave one clear day in two months, is no failure."""
+    asked, layer = seen, seen.layer
     first = layer[0] if layer else None
     wanted = [measure for measure in MEASURES if measure not in seen.place.cannot]
     for measure in sorted(wanted, key=lambda one: (one != first, _ONE_AFTER_ANOTHER.index(one))):  # what the layer itself shows leads
         try:
             seen = _of_the_layer(seen, today) if measure == first else with_measure(seen, measure, today)
         except sv.NoPicture as why:
-            logger.warning("place land: %s of a place could not be read ahead: %s", measure, why)
-            failed.append(why)
+            if not isinstance(why, NothingToShow):
+                logger.warning("place land: %s of a place could not be read ahead: %s", measure, why)
+            _note(asked, measure, str(why))
+        except Exception:  # noqa: BLE001 - one map that cannot be made keeps none of the others waiting, and is not begun again at every look
+            logger.exception("place land: %s of a place could not be made ahead", measure)
+            _note(asked, measure, NOT_MADE)
     there = ready(seen.place, today, *layer) if layer else seen  # as the list will find it
-    if not failed and (still := [measure for measure in wanted if measure not in there.pictures]):
-        failed.append(sv.NoPicture(f"All was read, and there is no picture of its {' and '.join(still)}."))
-    if failed:
-        raise failed[0]
+    for measure in wanted:
+        if measure not in there.pictures:
+            _note(asked, measure, NOT_SEEN)  # all was read, and no day showed it
 
 
 def read_rest(place: Place, today: date, workers: int = _WORKERS_BEHIND) -> None:

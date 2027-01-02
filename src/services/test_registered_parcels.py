@@ -14,7 +14,7 @@ import httpx
 import pytest
 from shapely.geometry import Point, shape
 
-from src.services import industry, registered_parcels as rp
+from src.services import industry, registered_parcels as rp, satellite_view
 from src.services.admin_boundaries import RWANDA_DISTRICTS
 
 TODAY = date(2026, 12, 28)
@@ -367,6 +367,24 @@ def test_a_parcel_nobody_looked_at_is_asked_for_once_by_its_number_alone(world):
     assert _find("3/02/11/04/8") is None and _find("3/09/11/04/8") is None and len(world["asked"]) == 2
 
 
+@pytest.mark.parametrize("no_number", ["3/01/11/04/1' OR '1'='1", "3/01/11/04/%", "3/1/11/4/2", "3/01/11/04/02", " 3/01/11/04/2", "parcel 3/01/11/04/2", "*", ""])
+def test_what_is_no_number_of_the_register_is_never_asked_of_it(world, monkeypatch, no_number):
+    """The number goes into the register's own question: one with a quote in it was refused there, and its map was left alone for a minute
+    for everybody (2027-01-02)."""
+    monkeypatch.setattr(rp, "enabled", lambda: True)
+    assert _find(no_number) is None
+    said = asyncio.run(rp.unit(no_number, TODAY))
+    assert (said["status"], said["error"]) == ("error", rp.NO_NUMBER) and "away" not in said
+    assert world["asked"] == [] and rp._away == {}
+
+
+def test_of_the_rows_that_come_back_only_the_one_asked_for_is_that_parcel(world):
+    world["answer"] = lambda request: {"features": [_row("3/02/11/04/8"), _row("3/02/11/04/9", west=29.51)]}
+    found = _find("3/02/11/04/9")
+    assert found and [one["properties"]["upi"] for one in found.features] == ["3/02/11/04/9"]
+    assert _find("3/02/11/04/7") is None
+
+
 def test_squares_lie_side_by_side_and_a_parcel_across_a_side_is_there_once():
     assert rp.squares([29.501, -2.105, 29.512, -2.099]) == [(2950, -211), (2950, -210), (2951, -211), (2951, -210)]
     assert rp.bounds_of(SQUARE) == (29.5, -2.1, 29.51, -2.09)
@@ -383,6 +401,12 @@ def test_the_land_use_is_said_in_words_and_farm_land_is_known(zone, use, farm):
     row["properties"]["main_zoning"] = zone
     said = _parcels(row).features[0]["properties"]
     assert (said["use"], said["farm"]) == (use, farm)
+
+
+def test_what_is_too_small_for_the_satellite_is_sent_with_the_parcels():
+    """The page had the limit a second time, as a number of its own (2027-01-02)."""
+    assert rp.told(rp.Parcels(date(2027, 1, 2), []))["too_small"] == {
+        "under_m2": satellite_view.MIXED_FROM_M2, "says": "Too small for the satellite, which sees squares of 10 by 10 m."}
 
 
 def test_the_lands_of_many_fields_are_said_with_the_map_made_ready_once(monkeypatch):

@@ -19,3 +19,19 @@ export function useCardFocus<T extends HTMLElement = HTMLHeadingElement>(kind: '
   }, [kind, name]);
   return start;
 }
+
+/** A button that goes away with what it does leaves whoever works with keys at the top of the page. This goes into the part of the screen
+ * that goes with it, and takes them on to `next` then; what it returns is told of the press. Who pressed with a finger or a mouse stays:
+ * in the question box a phone would bring up its keyboard. */
+export function useKeysGoOn(next: () => HTMLElement | null | undefined) {
+  const on = useRef<(() => HTMLElement | null | undefined) | null>(null);
+  useEffect(
+    () => () => {
+      if (on.current && nowhere()) on.current()?.focus();
+    },
+    [],
+  );
+  return ({ detail }: { detail: number }) => {
+    on.current = detail === 0 ? next : null; // a click that no pointer made
+  };
+}

@@ -60,6 +60,54 @@ async def test_nobody_waits_for_shared_work_longer_than_they_want_to():
     assert await background_jobs.shared("k", work, 1) == "an answer" and len(runs) == 1
 
 
+@pytest.mark.asyncio
+async def test_no_more_of_one_kind_go_on_at_once_and_who_has_left_never_takes_a_turn():
+    """Thirty taps on a map kept the next person waiting for 45 s behind parcels nobody looked at any more (2027-01-02)."""
+    begun, go = [], asyncio.Event()
+
+    def asked(key, wait_s=None):
+        async def work():
+            begun.append(key)
+            await go.wait()
+            return key
+
+        return background_jobs.shared(key, work, wait_s, most=2)
+
+    first = [asyncio.create_task(asked(f"place:{n}")) for n in (1, 2)]
+    await asyncio.sleep(0)
+    with pytest.raises(background_jobs.StillRunning):
+        await asked("place:3", 0.02)  # it has left before its turn came
+    waits = asyncio.create_task(asked("place:4", 5))
+    other = asyncio.create_task(asked("month:1"))  # another kind has its own turns
+    again = asyncio.create_task(asked("place:1", 5))  # what goes on already needs no turn
+    await asyncio.sleep(0.02)
+    assert begun == ["place:1", "place:2", "month:1"]
+    go.set()
+    assert await asyncio.gather(*first, waits, other, again) == ["place:1", "place:2", "place:4", "month:1", "place:1"]
+    assert begun == ["place:1", "place:2", "month:1", "place:4"]
+
+
+@pytest.mark.asyncio
+async def test_work_that_nobody_waits_for_takes_a_turn_too_and_gives_it_back():
+    go = asyncio.Event()
+
+    async def work(_):
+        await go.wait()
+
+    async def fails(_):
+        raise ValueError("no")
+
+    background_jobs.start("maps:1", work)
+    assert not background_jobs.room_for("maps:2", 1) and background_jobs.room_for("maps:2", 2) and background_jobs.room_for("mapsother:2", 1)
+    go.set()
+    await asyncio.sleep(0.01)
+    assert background_jobs.room_for("maps:2", 1)
+    background_jobs.start("maps:3", fails)
+    await asyncio.sleep(0.01)
+    assert background_jobs.status("maps:3").state == "failed" and background_jobs.room_for("maps:2", 1)
+    background_jobs._jobs.pop("maps:3")
+
+
 class _Lock:
     """The two things a run does to its lock, and how often. `trouble`: what the first of each gets for an answer."""
 

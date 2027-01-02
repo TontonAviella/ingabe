@@ -142,6 +142,7 @@ export interface EphemeralUpdates {
 
 export interface EphemeralAction {
   map_id: string;
+  conversation_id: number;
   ephemeral: boolean;
   action_id: string;
   layer_id: string | null;
@@ -210,6 +211,15 @@ export interface LayerInfo {
 export interface LayerDiff {
   added_layers: LayerInfo[];
   removed_layers: LayerInfo[];
+}
+
+/** One piece of an answer while Sage writes it (StreamingTokenPayload in src/routes/websocket.py). */
+export interface AnswerPiece {
+  conversation_id: number;
+  turn_id: string | null;
+  token: string;
+  piece: number; // its place in the answer, from 0
+  done: boolean;
 }
 
 export interface MapNode {

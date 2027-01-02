@@ -56,11 +56,12 @@ import time
 import warnings
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence, TypeVar
 
 import h3
 import h3.api.basic_int as h3_numbers  # hexagons as numbers: thousands of squares are placed and sorted without strings
@@ -86,6 +87,7 @@ from src.services.gdal_http import GDAL_HTTP_TIMEOUTS
 from src.services.stac_service import SCL_UNUSABLE, STACService
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 SQUARE_M = 10  # Sentinel-2's red and near-infrared pixels
 # How far back passes are searched, in days, each step only when squares are still without a sharp look.
@@ -215,7 +217,7 @@ class View:
     soil_missing: Optional[str]
 
 
-def _soil_grid(soil: Soil) -> Grid:
+def soil_grid(soil: Soil) -> Grid:
     return Grid("EPSG:4326", (soil.step, 0.0, soil.west, 0.0, -soil.step, soil.north), (soil.percent.shape[0], soil.percent.shape[1]))
 
 
@@ -254,7 +256,7 @@ def on_land(seen: View, ground: Any) -> View:
         # clouds may have hidden all of the photo's own ground from every pass that saw the rest of its box
         plants = replace(plants, land=land, change=change) if (land[plants.seen > 0] > 0).any() else plants
     if soil is not None:
-        land = field_shares(ground, _soil_grid(soil))
+        land = field_shares(ground, soil_grid(soil))
         soil = replace(soil, land=land) if (land[np.isfinite(soil.percent)] > 0).any() else soil
     return replace(seen, plants=plants, soil=soil)
 
@@ -431,10 +433,16 @@ def scenes_of(items: Sequence[dict[str, Any]]) -> list[tuple[date, str, dict[str
     return [(day, tile, hrefs) for (day, tile), hrefs in found.items()]
 
 
-def passes_of(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str], keep: Optional[str] = None
+def zone_of(lon: float) -> str:
+    """The number of the zone a place lies in, as a satellite's tile begins with it."""
+    return str(int((lon + 180) // 6) + 1)
+
+
+def passes_of(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str], keep: Optional[str] = None, zone: Optional[str] = None
               ) -> list[tuple[date, str, dict[str, str]]]:
-    """(day, tile, band addresses) newest first, one a day, all from one tile: `keep` when it has a pass here, else the tile
-    with the most.
+    """(day, tile, band addresses) newest first, one a day, all from one tile: `keep` when it has a pass here, else one of the land's own
+    `zone`, whose squares were not moved, and of those the last by name, as place_land takes them: a parcel reads the same on its
+    farm's card and on its own map. One with fewer than half the passes of another is not taken.
 
     A photo near the seam of two satellite grids gets every pass twice, once on each grid (Cyampirita does);
     one grid is kept so squares line up from pass to pass. Two tiles can also lie on the same grid with values about
@@ -447,7 +455,8 @@ def passes_of(items: Sequence[dict[str, Any]], skip_tiles: frozenset[str], keep:
             by_tile.setdefault(tile, {})[day] = hrefs
     if not by_tile:
         return []
-    tile = keep if keep in by_tile else max(by_tile, key=lambda name: (len(by_tile[name]), name))
+    most = max(map(len, by_tile.values()))
+    tile = keep if keep in by_tile else max((name for name in by_tile if 2 * len(by_tile[name]) >= most), key=lambda name: (name[:2] == zone, name))
     return [(day, tile, by_tile[tile][day]) for day in sorted(by_tile[tile], reverse=True)]
 
 
@@ -460,6 +469,14 @@ def newest_day(items: Sequence[dict[str, Any]], tile: Optional[str]) -> Optional
 
 class NoPicture(Exception):
     """Why there is no picture, in plain words a reader can be shown."""
+
+
+def in_worker(fn: Callable[..., T], *args: Any) -> T:
+    """raster_process.run; a worker that was stopped, or work that took too long, is a picture that could not be read (NoPicture)."""
+    try:
+        return raster_process.run(fn, *args)
+    except (BrokenProcessPool, TimeoutError) as why:
+        raise NoPicture("The satellite's pictures could not be read just now.") from why
 
 
 def _spread(items: Sequence[Any], piles: int) -> list[list[Any]]:
@@ -523,7 +540,7 @@ def plants_view(bbox: Sequence[float], today: date, tile: Optional[str] = None) 
             raise NoPicture("The satellite's pictures could not be searched just now.")
         clear: list[tuple[date, dict[str, str], Grid, np.ndarray]] = []
         for _ in range(3):  # a tile whose scenes stop short of the box is left out and the step read again
-            passes = passes_of(found.get("items") or [], skip_tiles, tile)
+            passes = passes_of(found.get("items") or [], skip_tiles, tile, zone_of((bbox[0] + bbox[2]) / 2))
             if not passes or (looks and passes[0][1] != tile):  # squares of two tiles are never put in one picture
                 break
             read += len(passes)
@@ -592,7 +609,7 @@ def _newest_soil(bbox: Sequence[float], today: date) -> tuple[str, Any]:
     """(the newest ten days FAO has published, that file's squares over bbox). Raises NoPicture."""
     period = wapor_service.dekad_of(today)
     for _ in range(SOIL_TRIES):
-        kind, got = raster_process.run(_read_soil, wapor_service.raster_url(SOIL_LAYER, period), list(bbox),
+        kind, got = in_worker(_read_soil, wapor_service.raster_url(SOIL_LAYER, period), list(bbox),
                                        wapor_service.GDAL_COG_ENV)
         if kind == "grid":
             return period, got
@@ -613,7 +630,7 @@ def soil_view(bbox: Sequence[float], today: date, newest: Optional[tuple[str, An
 
 def soil_on(bbox: Sequence[float], period: str, today: date) -> Soil:
     """FAO's soil moisture over bbox in one earlier ten-day period, without its place in the year. Raises NoPicture."""
-    kind, got = raster_process.run(_read_soil, wapor_service.raster_url(SOIL_LAYER, period), list(bbox), wapor_service.GDAL_COG_ENV)
+    kind, got = in_worker(_read_soil, wapor_service.raster_url(SOIL_LAYER, period), list(bbox), wapor_service.GDAL_COG_ENV)
     if kind != "grid":
         logger.warning("satellite view: soil moisture for %s could not be read: %s", period, got or kind)
         raise NoPicture("FAO's soil moisture file could not be read just now.")
@@ -1329,7 +1346,7 @@ def soil_hexagons(soil: Soil, bbox: Sequence[float], ground: Any = None) -> dict
     drawn: dict[str, Any] = {"geojson": {"type": "FeatureCollection", "features": []}, "sizes": [], "latitude": (bbox[1] + bbox[3]) / 2}
     if rows.size == 0:
         return drawn
-    under = _squares_at(_soil_grid(soil), 1, rows, cols)
+    under = _squares_at(soil_grid(soil), 1, rows, cols)
     values_of = soil.percent[rows, cols].astype(np.float64)
     words = period_words(soil.period)
     drawn["sizes"] = sizes = hexagon_sizes(rows.size * SOIL_SQUARE_M * SOIL_SQUARE_M, SOIL_SQUARE_M)
@@ -1371,6 +1388,7 @@ FIELD_MOST = 0.7
 # 90% within 0.054; of 300 to 500 m2 0.009 and 0.026. No plot was smaller than 100 m2, and with 60 to 70% of the figure
 # on other land the bar was missed (90% within 0.064 to 0.071), so neither gets a figure.
 MIXED_FROM_M2 = 100.0
+UNDER_A_SQUARE = "too small for the satellite, which sees squares of {0} by {0} m."  # under MIXED_FROM_M2
 MIXED_MOST_NEIGHBOURS = 0.6
 MIXED_COVERS = 0.95  # of the field's own ground that one day's sharp squares must hold for a mixed figure
 
@@ -1384,7 +1402,7 @@ class FieldSeen:
     ndvi: Optional[float]  # the middle of those squares, or with fewer than FIELD_SQUARES of them the mixed figure
     day: Optional[date]  # the day most of the field's whole squares were seen
     older: bool  # that day is an older look than the photo's main one
-    soil: Optional[float]  # soil moisture of the 100 m square under the field's middle
+    soil: Optional[float]  # soil moisture of its ground, from the 100 m squares it lies in (by_ground)
     period: Optional[str]  # the ten days that reading is for
     newer: bool = False  # that day is a newer look than the photo's main one
     neighbours: Optional[float] = None  # the share of other land in a mixed figure; None when the figure is the field's own
@@ -1425,6 +1443,16 @@ def _squares_around(outline: Any, grid: Grid) -> Optional[tuple[slice, slice, np
     cols, rows = np.meshgrid(np.arange(left, right), np.arange(top, bottom))
     return (slice(top, bottom), slice(left, right),
             shapely.box(c + cols * a, f + (rows + 1) * e, c + (cols + 1) * a, f + rows * e))
+
+
+def by_ground(values: np.ndarray, grid: Grid, outline: Any) -> Optional[float]:
+    """The figure of a small piece of land, a field or a registered parcel, on a map whose squares may be wider than it is (the soil's
+    moisture, the slope): every square it touches, counted by the part of the land in it; None where the map holds nothing under it. The
+    one way for its card on a farm and for its own map: the soil was the one square under its middle on the one and the middle of all of
+    them on the other, 2 points apart, and the slope 3 (28 parcels at Murambi, 2027-01-02). `outline`: in the grid's own coordinates."""
+    part = field_shares(make_valid(outline), grid)
+    known = np.isfinite(values) & (part > 0)
+    return float((values[known] * part[known]).sum() / part[known].sum()) if known.any() else None
 
 
 def whole_squares(outline: Any, grid: Grid) -> np.ndarray:
@@ -1568,13 +1596,8 @@ def field_seen(seen: View, geometry: dict[str, Any], to_grid: Optional[Callable[
             older = main <= plants.main_day.toordinal() - OLDER_AFTER_DAYS
             newer = main >= plants.main_day.toordinal() + OLDER_AFTER_DAYS
     soil, period = None, None
-    if seen.soil is not None:
-        middle = outline.representative_point()
-        col = int((middle.x - seen.soil.west) // seen.soil.step)
-        row = int((seen.soil.north - middle.y) // seen.soil.step)
-        rows, cols = seen.soil.percent.shape
-        if 0 <= row < rows and 0 <= col < cols and np.isfinite(seen.soil.percent[row, col]):
-            soil, period = float(seen.soil.percent[row, col]), seen.soil.period
+    if seen.soil is not None and (soil := by_ground(seen.soil.percent, soil_grid(seen.soil), outline)) is not None:
+        period = seen.soil.period
     if plants is None and soil is None:
         return None
     return FieldSeen(whole=in_all, squares=squares, ndvi=ndvi, day=day, older=older, soil=soil, period=period,
@@ -1794,16 +1817,15 @@ def plants_facts(plants: Plants, today: date) -> dict[str, Any]:
     direction = None
     if plants.change is not None:
         moved = plants.change.median
-        size = round(abs(moved), 2)
-        went = "steady" if size < ndvi_classes.STEADY else ("rose" if moved > 0 else "fell")
-        # in between, thin haze can have made the step by itself: nothing is told of pests or harvests from it
-        direction = went if went == "steady" or size >= ndvi_classes.CHANGED else None
+        way, sure = ndvi_classes.step(moved)
+        went = ("steady", "rose", "fell")[way]
+        direction = went if sure else None  # thin haze can have made the step by itself: nothing is told of pests or harvests from it
         now, before = day_words(plants.change.now, today), day_words(plants.change.before, today)
         than = {"steady": "about as green as", "rose": "greener than", "fell": "less green than"}[went]
         parts["change"] = f"The land seen on {now} is {'' if direction else 'perhaps '}{than} on {before}."
         how = {"steady": f"stayed about the same ({moved:+.2f})", "rose": f"rose by {moved:.2f}",
                "fell": f"fell by {abs(moved):.2f}"}[went]
-        number += f"; it {how} since {before}{'' if direction else ', a step that thin haze alone can make'}"
+        number += f"; it {how} since {before}{'' if direction else f', {ndvi_classes.HAZE_ALONE}'}"
     parts["number"] = number + "."
     care = [parts[name] for name in ("older", "newer", "haze") if name in parts]
     if land == LAND_SEEN:

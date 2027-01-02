@@ -9,6 +9,7 @@ import io
 import json
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import pytest
@@ -59,7 +60,7 @@ async def farm(monkeypatch):
     finally:
         await conn.close()
 
-    async def draw(map_id, bbox, width, height, renderer, bgcolor, style_json, frame_on_drone=False):
+    async def draw(map_id, bbox, width, height, renderer, bgcolor, style_json, frame_on_drone=False, not_drawn=frozenset()):
         drawn.append(style_json)
         png = io.BytesIO()
         Image.new("RGB", (width, height), (len(drawn) * 40, 90, 60)).save(png, "PNG")
@@ -313,6 +314,33 @@ async def test_a_copy_that_never_comes_is_given_up_so_that_the_next_picture_can_
         await _change("DELETE FROM project_postgres_connections WHERE id = $1", connection)
     with pytest.raises(ProcessLookupError):
         os.kill(int((tmp_path / "pid").read_text()), 0)
+
+
+@pytest.mark.anyio
+async def test_homes_picture_is_framed_on_the_land_it_shows_not_on_the_land_that_gave_way(monkeypatch, tmp_path):
+    """A parcel asked about after its district was a dot in a frame as wide as the district (2027-01-02)."""
+    boxes = {"Ldistrict": [29.25, -2.35, 29.55, -1.9], "Lparcel": [29.351, -2.0705, 29.3515, -2.0701]}
+    Image.new("RGB", (8, 4)).save(tmp_path / "drawn.png")
+    _instead_of("xvfb-run", f'cat > {tmp_path}/asked\ncp {tmp_path}/drawn.png "$4"', tmp_path, monkeypatch)
+
+    class Layers:
+        async def fetch(self, *_):
+            return [{"layer_id": layer, "bounds": box} for layer, box in boxes.items()]
+
+    @asynccontextmanager
+    async def connection(*_, **__):
+        yield Layers()
+
+    async def style(*_, **__):
+        nothing = {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}
+        return {"version": 8, "sources": dict.fromkeys(boxes, nothing), "layers": [{"id": one, "type": "fill", "source": one} for one in boxes]}
+
+    monkeypatch.setattr(map_service, "get_async_db_connection", connection)
+    monkeypatch.setattr(map_service, "get_map_style_internal", style)
+    await map_service._draw_picture("M1", None, frozenset({"Ldistrict"}))  # type: ignore[arg-type]
+    asked = json.loads((tmp_path / "asked").read_text())
+    assert [layer["id"] for layer in asked["style"]["layers"]] == ["Lparcel"]
+    assert [float(edge) for edge in asked["bounds"].split(",")] == boxes["Lparcel"]
 
 
 @pytest.mark.anyio

@@ -45,16 +45,52 @@ export function landsBeside(layers: readonly MapLayer[], photo: string): string[
   return [...others].filter((other) => other !== photo && (isPlace(photo) || isPlace(other)));
 }
 
-/** Which map of this photo's land shows: the one chosen, when it is on the map; none when a person put them away. Until a person
+/** What is kept of a land in place of a kind of map. A person put its maps away: */
+export const NO_LAND = 'none';
+/** or, of a farm, a parcel's or a place's map took their place, and they are back when that one goes. */
+const GAVE_WAY = 'gave way';
+const isAway = (kept: string | undefined) => !kept || kept === NO_LAND || kept === GAVE_WAY;
+
+/** What is kept of each land once this map of one of them shows: one map at a time (`landsBeside`), and the farms that had given way to a
+ * place are back with the first of them. */
+export function keptOnceShown(
+  layers: readonly MapLayer[],
+  all: Readonly<Record<string, string>>,
+  photo: string,
+  kind: string,
+): Record<string, string> {
+  const now: Record<string, string> = { [photo]: kind };
+  const beside = landsBeside(layers, photo);
+  for (const other of new Set(layers.flatMap((layer) => landLayer(layer)?.photo ?? []))) {
+    if (beside.includes(other))
+      now[other] = !isPlace(other) && (all[other] === GAVE_WAY || landShown(layers, other, all)) ? GAVE_WAY : NO_LAND;
+    else if (other !== photo && all[other] === GAVE_WAY) now[other] = kindLike(layers, other, kind) ?? NO_LAND;
+  }
+  return now;
+}
+
+/** The farm that a parcel's or a place's map gives its place back to: the first one that had given way to it, else the first with maps. */
+export function farmToGoBackTo(layers: readonly MapLayer[], all: Readonly<Record<string, string>>): string | undefined {
+  const farms = landsOn(layers, true).filter((land) => !isPlace(land));
+  return farms.find((farm) => all[farm] === GAVE_WAY) ?? farms[0];
+}
+
+/** Which map of this photo's land shows: the one chosen, when it is on the map; none when it was put away. Until a person
  * chooses, a farm's shows and a place's does not, also where the farm has only its drone map; on a map of places alone it is the one that
- * came last. Where one was chosen (`all`), those nobody chose give way to it: one map at a time. */
+ * came last. A map whose drone photo was taken off waits to be asked for while there is other land. Where one was chosen (`all`), those
+ * nobody chose give way to it: one map at a time. */
 export function landShown(layers: readonly MapLayer[], photo: string, all: Readonly<Record<string, string>>): string | null {
   const chosen = all[photo];
-  if (chosen === NO_LAND) return null;
-  if (!chosen && landsBeside(layers, photo).some((other) => (all[other] ?? NO_LAND) !== NO_LAND)) return null;
-  if (!chosen && isPlace(photo)) {
-    const lands = layers.flatMap((layer) => landLayer(layer)?.photo ?? []);
-    if (landsOn(layers).some((land) => !isPlace(land)) || lands.at(-1) !== photo) return null;
+  if (chosen && isAway(chosen)) return null;
+  if (!chosen) {
+    if (landsBeside(layers, photo).some((other) => !isAway(all[other]))) return null;
+    const lands = landsOn(layers);
+    if (!isPlace(photo) && lands.length > 0 && !layers.some((layer) => layer.id === photo)) return null;
+    const last = layers
+      .flatMap((layer) => landLayer(layer)?.photo ?? [])
+      .filter(isPlace)
+      .at(-1);
+    if (isPlace(photo) && (lands.some((land) => !isPlace(land)) || last !== photo)) return null;
   }
   const there = new Set(layers.map(landLayer).flatMap((land) => (land?.photo === photo ? [land.kind] : [])));
   return chosen && there.has(chosen) ? chosen : (LAND_KINDS.find((kind) => there.has(kind)) ?? null);
@@ -71,11 +107,13 @@ export function landsOn(layers: readonly MapLayer[], drawn = false): string[] {
   return [...new Set([...farms.filter((farm) => !drawn || have.includes(farm)), ...have.filter(isPlace)])];
 }
 
-/** The one of them they speak of: the one asked for last, else one whose map shows, else the first. */
+/** The one of them they speak of: of those whose map shows the one asked for last, else the first; where none shows, the one asked for
+ * last. The colours on the map are always its own. */
 export function landInFocus(layers: readonly MapLayer[], all: Readonly<Record<string, string>>, asked: string | null): string | null {
   const lands = landsOn(layers);
-  if (asked && lands.includes(asked)) return asked;
-  return lands.find((land) => landShown(layers, land, all)) ?? lands[0] ?? null;
+  const seen = lands.filter((land) => landShown(layers, land, all));
+  const among = seen.length > 0 ? seen : lands;
+  return asked && among.includes(asked) ? asked : (among[0] ?? null);
 }
 
 /** Which map of this land to show to somebody who looked at `like` on another: the same one, or the first it has. */
@@ -92,7 +130,16 @@ export function landCalled(photo: string, layers: readonly MapLayer[]): string {
     return level === 'parcel' ? `Parcel ${own.split('/').at(-1)}` : `${own} ${level}`;
   }
   const farms = farmPhotos(layers);
-  return (farms.length > 1 && farms.find((farm) => farm.id === photo)?.name) || 'Whole farm';
+  const farm = farms.find((one) => one.id === photo);
+  if (farm) return farms.length > 1 ? farm.name : 'Whole farm';
+  // its drone photo was taken off this map: "Plants (NDVI) - Murambi" still says whose it is
+  return (
+    layers
+      .find((layer) => landLayer(layer)?.photo === photo)
+      ?.name.split(' - ')
+      .slice(1)
+      .join(' - ') || 'Whole farm'
+  );
 }
 
 /** What tells it from another of that name: a parcel's whole number, or where a place lies, the nearest first. */
@@ -161,8 +208,6 @@ export function landOnPhoto(layers: readonly MapLayer[], hidden: readonly string
   const seen = layers.find((layer) => !hidden.includes(layer.id) && landLayer(layer)?.photo === photo);
   return (seen && landLayer(seen)?.kind) ?? null;
 }
-
-export const NO_LAND = 'none';
 
 /** The drone photos these maps are made for: pictures with a place, not a file of one value a pixel. */
 export const farmPhotos = (layers: readonly MapLayer[]) =>

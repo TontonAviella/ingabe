@@ -14,6 +14,7 @@ again when the satellite has seen the land since (draw_again), a village, cell, 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -97,7 +98,8 @@ async def draw_places_again(rows: Iterable[Sequence[Any]], today: date, *, clock
     for code, *on_map in rows:
         maps_of.setdefault(code, []).append(on_map)
     reached = 0
-    for code, maps in maps_of.items():
+    # in another order each night: one that has no time for all of them leaves others behind than the night before
+    for code, maps in sorted(maps_of.items(), key=lambda one: hashlib.sha256(f"{today}:{one[0]}".encode()).digest()):
         if clock() - started > budget_s:
             break
         reached += 1

@@ -70,7 +70,6 @@ function panel(over: Partial<React.ComponentProps<typeof VersionVisualization>> 
       currentMapId="M1"
       conversations={[CHAT]}
       setConversationId={nothing}
-      activeActions={[]}
       {...over}
     />
   );
@@ -262,7 +261,7 @@ describe("Sage's side of the drawer, with a chat open", () => {
 describe('the chats panel where the drawer is off (the old placing)', () => {
   it('is as it was: its own hide button, the working line, and no rating (the answer card asks)', async () => {
     const onClose = vi.fn();
-    mount(panel({ onClose, activeActions: [{ action_id: 'a', action: 'x' } as never], starters: STARTERS, onAsk: nothing }));
+    mount(panel({ onClose, busy: true, starters: STARTERS, onAsk: nothing }));
     await findText('About 42 mm is forecast for the next 10 days.');
     expect(byText('Sage is working…')).not.toBeNull();
     expect(byText('Was this answer right?')).toBeNull();

@@ -227,7 +227,7 @@ def cell(world, monkeypatch):
     def ready(place, today, key, drawn, before=()):
         world["drawn"], world["before"] = list(drawn), list(before)
         return pl.Seen(place, pl.Days((), (), np.zeros((0, 1), dtype=np.uint8), ()), (date(2026, 12, 22), date(2026, 11, 29)),
-                       {key: picture(place, None, drawn[0], key)} if drawn else {}, False)
+                       {key: picture(place, None, drawn[0], key)} if drawn else {}, False, (key, tuple(drawn), tuple(before)))
 
     def picture(place, days, day, measure="plants", drawn=()):
         return pl.Picture((day,), False, np.where(place.land, 0.62 if day.month == 12 else 0.52, np.nan).astype(np.float32), 1.0)
@@ -239,6 +239,7 @@ def cell(world, monkeypatch):
     monkeypatch.setattr(routes, "date", _ThatDay)
     monkeypatch.setattr(routes, "_looked_for", {})
     monkeypatch.setattr(routes, "_known", {})
+    monkeypatch.setattr(routes, "_away", {})
     monkeypatch.setattr(pl, "start_reading_ground", lambda place, today: world.setdefault("ground", []).append(place.name) or True)
     world["start_reading_others"] = pl.start_reading_others
     monkeypatch.setattr(pl, "start_reading_others", lambda seen, today: world.setdefault("rest", []).append(seen.place.name) or world.get("making", True))
@@ -374,6 +375,57 @@ async def test_a_parcel_without_a_map_gets_one_at_a_tap(cell, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_beside_a_places_slope_stand_its_newest_plants_not_the_last_somebody_asked_for(cell, monkeypatch):
+    """On a map opened by its slope "Plants" was whatever picture was kept last, up to 45 days old: 0.35 where the newest read 0.60
+    (2027-01-02). A slope is of no day, so nothing said how old it was."""
+    from src.services import place_land as pl
+
+    as_drawn, searched, go_on = pl.ready, [], asyncio.Event()
+
+    def ready(place, today, key, drawn, before=()):
+        if key != "slope":
+            return as_drawn(place, today, key, drawn, before)
+        kept = {"plants": pl.picture(place, None, date(2026, 11, 20)), "slope": pl.picture(place, None, date(2026, 12, 22), "slope")}
+        return pl.Seen(place, pl.NO_DAYS, (date(2026, 11, 20),), kept, False, ("slope", (), ()))
+
+    def for_question(place, today, days=(), key="plants"):
+        searched.append(key)
+        if cell.get("fails"):
+            raise cell["fails"]
+        return pl.Seen(place, pl.NO_DAYS, (date(2026, 12, 22),), {key: pl.picture(place, None, date(2026, 12, 22), key)}, False)
+
+    async def apart(work, *args):
+        await go_on.wait()
+        return work(*args)
+
+    async def layer(layer_id, session):
+        return slope_layer
+
+    slope_layer = _map_of_a_cell(analysis_kind="land_slope", place_days=[])
+    monkeypatch.setattr(pl, "ready", ready)
+    monkeypatch.setattr(pl, "for_question", for_question)
+    monkeypatch.setattr(routes.land_days, "apart", apart)
+    monkeypatch.setattr(routes, "get_layer", layer)
+    monkeypatch.setattr(routes, "LIST_WAIT_S", 0.05)
+
+    async def listed():
+        return {row["key"]: (row.get("figure"), row.get("when")) if row["ready"] else "making" if row.get("making") else row.get("cannot")
+                for row in (await routes.land_maps_of_photo(slope_layer, SESSION))["maps"]}
+
+    while_it_is_looked_for = await listed()
+    assert while_it_is_looked_for["plants"] == "making" and while_it_is_looked_for["slope"][0].endswith("%")
+    go_on.set()
+    there = await listed()
+    assert there["plants"] == ("0.62", "22 Dec") and there["slope"] == while_it_is_looked_for["slope"] and searched == ["plants"]
+    map_ = SimpleNamespace(id="M1", project_id="P1", layers=["Lcell"])
+    put = await routes.put_land_map_on_map(routes.ShowIn(layer_id="Lcell", key="plants"), map_, SESSION)
+    assert put["layer_id"] == "Lnew" and cell["put"][-1][0] == ["plants"] and searched == ["plants"]
+    routes._looked_for.clear()
+    cell["fails"] = satellite_view.NoPicture("The archive is away.")
+    assert (await listed())["plants"] == ("0.52", "20 Nov")  # what is kept says its day
+
+
+@pytest.mark.anyio
 async def test_a_parcels_five_maps_are_listed_before_any_is_on_the_map(cell, monkeypatch):
     """Roger, 2027-01-02: "that button should be right there in Sage Panel so that it would be easy to spot for users"."""
     from src.services import place_land as pl
@@ -431,6 +483,83 @@ async def test_a_parcels_five_maps_are_listed_before_any_is_on_the_map(cell, mon
 
 
 @pytest.mark.anyio
+async def test_an_open_list_leaves_an_archive_that_is_away_alone_for_a_minute_and_a_press_asks_it_again(cell, monkeypatch):
+    """An open list asks every two seconds, and had the archives searched each time; a press that got the list's old answer would seem dead
+    (2027-01-02)."""
+    from src.services import place_land as pl
+
+    searched = []
+
+    async def industry_of_map(conn, map_id):
+        return "agriculture"
+
+    def for_question(place, today, days=(), key="plants"):
+        searched.append(key)
+        raise satellite_view.NoPicture("The archive is away.")
+
+    def nothing_kept(place, today):
+        return pl.Seen(place, pl.NO_DAYS, (), {}, False)
+
+    monkeypatch.setattr(routes.industry, "industry_of_map", industry_of_map)
+    monkeypatch.setattr(pl, "for_question", for_question)
+    monkeypatch.setattr(pl, "without_plants", nothing_kept)
+    monkeypatch.setattr(pl, "why_not", lambda seen, key: "The archive is away.")
+    code, map_ = "cell:Karongi:Ruganda:Kivumu", SimpleNamespace(id="M1", project_id="P1", layers=[])
+    for _ in range(3):
+        rows = (await routes.land_maps_of_a_place(code, map_, SESSION))["maps"]
+        assert {row["cannot"] for row in rows} == {"The archive is away."}
+    assert searched == ["plants"]
+    for tries in (2, 3):
+        with pytest.raises(HTTPException, match="archive") as refused:
+            await routes.put_land_map_on_map(routes.ShowIn(place=code, key="plants"), map_, SESSION)
+        assert refused.value.status_code == 503 and len(searched) == tries
+
+
+@pytest.mark.anyio
+async def test_a_place_without_a_clear_day_still_has_its_slope_and_its_soil(cell, monkeypatch):
+    """In the rains a village can be without one: its list was empty, though neither waits for clear sky (2027-01-02)."""
+    from src.services import place_land as pl
+
+    async def industry_of_map(conn, map_id):
+        return "agriculture"
+
+    def ground(place, today):
+        return pl.Seen(place, pl.NO_DAYS, (), {"slope": pl.picture(place, None, date(2026, 12, 22), "slope")}, False)
+
+    monkeypatch.setattr(routes.industry, "industry_of_map", industry_of_map)
+    monkeypatch.setattr(pl, "for_question", lambda place, today, days=(), key="plants": pl.Seen(place, pl.NO_DAYS, (), {}, False))
+    monkeypatch.setattr(pl, "without_plants", ground)
+    monkeypatch.setattr(pl, "why_not", lambda seen, key: pl.NOT_SEEN if key in ("plants", "leaf_water") else None)
+    rows = (await routes.land_maps_of_a_place("cell:Karongi:Ruganda:Kivumu", SimpleNamespace(id="M1", project_id="P1", layers=[]), SESSION))["maps"]
+    said = {row["key"]: row.get("figure") or row.get("cannot") or ("making" if row.get("making") else None) for row in rows}
+    assert said["slope"].endswith("%") and said["plants"] == said["leaf_water"] == pl.NOT_SEEN and said["soil_moisture"] == "making"
+
+
+@pytest.mark.anyio
+async def test_a_place_has_one_code_however_it_is_written_and_every_place_at_once_has_none(cell, monkeypatch):
+    """Names are found whatever their capitals: the same cell typed twice was read twice and lay twice on the map (2027-01-02)."""
+    async def industry_of_map(conn, map_id):
+        return "agriculture"
+
+    monkeypatch.setattr(routes.industry, "industry_of_map", industry_of_map)
+    map_: Any = SimpleNamespace(id="M1")
+    for written in ("cell:Karongi:Ruganda:Kivumu", "cell:karongi:RUGANDA:kivumu"):
+        code, unit = await routes._unit_of(written, map_)
+        assert code == "cell:Karongi:Ruganda:Kivumu" and unit["admin_name"] == "Kivumu"
+    for bad in ("cell:Karongi:Ruganda:all", "cell:Karongi:*:Kivumu", "cell:Karongi", "farm:1", "cell:::"):
+        with pytest.raises(HTTPException) as refused:
+            await routes._unit_of(bad, map_)
+        assert refused.value.status_code == 404
+
+    async def parcel(**names):
+        assert names == {"parcel": "3/01/11/04/1554"}
+        return {"status": "success", "admin_level": "parcel", "admin_name": "3/01/11/04/1554", "within": {"cell": "Kivumu", "sector": "Ruganda", "district": "Karongi"}}
+
+    monkeypatch.setattr(routes.admin_boundaries, "resolve_admin_geometry", parcel)
+    assert (await routes._unit_of("parcel:3/01/11/04/1554", map_))[0] == "parcel:3/01/11/04/1554"
+
+
+@pytest.mark.anyio
 async def test_the_list_of_a_place_without_maps_says_why(cell, monkeypatch):
     from src.services import place_land as pl
 
@@ -457,7 +586,7 @@ async def test_a_map_a_small_parcel_cannot_have_keeps_its_reason_and_starts_no_r
     """An open list asks every few seconds: what can never come would have the satellites asked each time."""
     rows = [{"key": "plants", "ready": True}, {"key": "leaf_water", "ready": False, "cannot": "Squares of 20 m."}]
     monkeypatch.setattr(routes.land_maps, "listed", lambda land: [dict(row) for row in rows])
-    here = SimpleNamespace(place=SimpleNamespace(place=SimpleNamespace(name="Parcel 12")), today=date(2026, 12, 24))
+    here = SimpleNamespace(place=SimpleNamespace(place=SimpleNamespace(name="Parcel 12", key="k12"), layer=()), today=date(2026, 12, 24))
     assert await routes._listed_of_place(here) == rows and "rest" not in cell
     rows.append({"key": "slope", "ready": False})
     assert await routes._listed_of_place(here) == [*rows[:2], {"key": "slope", "ready": False, "making": True}] and cell["rest"] == ["Parcel 12"]

@@ -66,7 +66,7 @@ class LandMap:
     name: str
     told: Callable[[Land], Optional[Told]]  # None: not made yet, or nothing to show
     plan: Callable[[Land, str], layers.Plan]  # only asked for when `told` says something
-    missing: str = "The satellite has not seen this land clearly enough yet."
+    missing: str = place_land.NOT_SEEN
 
     @property
     def about(self) -> str:
@@ -146,7 +146,7 @@ def _told_of_place(seen: place_land.Seen, key: str, today: date) -> Optional[Tol
         since = month_words(now.before[0]) if now.month else _on(now.before[-1], today)
         spread, harvest = _up_and_down(lambda test: _share(now, test))
         return Told(f"How much greener {name} became, {since} to {when}", when, (
-            f"{'The greenness' if one else 'At a typical place greenness'} (NDVI) of {name} {_went(now.middle)} from {since} to {when}.",
+            f"{'The greenness' if one else 'At a typical place greenness'} (NDVI) of {name} {_went(now.middle, since, when)}.",
             *([harvest] if one and now.middle < 0 else [] if one else [spread, harvest]),
             *([] if one and now.share >= _ALL else [f"The satellite saw {_part(now.share)} of it both times."]), counted(place, key)))
     seen_of_it = [] if one and now.share >= _ALL else [
@@ -157,10 +157,8 @@ def _told_of_place(seen: place_land.Seen, key: str, today: date) -> Optional[Tol
             f"{layers.word_for(layers.WATER_KIND, now.middle).lower()} in the leaves.",
             "A low value means dry leaves or few leaves: compare it with the plants map. It has not been checked against leaves on the ground.",
             *seen_of_it, counted(place, key)))
-    cls = ndvi_classes.ndvi_class(now.middle)
-    assert cls is not None
     return Told(f"How green {name} was {during} {when}", when, (
-        f"{name} reads {now.middle:.2f} in greenness (NDVI){at} {during} {when}: {ndvi_classes.ground_label(cls).lower()}.",
+        f"{name} reads {now.middle:.2f} in greenness (NDVI){at} {during} {when}: {layers.word_for(layers.PLANTS_KIND, now.middle).lower()}.",
         *seen_of_it, counted(place, key)))
 
 
@@ -265,12 +263,13 @@ def _soil(land: Land) -> Optional[Told]:
                 tuple(said["sentences"]) if said else ())
 
 
-def _went(change: float) -> str:
-    """How greenness moved between two clear days: a step that thin haze makes by itself is not told as growth."""
-    size = round(abs(change), 2)
-    if size >= ndvi_classes.CHANGED:
-        return f"went {'up' if change > 0 else 'down'} by {size:.2f}"
-    return "stayed the same" if size == 0 else f"stayed about the same ({signed(change)})"
+def _went(change: float, since: str, until: str) -> str:
+    """How greenness moved between two clear days; a step that thin haze can make by itself says so."""
+    way, sure = ndvi_classes.step(change)
+    written, days = signed(change), f"from {since} to {until}"
+    if way == 0:
+        return f"stayed {'the same' if written == '0.00' else f'about the same ({written})'} {days}"
+    return f"went {'up' if way > 0 else 'down'} by {abs(change):.2f} {days}{'' if sure else f', {ndvi_classes.HAZE_ALONE}'}"
 
 
 def _growth(land: Land) -> Optional[Told]:
@@ -282,9 +281,8 @@ def _growth(land: Land) -> Optional[Told]:
     before, now = _on(grown.before, land.today), _on(grown.now, land.today)
     change = _shown(grown.change, land.season.grid, land)  # type: ignore[union-attr]
     middle = change.middle
-    way = _went(middle)
     return Told(f"How much greener it became, {before} to {now}", now, (
-        f"At a typical place greenness (NDVI) {way} from {before} to {now}.", *_up_and_down(change.share)))
+        f"At a typical place greenness (NDVI) {_went(middle, before, now)}.", *_up_and_down(change.share)))
 
 
 def _water(land: Land) -> Optional[Told]:
@@ -539,12 +537,13 @@ def _through(year: Sequence[tuple[str, float]], today: date) -> list[str]:
     told = []
     before = next(((day, was) for day, was in reversed(days) if near <= (now - day).days <= far), None)
     if before:
-        told.append(f"Its greenness (NDVI) {_went(round(value, 2) - round(before[1], 2))} from {_on(before[0], today)} ({before[1]:.2f}) to {_on(now, today)} ({value:.2f}).")
+        went = _went(satellite_season.between(before[1], value), f"{_on(before[0], today)} ({before[1]:.2f})", f"{_on(now, today)} ({value:.2f})")
+        told.append(f"Its greenness (NDVI) {went}.")
     earlier = [one for one in days if (now - one[0]).days > far]
     if earlier:
         best = max(earlier, key=lambda one: one[1])
         told.append(f"At its greenest before that it read {best[1]:.2f}, on {_on(best[0], today)}."
-                    + (" It is greener now." if round(value - best[1], 2) >= ndvi_classes.CHANGED else ""))
+                    + (" It is greener now." if satellite_season.between(best[1], value) >= ndvi_classes.CHANGED else ""))
     return told
 
 

@@ -1628,7 +1628,7 @@ def test_the_plants_of_one_parcel_are_asked_for_as_those_of_a_cell(parcels_on, a
 
 
 @pytest.mark.parametrize("asked", [
-    "Who owns parcel 3/01/11/04/1554?", "Which fields are on parcel 3/01/11/04/1554?", "Compare 3/01/11/04/1554 and 3/01/11/04/1555",
+    "Who owns parcel 3/01/11/04/1554?", "Which fields are on parcel 3/01/11/04/1554?", "Compare 3/01/11/04/1554 and 3/01/11/04/2",
     "How green is the maize on parcel 3/01/11/04/1554?", "How green is parcel 3/01/11/04/1554 beside Kivumu cell?"])
 def test_a_question_that_asks_more_of_a_parcel_goes_to_the_model(parcels_on, asked):
     fast = build_project_fast_tool_call(asked, "agriculture", date(2026, 12, 28))
@@ -1660,7 +1660,15 @@ _OPENED = {
     ("How much has it grown since October?", "plants", None, "2026-10-15"),  # longer than the growth map looks back: the two ends
     ("How much water is in its leaves?", "leaf_water", None, None), ("Is there more water in its leaves than a month ago?", "leaf_water", [1], None),
     ("How wet is the soil?", "soil_moisture", None, None), ("Is the soil drier than a year ago?", "soil_moisture", [12], None),
-    ("How steep is it?", "slope", None, None), ("What is its slope?", "slope", None, None), ("Is this land flat?", "slope", None, None)])
+    ("How steep is it?", "slope", None, None), ("What is its slope?", "slope", None, None), ("Is this land flat?", "slope", None, None),
+    # the time that was named, not the newest weeks (review of 2027-01-02)
+    ("How much did it grow in November?", "growth", None, "2026-11-30"), ("How much did it grow in December?", "growth", None, "2026-12-31"),
+    ("How much did it grow in June?", "growth", None, "2026-06-30"), ("How much did it grow since 5 November?", "plants", None, "2026-11-05"),
+    ("Did it become greener in November?", "growth", None, "2026-11-30"), ("Has it become greener since November?", "plants", None, "2026-11-15"),
+    # against itself at another time, however that is said
+    ("Was it greener than it was last month?", "plants", [1], None), ("How green was it a year ago compared to now?", "plants", [12], None),
+    # as its button is called
+    ("Plants", "plants", None, None), ("Show me the plants", "plants", None, None), ("Open the leaf water map", "leaf_water", None, None)])
 @pytest.mark.parametrize("opened", _OPENED)
 def test_the_five_maps_of_the_land_over_the_question_box_are_asked_for_without_a_model(parcels_on, opened, asked, show, months, day):
     """Roger, 2027-01-02, on the buttons in Sage's panel: "continue talking with Sage in that regard". Growth and slope went to the model."""
@@ -1687,10 +1695,43 @@ def test_the_start_of_a_sentence_is_no_name_of_a_place(parcels_on, asked):
 @pytest.mark.parametrize("asked", [
     "What do you see?", "What is growing there and how steep is it?", "How steep was it a year ago?", "Is the soil wetter?", "Is it greener than its neighbours?",
     "Why is it less green?", "How has it changed since last month?", "Who owns it?", "Is the soil wet enough for beans?", "How green and how steep is it?",
-    "What has grown there?", "How is the growth stage of the maize?", "How green is the next one?", "Has it rained enough?", "Show me the houses"])
+    "What has grown there?", "How is the growth stage of the maize?", "How green is the next one?", "Has it rained enough?", "Show me the houses",
+    # other land than the open one: the answer told of the open land alone (review of 2027-01-02)
+    "Was it greener than Gitesi sector last month?", "Was it greener than the village last month?", "Was it greener than its neighbours last month?",
+    "How green is it compared to parcel 3/01/11/04/2 last month?", "How green is the sector?", "How wet is the soil in the district?",
+    "How green was the sector last year?", "How big is the village?", "Where is the district?", "Show me the satellite map"])
 @pytest.mark.parametrize("opened", ["Parcel 3/01/11/04/1554:", "Kivumu cell, Ruganda sector, Karongi district:"])
 def test_what_the_five_maps_do_not_settle_goes_to_the_model(parcels_on, opened, asked):
     assert build_project_fast_tool_call(f"{opened} {asked}", "agriculture", date(2027, 1, 2)) is None
+
+
+@pytest.mark.parametrize("asked", ["Was Kivumu cell greener than Ruganda sector last month?", "NDVI of Ruganda sector compared to Karongi district last year",
+                                   "Was the soil of Kivumu cell wetter than that of Ruganda sector a year ago?"])
+def test_two_places_beside_each_other_are_not_one_against_its_own_past(asked):
+    assert build_project_fast_tool_call(asked, "agriculture", date(2027, 1, 2)) is None
+
+
+@pytest.mark.parametrize("asked", ["show me the sector", "Show me the plants", "show me the map", "Where is the village?", "show the cell", "show me the parcel",
+                                   "go to the district", "show me the soil", "where is this place?"])
+def test_with_nothing_open_a_word_for_any_land_is_the_name_of_none(asked):
+    """"plants" was looked up as the name of a place (2027-01-02)."""
+    assert build_project_fast_tool_call(asked, "agriculture", date(2027, 1, 2)) is None
+
+
+def test_what_plants_are_there_asks_for_the_crop(parcels_on):
+    fast = build_project_fast_tool_call("Parcel 3/01/11/04/1554: What plants are there?", "agriculture", date(2027, 1, 2))
+    assert fast is None or fast.tool_name != PLACE_PLANTS_TOOL
+
+
+def test_a_document_in_the_question_box_is_read_by_the_model_and_holds_nobody_up():
+    """120,000 characters of it held the whole app for 15 seconds: some patterns look at every two words together (review of 2027-01-02)."""
+    import time
+
+    assert build_project_fast_tool_call("How green is Kivumu cell?" + " " * 300, "agriculture", date(2027, 1, 2)) is not None
+    begun = time.monotonic()
+    for words in ("what is the green farm ", "did the green farm ", "what "):
+        assert build_project_fast_tool_call(words * (120_000 // len(words)), "agriculture", date(2027, 1, 2)) is None
+    assert time.monotonic() - begun < 1
 
 
 @pytest.mark.parametrize("asked", ["Where is it?", "Show me where it is", "zoom to this cell"])

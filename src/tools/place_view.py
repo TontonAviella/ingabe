@@ -167,7 +167,7 @@ async def show_plants_of_a_place(args: ShowPlantsOfAPlaceArgs, meta: IngabeToolC
     return {
         "status": "success", "place": name, "within": unit["within"], "showing": land_maps.BY_KEY[args.show].name if layers else None,
         "one_figure": land_maps.one_figure(place, args.show),  # one colour with its figure written on it: there is no hexagon to tap
-        "one_tap_away": [one.name for one in land_maps.MAPS if one.key != args.show],
+        "one_tap_away": [one.name for one in land_maps.MAPS if one.key != args.show and one.key not in place.cannot],
         **({"compared": [{"key": args.show, **compared}], "map_shows": (then or compared["now"])["when"], "missing": []}
            if compared else {"map": {"says": told.says, "facts": list(told.facts)}, "missing": []}),
         "layers": [{"layer_id": layer.layer_id, "name": layer.name, "kind": layer.kind, "already_on_map": layer.reused} for layer in layers],

@@ -2,11 +2,12 @@ import { Loader2, X } from 'lucide-react';
 import { MapButtons } from '@/components/LandTabs';
 import { parcelName } from '@/components/ParcelCard';
 import { noMapsOf } from '@/components/ParcelMaps';
+import { useKeysGoOn } from '@/hooks/useCardFocus';
 import type { LandChoice } from '@/hooks/useHiddenLayers';
 import type { LandDay } from '@/hooks/useLandDay';
 import { type Lands, useLandMaps } from '@/hooks/useLandMaps';
 import type { OpenParcel } from '@/hooks/useParcels';
-import { isPlace, landCalled, landLayer, landWithin, parcelLand } from '@/lib/landMaps';
+import { isPlace, landCalled, landWithin, parcelLand } from '@/lib/landMaps';
 import type { MapLayer } from '@/lib/types';
 
 /** The registered parcel, village, cell, sector or district a question to Sage is about. */
@@ -40,7 +41,7 @@ export function landAsked(
 /** On top of the box a question to Sage is typed in: the land that question will be about, by its name, with its five maps one tap away
  * (Roger, 2027-01-02: "that button should be right there in Sage Panel so that it would be easy to spot for users and continue talking
  * with Sage in that regard"). It stands there exactly while a question goes out under that name. `dates`: the map that shows, for a day
- * that was chosen. `onSee`: one of the maps was asked for. */
+ * that was chosen. `onSee`: one of the maps was asked for, or the one that shows once more: the map goes back to the land. */
 export function LandInChat({
   of,
   dates,
@@ -48,13 +49,13 @@ export function LandInChat({
   onLeave,
   ...lands
 }: Lands & { of: LandAsked; dates: LandDay | null; onSee: () => void; onLeave: () => void }) {
-  const layer = lands.map.layers.find((one) => landLayer(one)?.photo === of.photo);
-  const maps = useLandMaps(lands, of.photo, layer?.id ?? null, of.none);
+  const maps = useLandMaps(lands, of.photo, of.none);
   const then = dates?.photo === of.photo && dates.day ? dates.said : null;
   const on = maps.rows.find((row) => row.kind === maps.shown);
   const reading = maps.asking || (maps.rows.some((row) => row.making) && !maps.rows.some(maps.can));
   const shown = on && [then?.word ?? on.word, then?.when ?? on.when, on.mixed].filter(Boolean).join(', ');
   const mixed = maps.rows.find((row) => row.mixed)?.mixed;
+  const keysGoOn = useKeysGoOn(() => document.querySelector<HTMLElement>('input[aria-label="Ask Sage"]')); // the question box under it
   return (
     <section
       aria-label={`${of.name}, from the satellite`}
@@ -71,7 +72,10 @@ export function LandInChat({
         type="button"
         aria-label={`Leave ${of.name}`}
         title={`Stop asking about ${of.name}`}
-        onClick={onLeave}
+        onClick={(e) => {
+          keysGoOn(e);
+          onLeave();
+        }}
         className="relative mr-1 flex size-5 cursor-pointer items-center justify-center rounded-full text-fg-muted after:absolute after:-inset-3 hover:text-fg pointer-fine:after:-inset-1.5 sideways:col-start-3 sideways:row-span-2"
       >
         <X className="size-4" aria-hidden="true" />
@@ -89,6 +93,7 @@ export function LandInChat({
           label={`Maps of ${of.name}`}
           read={(row, isOn) => (isOn && then ? { ...then, earlier: true } : row)}
           figures
+          onAgain={onSee}
         />
       </div>
       <p

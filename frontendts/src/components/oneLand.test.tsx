@@ -4,15 +4,16 @@ import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LandInChat, landAsked } from '@/components/LandInChat';
 import { LandMaps } from '@/components/LandMaps';
-import { type LayerLegend, MapLegends } from '@/components/MapLegends';
+import { MapLegends } from '@/components/MapLegends';
 import { ParcelMaps } from '@/components/ParcelMaps';
 import { useHiddenLayers } from '@/hooks/useHiddenLayers';
 import { type LandDay, useLandDay } from '@/hooks/useLandDay';
-import { useOneParcel } from '@/hooks/useOneParcel';
-import { landCalled, landLayer, type OwnLand } from '@/lib/landMaps';
+import { useOneLand } from '@/hooks/useOneLand';
+import { landCalled, type OwnLand } from '@/lib/landMaps';
 import { MayEdit } from '@/lib/mayEdit';
 import type { MapData, MapLayer } from '@/lib/types';
 import { byButton, byText, click, findButton, findRole, findText, mount, unmountAll, unnamedControls } from '@/test/dom';
+import { COLOURS, FARM, ITS, ITS_TOO, keyOf, land, OTHER, PARCEL, photo, rowsOf } from '@/test/madeUpFarm';
 import { parcel } from '@/test/parcels';
 
 // Roger, 2027-01-02: "there's no messy for Users to confuse Cards on different parcels". The key on the map, its tabs, the list under
@@ -20,46 +21,6 @@ import { parcel } from '@/test/parcels';
 
 vi.mock('@mundi/ee', () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
-
-const PARCEL = 'parcel:9/01/01/01/5854';
-const photo: MapLayer = { id: 'photo', name: 'Murambi', type: 'raster', bounds: [29.52, -2.03, 29.53, -2.02] };
-const land = (of: string, kind: string, figure: string): MapLayer => ({
-  id: `${of === 'photo' ? 'farm' : of === PARCEL ? 'own' : 'other'}-${kind}`,
-  name: `${kind} ${figure}`,
-  type: 'vector',
-  bounds: of === 'photo' ? photo.bounds : [29.521, -2.028, 29.522, -2.027],
-  metadata: { analysis_kind: kind, source_layer_id: of },
-});
-const FARM = [photo, land('photo', 'satellite_plants', '0.63'), land('photo', 'satellite_leaf_water', '0.22')];
-const ITS = [land(PARCEL, 'satellite_plants', '0.72'), land(PARCEL, 'satellite_leaf_water', '0.35')];
-const OTHER = 'parcel:9/01/01/01/77';
-const ITS_TOO = [land(OTHER, 'satellite_plants', '0.41'), land(OTHER, 'satellite_growth', '0.12')];
-
-const NAMES: Record<string, string> = { satellite_plants: 'Plants', satellite_leaf_water: 'Leaf water', satellite_growth: 'Growth' };
-const COLOURS = ['#e8dfc8', '#8ca86a', '#2c6540'];
-/** A layer's own key, as the server writes it: its figure is the last word of its name here. */
-const keyOf = (layer: MapLayer): LayerLegend | undefined => {
-  const of = landLayer(layer);
-  if (!of) return undefined;
-  const figure = layer.name.split(' ')[1];
-  return {
-    title: `${NAMES[of.kind]}, 1 Jan 2027`,
-    items: COLOURS.map((color) => ({ label: color, color })),
-    name: `${NAMES[of.kind]} · index`,
-    land: of.photo === 'photo' ? undefined : of.photo.replace('parcel:', 'Parcel '),
-    when: '1 Jan 2027',
-    scene: of.kind === 'satellite_plants' ? 'plants' : 'leaf_water',
-    levels: [
-      { name: 'Little', word: 'Little of it', to: 0.4 },
-      { name: 'Much', word: 'Much of it', to: 1 },
-    ],
-    level: 1,
-    word: 'Much of it',
-    value: figure,
-    use: 'What it measures.',
-    scale: { colors: COLOURS, low: 0, high: 3, low_word: 'less', high_word: 'more', mark: { at: 2, says: '' } },
-  };
-};
 
 const went: unknown[] = [];
 let sent: [string, unknown][] = [];
@@ -125,7 +86,10 @@ function Screen({
     },
   };
   const opened = openNow ? parcel(openNow, size ? { area_m2: size } : {}) : null;
-  useOneParcel(opened?.parcel.properties.upi ?? null, () => setOpen(null), shown.land, layers);
+  useOneLand({
+    ...{ parcel: opened?.parcel.properties.upi ?? null, field: null, land: shown.land, layers },
+    ...{ closeParcel: () => setOpen(null), closeField: () => undefined },
+  });
   const asked = sage ? landAsked(opened, shown.land, layers) : null;
   return (
     <MayEdit.Provider value={mayEdit}>
@@ -199,14 +163,9 @@ beforeEach(() => {
     }
     if (url.endsWith('/days')) return new Response(JSON.stringify({ newest: '1 Jan', quick: [], days: [], note: '' }));
     if (answer && url.includes('land-maps?place=')) return answer(decodeURIComponent(url));
-    const of = /\/other-|01\/77$/.test(decodeURIComponent(url)) ? ITS_TOO : /\/own-|land-maps\?place=/.test(url) ? ITS : FARM; // a place by its own layer, or by its name
-    const rows = of.flatMap((layer) => {
-      const key = keyOf(layer);
-      const kind = landLayer(layer)?.kind ?? '';
-      const row = { key: key?.scene, kind, name: NAMES[kind], says: '', ready: true, colours: COLOURS };
-      return key ? [{ ...row, word: key.word, figure: key.value, at: 0.6 }] : [];
-    });
-    return new Response(JSON.stringify({ maps: rows }));
+    // a place is asked for by its own layer, or by its name
+    const of = /\/other-|01\/77$/.test(decodeURIComponent(url)) ? OTHER : /\/own-|land-maps\?place=/.test(url) ? PARCEL : 'photo';
+    return new Response(JSON.stringify({ maps: rowsOf(of) }));
   });
 });
 afterEach(() => {
@@ -296,6 +255,16 @@ describe('one piece of land at a time, by its name', () => {
     click(await findButton('Leaf water of the whole farm: Much of it, 0.22'));
     await vi.waitFor(() => expect(words('key')).toMatch(/^Whole farm/));
     expect(words('key')).toContain('0.22');
+  });
+
+  it.each([
+    [0.3, 'About the same'],
+    [0.5, 'Perhaps greener'],
+    [1, 'Greener'],
+  ])('says of a field that grew as far as %s along the strip: %s, as its card does', async (at, word) => {
+    const own = { name: 'Field 7', photo: 'photo', on_map: { satellite_growth: '+0.07' }, drawn: { satellite_growth: at } };
+    mount(<Screen start={[photo, land('photo', 'satellite_growth', '0.15')]} own={own} />);
+    await vi.waitFor(() => expect(words('key')).toContain(`${word}+0.07`));
   });
 
   it('gives a tapped parcel its own maps at one press, and speaks of it from then on', async () => {

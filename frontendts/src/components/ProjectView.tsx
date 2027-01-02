@@ -19,6 +19,7 @@ import { useLandFigures } from '@/hooks/useLandFigures';
 import { CHAT_CONNECTION_TOAST, chatFailed, chatShouldConnect } from '@/lib/chatConnection';
 import { MayEdit } from '@/lib/mayEdit';
 import { photoSetName, photoSetProblem, photoSetZip, splitPhotoSet } from '@/lib/photoSet';
+import { type Writing, withMessage, withPiece } from '@/lib/sageLine';
 import { serverIsAway } from '@/lib/serverAway';
 import { serverError } from '@/lib/serverError';
 import { MOST_ZOOM } from '@/lib/showOutline';
@@ -32,6 +33,7 @@ import { getProjectViewLoadState, shouldRetryProjectQuery } from '../lib/project
 import { addSageGeoJsonLayer } from '../lib/sageGeoJsonLayer';
 import type {
   AnswerCard,
+  AnswerPiece,
   Conversation,
   EphemeralAction,
   GeoJsonLayerUpdate,
@@ -171,8 +173,10 @@ export default function ProjectView() {
       return (await res.json()) as MapTreeResponse;
     },
     enabled: isReady && !!project && !!versionId,
-    placeholderData: (previousData) => {
+    placeholderData: (previousData, previousQuery) => {
       if (!previousData) return undefined;
+      // the same chat on a new version of the map (Sage added a layer): what was said stays on the screen
+      if (previousQuery?.queryKey.at(-1) === effectiveConversationId) return previousData;
       // mapTree being null/undefined makes the version visualization flicker, so
       // delete the conversation-related stuff from the tree, and use that as our
       // placeholder
@@ -189,15 +193,17 @@ export default function ProjectView() {
   // tracking ephemeral state, where reloading the page will reset
   const [errors, setErrors] = useState<ErrorEntry[]>([]);
   const [activeActions, setActiveActions] = useState<EphemeralAction[]>([]);
-  const [streamingText, setStreamingText] = useState<string>('');
-  const streamingTurnId = useRef<string | null>(null);
+  const steps = useMemo(() => activeActions.filter((a) => a.conversation_id === conversationId), [activeActions, conversationId]);
+  const [writing, setWriting] = useState<Writing | null>(null); // the answer as Sage writes it
+  const heard = useRef<MessageEvent | null>(null); // the last thing heard on the chat's line
+  const lineWasOpen = useRef(false);
   const mapRef = useRef<MLMap | null>(null);
   const processedBoundsActionIds = useRef<Set<string>>(new Set());
   // Sage-created tile/geojson layers. Held in a ref so StyleBridge can replay
   // them after setStyle() wipes the map (basemap switch, style.json refetch).
   // No UI consumer reads this list, so a ref avoids needless re-renders.
   const [cardAsked, setCardAsked] = useState<AnswerCard | null>(null);
-  const cardFrom = useRef<MessageEvent | null>(null);
+  const [parcelShown, setParcelShown] = useState<{ upi: string } | null>(null); // the registered parcel that Sage opens now
   const showLandRef = useRef<LandChoice['show'] | null>(null); // for the socket's handler, which is set up before the layers are known
   const ephemeralLayersRef = useRef<Array<TileLayerUpdate | GeoJsonLayerUpdate>>([]);
 
@@ -462,7 +468,18 @@ export default function ProjectView() {
           forget: (gone) => setConversationId((open) => (open === gone ? null : open)),
         });
       },
-      onOpen: () => toast.dismiss(CHAT_CONNECTION_TOAST),
+      // First the line, then the conversation: what was said before the line was open is in it, and what comes after is heard. A line
+      // that comes back, or the one of another chat, may have missed a new layer as well.
+      onOpen: () => {
+        toast.dismiss(CHAT_CONNECTION_TOAST);
+        setActiveActions([]);
+        setWriting(null);
+        void queryClient.invalidateQueries({
+          queryKey: ['project', projectId, 'map', ...(lineWasOpen.current ? [] : [versionId, 'tree'])],
+        });
+        if (lineWasOpen.current) void queryClient.invalidateQueries({ queryKey: ['mapStyle'] });
+        lineWasOpen.current = true;
+      },
       // The handshake cannot refresh the sign-in (it could not send the new cookie back).
       // A normal request does; the reconnect that follows carries the refreshed cookie,
       // and a 401 there sends the user to sign in as usual.
@@ -478,7 +495,8 @@ export default function ProjectView() {
 
   // Process incoming messages
   useEffect(() => {
-    if (lastMessage) {
+    if (lastMessage && heard.current !== lastMessage) {
+      heard.current = lastMessage; // once: this effect runs again when the map changes
       try {
         const update: any = JSON.parse(lastMessage.data);
 
@@ -515,13 +533,8 @@ export default function ProjectView() {
 
         // Handle streaming tokens from Sage
         if (update && typeof update === 'object' && 'streaming' in update && update.streaming === true) {
-          if (update.done) {
-            streamingTurnId.current = null;
-            setStreamingText('');
-          } else if (update.token) {
-            if (update.turn_id) streamingTurnId.current = update.turn_id;
-            setStreamingText((prev) => prev + update.token);
-          }
+          const piece = update as AnswerPiece;
+          if (!piece.done) setWriting((sofar) => withPiece(sofar, piece)); // when it is done, the saved answer takes its place
           return;
         }
 
@@ -531,8 +544,7 @@ export default function ProjectView() {
 
           // Check if this is an error notification
           if (action.error_message) {
-            streamingTurnId.current = null;
-            setStreamingText('');
+            setWriting(null);
             trackError('sage_action_failed', action.error_message, {
               project_id: projectId,
               map_id: action.map_id,
@@ -563,6 +575,8 @@ export default function ProjectView() {
 
           if (action.updates?.show_land_map && action.status === 'active')
             showLandRef.current?.(action.updates.show_land_map.photo, action.updates.show_land_map.kind, action.updates.show_land_map.day);
+          // not read from the steps under way: where a step's start and its end arrive together, it never was among them (2027-01-02)
+          if (action.updates?.show_parcel && action.status === 'active') setParcelShown({ upi: action.updates.show_parcel });
 
           if (action.updates?.add_tile_layer && mapRef.current) {
             const tl = action.updates.add_tile_layer;
@@ -665,18 +679,13 @@ export default function ProjectView() {
           }
         } else {
           // Non-ephemeral messages are of type SanitizedMessage.
-          // Only clear streaming text if no active streaming turn is in progress,
-          // preventing a race where PG NOTIFY delivers the saved message before
-          // the Redis Pub/Sub streaming-done token arrives.
-          if (!streamingTurnId.current) {
-            setStreamingText('');
-          }
-          const { card } = update as SanitizedMessage;
-          if (card && cardFrom.current !== lastMessage) {
-            cardFrom.current = lastMessage; // once: this effect runs again when the map changes
-            setCardAsked(card); // the reply was read from a question card: it comes up on the photo with it
-          }
-          invalidateMapData();
+          const said = update as SanitizedMessage;
+          queryClient.setQueryData<MapTreeResponse>(['project', projectId, 'map', versionId, 'tree', said.conversation_id], (tree) =>
+            withMessage(tree, said),
+          );
+          if (said.role === 'assistant') setWriting(null); // in the same moment, so the answer never leaves the screen and is on it once
+          if (said.card) setCardAsked(said.card); // the reply was read from a question card: it comes up on the photo with it
+          void queryClient.invalidateQueries({ queryKey: ['project', projectId, 'map'] }); // on every version of the map
         }
       } catch (e) {
         console.error('Error processing WebSocket message:', e);
@@ -1262,7 +1271,7 @@ export default function ProjectView() {
     byPerson: layersSwitchedOff,
     toggle: toggleLayerVisibility,
     land,
-  } = useHiddenLayers(mapData?.layers, farm);
+  } = useHiddenLayers(mapData?.layers, farm, projectId);
   useLandFigures(mapData?.layers);
   showLandRef.current = land.show;
 
@@ -1329,11 +1338,12 @@ export default function ProjectView() {
           land={land}
           cardAsked={cardAsked}
           askCard={setCardAsked}
+          parcelShown={parcelShown}
+          showParcel={setParcelShown}
           mapRef={mapRef}
           replayEphemeralLayers={replayEphemeralLayers}
-          activeActions={activeActions}
-          setActiveActions={setActiveActions}
-          streamingText={streamingText}
+          activeActions={steps}
+          streamingText={writing?.chat === conversationId ? writing?.text : ''}
           addError={addError}
           dismissError={dismissError}
           errors={errors}

@@ -4,17 +4,28 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ProjectView from '@/components/ProjectView';
+import type { MapTreeResponse } from '@/lib/types';
 import { findText, mount, unmountAll } from '@/test/dom';
+import { line } from '@/test/outside';
 
 // A file goes to the server in pieces. What the page does when a piece, or an answer on the way, does not come.
-const page = vi.hoisted(() => ({ map: null as null | { mapData: unknown; addTakenPhotos: (files: File[]) => void }, signedOut: false }));
+interface MapProps {
+  mapData: unknown;
+  addTakenPhotos: (files: File[]) => void;
+  activeActions: unknown[];
+  streamingText: string;
+  mapTree: MapTreeResponse | null;
+  setConversationId: (id: number | null) => void;
+}
+const page = vi.hoisted(() => ({ map: null as null | MapProps, signedOut: false, drawn: [] as MapProps[] }));
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
 }));
-vi.mock('react-use-websocket', () => ({ default: () => ({ lastMessage: null, readyState: 1 }) }));
+vi.mock('react-use-websocket', async () => (await import('@/test/outside')).madeUpLine());
 vi.mock('@/components/MapLibreMap', () => ({
   default: (props: NonNullable<typeof page.map>) => {
     page.map = props;
+    page.drawn.push(props);
     return null;
   },
 }));
@@ -81,6 +92,7 @@ const rest = () => new Promise((r) => setTimeout(r, 100));
 
 beforeEach(() => {
   page.map = null;
+  page.drawn = [];
   page.signedOut = false;
   sent = [];
   refused = null;
@@ -180,4 +192,97 @@ it('someone signed out on a map is led to sign in and back to this map', async (
   const link = [...document.querySelectorAll('a')].find((a) => a.textContent === 'Sign in');
   expect(link?.getAttribute('href')).toBe('/auth/login?return_to=%2Fproject%2FP1%2FM1');
   window.history.replaceState(null, '', '/');
+});
+
+// What Sage does in a chat comes over its line. A line can break, and another chat can be opened, while she works.
+const QUESTION = {
+  id: 1,
+  role: 'user',
+  content: 'How green is it?',
+  has_tool_calls: false,
+  map_id: 'M1',
+  conversation_id: 7,
+  created_at: '2027-01-02T08:00:01Z',
+};
+const ANSWER = { ...QUESTION, id: 2, role: 'assistant', content: 'The plants are green.', created_at: '2027-01-02T08:00:09Z' };
+const step = (status: string) => ({
+  ephemeral: true,
+  conversation_id: 7,
+  map_id: 'M1',
+  action_id: 'a1',
+  layer_id: null,
+  action: 'Reading the satellite',
+  status,
+  updates: {},
+});
+const piece = (n: number, token: string) => ({ streaming: true, conversation_id: 7, turn_id: 'T1', token, piece: n, done: false });
+let saved: object[];
+let askedFor: number;
+async function chat() {
+  sessionStorage.setItem('conversationId:P1', '7');
+  localStorage.setItem('conversationId:P1', '7');
+  saved = [QUESTION];
+  askedFor = 0;
+  answers.conversations = () => json([{ id: 7, project_id: 'P1', title: 'Green', updated_at: '2027-01-02T08:00:00Z' }]);
+  answers.tree = () => {
+    askedFor += 1;
+    return json({
+      project_id: 'P1',
+      tree: [{ map_id: 'M1', messages: [...saved], fork_reason: null, created_on: '', diff_from_previous: null }],
+    });
+  };
+  show();
+  await vi.waitFor(() => expect(page.map?.mapTree?.tree[0].messages).toHaveLength(1));
+  line.opens();
+}
+const brings = async (said: object) => {
+  line.brings(said);
+  await new Promise((r) => setTimeout(r));
+};
+
+it('a step that ended while the line was away is not under way for ever', async () => {
+  await chat();
+  await brings(step('active'));
+  expect(page.map?.activeActions).toHaveLength(1);
+  saved = [QUESTION, ANSWER]; // said while nobody heard it
+  const before = askedFor;
+  line.opens();
+  await vi.waitFor(() => expect(page.map?.mapTree?.tree[0].messages).toHaveLength(2));
+  expect(page.map?.activeActions).toHaveLength(0);
+  expect(askedFor).toBe(before + 1);
+});
+
+it('an answer is on the screen once at every moment, while it is written and when it is saved', async () => {
+  await chat();
+  await brings(piece(0, 'The plants '));
+  page.drawn = [];
+  await brings(piece(1, 'are green.'));
+  expect(page.map?.streamingText).toBe('The plants are green.');
+  await brings({ ...piece(0, ''), done: true });
+  saved = [QUESTION, ANSWER];
+  await brings(ANSWER);
+  await rest(); // the conversation was asked for again
+  expect(page.map?.streamingText).toBe('');
+  const told = ({ streamingText, mapTree }: MapProps) => [
+    streamingText,
+    ...(mapTree?.tree[0].messages.slice(1).map((m) => m.content) ?? []),
+  ];
+  for (const drawn of page.drawn) expect(told(drawn).filter(Boolean)).toHaveLength(1);
+  expect(told(page.map as MapProps)).toEqual(['', 'The plants are green.']);
+});
+
+it('an answer whose beginning was missed comes whole', async () => {
+  await chat();
+  await brings(piece(1, 'are green.'));
+  expect(page.map?.streamingText).toBe('');
+});
+
+it("another chat shows nothing of the first one's work", async () => {
+  await chat();
+  await brings(step('active'));
+  await brings(piece(0, 'The plants '));
+  expect(page.map?.activeActions).toHaveLength(1);
+  page.map?.setConversationId(8);
+  await vi.waitFor(() => expect(page.map?.activeActions).toHaveLength(0));
+  expect(page.map?.streamingText).toBe('');
 });

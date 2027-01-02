@@ -7,7 +7,6 @@ import { FoundPlots } from '@/components/PlotList';
 import { useLandByParcel } from '@/hooks/useLandByParcel';
 import { type LandWithFields, type OpenParcel, type ParcelsInView, useParcelFromSage } from '@/hooks/useParcels';
 import { LandPlacesProvider, useLandPlaces } from '@/lib/landPlaces';
-import type { EphemeralAction } from '@/lib/types';
 import { byButton, byText, click, mount, unmountAll } from '@/test/dom';
 import { parcel } from '@/test/parcels';
 
@@ -369,22 +368,24 @@ it('finds a parcel by its number, or says in the server’s own line why it cann
   await vi.waitFor(() => expect(byText('No field on it yet.')).not.toBeNull());
 });
 
-it('opens the parcel that Sage shows, once for each time she does', async () => {
+it('opens the parcel that Sage shows, once for each time she does, unless the person went on meanwhile', async () => {
   const opened = vi.fn();
-  const action = (id: string) =>
-    ({ action_id: id, status: 'active', updates: { style_json: false, show_parcel: '9/01/01/01/12' } }) as EphemeralAction;
-  let show: (actions: EphemeralAction[]) => void = () => undefined;
+  let show: (upi: string) => void = () => undefined;
+  let wanted = true;
   function Page() {
-    const [actions, setActions] = useState<EphemeralAction[]>([action('a')]);
-    show = setActions;
-    useParcelFromSage(actions, opened);
+    const [shown, setShown] = useState<{ upi: string } | null>({ upi: '9/01/01/01/12' });
+    show = (upi) => setShown({ upi });
+    useParcelFromSage(shown, { waiting: () => () => wanted, onTaken: () => setShown(null), onOpen: opened });
     return null;
   }
   mount(<Page />);
   await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
   expect(opened.mock.calls[0][0].parcel.properties.number).toBe('12');
-  show([action('a')]); // the same, drawn again
-  show([]);
-  show([action('b')]);
+  show('9/01/01/01/12');
   await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(2));
+  wanted = false;
+  show('9/01/01/01/12');
+  await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(3));
+  await new Promise((done) => setTimeout(done, 20));
+  expect(opened).toHaveBeenCalledTimes(2);
 });

@@ -10,7 +10,7 @@ import { shortPhone } from '@/components/MapDrawer';
 import { Trouble, TroubleBox } from '@/components/Trouble';
 import { LAND_ON_A_DAY, type LandDay } from '@/hooks/useLandDay';
 import type { Lands } from '@/hooks/useLandMaps';
-import { isPlace, landCalled, type OwnLand, ownReading, shareAlong } from '@/lib/landMaps';
+import { isPlace, landCalled, landLayer, type OwnLand, ownReading, shareAlong } from '@/lib/landMaps';
 
 // The map's key: one quiet card, a block for each layer on the map that declares one (layer metadata
 // "mundi:legend"). A block says more than which colour is which. A layer on a scale shows the scale as one strip
@@ -56,6 +56,8 @@ export interface LayerLegend {
   /** The levels along its strip, each with where it ends (a share of the strip), and which of them this land is at. */
   levels?: Array<{ name: string; word?: string; to: number }>;
   level?: number;
+  /** What a reading is called along the strip, where that is said finer than by its level. */
+  words?: Array<{ word: string; to: number }>;
   /** What its reading is called in two words: "Thick plants". */
   word?: string;
   /** One reading, with a few words beside it. */
@@ -83,10 +85,11 @@ function visibleLegends(map: MLMap): Shown[] {
     if (!legend || !(legend.items?.length || legend.scale || legend.value)) continue;
     if (map.getLayoutProperty(layer.id, 'visibility') === 'none') continue;
     if (layer.minzoom !== undefined && map.getZoom() < layer.minzoom) continue; // not drawn this far out: nothing to explain
-    const key = JSON.stringify(legend);
+    const from = 'source' in layer ? String(layer.source) : undefined;
+    const key = JSON.stringify([legend, legend.scene && from]); // two farms may read the same: each has its own block and its name
     if (seen.has(key)) continue;
     seen.add(key);
-    legends.push({ ...legend, from: 'source' in layer ? String(layer.source) : undefined });
+    legends.push({ ...legend, from });
   }
   return legends;
 }
@@ -155,13 +158,14 @@ const measured = (legend: LayerLegend, photo?: string) =>
 /** The key as one field or parcel of the farm reads on it: its own level, word and figure in place of the farm's. `newest`: what it
  * reads now, while an earlier day is on the map. */
 function asRead(legend: LayerLegend, { figure, at }: { figure: string; at: number }, newest: string | null): LayerLegend {
-  const { scale, levels = [] } = legend;
+  const { scale, levels = [], words } = legend;
   const level = levels.findIndex(({ to }) => at < to);
   const its = levels.at(level);
+  const word = words?.find(({ to }) => at < to) ?? words?.at(-1);
   return {
     ...legend,
     level: level < 0 ? levels.length - 1 : level,
-    word: its?.word ?? its?.name,
+    word: word?.word ?? its?.word ?? its?.name,
     value: figure,
     value_note: undefined,
     gauge: undefined, // the farm's own year
@@ -474,11 +478,25 @@ export function MapLegends({
   // a chosen day speaks in place of the layer it covers
   const covered = onMap.some((legend) => legend.from === LAND_ON_A_DAY);
   const ofTheLand = (legend: Shown) => dates !== null && (legend.from === dates.layerId || legend.from === LAND_ON_A_DAY);
+  /** The land a block's map is of: a farm by its drone photo, a parcel or a place by its code; undefined for any other layer. */
+  const landOf = (legend: Shown) => {
+    if (ofTheLand(legend)) return dates?.photo;
+    const layer = lands?.map.layers.find((one) => one.id === legend.from);
+    return layer && landLayer(layer)?.photo;
+  };
   const thatDayOnFields = dates?.fields ? { fields: dates.fields, at: dates.fieldsAt ?? {} } : null;
   const its = dates && ownReading(own, dates.photo, dates.kind, thatDayOnFields);
-  const legends = (covered ? onMap.filter((legend) => legend.from !== dates?.layerId) : onMap).map((legend) =>
+  const read = (covered ? onMap.filter((legend) => legend.from !== dates?.layerId) : onMap).map((legend) =>
     its && ofTheLand(legend) ? { ...legend, ...asRead(legend, its, (dates?.day && own?.on_map?.[dates.kind]) || null) } : legend,
   );
+  // The land that is spoken of comes first, in the same place whichever it is. For a moment after other land was turned to, the map still
+  // draws the one before: its block stays there, by its own name, and the way to other land in it under the finger or the keys.
+  const before = useRef<string | undefined>(undefined);
+  const spokenOf = read.find(ofTheLand) ?? read.find((legend) => legend.from === before.current && landOf(legend));
+  const legends = spokenOf ? [spokenOf, ...read.filter((legend) => legend !== spokenOf)] : read;
+  useEffect(() => {
+    before.current = spokenOf?.from === LAND_ON_A_DAY ? dates?.layerId : spokenOf?.from;
+  });
   const land = own !== null;
   const [choosing, setChoosing] = useState(false);
   // on a phone the map is small: the key waits behind its button until it is asked for
@@ -540,7 +558,7 @@ export function MapLegends({
     narrow && noRoom && !land
       ? 'top-3 right-[4.5rem]'
       : 'top-[5.25rem] left-3 max-w-[calc(100%-5.25rem)] lg:top-56 lg:right-2.5 lg:left-auto';
-  const first = legends.find((legend) => legend.value);
+  const first = spokenOf?.value ? spokenOf : legends.find((legend) => legend.value);
   const brief = underSheet || shortPhone();
   // a slope has no days, and is one of the land's maps all the same
   const datesOf = (legend: Shown) => (dates && (dates.days?.days.length || dates.day) && ofTheLand(legend) ? dates : null);
@@ -550,23 +568,26 @@ export function MapLegends({
   const thatDay = drawn ? { word: drawn.word, figure: drawn.value, at: readingAt(drawn) } : null;
   // the other maps of the land that shows, under its own
   const tabs = lands && dates && !underSheet && legends.some((legend) => legend.scene) && (
-    <LandTabs {...lands} photo={dates.photo} layerId={dates.layerId} thatDay={thatDay} own={own} />
+    <LandTabs {...lands} photo={dates.photo} thatDay={thatDay} own={own} />
   );
-  // whose land it is: the open field or parcel the figures are of, else the farm or the place, with the way to the others
-  const whoseName = lands && dates && (its && own ? own.name : landCalled(dates.photo, lands.map.layers));
-  const whose =
-    lands && dates && whoseName ? (
-      its ? (
-        <span className="truncate text-[13px] font-semibold text-fg">{whoseName}</span>
-      ) : (
-        <LandPicker photo={dates.photo} layers={lands.map.layers} land={lands.land} map={map} drawn className="text-[13px]" />
-      )
-    ) : null;
-  const nameOf = (legend: Shown) => measured(legend, ofTheLand(legend) ? dates?.photo : undefined);
+  // whose land it is: the open field or parcel the figures are of, else the farm or the place, and of the one spoken of the way to others
+  const whoseName = (legend: Shown) => {
+    const photo = landOf(legend);
+    if (!lands || !photo) return null;
+    return its && own && ofTheLand(legend) ? own.name : landCalled(photo, lands.map.layers);
+  };
+  const whose = (legend: Shown) => {
+    const [name, photo] = [whoseName(legend), landOf(legend)];
+    if (!lands || !name || !photo) return null;
+    if (legend !== spokenOf || (its && ofTheLand(legend)))
+      return <span className="truncate text-[13px] font-semibold text-fg">{name}</span>;
+    return <LandPicker photo={photo} layers={lands.map.layers} land={lands.land} map={map} drawn className="text-[13px]" />;
+  };
+  const nameOf = (legend: Shown) => measured(legend, landOf(legend));
 
   if (!whole && first) {
     const itsDates = datesOf(first);
-    const named = ofTheLand(first) ? whoseName : null;
+    const named = whoseName(first);
     const openDates = () => {
       setChoosing(true);
       toggle(true);
@@ -601,7 +622,7 @@ export function MapLegends({
         >
           {named && !brief && (
             <div className="relative z-[1] flex items-baseline justify-between gap-2 pb-0.5">
-              {whose}
+              {whose(first)}
               {itsDates && first.when ? (
                 <DateButton
                   when={first.when}
@@ -673,10 +694,10 @@ export function MapLegends({
       {legends.map((legend) => (
         // two layers may share a title (two photos seen the same day): what tells them apart is the whole key
         <Block
-          key={ofTheLand(legend) ? 'land' : JSON.stringify(legend)}
+          key={legend === spokenOf ? 'land' : JSON.stringify(legend)}
           legend={legend}
           name={nameOf(legend)}
-          whose={ofTheLand(legend) ? whose : null}
+          whose={whose(legend)}
           dates={datesOf(legend)}
           choosing={choosing}
           onChosen={() => {

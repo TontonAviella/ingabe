@@ -88,9 +88,8 @@ const saidOn = ({ word, value, when, scale }: NonNullable<DayPicture['legend']>)
 
 /** The day of the map of the land that shows, and its drawing. null when none shows. */
 export function useLandDay(map: MLMap | null, layers: readonly MapLayer[], hidden: readonly string[], land: LandChoice): LandDay | null {
-  // with two farms on one map: the one that is spoken of
-  const showing = layers.filter((one) => landLayer(one) && !hidden.includes(one.id));
-  const layer = showing.find((one) => landLayer(one)?.photo === land.focus) ?? showing[0];
+  // the land that is spoken of: of several that show (two farms side by side) the key's dates and tabs are this one's
+  const layer = layers.find((one) => !hidden.includes(one.id) && land.focus !== null && landLayer(one)?.photo === land.focus);
   const of = layer ? landLayer(layer) : null;
   const layerId = layer?.id ?? null;
   const chosen = of ? land.day(of.photo) : null;

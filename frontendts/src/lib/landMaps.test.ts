@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   farmPhotos,
+  farmToGoBackTo,
+  keptOnceShown,
   kindLike,
   landAbout,
+  landCalled,
   landDaysUrl,
   landInFocus,
   landLayer,
@@ -79,9 +82,17 @@ describe('the map of a village, a cell, a sector or a district', () => {
     expect(landShown([cell, district], 'district:Karongi', chosen)).toBeNull();
     expect(landShown([photo, land('satellite_plants'), cell], 'photo', chosen)).toBeNull();
     expect(landShown([cell, district], 'district:Karongi', { 'cell:Karongi:Ruganda:Kivumu': NO_LAND })).toBe('satellite_plants');
-    expect(landShown([photo, land('satellite_plants'), land('satellite_plants', 'second')], 'second', { photo: 'satellite_plants' })).toBe(
-      'satellite_plants',
-    );
+    const farms = [photo, { ...photo, id: 'second' }, land('satellite_plants'), land('satellite_plants', 'second')];
+    expect(landShown(farms, 'second', { photo: 'satellite_plants' })).toBe('satellite_plants');
+  });
+
+  it('waits to be asked for where its drone photo was taken off this map, while there is other land', () => {
+    const gone = land('satellite_plants', 'gone');
+    expect(landShown([photo, land('satellite_plants'), gone], 'gone', {})).toBeNull();
+    expect(landShown([photo, land('satellite_plants'), gone], 'gone', { gone: 'satellite_plants' })).toBe('satellite_plants');
+    expect(landShown([gone], 'gone', {})).toBe('satellite_plants');
+    expect(landShown([cell, gone], 'gone', {})).toBeNull();
+    expect(landShown([cell, gone], 'cell:Karongi:Ruganda:Kivumu', {})).toBe('satellite_plants'); // and the map is not bare
   });
 
   it('puts away what it covers; two farms stay side by side', () => {
@@ -105,15 +116,49 @@ describe('the map of a village, a cell, a sector or a district', () => {
   });
 });
 
+describe('what is kept of each land once a map of one shows', () => {
+  const cell = land('satellite_plants', 'cell:Karongi:Ruganda:Kivumu');
+  const parcel = land('satellite_plants', 'parcel:9/01/01/01/12');
+  const second = { ...photo, id: 'second', name: 'Cyampirita' };
+  const layers = [photo, second, land('satellite_plants'), land('satellite_plants', 'second'), cell, parcel];
+  const after = (all: Record<string, string>, of: string, kind = 'satellite_plants') => ({
+    ...all,
+    ...keptOnceShown(layers, all, of, kind),
+  });
+  const shows = (all: Record<string, string>) => landsOn(layers).filter((one) => landShown(layers, one, all));
+
+  it('puts away all that lies under a parcel, and brings every farm back that had given way to it', () => {
+    const open = after({}, 'parcel:9/01/01/01/12');
+    expect(shows(open)).toEqual(['parcel:9/01/01/01/12']);
+    expect(farmToGoBackTo(layers, open)).toBe('photo');
+    expect(shows(after(open, 'photo'))).toEqual(['photo', 'second']);
+  });
+
+  it('brings back no farm whose maps a person had put away', () => {
+    const open = after({ second: NO_LAND }, 'parcel:9/01/01/01/12');
+    expect(shows(after(open, 'photo'))).toEqual(['photo']);
+    const other = after({ photo: NO_LAND }, 'parcel:9/01/01/01/12');
+    expect(farmToGoBackTo(layers, other)).toBe('second'); // the one that showed, not the first
+  });
+
+  it('remembers the farms through a second parcel or place', () => {
+    const open = after(after({}, 'parcel:9/01/01/01/12'), 'cell:Karongi:Ruganda:Kivumu');
+    expect(shows(open)).toEqual(['cell:Karongi:Ruganda:Kivumu']);
+    expect(shows(after(open, 'second'))).toEqual(['photo', 'second']);
+  });
+});
+
 describe('the land the map speaks of', () => {
   const cell = land('satellite_plants', 'cell:Karongi:Ruganda:Kivumu');
   const district = land('satellite_soil_moisture', 'district:Karongi');
   const layers = [photo, land('satellite_plants'), cell, district];
 
-  it('is the one asked for last, else one whose map shows, else the first', () => {
+  it('is one whose map shows: the one asked for last, else the first; where none shows, the one asked for last', () => {
     expect(landInFocus(layers, {}, null)).toBe('photo');
     expect(landInFocus(layers, { 'district:Karongi': 'satellite_soil_moisture' }, null)).toBe('district:Karongi');
-    expect(landInFocus(layers, { 'district:Karongi': 'satellite_soil_moisture' }, 'photo')).toBe('photo');
+    // the farm was asked for, and its maps are not here yet: the key beside the district's colours never said "Whole farm"
+    expect(landInFocus(layers, { 'district:Karongi': 'satellite_soil_moisture' }, 'photo')).toBe('district:Karongi');
+    expect(landInFocus(layers, { photo: NO_LAND }, 'district:Karongi')).toBe('district:Karongi');
     expect(landInFocus(layers, {}, 'parcel:taken/off')).toBe('photo'); // asked for, and no longer on the map
     expect(landInFocus([photo], {}, null)).toBe('photo'); // a farm none of whose maps is drawn yet
     expect(landInFocus([], {}, null)).toBeNull();
@@ -138,6 +183,15 @@ describe('the land the map speaks of', () => {
     expect(ownReading(own, 'photo', 'satellite_leaf_water', null)).toBeNull();
     expect(ownReading(own, 'district:Karongi', 'satellite_plants', null)).toBeNull();
     expect(ownReading(null, 'photo', 'satellite_plants', null)).toBeNull();
+  });
+});
+
+describe('what a farm is called', () => {
+  it('is its map’s name where there are two, also once its drone photo was taken off', () => {
+    const own = { ...land('satellite_plants'), name: 'Plants (NDVI) - Murambi - north' };
+    expect(landCalled('photo', [photo, own])).toBe('Whole farm');
+    expect(landCalled('photo', [photo, own, { ...photo, id: 'second', name: 'Cyampirita' }])).toBe('Murambi');
+    expect(landCalled('photo', [own])).toBe('Murambi - north');
   });
 });
 
